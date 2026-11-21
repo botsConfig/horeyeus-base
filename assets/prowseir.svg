@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <!-- Soft golden outward glow centered on the Eye of Horus -->
+    <radialGradient id="eyeGlow" cx="128" cy="126" r="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD400" stop-opacity="0.55"/>
+      <stop offset="32%" stop-color="#FFD400" stop-opacity="0.22"/>
+      <stop offset="68%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="rayGold" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFD400" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#FFD400" stop-opacity="0.0"/>
+    </linearGradient>
+
+    <linearGradient id="rayWhite" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Pure high-contrast black background tile -->
+  <rect x="0" y="0" width="256" height="256" fill="#000000"/>
+
+  <!-- Subtle outward aura radiating from the eye -->
+  <circle cx="128" cy="126" r="112" fill="url(#eyeGlow)"/>
+
+  <!-- Radiating light rays shooting outwards from the Eye of Horus (128, 126) -->
+  <g transform="translate(128, 126)" stroke-linecap="round">
+    <!-- Primary bright golden beams -->
+    <polygon points="0,0 112,-10 112,10" fill="url(#rayGold)" transform="rotate(-90)" opacity="0.72"/>
+    <polygon points="0,0 116,-8 116,8" fill="url(#rayGold)" transform="rotate(-58)" opacity="0.58"/>
+    <polygon points="0,0 116,-8 116,8" fill="url(#rayGold)" transform="rotate(-122)" opacity="0.58"/>
+    <polygon points="0,0 118,-9 118,9" fill="url(#rayGold)" transform="rotate(-24)" opacity="0.62"/>
+    <polygon points="0,0 118,-9 118,9" fill="url(#rayGold)" transform="rotate(-156)" opacity="0.62"/>
+    <polygon points="0,0 114,-8 114,8" fill="url(#rayGold)" transform="rotate(14)" opacity="0.52"/>
+    <polygon points="0,0 114,-8 114,8" fill="url(#rayGold)" transform="rotate(166)" opacity="0.52"/>
+    <polygon points="0,0 108,-7 108,7" fill="url(#rayGold)" transform="rotate(50)" opacity="0.44"/>
+    <polygon points="0,0 108,-7 108,7" fill="url(#rayGold)" transform="rotate(130)" opacity="0.44"/>
+    <polygon points="0,0 106,-7 106,7" fill="url(#rayGold)" transform="rotate(90)" opacity="0.40"/>
+
+    <!-- Sharp crisp white/gold light streak lines for high-contrast punch -->
+    <line x1="28" y1="0" x2="114" y2="0" stroke="#FFD400" stroke-width="2.6" transform="rotate(-90)"/>
+    <line x1="30" y1="0" x2="104" y2="0" stroke="#FFFFFF" stroke-width="1.8" transform="rotate(-74)"/>
+    <line x1="30" y1="0" x2="104" y2="0" stroke="#FFFFFF" stroke-width="1.8" transform="rotate(-106)"/>
+    <line x1="28" y1="0" x2="112" y2="0" stroke="#FFD400" stroke-width="2.2" transform="rotate(-42)"/>
+    <line x1="28" y1="0" x2="112" y2="0" stroke="#FFD400" stroke-width="2.2" transform="rotate(-138)"/>
+    <line x1="34" y1="0" x2="116" y2="0" stroke="#FFFFFF" stroke-width="2.2" transform="rotate(-8)"/>
+    <line x1="34" y1="0" x2="116" y2="0" stroke="#FFFFFF" stroke-width="2.2" transform="rotate(-172)"/>
+    <line x1="32" y1="0" x2="108" y2="0" stroke="#FFD400" stroke-width="2.0" transform="rotate(30)"/>
+    <line x1="32" y1="0" x2="108" y2="0" stroke="#FFD400" stroke-width="2.0" transform="rotate(150)"/>
+    <line x1="34" y1="0" x2="98" y2="0" stroke="#FFFFFF" stroke-width="1.6" transform="rotate(70)"/>
+    <line x1="34" y1="0" x2="98" y2="0" stroke="#FFFFFF" stroke-width="1.6" transform="rotate(110)"/>
+  </g>
+
+  <!-- Hollow / Unfilled Pyramid built from stylized open streaks (NO solid fill!) -->
+  <g fill="none" stroke-linecap="square">
+    <!-- Main broken outer pyramid edge streaks (apex at 128,22; base corners 24,224 & 232,224) -->
+    <!-- Left slope streaks -->
+    <line x1="128" y1="22" x2="90" y2="96" stroke="#FFFFFF" stroke-width="6.5"/>
+    <line x1="81" y1="113" x2="24" y2="224" stroke="#FFFFFF" stroke-width="6.5"/>
+    <!-- Parallel inner echo streak on left slope -->
+    <line x1="119" y1="54" x2="96" y2="98" stroke="#FFD400" stroke-width="2.5" opacity="0.9"/>
+    <line x1="76" y1="138" x2="42" y2="204" stroke="#FFFFFF" stroke-width="2.2" opacity="0.7"/>
+
+    <!-- Right slope streaks -->
+    <line x1="128" y1="22" x2="166" y2="96" stroke="#FFFFFF" stroke-width="6.5"/>
+    <line x1="175" y1="113" x2="232" y2="224" stroke="#FFFFFF" stroke-width="6.5"/>
+    <!-- Parallel inner echo streak on right slope -->
+    <line x1="137" y1="54" x2="160" y2="98" stroke="#FFD400" stroke-width="2.5" opacity="0.9"/>
+    <line x1="180" y1="138" x2="214" y2="204" stroke="#FFFFFF" stroke-width="2.2" opacity="0.7"/>
+
+    <!-- Base open streaks (broken center gap for clean light flow) -->
+    <line x1="24" y1="224" x2="108" y2="224" stroke="#FFFFFF" stroke-width="6.5"/>
+    <line x1="148" y1="224" x2="232" y2="224" stroke="#FFFFFF" stroke-width="6.5"/>
+    <!-- Subtle stepped base/masonry streak lines (unfilled!) -->
+    <line x1="48" y1="210" x2="94" y2="210" stroke="#FFFFFF" stroke-width="2.2" opacity="0.65"/>
+    <line x1="162" y1="210" x2="208" y2="210" stroke="#FFFFFF" stroke-width="2.2" opacity="0.65"/>
+    <line x1="60" y1="194" x2="86" y2="194" stroke="#FFD400" stroke-width="2.0" opacity="0.75"/>
+    <line x1="170" y1="194" x2="196" y2="194" stroke="#FFD400" stroke-width="2.0" opacity="0.75"/>
+  </g>
+
+  <!-- Stylized Eye of Horus (Wedjat Eye) centered in the open pyramid -->
+  <g>
+    <!-- Dark crisp halo behind the eye so its Wedjat silhouette reads cleanly over the light rays -->
+    <path d="M 78 126 Q 126 92 178 124 Q 128 158 78 126 Z" fill="#000000"/>
+
+    <!-- Iconic arched Eye of Horus brow sweeping out to the right -->
+    <path d="M 76 106 Q 126 76 184 102 L 194 108"
+          fill="none" stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 86 103 Q 126 82 178 101"
+          fill="none" stroke="#FFD400" stroke-width="2.2" stroke-linecap="round"/>
+
+    <!-- Almond eye outline + elongated outer Horus cosmetic line -->
+    <path d="M 78 126 Q 126 94 174 125 Q 126 156 78 126 Z"
+          fill="#000000" stroke="#FFFFFF" stroke-width="6.5" stroke-linejoin="round"/>
+    <!-- Outer cosmetic wing extending right -->
+    <path d="M 172 125 L 196 123 L 188 131"
+          fill="none" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Inner tear-duct extension extending slightly left -->
+    <path d="M 78 126 L 66 128"
+          fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+
+    <!-- Glowing golden iris & sharp inner light -->
+    <circle cx="126" cy="125" r="19" fill="#FFD400" stroke="#FFFFFF" stroke-width="3"/>
+    <circle cx="126" cy="125" r="8.5" fill="#000000"/>
+    <!-- Crisp spark glint inside pupil -->
+    <circle cx="130" cy="121" r="2.8" fill="#FFFFFF"/>
+
+    <!-- Iconic Eye of Horus lower markings: -->
+    <!-- 1. Vertical falcon teardrop wedge descending beneath the eye -->
+    <path d="M 122 146 L 130 146 L 125 184 L 118 184 Z"
+          fill="#FFFFFF" stroke="#000000" stroke-width="1.5"/>
+    <line x1="124.5" y1="150" x2="122" y2="179" stroke="#FFD400" stroke-width="2.2"/>
+
+    <!-- 2. Iconic Horus spiral cheek curl sweeping down and curling to the right -->
+    <path d="M 134 146 C 142 162, 152 178, 166 178 C 179 178, 184 166, 177 159 C 172 154, 164 158, 166 165"
+          fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"/>
+    <path d="M 135 147 C 143 163, 153 177, 166 177 C 176 177, 181 168, 176 162"
+          fill="none" stroke="#FFD400" stroke-width="2" stroke-linecap="round"/>
+  </g>
+</svg>

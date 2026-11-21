@@ -1,0 +1,10 @@
+build/
+build-win/
+dist/
+release-assets/
+prowseir-base
+prowseir-base.exe
+*.o
+*.tar.gz
+*.zip
+.DS_Store

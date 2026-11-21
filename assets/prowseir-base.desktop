@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Prowseir Base
+GenericName=Web Browser
+Comment=Free lightweight high-contrast No-AI C++ browser with 7 themes, auto-delete cache, and : privacy prompt
+Exec=prowseir-base %u
+TryExec=prowseir-base
+Icon=prowseir-base
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=browser;web;internet;privacy;lightweight;no-ai;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=prowseir-base

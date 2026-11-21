@@ -1,0 +1,93 @@
+#pragma once
+
+#include <functional>
+#include <set>
+#include <string>
+#include <vector>
+
+struct WebKitWebsiteDataManager;
+struct WebKitWebContext;
+struct WebKitCookieManager;
+struct WebKitWebView;
+
+namespace prowseir {
+
+struct PrivacyStats {
+    size_t observed_trackers = 0;
+    size_t cookie_count = 0;
+    bool session_saved = false;
+    bool tracker_blocking_active = false;
+};
+
+class PrivacyManager {
+public:
+    PrivacyManager();
+    ~PrivacyManager();
+
+    // Initializes ephemeral runtime session directories (/tmp/prowseir-base-session-<pid>/)
+    // and restores saved browsing data (cookies, storage, trackers, tabs) if `:s` was previously used.
+    // Cache is NEVER restored and is ALWAYS auto-deleted on close.
+    bool init_directories(const std::string& custom_saved_dir = "");
+
+    // Attaches WebKit context & data manager for live cookie/tracker/cache management.
+    void attach_webkit(WebKitWebContext* ctx, WebKitWebsiteDataManager* wdm);
+
+    // Pure classification helpers (unit-tested)
+    static bool is_tracker_domain(const std::string& host);
+    static bool is_tracker_cookie(const std::string& domain, const std::string& cookie_name);
+
+    // Record observed third-party hosts and history URLs during browsing
+    void observe_third_party_hosts(const std::vector<std::string>& hosts);
+    void record_history(const std::string& url);
+
+    // `:s` — Save ALL browsing data (cookies, storage, observed trackers, history, open tabs)
+    // Cache is excluded and still auto-deleted when the browser closes.
+    void save_all_browsing_data(const std::vector<std::string>& open_tabs,
+                                std::function<void(const std::string& status)> on_done);
+
+    // `:rt` — Remove trackers ONLY (tracker cookies, tracker website data, DOM tracker scripts/storage,
+    // saved tracker records; enables ITP + strict tracker blocking).
+    void remove_trackers(const std::vector<WebKitWebView*>& views,
+                         std::function<void(const std::string& status)> on_done);
+
+    // `:rc` — Remove ALL cookies (live cookie store, website data cookies, document.cookie, saved cookies).
+    void remove_all_cookies(const std::vector<WebKitWebView*>& views,
+                            std::function<void(const std::string& status)> on_done);
+
+    // Refresh live cookie count asynchronously for toolbar status display
+    void refresh_cookie_count(std::function<void(size_t count)> on_count);
+
+    // Clear cache immediately (also called automatically on shutdown)
+    void purge_cache_now();
+
+    // Guaranteed cleanup called on close / exit: ALWAYS deletes all cache and temp runtime session files!
+    void shutdown_and_delete_cache();
+
+    const std::string& session_dir() const { return session_dir_; }
+    const std::string& cache_dir() const { return cache_dir_; }
+    const std::string& data_dir() const { return data_dir_; }
+    const std::string& cookie_db_path() const { return cookie_db_path_; }
+    const std::string& saved_dir() const { return saved_dir_; }
+    const std::vector<std::string>& restored_tabs() const { return restored_tabs_; }
+    const std::set<std::string>& observed_trackers() const { return observed_trackers_; }
+    const PrivacyStats& stats() const { return stats_; }
+
+private:
+    std::string session_dir_;
+    std::string cache_dir_;
+    std::string data_dir_;
+    std::string cookie_db_path_;
+    std::string saved_dir_;
+
+    WebKitWebContext* web_ctx_ = nullptr;
+    WebKitWebsiteDataManager* wdm_ = nullptr;
+    WebKitCookieManager* cookie_mgr_ = nullptr;
+
+    std::set<std::string> observed_trackers_;
+    std::vector<std::string> history_;
+    std::vector<std::string> restored_tabs_;
+    PrivacyStats stats_;
+    bool cleaned_up_ = false;
+};
+
+} // namespace prowseir
