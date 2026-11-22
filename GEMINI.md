@@ -11,10 +11,13 @@ Until the user explicitly tells you to stop reminding them:
 
 ---
 
-## 2. Local-First Workflow
+## 2. 5-Cycle Push/Update Approval Policy & Tracker
 
-- Do **NOT** run `git push` or `gh workflow run` automatically after edits.
-- Build and verify locally first (`make -j4 && make test`), and push/trigger CI only when explicitly asked.
+- Always run `make -j4 && make test` (`41/41` passing) before pushing.
+- Check `/home/noxer/gemini/prowseir/.agent_push_state.json` (`push_count`, `ask_every = 5`):
+  - Cycles **1–4** (`(push_count + 1) % 5 != 0`): pre-authorized to approve `git push` / `gh workflow run` and increment `push_count`.
+  - Every **5th** cycle (`(push_count + 1) % 5 == 0`): **STOP and ask the user for explicit approval** first.
+- Update `/home/noxer/gemini/prowseir/marketing/prowseir_tracker.csv` + `python3 /home/noxer/gemini/prowseir/scripts/tracker.py render` for Base milestones/marketing/ideas (Google Sheets sync is manual-only, never automatic).
 
 ---
 

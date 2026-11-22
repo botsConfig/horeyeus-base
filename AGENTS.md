@@ -10,10 +10,13 @@
 
 ---
 
-## 2. MANDATORY: Local-First Workflow
+## 2. MANDATORY: 5-Cycle Push/Update Approval Policy & Tracker
 
-- **NEVER** run `git push` or `gh workflow run` unless the user explicitly asks.
-- Always compile, run `make test`, and let the user preview locally first.
+- Always compile and pass `make -j4 && make test` (41/41 tests) before any push.
+- Check `/home/noxer/gemini/prowseir/.agent_push_state.json` (`push_count`, `ask_every = 5`):
+  - On cycles **1–4** (`(push_count + 1) % 5 != 0`), you may self-approve `git push` / `gh workflow run` and increment `push_count`.
+  - On every **5th** cycle (`(push_count + 1) % 5 == 0`), **STOP and ask the user for explicit approval** first.
+- Log finished Base milestones, marketing todos, or explored ideas in `/home/noxer/gemini/prowseir/marketing/prowseir_tracker.csv` and run `python3 /home/noxer/gemini/prowseir/scripts/tracker.py render` (NEVER auto-sync to Google Sheets).
 
 ---
 
