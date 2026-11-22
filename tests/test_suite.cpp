@@ -29,7 +29,9 @@ int main() {
     CHECK(prowseir::url_encode("hello world&a=1") == "hello%20world%26a%3D1",
           "url_encode should percent-encode spaces and reserved characters");
 
-    std::string tmp_cfg = "/tmp/prowseir-base-test-cfg.ini";
+    const fs::path tmp_root = prowseir::platform::temp_root_dir();
+
+    std::string tmp_cfg = (tmp_root / "prowseir-base-test-cfg.ini").string();
     fs::remove(tmp_cfg, ec);
     {
         prowseir::UserConfig cfg;
@@ -71,7 +73,7 @@ int main() {
     }
 
     // 3. Isolated PrivacyManager (uses /tmp/prowseir-base-session-* & auto-deletes cache on close)
-    std::string tmp_saved = "/tmp/prowseir-base-test-saved";
+    std::string tmp_saved = (tmp_root / "prowseir-base-test-saved").string();
     fs::remove_all(tmp_saved, ec);
     {
         prowseir::PrivacyManager pm;
@@ -108,7 +110,7 @@ int main() {
     fs::remove_all(tmp_saved, ec);
 
     // 4. Clean Bookmarks (zero AI claim fields)
-    std::string tmp_bm = "/tmp/prowseir-base-test-bm";
+    std::string tmp_bm = (tmp_root / "prowseir-base-test-bm").string();
     fs::remove_all(tmp_bm, ec);
     {
         prowseir::BookmarkManager bm;
@@ -129,7 +131,8 @@ int main() {
     // 5. Built-in Home & Bookmarks HTML verify zero AI / Clearview Atlas / Deception Test Lab UI
     {
         prowseir::BookmarkManager bm;
-        bm.init("/tmp/prowseir-base-test-bm-html");
+        std::string tmp_bm_html = (tmp_root / "prowseir-base-test-bm-html").string();
+        bm.init(tmp_bm_html);
         prowseir::UserConfig cfg;
         std::string home = prowseir::build_home_page_html(bm, cfg);
         std::string bms = prowseir::build_bookmarks_page_html(bm, cfg);
@@ -143,7 +146,7 @@ int main() {
         CHECK(bms.find("SAVED BOOKMARKS") != std::string::npos &&
               bms.find("DECEPTION") == std::string::npos,
               "Bookmarks page must contain zero deception claim UI");
-        fs::remove_all("/tmp/prowseir-base-test-bm-html", ec);
+        fs::remove_all(tmp_bm_html, ec);
     }
 
     std::cout << "[PASS] All " << g_passed << " Prowseir Base (No-AI) tests passed!\n";
