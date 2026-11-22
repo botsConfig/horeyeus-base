@@ -177,8 +177,8 @@ public:
     void init_ui(const std::string& initial_url = "");
     void run();
 
-private:
     struct Impl;
+private:
     std::unique_ptr<Impl> impl_;
 };
 
