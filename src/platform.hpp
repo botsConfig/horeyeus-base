@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cctype>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 #if defined(_WIN32)
@@ -124,6 +126,102 @@ inline const char* os_name() {
 #else
     return "Linux";
 #endif
+}
+
+inline std::filesystem::path downloads_dir() {
+#if defined(_WIN32)
+    const char* profile = std::getenv("USERPROFILE");
+    if (profile && *profile) {
+        return std::filesystem::path(profile) / "Downloads";
+    }
+    return temp_root_dir();
+#else
+    const char* home = std::getenv("HOME");
+    if (home && *home) {
+        return std::filesystem::path(home) / "Downloads";
+    }
+    return temp_root_dir();
+#endif
+}
+
+inline std::string sanitize_filename(const std::string& raw, const std::string& fallback = "prowseir-note.html") {
+    size_t slash = raw.find_last_of("/\\");
+    std::string base = (slash == std::string::npos) ? raw : raw.substr(slash + 1);
+    std::string out;
+    out.reserve(base.size());
+    for (unsigned char c : base) {
+        if (std::isalnum(c) || c == '.' || c == '-' || c == '_') {
+            out.push_back(static_cast<char>(c));
+        } else if (c == ' ') {
+            out.push_back('-');
+        }
+    }
+    // Strip leading dots and collapse ".." to avoid hidden files or traversal
+    while (!out.empty() && (out.front() == '.' || out.front() == '-')) {
+        out.erase(out.begin());
+    }
+    size_t pos = 0;
+    while ((pos = out.find("..")) != std::string::npos) {
+        out.replace(pos, 2, ".");
+    }
+    if (out.empty()) return fallback;
+    if (out.size() > 120) out.resize(120);
+    return out;
+}
+
+inline std::string base64_decode(const std::string& input) {
+    static const int kRev[256] = {
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,
+        52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-2,-1,-1,
+        -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+        15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+        -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+        41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+    };
+    std::string out;
+    out.reserve((input.size() * 3) / 4);
+    int val = 0;
+    int bits = -8;
+    for (unsigned char c : input) {
+        int d = kRev[c];
+        if (d == -1) continue;
+        if (d == -2) break; // '=' padding
+        val = (val << 6) | d;
+        bits += 6;
+        if (bits >= 0) {
+            out.push_back(static_cast<char>((val >> bits) & 0xFF));
+            bits -= 8;
+        }
+    }
+    return out;
+}
+
+inline std::string save_download_file(const std::string& raw_filename,
+                                      const std::string& payload,
+                                      bool is_base64,
+                                      const std::filesystem::path& override_dir = {}) {
+    std::filesystem::path dir = override_dir.empty() ? downloads_dir() : override_dir;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::string safe = sanitize_filename(raw_filename);
+    std::filesystem::path target = dir / safe;
+    std::string bytes = is_base64 ? base64_decode(payload) : payload;
+    std::ofstream out(target, std::ios::binary | std::ios::trunc);
+    if (!out) return {};
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    if (!out) return {};
+    return target.string();
 }
 
 } // namespace prowseir::platform

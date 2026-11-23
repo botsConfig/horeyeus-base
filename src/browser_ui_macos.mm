@@ -215,6 +215,8 @@ struct BrowserApp::Impl {
         mime = "image/svg+xml";
     } else if (host == "bookmarks") {
         body = prowseir::build_bookmarks_page_html(self.impl->bookmarks, self.impl->config);
+    } else if (host == "notes") {
+        body = prowseir::build_notes_page_html(self.impl->config);
     } else if (host == "settings" || host == "extensions") {
         std::string tab = (host == "extensions") ? "extensions" : "general";
         std::string full = urlSchemeTask.request.URL.absoluteString ? std::string([urlSchemeTask.request.URL.absoluteString UTF8String]) : "";
@@ -336,6 +338,11 @@ struct BrowserApp::Impl {
         self.impl->navigate("prowseir://settings/");
     } else if (msg == "cfg_export") {
         self.impl->show_toast("Exported config -> " + self.impl->config.export_config_to_file());
+    } else if (msg.rfind("notes_sync:", 0) == 0) {
+        prowseir::save_notes_store_json(msg.substr(11));
+    } else if (msg.rfind("notes_save:", 0) == 0) {
+        std::string saved = prowseir::handle_notes_save_file_message(msg.substr(11));
+        if (!saved.empty()) self.impl->show_toast("Saved note file -> " + saved);
     } else if (msg.rfind("cfg_import:", 0) == 0) {
         self.impl->config.import_config_text(msg.substr(11));
         self.impl->config.save();

@@ -211,6 +211,27 @@ int main() {
                   settings_html.find("Wiki Booster") != std::string::npos &&
                   settings_html.find("THEMES (7)") != std::string::npos,
                   "Settings page should include config export, relocated themes, and installed extensions");
+
+            std::string notes_html = prowseir::build_notes_page_html(c2);
+            CHECK(notes_html.find("prowseir-sparse-notes-v1") != std::string::npos &&
+                  notes_html.find("Detective Corkboard") != std::string::npos &&
+                  notes_html.find("Soft Grid (Default") != std::string::npos &&
+                  notes_html.find("Download Note Page (.html)") != std::string::npos &&
+                  notes_html.find("Elements Organizer") != std::string::npos &&
+                  notes_html.find("Connect Red String") != std::string::npos,
+                  "Notes page should include infinite sparse board, detective red strings, low-contrast grid default, left organizer menu, and HTML export");
+
+            auto tmp_dl = tmp_root / "prowseir-base-notes-dl";
+            fs::remove_all(tmp_dl, ec);
+            std::string saved_note = prowseir::handle_notes_save_file_message("utf8:case-board.html\n<!doctype html><html>ok</html>", tmp_dl);
+            CHECK(!saved_note.empty() && fs::exists(saved_note, ec), "Native notes_save bridge should write downloadable HTML note page");
+            std::string saved_png = prowseir::handle_notes_save_file_message("base64:board.png\nSGVsbG8=", tmp_dl);
+            CHECK(!saved_png.empty() && fs::exists(saved_png, ec), "Native notes_save bridge should decode and write base64 snapshots");
+            auto tmp_store_file = tmp_dl / "notes_boards.json";
+            CHECK(prowseir::save_notes_store_json("{\"activeBoardId\":\"b1\",\"boards\":[]}", tmp_store_file) &&
+                  prowseir::load_notes_store_json(tmp_store_file).find("\"b1\"") != std::string::npos,
+                  "Native notes_sync bridge should persist sparse boards across sessions");
+            fs::remove_all(tmp_dl, ec);
         }
         fs::remove_all(tmp_ext_dir, ec);
     }

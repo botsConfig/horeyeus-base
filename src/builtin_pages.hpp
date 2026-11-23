@@ -3,6 +3,7 @@
 #include "bookmarks.hpp"
 #include "config.hpp"
 #include "extensions_manager.hpp"
+#include "notes_page.hpp"
 
 #include <cmath>
 #include <iomanip>
@@ -191,6 +192,7 @@ inline std::string build_home_page_html(const BookmarkManager& bm, const UserCon
         << "</div>"
         << "<div class=\"toolbar-pills\">"
         << "<a class=\"pill active\" href=\"prowseir://settings/\">SETTINGS &amp; THEMES</a>"
+        << "<a class=\"pill\" href=\"prowseir://notes/\">NOTES &amp; MINDMAP</a>"
         << "<a class=\"pill\" href=\"prowseir://extensions/\">EXTENSIONS</a>"
         << "<a class=\"pill\" href=\"" << html_escape(cfg.extensions_store_url) << "\">EXTENSIONS STORE</a>"
         << "<a class=\"pill\" href=\"" << html_escape(cfg.forum_url) << "\">PROWSEIR FORUM</a>"

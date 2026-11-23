@@ -108,6 +108,7 @@ std::string normalize_user_input(const std::string& raw, const UserConfig& cfg) 
     if (s == "about:bookmarks") return "prowseir://bookmarks/";
     if (s == "about:settings" || s == "prowseir://settings") return "prowseir://settings/";
     if (s == "about:extensions" || s == "prowseir://extensions") return "prowseir://extensions/";
+    if (s == "about:notes" || s == "prowseir://notes") return "prowseir://notes/";
 
     // Smart omnibox bangs (?w, ?s, ?b, ?ddg)
     if (s.rfind("?w ", 0) == 0) return "https://en.wikipedia.org/w/index.php?search=" + url_encode(s.substr(3));
@@ -1163,6 +1164,8 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
         open_settings(arg.empty() ? "general" : arg);
     } else if (verb == "ext" || verb == "extensions") {
         open_settings("extensions");
+    } else if (verb == "notes" || verb == "mindmap") {
+        open_tab("prowseir://notes/", true);
     } else if (verb == "store" || verb == "extstore") {
         open_tab(config_.extensions_store_url, true);
     } else if (verb == "forum") {
@@ -1598,6 +1601,11 @@ void BrowserApp::on_script_message(WebKitUserContentManager*, WebKitJavascriptRe
     } else if (msg == "cfg_export") {
         std::string path = app->config_.export_config_to_file();
         app->show_status_toast("CONFIG EXPORTED -> " + path, 8000);
+    } else if (msg.rfind("notes_sync:", 0) == 0) {
+        save_notes_store_json(msg.substr(11));
+    } else if (msg.rfind("notes_save:", 0) == 0) {
+        std::string saved = handle_notes_save_file_message(msg.substr(11));
+        if (!saved.empty()) app->show_status_toast("SAVED NOTE FILE -> " + saved, 8000);
     } else if (msg.rfind("cfg_import:", 0) == 0) {
         app->config_.import_config_text(msg.substr(11));
         app->config_.save();
@@ -1838,6 +1846,10 @@ void BrowserApp::on_prowseir_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "bookmarks") {
         finish_scheme_with_string(request, build_bookmarks_page_html(app->bookmarks_, app->config_), "text/html; charset=utf-8");
+        return;
+    }
+    if (host == "notes") {
+        finish_scheme_with_string(request, build_notes_page_html(app->config_), "text/html; charset=utf-8");
         return;
     }
     if (host == "settings" || host == "extensions") {

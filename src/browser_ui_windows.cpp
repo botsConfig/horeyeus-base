@@ -223,6 +223,8 @@ struct BrowserApp::Impl {
             std::string html;
             if (u.find("prowseir://bookmarks") == 0) {
                 html = build_bookmarks_page_html(bookmarks, config);
+            } else if (u.find("prowseir://notes") == 0) {
+                html = build_notes_page_html(config);
             } else if (u.find("prowseir://settings") == 0 || u.find("prowseir://extensions") == 0) {
                 std::string tab = (u.find("prowseir://extensions") == 0 || u.find("tab=extensions") != std::string::npos)
                     ? "extensions" : (u.find("tab=themes") != std::string::npos ? "themes" : "general");
@@ -338,6 +340,11 @@ struct BrowserApp::Impl {
                                                     navigate("prowseir://settings/");
                                                 } else if (msg == "cfg_export") {
                                                     set_toast("Config exported -> " + config.export_config_to_file());
+                                                } else if (msg.rfind("notes_sync:", 0) == 0) {
+                                                    save_notes_store_json(msg.substr(11));
+                                                } else if (msg.rfind("notes_save:", 0) == 0) {
+                                                    std::string saved = handle_notes_save_file_message(msg.substr(11));
+                                                    if (!saved.empty()) set_toast("Saved note file -> " + saved);
                                                 } else if (msg.rfind("cfg_import:", 0) == 0) {
                                                     config.import_config_text(msg.substr(11));
                                                     config.save();
