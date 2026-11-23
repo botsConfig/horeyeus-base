@@ -65,6 +65,7 @@ struct UserConfig {
     double default_zoom = 1.0;
     bool strict_tracker_block_on_start = false;
     bool allow_popups = true;
+    bool vim_mode_enabled = false;
     std::string homepage = "prowseir://home/";
     std::string extensions_store_url = "https://prowseir.prowseir.workers.dev/extensions";
     std::string forum_url = "https://prowseir.prowseir.workers.dev/forum";
@@ -184,6 +185,8 @@ struct UserConfig {
                 strict_tracker_block_on_start = (v == "1" || v == "true");
             } else if (k == "allow_popups") {
                 allow_popups = (v == "1" || v == "true");
+            } else if (k == "vim_mode_enabled") {
+                vim_mode_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "homepage" && !v.empty()) {
                 homepage = v;
             } else if (k == "extensions_store_url" && !v.empty()) {
@@ -202,6 +205,7 @@ struct UserConfig {
             << "default_zoom=" << default_zoom << "\n"
             << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n"
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
+            << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
             << "forum_url=" << forum_url << "\n";
@@ -239,6 +243,7 @@ struct UserConfig {
             << "default_zoom=" << default_zoom << "\n"
             << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n"
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
+            << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
             << "forum_url=" << forum_url << "\n";

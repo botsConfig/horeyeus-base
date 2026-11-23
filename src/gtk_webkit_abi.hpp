@@ -360,7 +360,18 @@ enum WebKitFindOptions : guint {
     WEBKIT_FIND_OPTIONS_WRAP_AROUND = 1u << 4
 };
 
+enum WebKitNetworkProxyMode : int {
+    WEBKIT_NETWORK_PROXY_MODE_DEFAULT = 0,
+    WEBKIT_NETWORK_PROXY_MODE_NO_PROXY = 1,
+    WEBKIT_NETWORK_PROXY_MODE_CUSTOM = 2
+};
+
+struct WebKitNetworkProxySettings;
+
 WebKitWebsiteDataManager* webkit_website_data_manager_new(const gchar* first_option_name, ...);
+void webkit_website_data_manager_set_network_proxy_settings(WebKitWebsiteDataManager* manager,
+                                                            WebKitNetworkProxyMode proxy_mode,
+                                                            WebKitNetworkProxySettings* proxy_settings);
 WebKitCookieManager* webkit_website_data_manager_get_cookie_manager(WebKitWebsiteDataManager* manager);
 void webkit_website_data_manager_set_itp_enabled(WebKitWebsiteDataManager* manager, gboolean enabled);
 void webkit_website_data_manager_clear(WebKitWebsiteDataManager* manager,

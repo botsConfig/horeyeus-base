@@ -209,8 +209,12 @@ int main() {
             std::string settings_html = prowseir::build_settings_page_html(c2, em2, "extensions");
             CHECK(settings_html.find("EXPORT CONFIG (.INI)") != std::string::npos &&
                   settings_html.find("Wiki Booster") != std::string::npos &&
-                  settings_html.find("THEMES (7)") != std::string::npos,
-                  "Settings page should include config export, relocated themes, and installed extensions");
+                  settings_html.find("THEMES (7)") != std::string::npos &&
+                  settings_html.find("VIM ':' MODE: OFF (DEFAULT)") != std::string::npos &&
+                  settings_html.find("SAVE STORE URL") != std::string::npos &&
+                  settings_html.find("SAVE FORUM URL") != std::string::npos,
+                  "Settings page should include config export, relocated themes, opt-in Vim mode (OFF default), store/forum URLs, and installed extensions");
+            CHECK(!prowseir::UserConfig().vim_mode_enabled, "Vim ':' mode must be disabled by default");
 
             std::string notes_html = prowseir::build_notes_page_html(c2);
             CHECK(notes_html.find("prowseir-sparse-notes-v1") != std::string::npos &&

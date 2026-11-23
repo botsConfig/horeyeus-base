@@ -477,8 +477,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
         addBtn(@"*", @selector(onBookmark:));
         addBtn(@"BM", @selector(onBookmarks:));
-        addBtn(@"SETTINGS", @selector(onSettings:));
         addBtn(@"+", @selector(onNewTab:));
+        addBtn(@"\xE2\x9A\x99", @selector(onSettings:));
 
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;

@@ -192,6 +192,7 @@ void BrowserApp::sync_theme_to_webviews() {
     std::string tname = config_.theme_name();
     std::string js =
         "(function(){try{"
+        "window.__PROWSEIR_VIM_MODE__=" + std::string(config_.vim_mode_enabled ? "true" : "false") + ";"
         "window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(tname) + ";"
         "window.__PROWSEIR_BROWSER__=Object.assign(window.__PROWSEIR_BROWSER__||{},{product:'Prowseir',tier:'Base',version:'1.0.0',theme:window.__PROWSEIR_THEME__});"
         "window.dispatchEvent(new CustomEvent('prowseir-theme-change',{detail:{theme:window.__PROWSEIR_THEME__}}));"
@@ -225,7 +226,8 @@ void BrowserApp::rebuild_user_scripts() {
     webkit_user_script_unref(boot);
 
     std::string theme_boot =
-        "(function(){window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(config_.theme_name()) + ";"
+        "(function(){window.__PROWSEIR_VIM_MODE__=" + std::string(config_.vim_mode_enabled ? "true" : "false") + ";"
+        "window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(config_.theme_name()) + ";"
         "window.__PROWSEIR_BROWSER__={product:'Prowseir',tier:'Base',version:'1.0.0',theme:window.__PROWSEIR_THEME__,bridge:true};})();";
     WebKitUserScript* tscript = webkit_user_script_new(
         theme_boot.c_str(),
@@ -519,6 +521,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         "base-data-directory", privacy_.data_dir().c_str(),
         "base-cache-directory", privacy_.cache_dir().c_str(),
         nullptr);
+    webkit_website_data_manager_set_network_proxy_settings(wdm_, WEBKIT_NETWORK_PROXY_MODE_NO_PROXY, nullptr);
     web_ctx_ = webkit_web_context_new_with_website_data_manager(wdm_);
     webkit_web_context_set_cache_model(web_ctx_, WEBKIT_CACHE_MODEL_WEB_BROWSER);
     webkit_web_context_register_uri_scheme(web_ctx_, "prowseir", on_prowseir_scheme, this, nullptr);
@@ -587,15 +590,18 @@ void BrowserApp::build_window() {
     GtkWidget* tab_scroll = gtk_scrolled_window_new(nullptr, nullptr);
     gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(tab_scroll),
                                    GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    GtkWidget* tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     tab_strip_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-    gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll), tab_strip_);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_bar_), tab_scroll, 1, 1, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab_strip_, 0, 0, 0);
 
     new_tab_btn_ = gtk_button_new_with_label("+");
     gtk_style_context_add_class(gtk_widget_get_style_context(new_tab_btn_), "plain-btn");
     gtk_widget_set_tooltip_text(new_tab_btn_, "New Tab (Ctrl+T) | Reopen closed (Ctrl+Shift+T)");
     prowseir_signal_connect(new_tab_btn_, "clicked", reinterpret_cast<GCallback>(on_new_tab_clicked), this);
-    gtk_box_pack_end(reinterpret_cast<GtkBox*>(tab_bar_), new_tab_btn_, 0, 0, 2);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), new_tab_btn_, 0, 0, 2);
+
+    gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll), tab_row);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_bar_), tab_scroll, 1, 1, 0);
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), tab_bar_, 0, 1, 0);
 
@@ -631,7 +637,7 @@ void BrowserApp::build_window() {
                                      reinterpret_cast<GCallback>(on_bookmarks_open_clicked), this);
     split_btn_ = make_plain("SPLIT", "Split-Screen Two Tabs Side-by-Side (Ctrl+\\ / :split)",
                             reinterpret_cast<GCallback>(on_split_btn_clicked), this);
-    settings_btn_ = make_plain("SETTINGS", "Open Settings, Export Config, Themes & Extensions (Ctrl+, / :settings)",
+    settings_btn_ = make_plain("\xE2\x9A\x99", "Open Settings, Export Config, Themes & Extensions (Ctrl+, / :settings)",
                                reinterpret_cast<GCallback>(on_settings_btn_clicked), this);
 
     privacy_btn_ = gtk_button_new_with_label("SHIELD T:0 C:0");
@@ -651,9 +657,9 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), bookmark_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), bookmarks_open_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), split_btn_, 0, 0, 0);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), settings_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), privacy_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), cmd_toggle_btn_, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), settings_btn_, 0, 0, 0);
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), home_bar_, 0, 1, 0);
 
@@ -802,6 +808,7 @@ void BrowserApp::build_window() {
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(root_box_), cmd_bar_, 0, 1, 0);
 
     gtk_widget_show_all(window_);
+    if (!config_.vim_mode_enabled && cmd_toggle_btn_) gtk_widget_hide(cmd_toggle_btn_);
     gtk_widget_hide(load_bar_);
     gtk_widget_hide(split_container_);
     gtk_widget_hide(privacy_panel_);
@@ -1065,6 +1072,7 @@ void BrowserApp::find_in_page(const std::string& text, bool next, bool prev) {
 // ==================== BOTTOM ':' COMMAND PROMPT ====================
 
 void BrowserApp::open_command_prompt() {
+    if (!config_.vim_mode_enabled) return;
     gtk_entry_set_text(reinterpret_cast<GtkEntry*>(cmd_entry_), "");
     gtk_widget_show_all(cmd_bar_);
     gtk_widget_grab_focus(cmd_entry_);
@@ -1598,6 +1606,39 @@ void BrowserApp::on_script_message(WebKitUserContentManager*, WebKitJavascriptRe
             app->config_.save();
             app->show_status_toast("HOMEPAGE SAVED -> " + hp);
         }
+    } else if (msg.rfind("cfg_store_url:", 0) == 0) {
+        std::string u = trim_ws(msg.substr(14));
+        if (!u.empty()) {
+            app->config_.extensions_store_url = u;
+            app->config_.save();
+            if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0) {
+                app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+            }
+            app->show_status_toast("EXTENSIONS STORE URL SAVED -> " + u);
+        }
+    } else if (msg.rfind("cfg_forum_url:", 0) == 0) {
+        std::string u = trim_ws(msg.substr(14));
+        if (!u.empty()) {
+            app->config_.forum_url = u;
+            app->config_.save();
+            if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0) {
+                app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+            }
+            app->show_status_toast("FORUM URL SAVED -> " + u);
+        }
+    } else if (msg.rfind("cfg_vim_mode:", 0) == 0) {
+        app->config_.vim_mode_enabled = (msg.substr(13) == "1");
+        app->config_.save();
+        if (app->cmd_toggle_btn_) {
+            if (app->config_.vim_mode_enabled) gtk_widget_show(app->cmd_toggle_btn_);
+            else { gtk_widget_hide(app->cmd_toggle_btn_); app->close_command_prompt(); }
+        }
+        app->rebuild_user_scripts();
+        app->sync_theme_to_webviews();
+        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0) {
+            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+        }
+        app->show_status_toast(std::string("VIM ':' MODE -> ") + (app->config_.vim_mode_enabled ? "ON (press : to open command bar)" : "OFF (DEFAULT)"));
     } else if (msg == "cfg_export") {
         std::string path = app->config_.export_config_to_file();
         app->show_status_toast("CONFIG EXPORTED -> " + path, 8000);
@@ -1609,6 +1650,10 @@ void BrowserApp::on_script_message(WebKitUserContentManager*, WebKitJavascriptRe
     } else if (msg.rfind("cfg_import:", 0) == 0) {
         app->config_.import_config_text(msg.substr(11));
         app->config_.save();
+        if (app->cmd_toggle_btn_) {
+            if (app->config_.vim_mode_enabled) gtk_widget_show(app->cmd_toggle_btn_);
+            else { gtk_widget_hide(app->cmd_toggle_btn_); app->close_command_prompt(); }
+        }
         app->apply_theme_css();
         app->rebuild_user_scripts();
         app->sync_theme_to_webviews();

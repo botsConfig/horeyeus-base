@@ -36,7 +36,7 @@ inline constexpr const char* kBootUserScript = R"JS(
   }
 
   window.addEventListener('keydown', function(e) {
-    if (e.key === ':' && !e.ctrlKey && !e.altKey && !e.metaKey && !isEditable(e.target) && !isEditable(document.activeElement)) {
+    if (window.__PROWSEIR_VIM_MODE__ && e.key === ':' && !e.ctrlKey && !e.altKey && !e.metaKey && !isEditable(e.target) && !isEditable(document.activeElement)) {
       e.preventDefault();
       e.stopPropagation();
       try {

@@ -440,6 +440,10 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<button class=\"btn btn-ok" << (cfg.strict_tracker_block_on_start ? " on" : "")
         << "\" onclick=\"post('cfg_strict_trk:" << (cfg.strict_tracker_block_on_start ? "0" : "1") << "')\">"
         << (cfg.strict_tracker_block_on_start ? "STRICT BLOCK: ON" : "STRICT BLOCK: OFF") << "</button></div>"
+        << "<div class=\"row\"><div><strong>Vim-Style ':' Command Bar &amp; Keybinding (Extra Feature)</strong><div class=\"muted\">Disabled by default. Turn ON to show the ':' toolbar button and press ':' to run :rt, :rc, :s, :notes, :q commands</div></div>"
+        << "<button class=\"btn btn-ok" << (cfg.vim_mode_enabled ? " on" : "")
+        << "\" onclick=\"post('cfg_vim_mode:" << (cfg.vim_mode_enabled ? "0" : "1") << "')\">"
+        << (cfg.vim_mode_enabled ? "VIM ':' MODE: ON" : "VIM ':' MODE: OFF (DEFAULT)") << "</button></div>"
         << "<div class=\"row\"><div><strong>Default Page Zoom (" << zoom_pct << "%)</strong><div class=\"muted\">Applied to new tabs</div></div>"
         << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">";
     for (int z : {80, 90, 100, 110, 125, 150}) {
@@ -450,6 +454,12 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\"><strong>Homepage URL</strong>"
         << "<input id=\"cfg-home\" type=\"text\" value=\"" << html_escape(cfg.homepage) << "\" style=\"margin-top:6px;\"></div>"
         << "<button class=\"btn\" onclick=\"post('cfg_homepage:'+document.getElementById('cfg-home').value)\">SAVE HOMEPAGE</button></div>"
+        << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\"><strong>Extensions Store URL</strong>"
+        << "<input id=\"cfg-store-url\" type=\"text\" value=\"" << html_escape(cfg.extensions_store_url) << "\" style=\"margin-top:6px;\"></div>"
+        << "<button class=\"btn\" onclick=\"post('cfg_store_url:'+document.getElementById('cfg-store-url').value)\">SAVE STORE URL</button></div>"
+        << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\"><strong>Community Forum URL</strong>"
+        << "<input id=\"cfg-forum-url\" type=\"text\" value=\"" << html_escape(cfg.forum_url) << "\" style=\"margin-top:6px;\"></div>"
+        << "<button class=\"btn\" onclick=\"post('cfg_forum_url:'+document.getElementById('cfg-forum-url').value)\">SAVE FORUM URL</button></div>"
         << "</div>"
         << "<div class=\"card\"><h2>Export &amp; Import Config (config.ini)</h2>"
         << "<div class=\"muted\" style=\"margin-bottom:8px;\">Reflects every toggle and option above. Export to save/share your setup, or edit &amp; import to apply immediately.</div>"

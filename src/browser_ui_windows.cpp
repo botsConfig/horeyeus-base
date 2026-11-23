@@ -531,7 +531,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     mkBtn(kIdGo, L"GO");
     mkBtn(kIdBm, L"*");
     mkBtn(kIdBms, L"BM");
-    mkBtn(kIdSettings, L"SETTINGS");
+    mkBtn(kIdSettings, L"\x2699");
     mkBtn(kIdRunCmd, L"RUN :");
 
     impl_->url_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"prowseir://home/",
