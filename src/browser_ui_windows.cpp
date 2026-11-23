@@ -18,6 +18,7 @@
 
 #include "browser_ui.hpp"
 #include "builtin_pages.hpp"
+#include "extensions_manager.hpp"
 #include "js_payloads.hpp"
 #include "platform.hpp"
 
@@ -53,7 +54,7 @@ constexpr int kIdUrl = 1005;
 constexpr int kIdGo = 1006;
 constexpr int kIdBm = 1007;
 constexpr int kIdBms = 1008;
-constexpr int kIdTheme = 1009;
+constexpr int kIdSettings = 1009;
 constexpr int kIdCmd = 1010;
 constexpr int kIdRunCmd = 1011;
 constexpr int kIdToast = 1012;
@@ -128,6 +129,7 @@ struct BrowserApp::Impl {
     PrivacyManager& privacy;
     BookmarkManager& bookmarks;
     UserConfig& config;
+    ExtensionsManager extensions;
 
     HWND hwnd = nullptr;
     HWND url_edit = nullptr;
@@ -143,7 +145,30 @@ struct BrowserApp::Impl {
     std::string initial_url;
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
-        : privacy(p), bookmarks(b), config(c) {}
+        : privacy(p), bookmarks(b), config(c) {
+        extensions.init(config.extensions_dir());
+    }
+
+    std::string build_user_agent() const {
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Prowseir/1.0.0 (Base; Theme/" +
+               config.theme_name() + ")";
+    }
+
+    void sync_theme_to_webview() {
+        if (!webview) return;
+        ComPtr<ICoreWebView2Settings> s;
+        if (SUCCEEDED(webview->get_Settings(&s)) && s) {
+            ComPtr<ICoreWebView2Settings2> s2;
+            if (SUCCEEDED(s.As(&s2)) && s2) {
+                s2->put_UserAgent(to_wide(build_user_agent()).c_str());
+            }
+        }
+        std::string js =
+            "(function(){try{window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
+            "window.__PROWSEIR_BROWSER__={product:'Prowseir',tier:'Base',version:'1.0.0',theme:window.__PROWSEIR_THEME__,bridge:true};"
+            "window.dispatchEvent(new CustomEvent('prowseir-theme-change',{detail:{theme:window.__PROWSEIR_THEME__}}));}catch(_){}})();";
+        webview->ExecuteScript(to_wide(js).c_str(), nullptr);
+    }
 
     void set_toast(const std::string& msg) {
         if (!hwnd) return;
@@ -176,7 +201,7 @@ struct BrowserApp::Impl {
         place(kIdGo, 36);
         place(kIdBm, 28);
         place(kIdBms, 34);
-        place(kIdTheme, 60);
+        place(kIdSettings, 74);
 
         int web_h = std::max(100, h - top_h - bot_h);
         if (controller) {
@@ -198,6 +223,10 @@ struct BrowserApp::Impl {
             std::string html;
             if (u.find("prowseir://bookmarks") == 0) {
                 html = build_bookmarks_page_html(bookmarks, config);
+            } else if (u.find("prowseir://settings") == 0 || u.find("prowseir://extensions") == 0) {
+                std::string tab = (u.find("prowseir://extensions") == 0 || u.find("tab=extensions") != std::string::npos)
+                    ? "extensions" : (u.find("tab=themes") != std::string::npos ? "themes" : "general");
+                html = build_settings_page_html(config, extensions, tab);
             } else {
                 html = build_home_page_html(bookmarks, config);
             }
@@ -275,6 +304,11 @@ struct BrowserApp::Impl {
                                     L"window.chrome.webview.postMessage(String(m));}}}};";
                                 webview->AddScriptToExecuteOnDocumentCreated(shim, nullptr);
                                 webview->AddScriptToExecuteOnDocumentCreated(to_wide(kBootUserScript).c_str(), nullptr);
+                                std::string activeExt = extensions.build_all_active_script();
+                                if (!activeExt.empty()) {
+                                    webview->AddScriptToExecuteOnDocumentCreated(to_wide(activeExt).c_str(), nullptr);
+                                }
+                                sync_theme_to_webview();
 
                                 EventRegistrationToken tok{};
                                 webview->add_WebMessageReceived(
@@ -288,12 +322,58 @@ struct BrowserApp::Impl {
                                                     SetFocus(cmd_edit);
                                                 } else if (msg == "cfg_theme:cycle") {
                                                     execute_command("theme");
+                                                    sync_theme_to_webview();
                                                 } else if (msg.rfind("cfg_theme:", 0) == 0) {
-                                                    execute_command("theme " + msg.substr(10));
+                                                    config.set_theme_by_name(msg.substr(10));
+                                                    config.save();
+                                                    sync_theme_to_webview();
+                                                    navigate("prowseir://settings/?tab=themes");
                                                 } else if (msg.rfind("cfg_engine:", 0) == 0) {
                                                     config.search_engine = msg.substr(11);
                                                     config.save();
                                                     set_toast("Search engine: " + config.search_engine);
+                                                } else if (msg.rfind("cfg_popups:", 0) == 0) {
+                                                    config.allow_popups = (msg.substr(11) == "1");
+                                                    config.save();
+                                                    navigate("prowseir://settings/");
+                                                } else if (msg == "cfg_export") {
+                                                    set_toast("Config exported -> " + config.export_config_to_file());
+                                                } else if (msg.rfind("cfg_import:", 0) == 0) {
+                                                    config.import_config_text(msg.substr(11));
+                                                    config.save();
+                                                    sync_theme_to_webview();
+                                                    navigate("prowseir://settings/");
+                                                } else if (msg.rfind("ext_install:", 0) == 0) {
+                                                    ProwseirExtension ext = ExtensionsManager::parse_json_payload(msg.substr(12));
+                                                    int r = MessageBoxW(hwnd,
+                                                        L"Use this extension GLOBALLY across all websites?\nYES = Global (All Sites)\nNO = Specific Website Only\nCANCEL = Abort",
+                                                        to_wide("Install Extension: " + ext.name).c_str(),
+                                                        MB_YESNOCANCEL | MB_ICONQUESTION);
+                                                    if (r != IDCANCEL) {
+                                                        ext.global = (r == IDYES);
+                                                        ext.enabled = true;
+                                                        if (ext.global) ext.site_pattern = "*";
+                                                        auto saved = extensions.install_or_update(ext);
+                                                        webview->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(), nullptr);
+                                                        set_toast("Installed live extension: " + saved.name);
+                                                    }
+                                                } else if (msg.rfind("ext_save:", 0) == 0) {
+                                                    auto saved = extensions.install_or_update(ExtensionsManager::parse_json_payload(msg.substr(9)));
+                                                    webview->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(), nullptr);
+                                                    navigate("prowseir://extensions/");
+                                                } else if (msg.rfind("ext_toggle:", 0) == 0) {
+                                                    std::string id = msg.substr(11);
+                                                    if (const auto* ex = extensions.find(id)) {
+                                                        extensions.set_enabled(id, !ex->enabled);
+                                                        if (const auto* up = extensions.find(id))
+                                                            webview->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(*up)).c_str(), nullptr);
+                                                        navigate("prowseir://extensions/");
+                                                    }
+                                                } else if (msg.rfind("ext_delete:", 0) == 0) {
+                                                    std::string id = msg.substr(11);
+                                                    extensions.remove(id);
+                                                    webview->ExecuteScript(to_wide(ExtensionsManager::build_live_remove_script(id)).c_str(), nullptr);
+                                                    navigate("prowseir://extensions/");
                                                 } else if (msg.rfind("resources:", 0) == 0) {
                                                     std::vector<std::string> hosts;
                                                     std::istringstream ss(msg.substr(10));
@@ -362,7 +442,7 @@ static LRESULT CALLBACK prowseir_base_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 impl->navigate(to_utf8(buf));
             } else if (id == kIdBm) impl->execute_command("b");
             else if (id == kIdBms) impl->navigate("prowseir://bookmarks/");
-            else if (id == kIdTheme) impl->execute_command("theme");
+            else if (id == kIdSettings) impl->navigate("prowseir://settings/");
             else if (id == kIdRunCmd) {
                 wchar_t buf[512] = {};
                 GetWindowTextW(impl->cmd_edit, buf, 511);
@@ -444,7 +524,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     mkBtn(kIdGo, L"GO");
     mkBtn(kIdBm, L"*");
     mkBtn(kIdBms, L"BM");
-    mkBtn(kIdTheme, L"THEME");
+    mkBtn(kIdSettings, L"SETTINGS");
     mkBtn(kIdRunCmd, L"RUN :");
 
     impl_->url_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"prowseir://home/",

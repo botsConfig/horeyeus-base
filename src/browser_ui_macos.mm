@@ -5,6 +5,7 @@
 
 #include "browser_ui.hpp"
 #include "builtin_pages.hpp"
+#include "extensions_manager.hpp"
 #include "js_payloads.hpp"
 #include "platform.hpp"
 
@@ -66,6 +67,7 @@ struct BrowserApp::Impl {
     PrivacyManager& privacy;
     BookmarkManager& bookmarks;
     UserConfig& config;
+    ExtensionsManager extensions;
 
     NSWindow* window = nil;
     NSTextField* url_field = nil;
@@ -75,7 +77,34 @@ struct BrowserApp::Impl {
     std::vector<WKWebView*> tabs;
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
-        : privacy(p), bookmarks(b), config(c) {}
+        : privacy(p), bookmarks(b), config(c) {
+        extensions.init(config.extensions_dir());
+    }
+
+    std::string build_user_agent() const {
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Prowseir/1.0.0 (Base; Theme/" +
+               config.theme_name() + ")";
+    }
+
+    void sync_theme_to_tabs() {
+        NSString* ua = [NSString stringWithUTF8String:build_user_agent().c_str()];
+        std::string js =
+            "(function(){try{window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
+            "window.__PROWSEIR_BROWSER__={product:'Prowseir',tier:'Base',version:'1.0.0',theme:window.__PROWSEIR_THEME__,bridge:true};"
+            "window.dispatchEvent(new CustomEvent('prowseir-theme-change',{detail:{theme:window.__PROWSEIR_THEME__}}));}catch(_){}})();";
+        NSString* njs = [NSString stringWithUTF8String:js.c_str()];
+        for (WKWebView* wv : tabs) {
+            wv.customUserAgent = ua;
+            [wv evaluateJavaScript:njs completionHandler:nil];
+        }
+    }
+
+    void apply_ext_live(const ProwseirExtension& ext) {
+        NSString* njs = [NSString stringWithUTF8String:ExtensionsManager::build_live_apply_script(ext).c_str()];
+        for (WKWebView* wv : tabs) {
+            [wv evaluateJavaScript:njs completionHandler:nil];
+        }
+    }
 
     size_t active_index() const {
         if (!tab_view || tabs.empty()) return 0;
@@ -186,6 +215,12 @@ struct BrowserApp::Impl {
         mime = "image/svg+xml";
     } else if (host == "bookmarks") {
         body = prowseir::build_bookmarks_page_html(self.impl->bookmarks, self.impl->config);
+    } else if (host == "settings" || host == "extensions") {
+        std::string tab = (host == "extensions") ? "extensions" : "general";
+        std::string full = urlSchemeTask.request.URL.absoluteString ? std::string([urlSchemeTask.request.URL.absoluteString UTF8String]) : "";
+        if (full.find("tab=themes") != std::string::npos) tab = "themes";
+        else if (full.find("tab=extensions") != std::string::npos) tab = "extensions";
+        body = prowseir::build_settings_page_html(self.impl->config, self.impl->extensions, tab);
     } else {
         body = prowseir::build_home_page_html(self.impl->bookmarks, self.impl->config);
     }
@@ -202,7 +237,7 @@ struct BrowserApp::Impl {
 - (void)webView:(WKWebView*)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {}
 @end
 
-@interface ProwseirBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate>
+@interface ProwseirBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate>
 @property (nonatomic, assign) prowseir::BrowserApp::Impl* impl;
 @property (nonatomic, strong) ProwseirBaseSchemeHandler* schemeHandler;
 @end
@@ -212,6 +247,7 @@ struct BrowserApp::Impl {
 - (WKWebView*)createTabWithUrl:(NSString*)urlStr {
     WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
     cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = self.impl->config.allow_popups ? YES : NO;
     [cfg setURLSchemeHandler:self.schemeHandler forURLScheme:@"prowseir"];
     WKUserContentController* ucc = [[WKUserContentController alloc] init];
     [ucc addScriptMessageHandler:self name:@"prowseir"];
@@ -219,10 +255,19 @@ struct BrowserApp::Impl {
                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                              forMainFrameOnly:NO];
     [ucc addUserScript:boot];
+    std::string extBundle = self.impl->extensions.build_all_active_script();
+    if (!extBundle.empty()) {
+        WKUserScript* es = [[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:extBundle.c_str()]
+                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                               forMainFrameOnly:YES];
+        [ucc addUserScript:es];
+    }
     cfg.userContentController = ucc;
 
     WKWebView* wv = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
+    wv.customUserAgent = [NSString stringWithUTF8String:self.impl->build_user_agent().c_str()];
     wv.navigationDelegate = self;
+    wv.UIDelegate = self;
     NSTabViewItem* item = [[NSTabViewItem alloc] initWithIdentifier:@(self.impl->tabs.size())];
     item.label = @"Tab";
     item.view = wv;
@@ -235,6 +280,22 @@ struct BrowserApp::Impl {
     return wv;
 }
 
+- (WKWebView*)webView:(WKWebView*)webView createWebViewWithConfiguration:(WKWebViewConfiguration*)configuration
+  forNavigationAction:(WKNavigationAction*)navigationAction windowFeatures:(WKWindowFeatures*)windowFeatures {
+    if (!self.impl->config.allow_popups) return nil;
+    NSRect frame = NSMakeRect(140, 140, 860, 620);
+    NSWindow* pwin = [[NSWindow alloc] initWithContentRect:frame
+                                                 styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable)
+                                                   backing:NSBackingStoreBuffered defer:NO];
+    pwin.title = @"PROWSEIR POP-UP";
+    WKWebView* pwv = [[WKWebView alloc] initWithFrame:pwin.contentView.bounds configuration:configuration];
+    pwv.customUserAgent = [NSString stringWithUTF8String:self.impl->build_user_agent().c_str()];
+    pwv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [pwin.contentView addSubview:pwv];
+    [pwin makeKeyAndOrderFront:nil];
+    return pwv;
+}
+
 - (void)onBack:(id)sender { [self.impl->active_view() goBack]; }
 - (void)onFwd:(id)sender { [self.impl->active_view() goForward]; }
 - (void)onReload:(id)sender { [self.impl->active_view() reload]; }
@@ -242,7 +303,7 @@ struct BrowserApp::Impl {
 - (void)onNewTab:(id)sender { [self createTabWithUrl:@"prowseir://home/"]; }
 - (void)onBookmark:(id)sender { self.impl->execute_command("b"); }
 - (void)onBookmarks:(id)sender { self.impl->navigate("prowseir://bookmarks/"); }
-- (void)onTheme:(id)sender { self.impl->execute_command("theme"); }
+- (void)onSettings:(id)sender { self.impl->navigate("prowseir://settings/"); }
 - (void)onUrlEnter:(NSTextField*)sender {
     self.impl->navigate(std::string([[sender stringValue] UTF8String]));
 }
@@ -259,12 +320,61 @@ struct BrowserApp::Impl {
         [self.impl->window makeFirstResponder:self.impl->cmd_field];
     } else if (msg == "cfg_theme:cycle") {
         self.impl->execute_command("theme");
+        self.impl->sync_theme_to_tabs();
     } else if (msg.rfind("cfg_theme:", 0) == 0) {
-        self.impl->execute_command("theme " + msg.substr(10));
+        self.impl->config.set_theme_by_name(msg.substr(10));
+        self.impl->config.save();
+        self.impl->sync_theme_to_tabs();
+        self.impl->navigate("prowseir://settings/?tab=themes");
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
         self.impl->config.search_engine = msg.substr(11);
         self.impl->config.save();
         self.impl->show_toast("Search engine set to: " + self.impl->config.search_engine);
+    } else if (msg.rfind("cfg_popups:", 0) == 0) {
+        self.impl->config.allow_popups = (msg.substr(11) == "1");
+        self.impl->config.save();
+        self.impl->navigate("prowseir://settings/");
+    } else if (msg == "cfg_export") {
+        self.impl->show_toast("Exported config -> " + self.impl->config.export_config_to_file());
+    } else if (msg.rfind("cfg_import:", 0) == 0) {
+        self.impl->config.import_config_text(msg.substr(11));
+        self.impl->config.save();
+        self.impl->sync_theme_to_tabs();
+        self.impl->navigate("prowseir://settings/");
+    } else if (msg.rfind("ext_install:", 0) == 0) {
+        prowseir::ProwseirExtension ext = prowseir::ExtensionsManager::parse_json_payload(msg.substr(12));
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = [NSString stringWithUTF8String:("Install Extension: " + ext.name).c_str()];
+        alert.informativeText = @"Use this extension GLOBALLY across all websites, or only on its specific target website? It will auto-import next session.";
+        [alert addButtonWithTitle:@"Yes — Global (All Sites)"];
+        [alert addButtonWithTitle:@"No — Specific Site Only"];
+        [alert addButtonWithTitle:@"Cancel"];
+        NSModalResponse resp = [alert runModal];
+        if (resp != NSAlertThirdButtonReturn) {
+            ext.global = (resp == NSAlertFirstButtonReturn);
+            ext.enabled = true;
+            if (ext.global) ext.site_pattern = "*";
+            auto saved = self.impl->extensions.install_or_update(ext);
+            self.impl->apply_ext_live(saved);
+            self.impl->show_toast("Installed live extension: " + saved.name);
+        }
+    } else if (msg.rfind("ext_save:", 0) == 0) {
+        auto saved = self.impl->extensions.install_or_update(prowseir::ExtensionsManager::parse_json_payload(msg.substr(9)));
+        self.impl->apply_ext_live(saved);
+        self.impl->navigate("prowseir://extensions/");
+    } else if (msg.rfind("ext_toggle:", 0) == 0) {
+        std::string id = msg.substr(11);
+        if (const auto* ex = self.impl->extensions.find(id)) {
+            self.impl->extensions.set_enabled(id, !ex->enabled);
+            if (const auto* up = self.impl->extensions.find(id)) self.impl->apply_ext_live(*up);
+            self.impl->navigate("prowseir://extensions/");
+        }
+    } else if (msg.rfind("ext_delete:", 0) == 0) {
+        std::string id = msg.substr(11);
+        self.impl->extensions.remove(id);
+        NSString* rm = [NSString stringWithUTF8String:prowseir::ExtensionsManager::build_live_remove_script(id).c_str()];
+        for (WKWebView* wv : self.impl->tabs) [wv evaluateJavaScript:rm completionHandler:nil];
+        self.impl->navigate("prowseir://extensions/");
     } else if (msg.rfind("resources:", 0) == 0) {
         std::vector<std::string> hosts;
         std::istringstream ss(msg.substr(10));
@@ -360,7 +470,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
         addBtn(@"*", @selector(onBookmark:));
         addBtn(@"BM", @selector(onBookmarks:));
-        addBtn(@"THEME", @selector(onTheme:));
+        addBtn(@"SETTINGS", @selector(onSettings:));
         addBtn(@"+", @selector(onNewTab:));
 
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];

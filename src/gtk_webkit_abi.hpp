@@ -110,6 +110,8 @@ constexpr guint GDK_KEY_0 = 0x030;
 constexpr guint GDK_KEY_1 = 0x031;
 constexpr guint GDK_KEY_9 = 0x039;
 constexpr guint GDK_KEY_semicolon = 0x03b;
+constexpr guint GDK_KEY_comma = 0x02c;
+constexpr guint GDK_KEY_backslash = 0x05c;
 constexpr guint GDK_KEY_Left = 0xff51;
 constexpr guint GDK_KEY_Right = 0xff53;
 constexpr guint GDK_KEY_F5 = 0xffc2;
@@ -169,6 +171,9 @@ void gtk_window_set_default_size(GtkWindow* window, gint width, gint height);
 void gtk_window_set_icon_name(GtkWindow* window, const gchar* name);
 gboolean gtk_window_set_icon_from_file(GtkWindow* window, const gchar* filename, GError** err);
 GtkWidget* gtk_window_get_focus(GtkWindow* window);
+void gtk_window_set_transient_for(GtkWindow* window, GtkWindow* parent);
+void gtk_window_set_modal(GtkWindow* window, gboolean modal);
+void gtk_window_set_position(GtkWindow* window, int position);
 
 GtkWidget* gtk_box_new(GtkOrientation orientation, gint spacing);
 void gtk_box_pack_start(GtkBox* box, GtkWidget* child, gboolean expand, gboolean fill, guint padding);
@@ -235,6 +240,7 @@ void gtk_widget_set_vexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_halign(GtkWidget* widget, GtkAlign align);
 void gtk_widget_set_name(GtkWidget* widget, const gchar* name);
 void gtk_widget_add_events(GtkWidget* widget, gint events);
+GtkWidget* gtk_widget_get_parent(GtkWidget* widget);
 gint gtk_widget_get_allocated_width(GtkWidget* widget);
 GtkStyleContext* gtk_widget_get_style_context(GtkWidget* widget);
 void gtk_style_context_add_class(GtkStyleContext* context, const gchar* class_name);
@@ -422,6 +428,7 @@ WebKitUserScript* webkit_user_script_new(const gchar* source,
                                          const gchar* const* block_list);
 void webkit_user_script_unref(WebKitUserScript* user_script);
 void webkit_user_content_manager_add_script(WebKitUserContentManager* manager, WebKitUserScript* script);
+void webkit_user_content_manager_remove_all_scripts(WebKitUserContentManager* manager);
 gboolean webkit_user_content_manager_register_script_message_handler(WebKitUserContentManager* manager,
                                                                      const gchar* name);
 JSCValue* webkit_javascript_result_get_js_value(WebKitJavascriptResult* js_result);
@@ -443,6 +450,8 @@ double webkit_web_view_get_zoom_level(WebKitWebView* web_view);
 WebKitSettings* webkit_web_view_get_settings(WebKitWebView* web_view);
 void webkit_settings_set_hardware_acceleration_policy(WebKitSettings* settings,
                                                       WebKitHardwareAccelerationPolicy policy);
+void webkit_settings_set_user_agent(WebKitSettings* settings, const gchar* user_agent);
+void webkit_settings_set_javascript_can_open_windows_automatically(WebKitSettings* settings, gboolean enabled);
 WebKitFindController* webkit_web_view_get_find_controller(WebKitWebView* web_view);
 void webkit_find_controller_search(WebKitFindController* fc, const gchar* search_text, guint find_options, guint max_match_count);
 void webkit_find_controller_search_next(WebKitFindController* fc);

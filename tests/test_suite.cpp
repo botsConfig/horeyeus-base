@@ -1,6 +1,7 @@
 #include "../src/bookmarks.hpp"
 #include "../src/builtin_pages.hpp"
 #include "../src/config.hpp"
+#include "../src/extensions_manager.hpp"
 #include "../src/privacy_manager.hpp"
 
 #include <filesystem>
@@ -147,6 +148,71 @@ int main() {
               bms.find("DECEPTION") == std::string::npos,
               "Bookmarks page must contain zero deception claim UI");
         fs::remove_all(tmp_bm_html, ec);
+    }
+
+    // 6. Config Export/Import + Allow Popups + Extensions Manager (Auto-Import, Site Matching & Live Script Bridge)
+    {
+        prowseir::UserConfig c1;
+        c1.set_theme_by_name("cyberpunk");
+        c1.allow_popups = false;
+        c1.homepage = "https://example.org";
+        std::string exported = c1.export_config_text();
+        CHECK(exported.find("allow_popups=0") != std::string::npos, "Config export should serialize allow_popups");
+        CHECK(exported.find("theme=cyberpunk") != std::string::npos, "Config export should serialize theme");
+        prowseir::UserConfig c2;
+        c2.import_config_text(exported);
+        CHECK(c2.theme_name() == "cyberpunk" && !c2.allow_popups && c2.homepage == "https://example.org",
+              "Config import should restore exported toggles and options");
+
+        std::string tmp_ext_dir = (tmp_root / "prowseir-base-test-exts").string();
+        fs::remove_all(tmp_ext_dir, ec);
+        {
+            prowseir::ExtensionsManager em;
+            em.init(tmp_ext_dir);
+            prowseir::ProwseirExtension e1;
+            e1.name = "Wiki Booster";
+            e1.description = "Enhances Wikipedia articles live";
+            e1.global = false;
+            e1.site_pattern = "wikipedia.org";
+            e1.js_code = "console.log('wiki live');";
+            e1.css_code = "p { line-height: 1.7; }";
+            auto saved = em.install_or_update(e1);
+            CHECK(saved.id == "wiki-booster", "Extension ID should sanitize cleanly");
+            CHECK(prowseir::ExtensionsManager::matches_url(saved, "https://en.wikipedia.org/wiki/Test"),
+                  "Site-scoped extension should match subdomain");
+            CHECK(!prowseir::ExtensionsManager::matches_url(saved, "https://example.com/"),
+                  "Site-scoped extension should not match unrelated host");
+            CHECK(!prowseir::ExtensionsManager::matches_url(saved, "prowseir://settings/"),
+                  "Extension must never inject into internal prowseir:// pages");
+
+            prowseir::ProwseirExtension e2;
+            e2.name = "Global Dimmer";
+            e2.global = true;
+            e2.js_code = "window.__dim=1;";
+            auto s2 = em.install_or_update(e2);
+            CHECK(prowseir::ExtensionsManager::matches_url(s2, "https://any-site.org/page"),
+                  "Global extension should match any external website");
+
+            // Verify auto-import on next session
+            prowseir::ExtensionsManager em2;
+            em2.init(tmp_ext_dir);
+            CHECK(em2.all().size() == 2, "Extensions must auto-import on next browser session");
+            CHECK(em2.build_all_active_script().find("wiki live") != std::string::npos,
+                  "Active extension script bundle should include live JS code");
+
+            // Verify JSON bridge parser + Settings HTML
+            auto parsed = prowseir::ExtensionsManager::parse_json_payload(
+                R"({"id":"test-id","name":"Bridge Ext","description":"From Store","site_pattern":"example.org","global":false,"js_code":"alert(\"hi\")\n"})");
+            CHECK(parsed.id == "test-id" && !parsed.global && parsed.site_pattern == "example.org",
+                  "JSON bridge parser should parse store extension payloads");
+
+            std::string settings_html = prowseir::build_settings_page_html(c2, em2, "extensions");
+            CHECK(settings_html.find("EXPORT CONFIG (.INI)") != std::string::npos &&
+                  settings_html.find("Wiki Booster") != std::string::npos &&
+                  settings_html.find("THEMES (7)") != std::string::npos,
+                  "Settings page should include config export, relocated themes, and installed extensions");
+        }
+        fs::remove_all(tmp_ext_dir, ec);
     }
 
     std::cout << "[PASS] All " << g_passed << " Prowseir Base (No-AI) tests passed!\n";

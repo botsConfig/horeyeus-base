@@ -1,0 +1,523 @@
+#pragma once
+
+#include <algorithm>
+#include <cctype>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace prowseir {
+
+struct ProwseirExtension {
+    std::string id;
+    std::string name;
+    std::string version = "1.0.0";
+    std::string author = "local";
+    std::string description;
+    std::string site_pattern = "*";
+    std::string js_code;
+    std::string css_code;
+    bool global = true;
+    bool enabled = true;
+    std::string installed_at;
+};
+
+class ExtensionsManager {
+public:
+    void init(const std::string& dir) {
+        dir_ = dir;
+        extensions_.clear();
+        if (dir_.empty()) return;
+        std::error_code ec;
+        std::filesystem::create_directories(dir_, ec);
+        if (!std::filesystem::exists(dir_, ec)) return;
+
+        std::vector<std::filesystem::path> files;
+        for (const auto& entry : std::filesystem::directory_iterator(dir_, ec)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".pext") {
+                files.push_back(entry.path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+        for (const auto& f : files) {
+            ProwseirExtension ext;
+            if (load_pext_file(f, ext)) {
+                extensions_.push_back(std::move(ext));
+            }
+        }
+    }
+
+    const std::string& storage_dir() const { return dir_; }
+    const std::vector<ProwseirExtension>& all() const { return extensions_; }
+
+    const ProwseirExtension* find(const std::string& id) const {
+        for (const auto& e : extensions_) {
+            if (e.id == id) return &e;
+        }
+        return nullptr;
+    }
+
+    ProwseirExtension* find_mut(const std::string& id) {
+        for (auto& e : extensions_) {
+            if (e.id == id) return &e;
+        }
+        return nullptr;
+    }
+
+    ProwseirExtension install_or_update(ProwseirExtension ext) {
+        ext.id = sanitize_id(ext.id.empty() ? ext.name : ext.id);
+        if (ext.id.empty()) {
+            ext.id = "ext-" + std::to_string(static_cast<long long>(std::time(nullptr)));
+        }
+        if (ext.name.empty()) ext.name = ext.id;
+        if (ext.version.empty()) ext.version = "1.0.0";
+        if (ext.author.empty()) ext.author = "local";
+        if (ext.global) {
+            if (ext.site_pattern.empty()) ext.site_pattern = "*";
+        } else {
+            if (ext.site_pattern.empty() || ext.site_pattern == "*") {
+                ext.site_pattern = "example.com";
+            }
+        }
+        if (ext.installed_at.empty()) ext.installed_at = current_timestamp();
+
+        save_pext_file(ext);
+        for (auto& existing : extensions_) {
+            if (existing.id == ext.id) {
+                existing = ext;
+                return existing;
+            }
+        }
+        extensions_.push_back(ext);
+        return extensions_.back();
+    }
+
+    bool remove(const std::string& id) {
+        auto it = std::find_if(extensions_.begin(), extensions_.end(),
+                               [&](const ProwseirExtension& e) { return e.id == id; });
+        if (it == extensions_.end()) return false;
+        if (!dir_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::path(dir_) / (id + ".pext"), ec);
+        }
+        extensions_.erase(it);
+        return true;
+    }
+
+    bool set_enabled(const std::string& id, bool enabled) {
+        ProwseirExtension* ext = find_mut(id);
+        if (!ext) return false;
+        ext->enabled = enabled;
+        save_pext_file(*ext);
+        return true;
+    }
+
+    bool set_scope(const std::string& id, bool global, const std::string& site_pattern) {
+        ProwseirExtension* ext = find_mut(id);
+        if (!ext) return false;
+        ext->global = global;
+        ext->site_pattern = global ? "*" : (site_pattern.empty() ? "example.com" : site_pattern);
+        save_pext_file(*ext);
+        return true;
+    }
+
+    static std::string sanitize_id(const std::string& raw) {
+        std::string out;
+        out.reserve(raw.size());
+        for (unsigned char c : raw) {
+            if (std::isalnum(c) || c == '-' || c == '_') {
+                out.push_back(static_cast<char>(std::tolower(c)));
+            } else if (c == ' ' || c == '.') {
+                if (!out.empty() && out.back() != '-') out.push_back('-');
+            }
+        }
+        while (!out.empty() && out.front() == '-') out.erase(out.begin());
+        while (!out.empty() && out.back() == '-') out.pop_back();
+        if (out.size() > 48) out.resize(48);
+        return out;
+    }
+
+    static std::string extract_host(const std::string& url) {
+        size_t pos = url.find("://");
+        size_t start = (pos == std::string::npos) ? 0 : pos + 3;
+        size_t end = url.find_first_of(":/?#", start);
+        std::string host = (end == std::string::npos) ? url.substr(start) : url.substr(start, end - start);
+        for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return host;
+    }
+
+    static bool matches_url(const ProwseirExtension& ext, const std::string& url) {
+        if (!ext.enabled) return false;
+        if (url.empty()) return false;
+        if (url.rfind("prowseir://", 0) == 0 || url.rfind("about:", 0) == 0) return false;
+        if (ext.global) return true;
+
+        std::string host = extract_host(url);
+        std::string lower_url = url;
+        for (char& c : lower_url) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+        std::string pat_list = ext.site_pattern;
+        for (char& c : pat_list) {
+            if (c == ';' || c == ' ') c = ',';
+        }
+        std::stringstream ss(pat_list);
+        std::string token;
+        while (std::getline(ss, token, ',')) {
+            while (!token.empty() && std::isspace(static_cast<unsigned char>(token.front()))) token.erase(token.begin());
+            while (!token.empty() && std::isspace(static_cast<unsigned char>(token.back()))) token.pop_back();
+            if (token.empty()) continue;
+            for (char& c : token) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (token == "*" || token == "<all_urls>") return true;
+            if (token.rfind("http://", 0) == 0 || token.rfind("https://", 0) == 0) {
+                if (lower_url.find(token) != std::string::npos) return true;
+                token = extract_host(token);
+            }
+            if (token.rfind("*.", 0) == 0) token = token.substr(2);
+            if (host == token) return true;
+            if (host.size() > token.size() + 1 &&
+                host.compare(host.size() - token.size(), token.size(), token) == 0 &&
+                host[host.size() - token.size() - 1] == '.') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static std::string js_string_literal(const std::string& s) {
+        std::string out;
+        out.reserve(s.size() + 16);
+        out.push_back('"');
+        for (unsigned char c : s) {
+            switch (c) {
+                case '\\': out += "\\\\"; break;
+                case '"': out += "\\\""; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                case '<': out += "\\u003c"; break;
+                case '>': out += "\\u003e"; break;
+                case '&': out += "\\u0026"; break;
+                default:
+                    if (c < 0x20) {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                        out += buf;
+                    } else {
+                        out.push_back(static_cast<char>(c));
+                    }
+                    break;
+            }
+        }
+        out.push_back('"');
+        return out;
+    }
+
+    static std::string build_live_remove_script(const std::string& ext_id) {
+        std::ostringstream js;
+        js << "(function(){\n"
+           << "  try {\n"
+           << "    var id = " << js_string_literal(ext_id) << ";\n"
+           << "    if (window.__prowseirExtCleanup && typeof window.__prowseirExtCleanup[id] === 'function') {\n"
+           << "      try { window.__prowseirExtCleanup[id](); } catch(_) {}\n"
+           << "      delete window.__prowseirExtCleanup[id];\n"
+           << "    }\n"
+           << "    document.querySelectorAll('[data-prowseir-ext=\"' + id + '\"]').forEach(function(el){ el.remove(); });\n"
+           << "    if (window.__prowseirExtensions) delete window.__prowseirExtensions[id];\n"
+           << "  } catch(_) {}\n"
+           << "})();\n";
+        return js.str();
+    }
+
+    static std::string build_live_apply_script(const ProwseirExtension& ext) {
+        if (!ext.enabled) return build_live_remove_script(ext.id);
+        std::ostringstream js;
+        js << "(function(){\n"
+           << "  try {\n"
+           << "    var href = String(location.href || '');\n"
+           << "    if (href.indexOf('prowseir://') === 0 || href.indexOf('about:') === 0) return;\n"
+           << "    var host = String(location.hostname || '').toLowerCase();\n"
+           << "    var isGlobal = " << (ext.global ? "true" : "false") << ";\n"
+           << "    var pattern = " << js_string_literal(ext.site_pattern) << ";\n"
+           << "    function matchSite() {\n"
+           << "      if (isGlobal) return true;\n"
+           << "      var parts = pattern.split(/[,;\\s]+/);\n"
+           << "      for (var i = 0; i < parts.length; i++) {\n"
+           << "        var t = parts[i].trim().toLowerCase();\n"
+           << "        if (!t) continue;\n"
+           << "        if (t === '*' || t === '<all_urls>') return true;\n"
+           << "        if (t.indexOf('http://') === 0 || t.indexOf('https://') === 0) {\n"
+           << "          if (href.toLowerCase().indexOf(t) !== -1) return true;\n"
+           << "          try { t = new URL(t).hostname.toLowerCase(); } catch(_) {}\n"
+           << "        }\n"
+           << "        if (t.indexOf('*.') === 0) t = t.slice(2);\n"
+           << "        if (host === t || host.endsWith('.' + t)) return true;\n"
+           << "      }\n"
+           << "      return false;\n"
+           << "    }\n"
+           << "    var id = " << js_string_literal(ext.id) << ";\n"
+           << "    window.__prowseirExtCleanup = window.__prowseirExtCleanup || {};\n"
+           << "    window.__prowseirExtensions = window.__prowseirExtensions || {};\n"
+           << "    if (typeof window.__prowseirExtCleanup[id] === 'function') {\n"
+           << "      try { window.__prowseirExtCleanup[id](); } catch(_) {}\n"
+           << "      delete window.__prowseirExtCleanup[id];\n"
+           << "    }\n"
+           << "    document.querySelectorAll('[data-prowseir-ext=\"' + id + '\"]').forEach(function(el){ el.remove(); });\n"
+           << "    if (!matchSite()) { delete window.__prowseirExtensions[id]; return; }\n"
+           << "    var css = " << js_string_literal(ext.css_code) << ";\n"
+           << "    if (css && css.trim()) {\n"
+           << "      var st = document.createElement('style');\n"
+           << "      st.setAttribute('data-prowseir-ext', id);\n"
+           << "      st.textContent = css;\n"
+           << "      (document.head || document.documentElement).appendChild(st);\n"
+           << "    }\n"
+           << "    var prowseirExt = {\n"
+           << "      id: id,\n"
+           << "      name: " << js_string_literal(ext.name) << ",\n"
+           << "      version: " << js_string_literal(ext.version) << ",\n"
+           << "      appendCSS: function(c) {\n"
+           << "        var s = document.createElement('style');\n"
+           << "        s.setAttribute('data-prowseir-ext', id);\n"
+           << "        s.textContent = String(c || '');\n"
+           << "        (document.head || document.documentElement).appendChild(s);\n"
+           << "        return s;\n"
+           << "      },\n"
+           << "      appendHTML: function(sel, html) {\n"
+           << "        var target = sel ? document.querySelector(sel) : document.body;\n"
+           << "        if (!target) return null;\n"
+           << "        var wrap = document.createElement('div');\n"
+           << "        wrap.setAttribute('data-prowseir-ext', id);\n"
+           << "        wrap.innerHTML = String(html || '');\n"
+           << "        target.appendChild(wrap);\n"
+           << "        return wrap;\n"
+           << "      },\n"
+           << "      onCleanup: function(fn) { if (typeof fn === 'function') window.__prowseirExtCleanup[id] = fn; }\n"
+           << "    };\n"
+           << "    window.__prowseirExtensions[id] = { name: prowseirExt.name, version: prowseirExt.version, active: true };\n"
+           << "    var code = " << js_string_literal(ext.js_code) << ";\n"
+           << "    if (code && code.trim()) {\n"
+           << "      var fn = new Function('prowseirExt', code);\n"
+           << "      fn(prowseirExt);\n"
+           << "    }\n"
+           << "  } catch(err) {\n"
+           << "    try { console.error('[Prowseir Ext Error]', err); } catch(_) {}\n"
+           << "  }\n"
+           << "})();\n";
+        return js.str();
+    }
+
+    std::string build_all_active_script() const {
+        std::ostringstream out;
+        for (const auto& ext : extensions_) {
+            if (ext.enabled) {
+                out << build_live_apply_script(ext) << "\n";
+            }
+        }
+        return out.str();
+    }
+
+    std::string export_all_json() const {
+        std::ostringstream out;
+        out << "[";
+        for (size_t i = 0; i < extensions_.size(); ++i) {
+            const auto& e = extensions_[i];
+            if (i > 0) out << ",";
+            out << "{"
+                << "\"id\":" << js_string_literal(e.id) << ","
+                << "\"name\":" << js_string_literal(e.name) << ","
+                << "\"version\":" << js_string_literal(e.version) << ","
+                << "\"author\":" << js_string_literal(e.author) << ","
+                << "\"description\":" << js_string_literal(e.description) << ","
+                << "\"site_pattern\":" << js_string_literal(e.site_pattern) << ","
+                << "\"js_code\":" << js_string_literal(e.js_code) << ","
+                << "\"css_code\":" << js_string_literal(e.css_code) << ","
+                << "\"global\":" << (e.global ? "true" : "false") << ","
+                << "\"enabled\":" << (e.enabled ? "true" : "false") << ","
+                << "\"installed_at\":" << js_string_literal(e.installed_at)
+                << "}";
+        }
+        out << "]";
+        return out.str();
+    }
+
+    // Minimal resilient JSON object parser for extension install/save bridge payloads
+    static ProwseirExtension parse_json_payload(const std::string& json) {
+        ProwseirExtension ext;
+        ext.id = extract_json_string(json, "id");
+        ext.name = extract_json_string(json, "name");
+        ext.version = extract_json_string(json, "version");
+        ext.author = extract_json_string(json, "author");
+        ext.description = extract_json_string(json, "description");
+        ext.site_pattern = extract_json_string(json, "site_pattern");
+        ext.js_code = extract_json_string(json, "js_code");
+        ext.css_code = extract_json_string(json, "css_code");
+        bool has_global = false;
+        bool gval = extract_json_bool(json, "global", has_global);
+        if (has_global) ext.global = gval;
+        else ext.global = (ext.site_pattern.empty() || ext.site_pattern == "*");
+        bool has_enabled = false;
+        bool eval = extract_json_bool(json, "enabled", has_enabled);
+        if (has_enabled) ext.enabled = eval;
+        if (ext.version.empty()) ext.version = "1.0.0";
+        if (ext.author.empty()) ext.author = "local";
+        return ext;
+    }
+
+private:
+    static std::string current_timestamp() {
+        std::time_t now = std::time(nullptr);
+        char buf[32] = {};
+        std::tm* tm_ptr = std::gmtime(&now);
+        if (tm_ptr) {
+            std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M UTC", tm_ptr);
+        }
+        return buf;
+    }
+
+    static std::string strip_newlines(const std::string& s) {
+        std::string out;
+        out.reserve(s.size());
+        for (char c : s) {
+            if (c == '\r' || c == '\n') out.push_back(' ');
+            else out.push_back(c);
+        }
+        return out;
+    }
+
+    void save_pext_file(const ProwseirExtension& ext) const {
+        if (dir_.empty()) return;
+        std::error_code ec;
+        std::filesystem::create_directories(dir_, ec);
+        std::filesystem::path p = std::filesystem::path(dir_) / (ext.id + ".pext");
+        std::ofstream out(p, std::ios::trunc | std::ios::binary);
+        if (!out) return;
+        out << "id=" << strip_newlines(ext.id) << "\n"
+            << "name=" << strip_newlines(ext.name) << "\n"
+            << "version=" << strip_newlines(ext.version) << "\n"
+            << "author=" << strip_newlines(ext.author) << "\n"
+            << "description=" << strip_newlines(ext.description) << "\n"
+            << "site_pattern=" << strip_newlines(ext.site_pattern) << "\n"
+            << "global=" << (ext.global ? "1" : "0") << "\n"
+            << "enabled=" << (ext.enabled ? "1" : "0") << "\n"
+            << "installed_at=" << strip_newlines(ext.installed_at) << "\n"
+            << "---CODE---\n"
+            << ext.js_code << "\n"
+            << "---CSS---\n"
+            << ext.css_code;
+    }
+
+    static bool load_pext_file(const std::filesystem::path& path, ProwseirExtension& ext) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return false;
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        std::string content = ss.str();
+
+        const std::string kCodeMarker = "\n---CODE---\n";
+        const std::string kCssMarker = "\n---CSS---\n";
+        size_t code_pos = content.find(kCodeMarker);
+        std::string header = (code_pos == std::string::npos) ? content : content.substr(0, code_pos);
+        if (code_pos != std::string::npos) {
+            std::string rest = content.substr(code_pos + kCodeMarker.size());
+            size_t css_pos = rest.find(kCssMarker);
+            if (css_pos == std::string::npos) {
+                ext.js_code = rest;
+            } else {
+                ext.js_code = rest.substr(0, css_pos);
+                ext.css_code = rest.substr(css_pos + kCssMarker.size());
+            }
+        }
+
+        std::istringstream hs(header);
+        std::string line;
+        while (std::getline(hs, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq);
+            std::string v = line.substr(eq + 1);
+            if (k == "id") ext.id = v;
+            else if (k == "name") ext.name = v;
+            else if (k == "version") ext.version = v;
+            else if (k == "author") ext.author = v;
+            else if (k == "description") ext.description = v;
+            else if (k == "site_pattern") ext.site_pattern = v;
+            else if (k == "global") ext.global = (v == "1" || v == "true");
+            else if (k == "enabled") ext.enabled = (v == "1" || v == "true");
+            else if (k == "installed_at") ext.installed_at = v;
+        }
+        if (ext.id.empty()) ext.id = path.stem().string();
+        if (ext.name.empty()) ext.name = ext.id;
+        return !ext.id.empty();
+    }
+
+    static size_t find_json_key(const std::string& json, const std::string& key) {
+        std::string needle = "\"" + key + "\"";
+        size_t pos = 0;
+        while ((pos = json.find(needle, pos)) != std::string::npos) {
+            size_t after = pos + needle.size();
+            while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) ++after;
+            if (after < json.size() && json[after] == ':') {
+                ++after;
+                while (after < json.size() && std::isspace(static_cast<unsigned char>(json[after]))) ++after;
+                return after;
+            }
+            pos += needle.size();
+        }
+        return std::string::npos;
+    }
+
+    static std::string extract_json_string(const std::string& json, const std::string& key) {
+        size_t val_pos = find_json_key(json, key);
+        if (val_pos == std::string::npos || val_pos >= json.size() || json[val_pos] != '"') return {};
+        std::string out;
+        size_t i = val_pos + 1;
+        while (i < json.size()) {
+            char c = json[i++];
+            if (c == '"') break;
+            if (c == '\\' && i < json.size()) {
+                char e = json[i++];
+                switch (e) {
+                    case '"': out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/': out.push_back('/'); break;
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    case 'b': out.push_back('\b'); break;
+                    case 'f': out.push_back('\f'); break;
+                    case 'u':
+                        if (i + 4 <= json.size()) {
+                            unsigned int code = 0;
+                            std::istringstream hex(json.substr(i, 4));
+                            hex >> std::hex >> code;
+                            if (code < 0x80) out.push_back(static_cast<char>(code));
+                            i += 4;
+                        }
+                        break;
+                    default: out.push_back(e); break;
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        return out;
+    }
+
+    static bool extract_json_bool(const std::string& json, const std::string& key, bool& found) {
+        found = false;
+        size_t val_pos = find_json_key(json, key);
+        if (val_pos == std::string::npos) return false;
+        if (json.compare(val_pos, 4, "true") == 0) { found = true; return true; }
+        if (json.compare(val_pos, 5, "false") == 0) { found = true; return false; }
+        return false;
+    }
+
+    std::string dir_;
+    std::vector<ProwseirExtension> extensions_;
+};
+
+} // namespace prowseir

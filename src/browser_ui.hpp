@@ -2,6 +2,7 @@
 
 #include "bookmarks.hpp"
 #include "config.hpp"
+#include "extensions_manager.hpp"
 #include "privacy_manager.hpp"
 
 #include <memory>
@@ -46,6 +47,21 @@ public:
     void navigate_active(const std::string& raw_input);
     void load_uri_in_tab(BrowserTab* tab, const std::string& url);
     void adjust_zoom(double delta, bool reset = false);
+
+    // Settings, Extensions & Split-Screen Tabs
+    void open_settings(const std::string& tab = "general");
+    void toggle_split_screen(const std::string& second_url = "");
+    void split_with_tab(BrowserTab* tab);
+    void swap_split_tabs();
+    void close_split_screen();
+    void rebuild_user_scripts();
+    void apply_extensions_live_to_all_tabs();
+    void apply_extension_live_to_all_tabs(const ProwseirExtension& ext);
+    void remove_extension_live_from_all_tabs(const std::string& ext_id);
+    void prompt_install_extension(const ProwseirExtension& incoming);
+    void sync_theme_to_webviews();
+    void sync_popup_setting_to_webviews();
+    std::string build_user_agent() const;
 
     // Theme & appearance (7 high-contrast themes)
     void apply_theme_css();
@@ -93,9 +109,11 @@ private:
     static void on_new_tab_clicked(GtkButton* btn, gpointer data);
     static void on_bookmark_clicked(GtkButton* btn, gpointer data);
     static void on_bookmarks_open_clicked(GtkButton* btn, gpointer data);
-    static void on_theme_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_split_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_settings_btn_clicked(GtkButton* btn, gpointer data);
     static void on_privacy_btn_clicked(GtkButton* btn, gpointer data);
     static void on_cmd_btn_clicked(GtkButton* btn, gpointer data);
+    static GtkWidget* on_create_popup(WebKitWebView* view, WebKitNavigationAction* action, gpointer data);
     static void on_url_activate(GtkEntry* entry, gpointer data);
     static void on_cmd_activate(GtkEntry* entry, gpointer data);
     static gboolean on_cmd_key_press(GtkWidget* widget, GdkEvent* event, gpointer data);
@@ -114,6 +132,7 @@ private:
     PrivacyManager& privacy_;
     BookmarkManager& bookmarks_;
     UserConfig& config_;
+    ExtensionsManager extensions_;
 
     GtkCssProvider* css_provider_ = nullptr;
     WebKitWebsiteDataManager* wdm_ = nullptr;
@@ -135,15 +154,20 @@ private:
     GtkWidget* url_entry_ = nullptr;
     GtkWidget* bookmark_btn_ = nullptr;
     GtkWidget* bookmarks_open_btn_ = nullptr;
-    GtkWidget* theme_btn_ = nullptr;
+    GtkWidget* split_btn_ = nullptr;
+    GtkWidget* settings_btn_ = nullptr;
     GtkWidget* privacy_btn_ = nullptr;
     GtkWidget* cmd_toggle_btn_ = nullptr;
     GtkWidget* load_bar_ = nullptr;
 
     GtkWidget* paned_ = nullptr;
+    GtkWidget* workspace_paned_ = nullptr;
     GtkWidget* notebook_ = nullptr;
+    GtkWidget* split_container_ = nullptr;
+    GtkWidget* split_title_lbl_ = nullptr;
+    GtkWidget* split_web_holder_ = nullptr;
 
-    // Right Privacy & Theme Control Sidebar
+    // Right Privacy Control Sidebar (Themes relocated to Settings)
     GtkWidget* privacy_panel_ = nullptr;
     GtkWidget* privacy_body_box_ = nullptr;
 
@@ -160,6 +184,7 @@ private:
     std::vector<std::unique_ptr<BrowserTab>> tabs_;
     std::vector<std::string> closed_tabs_stack_;
     BrowserTab* current_tab_ = nullptr;
+    BrowserTab* split_tab_ = nullptr;
     bool page_is_loading_ = false;
 };
 

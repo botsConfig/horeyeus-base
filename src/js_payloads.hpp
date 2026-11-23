@@ -10,6 +10,23 @@ inline constexpr const char* kBootUserScript = R"JS(
   if (window.__prowseirBooted) return;
   window.__prowseirBooted = true;
 
+  // Expose live Prowseir browser bridge for Extensions Store, Forum & Settings
+  window.__PROWSEIR_BROWSER__ = window.__PROWSEIR_BROWSER__ || { product: 'Prowseir', bridge: true };
+  window.prowseirBridge = window.prowseirBridge || {
+    post: function(msg) {
+      try {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.prowseir) {
+          window.webkit.messageHandlers.prowseir.postMessage(String(msg));
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    },
+    installExtension: function(extObj) {
+      return this.post('ext_install:' + JSON.stringify(extObj || {}));
+    }
+  };
+
   function isEditable(el) {
     if (!el) return false;
     const tag = (el.tagName || '').toUpperCase();

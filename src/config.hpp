@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -63,9 +64,17 @@ struct UserConfig {
     std::string search_engine = "ddg"; // ddg | wikipedia | scholar | brave | startpage
     double default_zoom = 1.0;
     bool strict_tracker_block_on_start = false;
+    bool allow_popups = true;
+    std::string homepage = "prowseir://home/";
+    std::string extensions_store_url = "https://prowseir.prowseir.workers.dev/extensions";
+    std::string forum_url = "https://prowseir.prowseir.workers.dev/forum";
 
     std::string config_path() const {
         return (std::filesystem::path(data_root_dir()) / "config.ini").string();
+    }
+
+    std::string extensions_dir() const {
+        return (std::filesystem::path(data_root_dir()) / "extensions").string();
     }
 
     static std::string data_root_dir() {
@@ -156,12 +165,12 @@ struct UserConfig {
         return "https://duckduckgo.com/?q=" + encoded_query;
     }
 
-    void load(const std::string& override_path = "") {
-        std::string p = override_path.empty() ? config_path() : override_path;
-        std::ifstream in(p);
-        if (!in) return;
+    void import_config_text(const std::string& text) {
+        std::istringstream in(text);
         std::string line;
         while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line[0] == '#' || line[0] == ';') continue;
             size_t eq = line.find('=');
             if (eq == std::string::npos) continue;
             std::string k = line.substr(0, eq);
@@ -172,9 +181,52 @@ struct UserConfig {
                 try { default_zoom = std::stod(v); } catch (...) {}
                 if (default_zoom < 0.5 || default_zoom > 2.5) default_zoom = 1.0;
             } else if (k == "strict_tracker_block_on_start") {
-                strict_tracker_block_on_start = (v == "1");
+                strict_tracker_block_on_start = (v == "1" || v == "true");
+            } else if (k == "allow_popups") {
+                allow_popups = (v == "1" || v == "true");
+            } else if (k == "homepage" && !v.empty()) {
+                homepage = v;
+            } else if (k == "extensions_store_url" && !v.empty()) {
+                extensions_store_url = v;
+            } else if (k == "forum_url" && !v.empty()) {
+                forum_url = v;
             }
         }
+    }
+
+    std::string export_config_text() const {
+        std::ostringstream out;
+        out << "# PROWSEIR BASE Config Export (by roman a. s. arco)\n"
+            << "theme=" << theme_name() << "\n"
+            << "search_engine=" << search_engine << "\n"
+            << "default_zoom=" << default_zoom << "\n"
+            << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n"
+            << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
+            << "homepage=" << homepage << "\n"
+            << "extensions_store_url=" << extensions_store_url << "\n"
+            << "forum_url=" << forum_url << "\n";
+        return out.str();
+    }
+
+    std::string export_config_to_file(const std::string& override_dir = "") const {
+        std::error_code ec;
+        std::filesystem::path dir = override_dir.empty()
+            ? (std::filesystem::path(data_root_dir()) / "exports")
+            : std::filesystem::path(override_dir);
+        std::filesystem::create_directories(dir, ec);
+        std::filesystem::path out_path = dir / ("prowseir-base-config-" + std::to_string(static_cast<long long>(std::time(nullptr))) + ".ini");
+        std::ofstream out(out_path, std::ios::trunc);
+        out << export_config_text();
+        return out_path.string();
+    }
+
+    void load(const std::string& override_path = "") {
+        std::string p = override_path.empty() ? config_path() : override_path;
+        std::ifstream in(p);
+        if (!in) return;
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        import_config_text(ss.str());
     }
 
     void save(const std::string& override_path = "") const {
@@ -185,7 +237,11 @@ struct UserConfig {
         out << "theme=" << theme_name() << "\n"
             << "search_engine=" << search_engine << "\n"
             << "default_zoom=" << default_zoom << "\n"
-            << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n";
+            << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n"
+            << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
+            << "homepage=" << homepage << "\n"
+            << "extensions_store_url=" << extensions_store_url << "\n"
+            << "forum_url=" << forum_url << "\n";
     }
 };
 
