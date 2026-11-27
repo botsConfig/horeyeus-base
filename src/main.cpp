@@ -88,7 +88,9 @@ int main(int argc, char** argv) {
     }
     g_privacy = &privacy;
     std::atexit(cleanup_on_exit);
+#ifdef SIGHUP
     std::signal(SIGHUP, signal_handler);
+#endif
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 

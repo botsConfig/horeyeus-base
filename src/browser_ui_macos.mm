@@ -743,7 +743,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         ]];
 
         std::string start_url = initial_url.empty() ? impl_->config.homepage : normalize_input_url(initial_url, impl_->config);
-        impl_->create_tab=[ctrl](const std::string& u,bool iso,bool tor) { [ctrl createTabWithUrl:[NSString stringWithUTF8String:u.c_str()] isolated:iso tor:tor]; };
+        HoreyeusBaseMacController* controller = ctrl;
+        impl_->create_tab = [controller](const std::string& u, bool iso, bool tor) {
+            [controller createTabWithUrl:[NSString stringWithUTF8String:u.c_str()] isolated:iso tor:tor];
+        };
         [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
         [win makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
