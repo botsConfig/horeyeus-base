@@ -1,5 +1,6 @@
 #include "privacy_manager.hpp"
 
+#include "config.hpp"
 #include "js_payloads.hpp"
 #include "platform.hpp"
 #if defined(__linux__)
@@ -65,14 +66,16 @@ void copy_dir_recursive_safe(const fs::path& src, const fs::path& dst) {
 PrivacyManager::PrivacyManager() = default;
 
 PrivacyManager::~PrivacyManager() {
+    if (alive_) alive_->store(false, std::memory_order_release);
     shutdown_and_delete_cache();
 }
 
 bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
     cleaned_up_ = false;
+    alive_ = std::make_shared<std::atomic<bool>>(true);
     const long long pid = platform::current_pid();
     fs::path tmp_root = platform::temp_root_dir();
-    session_dir_ = (tmp_root / ("prowseir-base-session-" + std::to_string(pid))).string();
+    session_dir_ = (tmp_root / ("prowseir-base-session-" + std::to_string(pid) + "-" + UserConfig::new_bridge_token().substr(0, 12))).string();
     cache_dir_ = (fs::path(session_dir_) / "cache").string();
     data_dir_ = (fs::path(session_dir_) / "data").string();
     cookie_db_path_ = (fs::path(data_dir_) / "cookies.sqlite").string();
@@ -85,8 +88,15 @@ bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
 
     std::error_code ec;
     fs::remove_all(session_dir_, ec);
+    fs::create_directories(session_dir_, ec);
+    if (ec) return false;
+#if !defined(_WIN32)
+    fs::permissions(session_dir_, fs::perms::owner_all, fs::perm_options::replace, ec);
+#endif
     fs::create_directories(cache_dir_, ec);
+    if (ec) return false;
     fs::create_directories(data_dir_, ec);
+    if (ec) return false;
 
     // If the user previously ran `:s`, restore saved browsing data (cookies, storage, trackers, tabs).
     // Note: cache is NEVER saved or restored.
@@ -112,6 +122,30 @@ bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
         std::string line;
         while (std::getline(in, line)) {
             if (!line.empty()) restored_tabs_.push_back(line);
+        }
+    }
+
+    // Restore per-site saved hosts
+    {
+        saved_sites_.clear();
+        std::ifstream in(fs::path(saved_dir_) / "saved_sites.txt");
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            std::string h = extract_site_host(line);
+            if (!h.empty()) saved_sites_.insert(h);
+        }
+    }
+
+    // Restore history if present
+    {
+        history_.clear();
+        std::ifstream in(fs::path(saved_dir_) / "history.txt");
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty()) history_.push_back(line);
+            if (history_.size() > 500) history_.erase(history_.begin());
         }
     }
 
@@ -220,6 +254,178 @@ void PrivacyManager::record_history(const std::string& url) {
     if (history_.size() > 500) history_.erase(history_.begin());
 }
 
+void PrivacyManager::clear_history() {
+    history_.clear();
+    std::error_code ec;
+    if (!saved_dir_.empty()) {
+        fs::remove(fs::path(saved_dir_) / "history.txt", ec);
+    }
+}
+
+std::string PrivacyManager::extract_site_host(const std::string& raw_url) {
+    std::string s = raw_url;
+    size_t i = 0;
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+    size_t j = s.size();
+    while (j > i && std::isspace(static_cast<unsigned char>(s[j - 1]))) --j;
+    s = s.substr(i, j - i);
+    if (s.empty()) return {};
+
+    size_t scheme_pos = s.find("://");
+    if (scheme_pos != std::string::npos) {
+        std::string scheme = lower_str(s.substr(0, scheme_pos));
+        if (scheme != "http" && scheme != "https") return {};
+        s = s.substr(scheme_pos + 3);
+    } else if (s.rfind("about:", 0) == 0 || s.rfind("data:", 0) == 0 ||
+               s.rfind("javascript:", 0) == 0 || s.rfind("prowseir:", 0) == 0) {
+        return {};
+    }
+
+    size_t cut = s.find_first_of("/?#");
+    if (cut != std::string::npos) s = s.substr(0, cut);
+    size_t at = s.rfind('@');
+    if (at != std::string::npos) s = s.substr(at + 1);
+    size_t colon = s.rfind(':');
+    if (colon != std::string::npos) s = s.substr(0, colon);
+
+    s = trim_dot(s);
+    while (!s.empty() && s.back() == '.') s.pop_back();
+    if (s.empty() || s.size() > 253 || s.find("..") != std::string::npos) return {};
+    for (unsigned char c : s) {
+        if (!(std::isalnum(c) || c == '.' || c == '-')) return {};
+    }
+    return s;
+}
+
+bool PrivacyManager::persist_saved_sites_index() const {
+    if (saved_dir_.empty()) return false;
+    std::error_code ec;
+    fs::create_directories(saved_dir_, ec);
+    if (ec) return false;
+    std::ofstream out(fs::path(saved_dir_) / "saved_sites.txt", std::ios::trunc);
+    if (!out) return false;
+    for (const auto& site : saved_sites_) {
+        out << site << "\n";
+    }
+    return true;
+}
+
+bool PrivacyManager::is_site_saved(const std::string& host_or_url) const {
+    const std::string host = extract_site_host(host_or_url);
+    return !host.empty() && saved_sites_.count(host) > 0;
+}
+
+std::vector<std::string> PrivacyManager::saved_sites() const {
+    return std::vector<std::string>(saved_sites_.begin(), saved_sites_.end());
+}
+
+bool PrivacyManager::save_site_storage_snapshot(const std::string& host_or_url,
+                                                const std::string& local_storage_json) {
+    const std::string host = extract_site_host(host_or_url);
+    if (host.empty() || saved_dir_.empty()) return false;
+    std::error_code ec;
+    fs::path site_dir = fs::path(saved_dir_) / "sites" / host;
+    fs::create_directories(site_dir, ec);
+    if (ec) return false;
+    if (!local_storage_json.empty()) {
+        std::ofstream ls_out(site_dir / "local_storage.json", std::ios::trunc);
+        if (!ls_out) return false;
+        ls_out << local_storage_json;
+    }
+    return true;
+}
+
+std::string PrivacyManager::load_site_storage_snapshot(const std::string& host_or_url) const {
+    const std::string host = extract_site_host(host_or_url);
+    if (host.empty() || saved_dir_.empty()) return {};
+    std::ifstream in(fs::path(saved_dir_) / "sites" / host / "local_storage.json");
+    if (!in) return {};
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+std::string PrivacyManager::build_site_storage_restore_script(const std::string& host_or_url) const {
+    const std::string host = extract_site_host(host_or_url);
+    if (host.empty() || !is_site_saved(host)) return {};
+    const std::string raw = load_site_storage_snapshot(host);
+    if (raw.empty() || raw == "{}" || raw.size() > 512 * 1024) return {};
+
+    // Hex-encode or JS-escape raw JSON string safely so arbitrary characters never break the script
+    std::ostringstream esc;
+    for (unsigned char c : raw) {
+        if (c == '\\') esc << "\\\\";
+        else if (c == '\'') esc << "\\'";
+        else if (c == '\n') esc << "\\n";
+        else if (c == '\r') esc << "\\r";
+        else if (c == '<') esc << "\\u003c";
+        else if (c == '>') esc << "\\u003e";
+        else esc << static_cast<char>(c);
+    }
+
+    std::ostringstream js;
+    js << "(function(){try{"
+       << "var h=(location.hostname||'').toLowerCase();"
+       << "if(h!=='" << host << "')return;"
+       << "var d=JSON.parse('" << esc.str() << "');"
+       << "if(!d||typeof d!=='object')return;"
+       << "Object.keys(d).forEach(function(k){try{if(localStorage.getItem(k)===null)localStorage.setItem(k,String(d[k]));}catch(_){}});"
+       << "}catch(_){}})();";
+    return js.str();
+}
+
+bool PrivacyManager::save_site_data(const std::string& host_or_url, const std::string& local_storage_json) {
+    const std::string host = extract_site_host(host_or_url);
+    if (host.empty() || saved_dir_.empty()) return false;
+    std::error_code ec;
+    fs::create_directories(saved_dir_, ec);
+    if (ec) return false;
+
+    saved_sites_.insert(host);
+    if (!persist_saved_sites_index()) return false;
+
+    fs::path site_dir = fs::path(saved_dir_) / "sites" / host;
+    fs::create_directories(site_dir, ec);
+    if (!local_storage_json.empty()) {
+        save_site_storage_snapshot(host, local_storage_json);
+    }
+    if (!data_dir_.empty() && fs::exists(data_dir_, ec)) {
+        fs::path dst_webkit = fs::path(saved_dir_) / "webkit_data";
+        copy_dir_recursive_safe(data_dir_, dst_webkit);
+    }
+    return true;
+}
+
+bool PrivacyManager::remove_saved_site(const std::string& host_or_url) {
+    const std::string host = extract_site_host(host_or_url);
+    if (host.empty()) return false;
+    const size_t erased = saved_sites_.erase(host);
+    persist_saved_sites_index();
+    std::error_code ec;
+    if (!saved_dir_.empty()) {
+        fs::remove_all(fs::path(saved_dir_) / "sites" / host, ec);
+        if (saved_sites_.empty() && !stats_.session_saved) {
+            fs::remove_all(fs::path(saved_dir_) / "webkit_data", ec);
+        }
+    }
+    return erased > 0;
+}
+
+size_t PrivacyManager::clear_all_saved_sites() {
+    const size_t count = saved_sites_.size();
+    saved_sites_.clear();
+    persist_saved_sites_index();
+    std::error_code ec;
+    if (!saved_dir_.empty()) {
+        fs::remove_all(fs::path(saved_dir_) / "sites", ec);
+        fs::remove(fs::path(saved_dir_) / "saved_sites.txt", ec);
+        if (!stats_.session_saved) {
+            fs::remove_all(fs::path(saved_dir_) / "webkit_data", ec);
+        }
+    }
+    return count;
+}
+
 void PrivacyManager::save_all_browsing_data(const std::vector<std::string>& open_tabs,
                                             std::function<void(const std::string& status)> on_done) {
     std::error_code ec;
@@ -269,10 +475,11 @@ void PrivacyManager::save_all_browsing_data(const std::vector<std::string>& open
 
     struct SaveCtx {
         PrivacyManager* self;
+        std::shared_ptr<std::atomic<bool>> alive;
         size_t saved_tabs;
         std::function<void(const std::string&)> cb;
     };
-    auto* ctx = new SaveCtx{this, saved_tabs, std::move(on_done)};
+    auto* ctx = new SaveCtx{this, alive_, saved_tabs, std::move(on_done)};
 
     webkit_cookie_manager_get_all_cookies(
         cookie_mgr_, nullptr,
@@ -281,6 +488,15 @@ void PrivacyManager::save_all_browsing_data(const std::vector<std::string>& open
             GError* err = nullptr;
             GList* cookies = webkit_cookie_manager_get_all_cookies_finish(
                 reinterpret_cast<WebKitCookieManager*>(source), res, &err);
+            if (!c->alive || !c->alive->load(std::memory_order_acquire) || !c->self) {
+                for (GList* it = cookies; it != nullptr; it = it->next) {
+                    if (it->data) soup_cookie_free(static_cast<SoupCookie*>(it->data));
+                }
+                g_list_free(cookies);
+                if (err) g_error_free(err);
+                delete c;
+                return;
+            }
             size_t count = 0;
             size_t trk_cookies = 0;
             if (!err) {
@@ -333,6 +549,10 @@ void PrivacyManager::save_all_browsing_data(const std::vector<std::string>& open
 void PrivacyManager::remove_trackers(const std::vector<WebKitWebView*>& views,
                                      std::function<void(const std::string& status)> on_done) {
     stats_.tracker_blocking_active = true;
+    std::error_code snapshot_ec;
+    fs::remove_all(fs::path(saved_dir_) / "webkit_data", snapshot_ec);
+    fs::remove(fs::path(saved_dir_) / "cookies_export.tsv", snapshot_ec);
+    stats_.session_saved = false;
     const size_t cleared_hosts = observed_trackers_.size();
     observed_trackers_.clear();
     stats_.observed_trackers = 0;
@@ -400,10 +620,11 @@ void PrivacyManager::remove_trackers(const std::vector<WebKitWebView*>& views,
 
     struct RtCtx {
         PrivacyManager* self;
+        std::shared_ptr<std::atomic<bool>> alive;
         size_t cleared_hosts;
         std::function<void(const std::string&)> cb;
     };
-    auto* ctx = new RtCtx{this, cleared_hosts, std::move(on_done)};
+    auto* ctx = new RtCtx{this, alive_, cleared_hosts, std::move(on_done)};
 
     webkit_cookie_manager_get_all_cookies(
         cookie_mgr_, nullptr,
@@ -412,6 +633,15 @@ void PrivacyManager::remove_trackers(const std::vector<WebKitWebView*>& views,
             auto* cm = reinterpret_cast<WebKitCookieManager*>(source);
             GError* err = nullptr;
             GList* cookies = webkit_cookie_manager_get_all_cookies_finish(cm, res, &err);
+            if (!c->alive || !c->alive->load(std::memory_order_acquire) || !c->self) {
+                for (GList* it = cookies; it != nullptr; it = it->next) {
+                    if (it->data) soup_cookie_free(static_cast<SoupCookie*>(it->data));
+                }
+                g_list_free(cookies);
+                if (err) g_error_free(err);
+                delete c;
+                return;
+            }
             size_t removed_cookies = 0;
             size_t kept_cookies = 0;
             if (!err) {
@@ -496,9 +726,10 @@ void PrivacyManager::refresh_cookie_count(std::function<void(size_t count)> on_c
     }
     struct CountCtx {
         PrivacyManager* self;
+        std::shared_ptr<std::atomic<bool>> alive;
         std::function<void(size_t)> cb;
     };
-    auto* ctx = new CountCtx{this, std::move(on_count)};
+    auto* ctx = new CountCtx{this, alive_, std::move(on_count)};
     webkit_cookie_manager_get_all_cookies(
         cookie_mgr_, nullptr,
         [](GObject* source, GAsyncResult* res, gpointer user_data) {
@@ -516,8 +747,10 @@ void PrivacyManager::refresh_cookie_count(std::function<void(size_t count)> on_c
             } else {
                 g_error_free(err);
             }
-            c->self->stats_.cookie_count = cnt;
-            if (c->cb) c->cb(cnt);
+            if (c->alive && c->alive->load(std::memory_order_acquire) && c->self) {
+                c->self->stats_.cookie_count = cnt;
+                if (c->cb) c->cb(cnt);
+            }
             delete c;
         },
         ctx);
@@ -544,6 +777,7 @@ void PrivacyManager::purge_cache_now() {
 }
 
 void PrivacyManager::shutdown_and_delete_cache() {
+    if (alive_) alive_->store(false, std::memory_order_release);
     if (cleaned_up_) return;
     cleaned_up_ = true;
 

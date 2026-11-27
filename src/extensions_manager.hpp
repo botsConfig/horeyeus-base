@@ -1,5 +1,8 @@
 #pragma once
 
+#include "navigation.hpp"
+#include "platform.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <ctime>
@@ -85,7 +88,7 @@ public:
         }
         if (ext.installed_at.empty()) ext.installed_at = current_timestamp();
 
-        save_pext_file(ext);
+        if (!save_pext_file(ext)) return {};
         for (auto& existing : extensions_) {
             if (existing.id == ext.id) {
                 existing = ext;
@@ -103,6 +106,7 @@ public:
         if (!dir_.empty()) {
             std::error_code ec;
             std::filesystem::remove(std::filesystem::path(dir_) / (id + ".pext"), ec);
+            if (ec) return false;
         }
         extensions_.erase(it);
         return true;
@@ -111,17 +115,21 @@ public:
     bool set_enabled(const std::string& id, bool enabled) {
         ProwseirExtension* ext = find_mut(id);
         if (!ext) return false;
-        ext->enabled = enabled;
-        save_pext_file(*ext);
+        ProwseirExtension updated = *ext;
+        updated.enabled = enabled;
+        if (!save_pext_file(updated)) return false;
+        *ext = updated;
         return true;
     }
 
     bool set_scope(const std::string& id, bool global, const std::string& site_pattern) {
         ProwseirExtension* ext = find_mut(id);
         if (!ext) return false;
-        ext->global = global;
-        ext->site_pattern = global ? "*" : (site_pattern.empty() ? "example.com" : site_pattern);
-        save_pext_file(*ext);
+        ProwseirExtension updated = *ext;
+        updated.global = global;
+        updated.site_pattern = global ? "*" : (site_pattern.empty() ? "example.com" : site_pattern);
+        if (!save_pext_file(updated)) return false;
+        *ext = updated;
         return true;
     }
 
@@ -151,38 +159,36 @@ public:
     }
 
     static bool matches_url(const ProwseirExtension& ext, const std::string& url) {
-        if (!ext.enabled) return false;
-        if (url.empty()) return false;
-        if (url.rfind("prowseir://", 0) == 0 || url.rfind("about:", 0) == 0) return false;
+        const auto u = parse_web_address(url);
+        if (!ext.enabled || !u.valid) return false;
         if (ext.global) return true;
 
-        std::string host = extract_host(url);
-        std::string lower_url = url;
-        for (char& c : lower_url) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-
-        std::string pat_list = ext.site_pattern;
-        for (char& c : pat_list) {
-            if (c == ';' || c == ' ') c = ',';
+        std::string patterns = ext.site_pattern;
+        for (char& c : patterns) {
+            if (c == ';' || std::isspace(static_cast<unsigned char>(c))) c = ',';
         }
-        std::stringstream ss(pat_list);
-        std::string token;
-        while (std::getline(ss, token, ',')) {
-            while (!token.empty() && std::isspace(static_cast<unsigned char>(token.front()))) token.erase(token.begin());
-            while (!token.empty() && std::isspace(static_cast<unsigned char>(token.back()))) token.pop_back();
-            if (token.empty()) continue;
-            for (char& c : token) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            if (token == "*" || token == "<all_urls>") return true;
-            if (token.rfind("http://", 0) == 0 || token.rfind("https://", 0) == 0) {
-                if (lower_url.find(token) != std::string::npos) return true;
-                token = extract_host(token);
-            }
-            if (token.rfind("*.", 0) == 0) token = token.substr(2);
-            if (host == token) return true;
-            if (host.size() > token.size() + 1 &&
-                host.compare(host.size() - token.size(), token.size(), token) == 0 &&
-                host[host.size() - token.size() - 1] == '.') {
-                return true;
-            }
+        std::istringstream in(patterns);
+        std::string t;
+        while (std::getline(in, t, ',')) {
+            if (t.empty()) continue;
+            if (t == "*" || t == "<all_urls>") return true;
+            const bool absolute = (t.find("://") != std::string::npos);
+            const bool wildcard = (t.rfind("*.", 0) == 0);
+            if (wildcard) t = t.substr(2);
+            const auto p = parse_web_address(absolute ? t : ("https://" + t));
+            if (!p.valid) continue;
+            const bool allow_subdomains = wildcard || (!absolute && p.path == "/");
+            const bool host_ok = (u.host == p.host) ||
+                (allow_subdomains && u.host.size() > p.host.size() + 1 &&
+                 u.host.compare(u.host.size() - p.host.size(), p.host.size(), p.host) == 0 &&
+                 u.host[u.host.size() - p.host.size() - 1] == '.');
+            if (!host_ok) continue;
+            if (absolute && u.scheme != p.scheme) continue;
+            if (u.port != p.port) continue;
+            const bool path_ok = (p.path == "/") ||
+                (u.path == p.path) ||
+                (u.path.rfind(p.path.back() == '/' ? p.path : (p.path + "/"), 0) == 0);
+            if (path_ok) return true;
         }
         return false;
     }
@@ -243,20 +249,18 @@ public:
            << "    var isGlobal = " << (ext.global ? "true" : "false") << ";\n"
            << "    var pattern = " << js_string_literal(ext.site_pattern) << ";\n"
            << "    function matchSite() {\n"
+           << "      var u; try {u=new URL(href);} catch(_){return false;}\n"
+           << "      if (!/^https?:$/.test(u.protocol)) return false;\n"
            << "      if (isGlobal) return true;\n"
-           << "      var parts = pattern.split(/[,;\\s]+/);\n"
-           << "      for (var i = 0; i < parts.length; i++) {\n"
-           << "        var t = parts[i].trim().toLowerCase();\n"
-           << "        if (!t) continue;\n"
-           << "        if (t === '*' || t === '<all_urls>') return true;\n"
-           << "        if (t.indexOf('http://') === 0 || t.indexOf('https://') === 0) {\n"
-           << "          if (href.toLowerCase().indexOf(t) !== -1) return true;\n"
-           << "          try { t = new URL(t).hostname.toLowerCase(); } catch(_) {}\n"
-           << "        }\n"
-           << "        if (t.indexOf('*.') === 0) t = t.slice(2);\n"
-           << "        if (host === t || host.endsWith('.' + t)) return true;\n"
-           << "      }\n"
-           << "      return false;\n"
+           << "      return pattern.split(/[,;\\s]+/).some(function(t){\n"
+           << "        if(t==='*'||t==='<all_urls>')return true;\n"
+           << "        var absolute=t.indexOf('://')>=0, wildcard=t.indexOf('*.')===0;\n"
+           << "        if(wildcard)t=t.slice(2);\n"
+           << "        if(!/^(https?:\\/\\/)?(\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?([^\\s\\\\]*)$/.test(t))return false;\n"
+           << "        try {var p=new URL(absolute?t:'https://'+t);\n"
+           << "          return (u.hostname===p.hostname||(wildcard&&u.hostname.endsWith('.'+p.hostname)))&&(!absolute||u.protocol===p.protocol)&&u.port===p.port&&u.pathname.indexOf(p.pathname)===0;\n"
+           << "        }catch(_){return false;}\n"
+           << "      });\n"
            << "    }\n"
            << "    var id = " << js_string_literal(ext.id) << ";\n"
            << "    window.__prowseirExtCleanup = window.__prowseirExtCleanup || {};\n"
@@ -387,26 +391,41 @@ private:
         return out;
     }
 
-    void save_pext_file(const ProwseirExtension& ext) const {
-        if (dir_.empty()) return;
+    bool save_pext_file(const ProwseirExtension& ext) const {
+        if (dir_.empty() || ext.id.empty()) return false;
         std::error_code ec;
         std::filesystem::create_directories(dir_, ec);
-        std::filesystem::path p = std::filesystem::path(dir_) / (ext.id + ".pext");
-        std::ofstream out(p, std::ios::trunc | std::ios::binary);
-        if (!out) return;
-        out << "id=" << strip_newlines(ext.id) << "\n"
-            << "name=" << strip_newlines(ext.name) << "\n"
-            << "version=" << strip_newlines(ext.version) << "\n"
-            << "author=" << strip_newlines(ext.author) << "\n"
-            << "description=" << strip_newlines(ext.description) << "\n"
-            << "site_pattern=" << strip_newlines(ext.site_pattern) << "\n"
-            << "global=" << (ext.global ? "1" : "0") << "\n"
-            << "enabled=" << (ext.enabled ? "1" : "0") << "\n"
-            << "installed_at=" << strip_newlines(ext.installed_at) << "\n"
-            << "---CODE---\n"
-            << ext.js_code << "\n"
-            << "---CSS---\n"
-            << ext.css_code;
+        std::filesystem::path target = std::filesystem::path(dir_) / (ext.id + ".pext");
+        std::filesystem::path tmp = target;
+        tmp += ".tmp." + std::to_string(platform::current_pid());
+        {
+            std::ofstream out(tmp, std::ios::trunc | std::ios::binary);
+            if (!out) return false;
+            out << "id=" << strip_newlines(ext.id) << "\n"
+                << "name=" << strip_newlines(ext.name) << "\n"
+                << "version=" << strip_newlines(ext.version) << "\n"
+                << "author=" << strip_newlines(ext.author) << "\n"
+                << "description=" << strip_newlines(ext.description) << "\n"
+                << "site_pattern=" << strip_newlines(ext.site_pattern) << "\n"
+                << "global=" << (ext.global ? "1" : "0") << "\n"
+                << "enabled=" << (ext.enabled ? "1" : "0") << "\n"
+                << "installed_at=" << strip_newlines(ext.installed_at) << "\n"
+                << "---CODE---\n"
+                << ext.js_code << "\n"
+                << "---CSS---\n"
+                << ext.css_code;
+            out.flush();
+            if (!out.good()) {
+                std::filesystem::remove(tmp, ec);
+                return false;
+            }
+        }
+        std::filesystem::rename(tmp, target, ec);
+        if (ec) {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+        return true;
     }
 
     static bool load_pext_file(const std::filesystem::path& path, ProwseirExtension& ext) {
@@ -450,6 +469,7 @@ private:
             else if (k == "installed_at") ext.installed_at = v;
         }
         if (ext.id.empty()) ext.id = path.stem().string();
+        if (ext.id != sanitize_id(ext.id)) return false;
         if (ext.name.empty()) ext.name = ext.id;
         return !ext.id.empty();
     }

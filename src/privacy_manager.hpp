@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -24,7 +26,7 @@ public:
     PrivacyManager();
     ~PrivacyManager();
 
-    // Initializes ephemeral runtime session directories (/tmp/prowseir-base-session-<pid>/)
+    // Initializes ephemeral runtime session directories (prowseir-base-session-*)
     // and restores saved browsing data (cookies, storage, trackers, tabs) if `:s` was previously used.
     // Cache is NEVER restored and is ALWAYS auto-deleted on close.
     bool init_directories(const std::string& custom_saved_dir = "");
@@ -39,6 +41,19 @@ public:
     // Record observed third-party hosts and history URLs during browsing
     void observe_third_party_hosts(const std::vector<std::string>& hosts);
     void record_history(const std::string& url);
+    void clear_history();
+
+    // Per-site data saving (persists site cookies & localStorage across restarts; cache still auto-deletes)
+    static std::string extract_site_host(const std::string& url);
+    bool is_site_saved(const std::string& host_or_url) const;
+    std::vector<std::string> saved_sites() const;
+    bool save_site_data(const std::string& host_or_url, const std::string& local_storage_json = "");
+    bool remove_saved_site(const std::string& host_or_url);
+    size_t clear_all_saved_sites();
+    bool save_site_storage_snapshot(const std::string& host_or_url, const std::string& local_storage_json);
+    std::string load_site_storage_snapshot(const std::string& host_or_url) const;
+    std::string build_site_storage_restore_script(const std::string& host_or_url) const;
+    bool has_saved_session() const { return stats_.session_saved; }
 
     // `:s` — Save ALL browsing data (cookies, storage, observed trackers, history, open tabs)
     // Cache is excluded and still auto-deleted when the browser closes.
@@ -69,10 +84,12 @@ public:
     const std::string& cookie_db_path() const { return cookie_db_path_; }
     const std::string& saved_dir() const { return saved_dir_; }
     const std::vector<std::string>& restored_tabs() const { return restored_tabs_; }
+    const std::vector<std::string>& history() const { return history_; }
     const std::set<std::string>& observed_trackers() const { return observed_trackers_; }
     const PrivacyStats& stats() const { return stats_; }
 
 private:
+    bool persist_saved_sites_index() const;
     std::string session_dir_;
     std::string cache_dir_;
     std::string data_dir_;
@@ -84,10 +101,12 @@ private:
     WebKitCookieManager* cookie_mgr_ = nullptr;
 
     std::set<std::string> observed_trackers_;
+    std::set<std::string> saved_sites_;
     std::vector<std::string> history_;
     std::vector<std::string> restored_tabs_;
     PrivacyStats stats_;
     bool cleaned_up_ = false;
+    std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 };
 
 } // namespace prowseir

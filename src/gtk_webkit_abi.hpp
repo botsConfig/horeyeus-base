@@ -51,6 +51,7 @@ void g_list_free(GList* list);
 GList* g_list_append(GList* list, gpointer data);
 guint g_list_length(GList* list);
 void g_strfreev(gchar** str_array);
+gboolean g_source_remove(guint tag);
 guint g_timeout_add(guint interval, GSourceFunc function, gpointer data);
 guint g_idle_add(GSourceFunc function, gpointer data);
 GInputStream* g_memory_input_stream_new_from_data(const void* data, gssize len, GDestroyNotify destroy);
@@ -100,12 +101,18 @@ constexpr guint GDK_KEY_ISO_Left_Tab = 0xfe20;
 constexpr guint GDK_KEY_t = 0x074;
 constexpr guint GDK_KEY_w = 0x077;
 constexpr guint GDK_KEY_l = 0x06c;
+constexpr guint GDK_KEY_i = 0x069;
 constexpr guint GDK_KEY_r = 0x072;
 constexpr guint GDK_KEY_d = 0x064;
 constexpr guint GDK_KEY_f = 0x066;
 constexpr guint GDK_KEY_plus = 0x02b;
 constexpr guint GDK_KEY_equal = 0x03d;
 constexpr guint GDK_KEY_minus = 0x02d;
+constexpr guint GDK_KEY_c = 0x063;
+constexpr guint GDK_KEY_h = 0x068;
+constexpr guint GDK_KEY_j = 0x06a;
+constexpr guint GDK_KEY_m = 0x06d;
+constexpr guint GDK_KEY_p = 0x070;
 constexpr guint GDK_KEY_0 = 0x030;
 constexpr guint GDK_KEY_1 = 0x031;
 constexpr guint GDK_KEY_9 = 0x039;
@@ -115,8 +122,13 @@ constexpr guint GDK_KEY_backslash = 0x05c;
 constexpr guint GDK_KEY_Left = 0xff51;
 constexpr guint GDK_KEY_Right = 0xff53;
 constexpr guint GDK_KEY_F5 = 0xffc2;
+constexpr guint GDK_KEY_F11 = 0xffc8;
+constexpr guint GDK_KEY_F12 = 0xffc9;
 
+typedef void* GdkAtom;
+struct GtkClipboard;
 GdkScreen* gdk_screen_get_default(void);
+GdkAtom gdk_atom_intern(const gchar* atom_name, gboolean only_if_exists);
 gboolean gdk_event_get_keyval(const GdkEvent* event, guint* keyval);
 gboolean gdk_event_get_state(const GdkEvent* event, guint* state);
 
@@ -130,12 +142,20 @@ struct GtkEntry;
 struct GtkLabel;
 struct GtkNotebook;
 struct GtkPaned;
+struct GtkPopover;
 struct GtkScrolledWindow;
 struct GtkProgressBar;
 struct GtkStyleContext;
 struct GtkStyleProvider;
 struct GtkCssProvider;
 struct GtkEditable;
+
+enum GtkPositionType : int {
+    GTK_POS_LEFT = 0,
+    GTK_POS_RIGHT = 1,
+    GTK_POS_TOP = 2,
+    GTK_POS_BOTTOM = 3
+};
 
 enum GtkWindowType : int {
     GTK_WINDOW_TOPLEVEL = 0
@@ -174,6 +194,9 @@ GtkWidget* gtk_window_get_focus(GtkWindow* window);
 void gtk_window_set_transient_for(GtkWindow* window, GtkWindow* parent);
 void gtk_window_set_modal(GtkWindow* window, gboolean modal);
 void gtk_window_set_position(GtkWindow* window, int position);
+void gtk_window_fullscreen(GtkWindow* window);
+void gtk_window_unfullscreen(GtkWindow* window);
+void gtk_window_present(GtkWindow* window);
 
 GtkWidget* gtk_box_new(GtkOrientation orientation, gint spacing);
 void gtk_box_pack_start(GtkBox* box, GtkWidget* child, gboolean expand, gboolean fill, guint padding);
@@ -251,6 +274,19 @@ gboolean gtk_css_provider_load_from_data(GtkCssProvider* provider, const gchar* 
 void gtk_style_context_add_provider_for_screen(GdkScreen* screen, GtkStyleProvider* provider, guint priority);
 void gtk_style_context_remove_provider_for_screen(GdkScreen* screen, GtkStyleProvider* provider);
 
+GtkWidget* gtk_popover_new(GtkWidget* relative_to);
+void gtk_popover_set_relative_to(GtkPopover* popover, GtkWidget* relative_to);
+void gtk_popover_set_position(GtkPopover* popover, GtkPositionType position);
+void gtk_popover_popup(GtkPopover* popover);
+void gtk_popover_popdown(GtkPopover* popover);
+GtkWidget* gtk_separator_new(GtkOrientation orientation);
+void gtk_widget_set_margin_start(GtkWidget* widget, gint margin);
+void gtk_widget_set_margin_end(GtkWidget* widget, gint margin);
+void gtk_widget_set_margin_top(GtkWidget* widget, gint margin);
+void gtk_widget_set_margin_bottom(GtkWidget* widget, gint margin);
+GtkClipboard* gtk_clipboard_get(GdkAtom selection);
+void gtk_clipboard_set_text(GtkClipboard* clipboard, const gchar* text, gint len);
+
 // ==================== Soup 3 ====================
 struct SoupCookie;
 const char* soup_cookie_get_name(SoupCookie* cookie);
@@ -281,7 +317,11 @@ struct WebKitURISchemeRequest;
 struct WebKitNavigationAction;
 struct WebKitPolicyDecision;
 struct WebKitNavigationPolicyDecision;
+struct WebKitResponsePolicyDecision;
 struct WebKitFindController;
+struct WebKitNetworkProxySettings;
+struct WebKitDownload;
+struct WebKitURIResponse;
 
 typedef void (*WebKitURISchemeRequestCallback)(WebKitURISchemeRequest* request, gpointer user_data);
 
@@ -306,6 +346,12 @@ enum WebKitWebsiteDataTypes : guint {
         WEBKIT_WEBSITE_DATA_OFFLINE_APPLICATION_CACHE |
         WEBKIT_WEBSITE_DATA_HSTS_CACHE |
         WEBKIT_WEBSITE_DATA_DOM_CACHE
+};
+
+enum WebKitNetworkProxyMode : int {
+    WEBKIT_NETWORK_PROXY_MODE_DEFAULT = 0,
+    WEBKIT_NETWORK_PROXY_MODE_NO_PROXY = 1,
+    WEBKIT_NETWORK_PROXY_MODE_CUSTOM = 2
 };
 
 enum WebKitCookiePersistentStorage : int {
@@ -360,15 +406,13 @@ enum WebKitFindOptions : guint {
     WEBKIT_FIND_OPTIONS_WRAP_AROUND = 1u << 4
 };
 
-enum WebKitNetworkProxyMode : int {
-    WEBKIT_NETWORK_PROXY_MODE_DEFAULT = 0,
-    WEBKIT_NETWORK_PROXY_MODE_NO_PROXY = 1,
-    WEBKIT_NETWORK_PROXY_MODE_CUSTOM = 2
-};
-
-struct WebKitNetworkProxySettings;
+WebKitNetworkProxySettings* webkit_network_proxy_settings_new(const gchar* default_proxy_uri,
+                                                              const gchar* const* ignore_hosts);
+void webkit_network_proxy_settings_free(WebKitNetworkProxySettings* proxy_settings);
 
 WebKitWebsiteDataManager* webkit_website_data_manager_new(const gchar* first_option_name, ...);
+WebKitWebsiteDataManager* webkit_website_data_manager_new_ephemeral(void);
+gboolean webkit_website_data_manager_is_ephemeral(WebKitWebsiteDataManager* manager);
 void webkit_website_data_manager_set_network_proxy_settings(WebKitWebsiteDataManager* manager,
                                                             WebKitNetworkProxyMode proxy_mode,
                                                             WebKitNetworkProxySettings* proxy_settings);
@@ -432,6 +476,9 @@ void webkit_cookie_manager_delete_cookie(WebKitCookieManager* cookie_manager,
 void webkit_cookie_manager_delete_all_cookies(WebKitCookieManager* cookie_manager);
 
 WebKitUserContentManager* webkit_user_content_manager_new(void);
+struct WebKitWebInspector;
+WebKitWebInspector* webkit_web_view_get_inspector(WebKitWebView* view);
+void webkit_web_inspector_show(WebKitWebInspector* inspector);
 WebKitUserScript* webkit_user_script_new(const gchar* source,
                                          WebKitUserContentInjectedFrames injected_frames,
                                          WebKitUserScriptInjectionTime injection_time,
@@ -461,8 +508,29 @@ double webkit_web_view_get_zoom_level(WebKitWebView* web_view);
 WebKitSettings* webkit_web_view_get_settings(WebKitWebView* web_view);
 void webkit_settings_set_hardware_acceleration_policy(WebKitSettings* settings,
                                                       WebKitHardwareAccelerationPolicy policy);
+void webkit_settings_set_enable_javascript(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_javascript_markup(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_user_agent(WebKitSettings* settings, const gchar* user_agent);
 void webkit_settings_set_javascript_can_open_windows_automatically(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_developer_extras(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_dns_prefetching(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_hyperlink_auditing(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_fullscreen(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_media(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_mediasource(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_media_capabilities(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_webaudio(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_webgl(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_accelerated_2d_canvas(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_smooth_scrolling(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_page_cache(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_encrypted_media(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_site_specific_quirks(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_media_playback_allows_inline(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_media_playback_requires_user_gesture(WebKitSettings* settings, gboolean enabled);
+gboolean webkit_web_view_is_playing_audio(WebKitWebView* web_view);
+void webkit_web_view_set_is_muted(WebKitWebView* web_view, gboolean muted);
+gboolean webkit_web_view_get_is_muted(WebKitWebView* web_view);
 WebKitFindController* webkit_web_view_get_find_controller(WebKitWebView* web_view);
 void webkit_find_controller_search(WebKitFindController* fc, const gchar* search_text, guint find_options, guint max_match_count);
 void webkit_find_controller_search_next(WebKitFindController* fc);
@@ -484,7 +552,21 @@ JSCValue* webkit_web_view_evaluate_javascript_finish(WebKitWebView* web_view,
 WebKitNavigationAction* webkit_navigation_policy_decision_get_navigation_action(WebKitNavigationPolicyDecision* decision);
 WebKitURIRequest* webkit_navigation_action_get_request(WebKitNavigationAction* navigation);
 const gchar* webkit_uri_request_get_uri(WebKitURIRequest* request);
+WebKitURIResponse* webkit_response_policy_decision_get_response(WebKitResponsePolicyDecision* decision);
+gboolean webkit_response_policy_decision_is_mime_type_supported(WebKitResponsePolicyDecision* decision);
+const gchar* webkit_uri_response_get_suggested_filename(WebKitURIResponse* response);
 void webkit_policy_decision_use(WebKitPolicyDecision* decision);
 void webkit_policy_decision_ignore(WebKitPolicyDecision* decision);
+void webkit_policy_decision_download(WebKitPolicyDecision* decision);
+
+void webkit_download_set_destination(WebKitDownload* download, const gchar* uri);
+const gchar* webkit_download_get_destination(WebKitDownload* download);
+void webkit_download_set_allow_overwrite(WebKitDownload* download, gboolean allow_overwrite);
+WebKitURIRequest* webkit_download_get_request(WebKitDownload* download);
+WebKitURIResponse* webkit_download_get_response(WebKitDownload* download);
+double webkit_download_get_estimated_progress(WebKitDownload* download);
+guint64 webkit_download_get_received_data_length(WebKitDownload* download);
+void webkit_download_cancel(WebKitDownload* download);
+WebKitDownload* webkit_web_context_download_uri(WebKitWebContext* context, const gchar* uri);
 
 } // extern "C"

@@ -2,12 +2,15 @@
 
 #include "platform.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -39,7 +42,8 @@ enum class ThemeMode {
     CyberpunkNeon = 3,     // Midnight violet/black (#07040F + #00F0FF + #FF2A85)
     SolarizedDark = 4,     // Deep Solarized teal (#002B36 + #FDF6E3 + #B58900)
     EmeraldMatrix = 5,     // Terminal phosphor green (#040A06 + #D8FFE4 + #00FF66)
-    CrimsonHorus = 6       // Royal Horus crimson & gold (#0D0507 + #FFF5F5 + #FF3355)
+    CrimsonHorus = 6,      // Royal Horus crimson & gold (#0D0507 + #FFF5F5 + #FF3355)
+    CustomShared = 7       // User-created or community-shared custom theme (PTHEME1 / .ptheme)
 };
 
 struct ThemePalette {
@@ -60,15 +64,58 @@ struct ThemePalette {
 };
 
 struct UserConfig {
+    // Transient per-session capability token (never persisted to config.ini or exposed to external origins)
+    std::string bridge_token = new_bridge_token();
+    static std::string new_bridge_token() {
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(32);
+        std::random_device rd;
+        for (int i = 0; i < 16; ++i) {
+            const unsigned v = rd();
+            out.push_back(kHex[(v >> 4) & 0xF]);
+            out.push_back(kHex[v & 0xF]);
+        }
+        return out;
+    }
+
     ThemeMode theme = ThemeMode::DarkObsidian;
+    bool has_custom_theme = false;
+    std::string custom_theme_label = "Custom Shared";
+    ThemePalette custom_palette = {"#090B10", "#11141C", "#0D1017", "#131722", "#FFFFFF", "#B6BFCC",
+                                   "#353E52", "#FFFFFF", "#FFD400", "#000000", "#00E5A8", "#00D4FF", "#FF4D4D", false};
     std::string search_engine = "ddg"; // ddg | wikipedia | scholar | brave | startpage
     double default_zoom = 1.0;
     bool strict_tracker_block_on_start = false;
     bool allow_popups = true;
     bool vim_mode_enabled = false;
+    bool hardware_acceleration = false;
+    bool strip_tracking_params = false;
+    bool auto_fullscreen_videos = false;
+    bool smooth_media_playback = true;
+    bool auto_update_enabled = true;
     std::string homepage = "prowseir://home/";
     std::string extensions_store_url = "https://prowseir.prowseir.workers.dev/extensions";
     std::string forum_url = "https://prowseir.prowseir.workers.dev/forum";
+    std::string update_manifest_url = "https://prowseir.prowseir.workers.dev/api/releases";
+
+    // Opt-In Privacy Suite (Collapsed into Free Base — ALL OFF / 100% by default, 1-click toggleable)
+    double ui_scale = 1.0;
+    bool isolate_tabs = false;
+    bool tor_whole_browser = false;
+    bool js_blocker_enabled = false;
+    int tor_socks_port = 9050;
+
+    void reset_session_privacy_controls() {
+        isolate_tabs = false;
+        tor_whole_browser = false;
+        js_blocker_enabled = false;
+        ui_scale = 1.0;
+    }
+
+    void set_ui_scale(double s) {
+        if (std::isfinite(s)) ui_scale = std::clamp(s, 0.75, 2.0);
+    }
 
     std::string config_path() const {
         return (std::filesystem::path(data_root_dir()) / "config.ini").string();
@@ -95,6 +142,74 @@ struct UserConfig {
         return kThemes;
     }
 
+    static std::string sanitize_hex_color(const std::string& raw, const std::string& fallback) {
+        std::string s;
+        for (unsigned char c : raw) {
+            if (!std::isspace(c)) s.push_back(static_cast<char>(c));
+        }
+        if (!s.empty() && s.front() == '#') s.erase(s.begin());
+        if (s.size() == 3) {
+            std::string exp;
+            for (char c : s) { exp.push_back(c); exp.push_back(c); }
+            s = exp;
+        }
+        if (s.size() != 6) return fallback;
+        std::string out = "#";
+        for (unsigned char c : s) {
+            if (!std::isxdigit(c)) return fallback;
+            out.push_back(static_cast<char>(std::toupper(c)));
+        }
+        return out;
+    }
+
+    static bool is_hex_light(const std::string& hex) {
+        if (hex.size() != 7 || hex[0] != '#') return false;
+        auto hv = [](char a, char b) -> int {
+            auto d = [](char x) -> int {
+                if (x >= '0' && x <= '9') return x - '0';
+                if (x >= 'A' && x <= 'F') return x - 'A' + 10;
+                if (x >= 'a' && x <= 'f') return x - 'a' + 10;
+                return 0;
+            };
+            return d(a) * 16 + d(b);
+        };
+        int r = hv(hex[1], hex[2]), g = hv(hex[3], hex[4]), b = hv(hex[5], hex[6]);
+        return (r * 299 + g * 587 + b * 114) / 1000 >= 150;
+    }
+
+    static std::string sanitize_theme_label(const std::string& raw) {
+        std::string out;
+        for (unsigned char c : raw) {
+            if (std::isalnum(c) || c == ' ' || c == '-' || c == '_' || c == '.') {
+                if (c == ' ' && (out.empty() || out.back() == ' ')) continue;
+                out.push_back(static_cast<char>(c));
+            }
+            if (out.size() >= 36) break;
+        }
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+        return out.empty() ? "Custom Shared" : out;
+    }
+
+    static std::string url_decode_simple(const std::string& raw) {
+        std::string out;
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '%' && i + 2 < raw.size() &&
+                std::isxdigit(static_cast<unsigned char>(raw[i + 1])) &&
+                std::isxdigit(static_cast<unsigned char>(raw[i + 2]))) {
+                unsigned int v = 0;
+                std::istringstream hs(raw.substr(i + 1, 2));
+                hs >> std::hex >> v;
+                out.push_back(static_cast<char>(v));
+                i += 2;
+            } else if (raw[i] == '+') {
+                out.push_back(' ');
+            } else {
+                out.push_back(raw[i]);
+            }
+        }
+        return out;
+    }
+
     std::string theme_name() const {
         switch (theme) {
             case ThemeMode::DarkObsidian: return "obsidian";
@@ -104,12 +219,27 @@ struct UserConfig {
             case ThemeMode::SolarizedDark: return "solarized";
             case ThemeMode::EmeraldMatrix: return "emerald";
             case ThemeMode::CrimsonHorus: return "crimson";
+            case ThemeMode::CustomShared: return has_custom_theme ? "custom" : "obsidian";
         }
         return "obsidian";
     }
 
+    std::string theme_display_label() const {
+        if (theme == ThemeMode::CustomShared && has_custom_theme) return custom_theme_label;
+        const std::string cur = theme_name();
+        for (const auto& [k, lbl] : all_themes()) {
+            if (k == cur) return lbl;
+        }
+        return "Obsidian";
+    }
+
     void set_theme_by_name(const std::string& n) {
-        if (n == "oled" || n == "black") theme = ThemeMode::PureBlack;
+        if (n.rfind("PTHEME1:", 0) == 0) {
+            import_shared_theme(n, true);
+            return;
+        }
+        if (n == "custom" && has_custom_theme) theme = ThemeMode::CustomShared;
+        else if (n == "oled" || n == "black") theme = ThemeMode::PureBlack;
         else if (n == "light" || n == "daylight") theme = ThemeMode::HighContrastLight;
         else if (n == "cyberpunk" || n == "neon") theme = ThemeMode::CyberpunkNeon;
         else if (n == "solarized" || n == "teal") theme = ThemeMode::SolarizedDark;
@@ -119,35 +249,234 @@ struct UserConfig {
     }
 
     void cycle_theme() {
-        int next = (static_cast<int>(theme) + 1) % 7;
+        int count = has_custom_theme ? 8 : 7;
+        int next = (static_cast<int>(theme) + 1) % count;
         theme = static_cast<ThemeMode>(next);
     }
 
     ThemePalette palette() const {
         switch (theme) {
+            case ThemeMode::CustomShared:
+                if (has_custom_theme) return custom_palette;
+                [[fallthrough]];
             case ThemeMode::PureBlack:
-                return {"#000000", "#080808", "#050505", "#000000", "#FFFFFF", "#BBBBBB",
-                        "#444444", "#FFFFFF", "#FFD400", "#000000", "#00FFAA", "#00D4FF", "#FF4444", false};
+                if (theme == ThemeMode::PureBlack)
+                    return {"#000000", "#080808", "#050505", "#000000", "#FFFFFF", "#BBBBBB",
+                            "#444444", "#FFFFFF", "#FFD400", "#000000", "#00FFAA", "#00D4FF", "#FF4444", false};
+                [[fallthrough]];
             case ThemeMode::HighContrastLight:
-                return {"#F8F9FA", "#FFFFFF", "#F0F2F5", "#FFFFFF", "#0A0A0A", "#444B59",
-                        "#1A1A1A", "#000000", "#B86B00", "#FFFFFF", "#006B4B", "#0055AA", "#C61A1A", true};
+                if (theme == ThemeMode::HighContrastLight)
+                    return {"#F8F9FA", "#FFFFFF", "#F0F2F5", "#FFFFFF", "#0A0A0A", "#444B59",
+                            "#1A1A1A", "#000000", "#B86B00", "#FFFFFF", "#006B4B", "#0055AA", "#C61A1A", true};
+                [[fallthrough]];
             case ThemeMode::CyberpunkNeon:
-                return {"#07040F", "#120924", "#0D061A", "#160B2C", "#F4EEFF", "#B8A4E0",
-                        "#3D1F6D", "#00F0FF", "#00F0FF", "#000000", "#00FF9D", "#FF2A85", "#FF2A85", false};
+                if (theme == ThemeMode::CyberpunkNeon)
+                    return {"#07040F", "#120924", "#0D061A", "#160B2C", "#F4EEFF", "#B8A4E0",
+                            "#3D1F6D", "#00F0FF", "#00F0FF", "#000000", "#00FF9D", "#FF2A85", "#FF2A85", false};
+                [[fallthrough]];
             case ThemeMode::SolarizedDark:
-                return {"#002B36", "#073642", "#04232C", "#073642", "#FDF6E3", "#93A1A1",
-                        "#2A5B68", "#EEE8D5", "#B58900", "#000000", "#2AA198", "#268BD2", "#DC322F", false};
+                if (theme == ThemeMode::SolarizedDark)
+                    return {"#002B36", "#073642", "#04232C", "#073642", "#FDF6E3", "#93A1A1",
+                            "#2A5B68", "#EEE8D5", "#B58900", "#000000", "#2AA198", "#268BD2", "#DC322F", false};
+                [[fallthrough]];
             case ThemeMode::EmeraldMatrix:
-                return {"#040A06", "#09160E", "#061009", "#0B1B11", "#D8FFE4", "#7BC293",
-                        "#1D472B", "#00FF66", "#00FF66", "#000000", "#00E5A8", "#55FFAA", "#FF4D4D", false};
+                if (theme == ThemeMode::EmeraldMatrix)
+                    return {"#040A06", "#09160E", "#061009", "#0B1B11", "#D8FFE4", "#7BC293",
+                            "#1D472B", "#00FF66", "#00FF66", "#000000", "#00E5A8", "#55FFAA", "#FF4D4D", false};
+                [[fallthrough]];
             case ThemeMode::CrimsonHorus:
-                return {"#0D0507", "#180A0E", "#12070A", "#1D0C11", "#FFF5F5", "#D1A3AE",
-                        "#4D1D29", "#FFD400", "#FF3355", "#FFFFFF", "#FFD400", "#FF884D", "#FF3333", false};
+                if (theme == ThemeMode::CrimsonHorus)
+                    return {"#0D0507", "#180A0E", "#12070A", "#1D0C11", "#FFF5F5", "#D1A3AE",
+                            "#4D1D29", "#FFD400", "#FF3355", "#FFFFFF", "#FFD400", "#FF884D", "#FF3333", false};
+                [[fallthrough]];
             case ThemeMode::DarkObsidian:
             default:
                 return {"#090B10", "#11141C", "#0D1017", "#131722", "#FFFFFF", "#B6BFCC",
                         "#353E52", "#FFFFFF", "#FFD400", "#000000", "#00E5A8", "#00D4FF", "#FF4D4D", false};
         }
+    }
+
+    static std::string export_theme_share_code_for_palette(const std::string& label, const ThemePalette& p) {
+        auto nh = [](const std::string& hex, const char* def) {
+            std::string clean = sanitize_hex_color(hex, def);
+            return (!clean.empty() && clean[0] == '#') ? clean.substr(1) : clean;
+        };
+        std::ostringstream out;
+        out << "PTHEME1:" << url_encode(sanitize_theme_label(label))
+            << "|" << nh(p.bg, "#090B10")
+            << "|" << nh(p.bar, "#11141C")
+            << "|" << nh(p.panel, "#0D1017")
+            << "|" << nh(p.card, "#131722")
+            << "|" << nh(p.fg, "#FFFFFF")
+            << "|" << nh(p.muted, "#B6BFCC")
+            << "|" << nh(p.border, "#353E52")
+            << "|" << nh(p.strong, "#FFFFFF")
+            << "|" << nh(p.accent, "#FFD400")
+            << "|" << nh(p.accent_fg, "#000000")
+            << "|" << nh(p.ok, "#00E5A8")
+            << "|" << nh(p.info, "#00D4FF")
+            << "|" << nh(p.danger, "#FF4D4D")
+            << "|" << (p.is_light ? "1" : "0");
+        return out.str();
+    }
+
+    std::string export_theme_share_code() const {
+        return export_theme_share_code_for_palette(theme_display_label(), palette());
+    }
+
+    std::string export_custom_theme_share_code() const {
+        return export_theme_share_code_for_palette(custom_theme_label, custom_palette);
+    }
+
+    std::string export_preset_share_code(const std::string& key) const {
+        UserConfig tmp = *this;
+        tmp.set_theme_by_name(key);
+        return tmp.export_theme_share_code();
+    }
+
+    std::string export_ptheme_text() const {
+        const ThemePalette p = palette();
+        std::ostringstream out;
+        out << "# PROWSEIR Shared Theme (.ptheme) — by roman a. s. arco\n"
+            << "name=" << sanitize_theme_label(theme_display_label()) << "\n"
+            << "share_code=" << export_theme_share_code() << "\n"
+            << "bg=" << p.bg << "\n"
+            << "bar=" << p.bar << "\n"
+            << "panel=" << p.panel << "\n"
+            << "card=" << p.card << "\n"
+            << "fg=" << p.fg << "\n"
+            << "muted=" << p.muted << "\n"
+            << "border=" << p.border << "\n"
+            << "strong=" << p.strong << "\n"
+            << "accent=" << p.accent << "\n"
+            << "accent_fg=" << p.accent_fg << "\n"
+            << "ok=" << p.ok << "\n"
+            << "info=" << p.info << "\n"
+            << "danger=" << p.danger << "\n"
+            << "is_light=" << (p.is_light ? "1" : "0") << "\n";
+        return out.str();
+    }
+
+    bool import_shared_theme(const std::string& raw, bool activate = true) {
+        size_t ppos = raw.find("PTHEME1:");
+        if (ppos != std::string::npos) {
+            size_t end = ppos + 8;
+            while (end < raw.size() && raw[end] != '\r' && raw[end] != '\n' &&
+                   raw[end] != '"' && raw[end] != '\'' && raw[end] != '&' &&
+                   !std::isspace(static_cast<unsigned char>(raw[end]))) {
+                ++end;
+            }
+            std::string body = raw.substr(ppos + 8, end - (ppos + 8));
+            std::vector<std::string> parts;
+            std::istringstream ss(body);
+            std::string tok;
+            while (std::getline(ss, tok, '|')) parts.push_back(tok);
+            if (parts.size() >= 15) {
+                ThemePalette p;
+                p.bg = sanitize_hex_color(parts[1], "#090B10");
+                p.bar = sanitize_hex_color(parts[2], p.bg);
+                p.panel = sanitize_hex_color(parts[3], p.bar);
+                p.card = sanitize_hex_color(parts[4], p.bar);
+                p.fg = sanitize_hex_color(parts[5], "#FFFFFF");
+                p.muted = sanitize_hex_color(parts[6], "#B6BFCC");
+                p.border = sanitize_hex_color(parts[7], "#353E52");
+                p.strong = sanitize_hex_color(parts[8], p.fg);
+                p.accent = sanitize_hex_color(parts[9], "#FFD400");
+                p.accent_fg = sanitize_hex_color(parts[10], is_hex_light(p.accent) ? "#000000" : "#FFFFFF");
+                p.ok = sanitize_hex_color(parts[11], "#00E5A8");
+                p.info = sanitize_hex_color(parts[12], "#00D4FF");
+                p.danger = sanitize_hex_color(parts[13], "#FF4D4D");
+                p.is_light = (parts[14] == "1" || parts[14] == "true");
+                custom_theme_label = sanitize_theme_label(url_decode_simple(parts[0]));
+                custom_palette = p;
+                has_custom_theme = true;
+                if (activate) theme = ThemeMode::CustomShared;
+                return true;
+            }
+            if (parts.size() >= 8) {
+                ThemePalette p;
+                p.bg = sanitize_hex_color(parts[1], "#090B10");
+                p.bar = sanitize_hex_color(parts[2], p.bg);
+                p.fg = sanitize_hex_color(parts[3], "#FFFFFF");
+                p.accent = sanitize_hex_color(parts[4], "#FFD400");
+                p.ok = sanitize_hex_color(parts[5], "#00E5A8");
+                p.danger = sanitize_hex_color(parts[6], "#FF4D4D");
+                p.border = sanitize_hex_color(parts[7], "#353E52");
+                p.is_light = is_hex_light(p.bg);
+                p.panel = p.bar;
+                p.card = p.bar;
+                p.muted = p.is_light ? "#444B59" : "#B6BFCC";
+                p.strong = p.fg;
+                p.accent_fg = is_hex_light(p.accent) ? "#000000" : "#FFFFFF";
+                p.info = p.accent;
+                custom_theme_label = sanitize_theme_label(url_decode_simple(parts[0]));
+                custom_palette = p;
+                has_custom_theme = true;
+                if (activate) theme = ThemeMode::CustomShared;
+                return true;
+            }
+            return false;
+        }
+
+        // Parse .ptheme key=value lines or flat JSON {"name":...,"bg":"#..."}
+        auto find_kv = [&](const std::string& key) -> std::string {
+            std::string qk = "\"" + key + "\"";
+            size_t jp = raw.find(qk);
+            if (jp != std::string::npos) {
+                size_t col = raw.find(':', jp + qk.size());
+                if (col != std::string::npos) {
+                    size_t i = col + 1;
+                    while (i < raw.size() && std::isspace(static_cast<unsigned char>(raw[i]))) ++i;
+                    if (i < raw.size() && raw[i] == '"') {
+                        size_t j = raw.find('"', i + 1);
+                        if (j != std::string::npos) return raw.substr(i + 1, j - i - 1);
+                    } else if (i < raw.size()) {
+                        size_t j = raw.find_first_of(",}\r\n", i);
+                        return raw.substr(i, j == std::string::npos ? std::string::npos : j - i);
+                    }
+                }
+            }
+            std::istringstream ls(raw);
+            std::string line;
+            while (std::getline(ls, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+                size_t eq = line.find('=');
+                if (eq != std::string::npos && line.substr(0, eq) == key) return line.substr(eq + 1);
+            }
+            return {};
+        };
+
+        std::string bg_raw = find_kv("bg");
+        std::string fg_raw = find_kv("fg");
+        std::string acc_raw = find_kv("accent");
+        if (bg_raw.empty() || (fg_raw.empty() && acc_raw.empty())) return false;
+
+        ThemePalette p;
+        p.bg = sanitize_hex_color(bg_raw, "#090B10");
+        p.is_light = is_hex_light(p.bg);
+        std::string il = find_kv("is_light");
+        if (il == "1" || il == "true") p.is_light = true;
+        else if (il == "0" || il == "false") p.is_light = false;
+        p.bar = sanitize_hex_color(find_kv("bar"), p.bg);
+        p.panel = sanitize_hex_color(find_kv("panel"), p.bar);
+        p.card = sanitize_hex_color(find_kv("card"), p.bar);
+        p.fg = sanitize_hex_color(fg_raw, p.is_light ? "#0A0A0A" : "#FFFFFF");
+        p.muted = sanitize_hex_color(find_kv("muted"), p.is_light ? "#444B59" : "#B6BFCC");
+        p.border = sanitize_hex_color(find_kv("border"), p.is_light ? "#1A1A1A" : "#353E52");
+        p.strong = sanitize_hex_color(find_kv("strong"), p.fg);
+        p.accent = sanitize_hex_color(acc_raw, "#FFD400");
+        p.accent_fg = sanitize_hex_color(find_kv("accent_fg"), is_hex_light(p.accent) ? "#000000" : "#FFFFFF");
+        p.ok = sanitize_hex_color(find_kv("ok"), p.is_light ? "#006B4B" : "#00E5A8");
+        p.info = sanitize_hex_color(find_kv("info"), p.accent);
+        p.danger = sanitize_hex_color(find_kv("danger"), "#FF4D4D");
+
+        std::string nm = find_kv("name");
+        custom_theme_label = sanitize_theme_label(nm.empty() ? "Custom Shared" : nm);
+        custom_palette = p;
+        has_custom_theme = true;
+        if (activate) theme = ThemeMode::CustomShared;
+        return true;
     }
 
     std::string search_url_for(const std::string& encoded_query) const {
@@ -176,39 +505,73 @@ struct UserConfig {
             if (eq == std::string::npos) continue;
             std::string k = line.substr(0, eq);
             std::string v = line.substr(eq + 1);
-            if (k == "theme") set_theme_by_name(v);
+            if (k == "custom_theme_code" && !v.empty()) import_shared_theme(v, false);
+            else if (k == "theme") set_theme_by_name(v);
             else if (k == "search_engine" && !v.empty()) search_engine = v;
             else if (k == "default_zoom") {
-                try { default_zoom = std::stod(v); } catch (...) {}
-                if (default_zoom < 0.5 || default_zoom > 2.5) default_zoom = 1.0;
+                try {
+                    double z = std::stod(v);
+                    if (std::isfinite(z) && z >= 0.5 && z <= 2.5) default_zoom = z;
+                    else default_zoom = 1.0;
+                } catch (...) {
+                    default_zoom = 1.0;
+                }
             } else if (k == "strict_tracker_block_on_start") {
                 strict_tracker_block_on_start = (v == "1" || v == "true");
             } else if (k == "allow_popups") {
                 allow_popups = (v == "1" || v == "true");
             } else if (k == "vim_mode_enabled") {
                 vim_mode_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "hardware_acceleration") {
+                hardware_acceleration = (v == "1" || v == "true" || v == "on");
+            } else if (k == "strip_tracking_params") {
+                strip_tracking_params = (v == "1" || v == "true" || v == "on");
+            } else if (k == "auto_fullscreen_videos") {
+                auto_fullscreen_videos = (v == "1" || v == "true" || v == "on");
+            } else if (k == "smooth_media_playback") {
+                smooth_media_playback = (v == "1" || v == "true" || v == "on");
+            } else if (k == "auto_update_enabled") {
+                auto_update_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "update_manifest_url" && !v.empty()) {
+                if (v.rfind("https://", 0) == 0) update_manifest_url = v;
             } else if (k == "homepage" && !v.empty()) {
                 homepage = v;
             } else if (k == "extensions_store_url" && !v.empty()) {
                 extensions_store_url = v;
             } else if (k == "forum_url" && !v.empty()) {
                 forum_url = v;
+            } else if (k == "ui_scale") {
+                try { set_ui_scale(std::stod(v)); } catch (...) {}
+            } else if (k == "tor_socks_port") {
+                try {
+                    int port = std::stoi(v);
+                    if (port > 0 && port <= 65535) tor_socks_port = port;
+                } catch (...) {}
             }
         }
     }
 
     std::string export_config_text() const {
         std::ostringstream out;
-        out << "# PROWSEIR BASE Config Export (by roman a. s. arco)\n"
-            << "theme=" << theme_name() << "\n"
+        out << "# PROWSEIR BASE Config Export (by roman a. s. arco)\n";
+        if (has_custom_theme) out << "custom_theme_code=" << export_custom_theme_share_code() << "\n";
+        out << "theme=" << theme_name() << "\n"
             << "search_engine=" << search_engine << "\n"
             << "default_zoom=" << default_zoom << "\n"
             << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n"
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
             << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
+            << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"
+            << "strip_tracking_params=" << (strip_tracking_params ? "1" : "0") << "\n"
+            << "auto_fullscreen_videos=" << (auto_fullscreen_videos ? "1" : "0") << "\n"
+            << "smooth_media_playback=" << (smooth_media_playback ? "1" : "0") << "\n"
+            << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
+            << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
-            << "forum_url=" << forum_url << "\n";
+            << "forum_url=" << forum_url << "\n"
+            << "ui_scale=" << ui_scale << "\n"
+            << "tor_socks_port=" << tor_socks_port << "\n";
         return out.str();
     }
 
@@ -238,16 +601,95 @@ struct UserConfig {
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::path(p).parent_path(), ec);
         std::ofstream out(p, std::ios::trunc);
+        if (has_custom_theme) out << "custom_theme_code=" << export_custom_theme_share_code() << "\n";
         out << "theme=" << theme_name() << "\n"
             << "search_engine=" << search_engine << "\n"
             << "default_zoom=" << default_zoom << "\n"
             << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n"
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
             << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
+            << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"
+            << "strip_tracking_params=" << (strip_tracking_params ? "1" : "0") << "\n"
+            << "auto_fullscreen_videos=" << (auto_fullscreen_videos ? "1" : "0") << "\n"
+            << "smooth_media_playback=" << (smooth_media_playback ? "1" : "0") << "\n"
+            << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
+            << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
-            << "forum_url=" << forum_url << "\n";
+            << "forum_url=" << forum_url << "\n"
+            << "ui_scale=" << ui_scale << "\n"
+            << "tor_socks_port=" << tor_socks_port << "\n";
     }
 };
+
+struct DownloadItemInfo {
+    uint64_t id = 0;
+    std::string filename;
+    std::string url;
+    std::string dest_path;
+    std::string status = "downloading";
+    double progress = 0.0;
+    uint64_t bytes = 0;
+};
+
+struct AccountSession {
+    std::string username;
+    std::string token;
+    int karma = 0;
+    std::string api_origin = "https://prowseir.prowseir.workers.dev";
+    bool is_signed_in() const { return !username.empty() && !token.empty(); }
+};
+
+inline std::string account_session_path(const std::string& data_dir = UserConfig::data_root_dir()) {
+    return (std::filesystem::path(data_dir) / "account.ini").string();
+}
+
+inline AccountSession load_account_session(const std::string& data_dir = UserConfig::data_root_dir()) {
+    AccountSession acc;
+    std::ifstream in(account_session_path(data_dir));
+    if (!in) return acc;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq);
+        std::string v = line.substr(eq + 1);
+        if (k == "username") acc.username = v;
+        else if (k == "token") acc.token = v;
+        else if (k == "karma") {
+            try { acc.karma = std::stoi(v); } catch (...) {}
+        } else if (k == "api_origin" && !v.empty()) {
+            acc.api_origin = v;
+        }
+    }
+    return acc;
+}
+
+inline bool save_account_session(const AccountSession& acc, const std::string& data_dir = UserConfig::data_root_dir()) {
+    std::error_code ec;
+    const std::filesystem::path path(account_session_path(data_dir));
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec) return false;
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) return false;
+    out << "# HOR EYE US Unified Project Account (strictly excluded from config exports)\n"
+        << "username=" << acc.username << "\n"
+        << "token=" << acc.token << "\n"
+        << "karma=" << acc.karma << "\n"
+        << "api_origin=" << acc.api_origin << "\n";
+    out.close();
+#if !defined(_WIN32)
+    std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::replace, ec);
+#endif
+    return true;
+}
+
+inline void clear_account_session(const std::string& data_dir = UserConfig::data_root_dir()) {
+    std::error_code ec;
+    std::filesystem::remove(account_session_path(data_dir), ec);
+}
 
 } // namespace prowseir

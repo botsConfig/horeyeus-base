@@ -8,13 +8,13 @@
 ;        scripts\installers\prowseir.iss
 
 #ifndef AppName
-  #define AppName "Prowseir Base"
+  #define AppName "HOR EYE US"
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "2.0.0"
 #endif
 #ifndef AppExe
-  #define AppExe "prowseir-base.exe"
+  #define AppExe "prowseir-launcher.exe"
 #endif
 #ifndef AppId
   #define AppId "{{A1B2C3D4-1001-4B5C-8D9E-000000000001}}"

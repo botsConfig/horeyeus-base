@@ -9,8 +9,13 @@
 
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
+
+namespace prowseir {
+volatile std::sig_atomic_t g_shutdown_requested = 0;
+}
 
 namespace {
 
@@ -20,34 +25,31 @@ void cleanup_on_exit() {
     if (g_privacy) g_privacy->shutdown_and_delete_cache();
 }
 
-void signal_handler(int sig) {
-    if (g_privacy) g_privacy->shutdown_and_delete_cache();
-    std::_Exit(128 + sig);
+void signal_handler(int) {
+    prowseir::g_shutdown_requested = 1;
 }
 
 void print_help(const char* prog) {
     std::cout
-        << "PROWSEIR BASE — Free Lightweight High-Contrast No-AI C++ Browser (by roman a. s. arco)\n"
+        << "HOR EYE US (Base) — Free Lightweight High-Contrast No-AI C++ Browser (by roman a. s. arco)\n"
         << "Copyright (c) 2026 Roman A. S. Arco. All Rights Reserved (Freeware License — see LICENSE file).\n"
         << "Platform: " << prowseir::platform::os_name() << "\n\n"
         << "Usage:\n"
         << "  " << prog << " [URL]\n"
         << "  " << prog << " --help    Show this help message\n\n"
-        << "Interactive Shortcuts & Bottom Command Prompt (':'):\n"
-        << "  :s       Save browsing data (cookies, trackers, tabs) to isolated profile\n"
-        << "  :rt      Remove trackers only (keep normal cookies) + enable 3rd-party blocking\n"
-        << "  :rc      Remove all cookies\n"
-        << "  :c       Purge cache immediately (cache ALWAYS auto-deletes on close)\n"
-        << "  :theme   Cycle or set theme (obsidian / oled / light / cyberpunk / solarized / emerald / crimson)\n"
-        << "  :engine  Set search engine (ddg / wikipedia / scholar / brave / startpage)\n"
-        << "  :b       Bookmark / unbookmark current page (Ctrl+D)\n"
-        << "  :bms     Open bookmarks page\n"
-        << "  :find    Find text on page (Ctrl+F)\n"
-        << "  :zoom    Set page zoom percentage (Ctrl++ / Ctrl+- / Ctrl+0)\n"
-        << "  :q       Quit (auto-deletes all cache)\n\n"
+        << "All features are accessible directly from the top toolbar ('⋮' menu & '⚙' Settings).\n"
+        << "  --help       Show CLI options\n\n"
+        << "Highlights:\n"
+        << "  - Auto-deletes browser cache on close; per-site data saving & full session save in Settings\n"
+        << "  - Built-in Downloads Manager (Ctrl+J), History (Ctrl+H), Unified Project Account\n"
+        << "  - Share Link (Copy URL), Bookmark (Ctrl+D), Mute Tab (Ctrl+M), Print/PDF (Ctrl+P)\n"
+        << "  - Smooth inline media playback (manual F11 / player fullscreen; auto-fullscreen OFF by default)\n"
+        << "  - Opt-in Privacy Controls (Tab Isolation, Tor routing, JS Blocker, Window Scale 75-200%)\n"
+        << "  - 7 Themes, 5 Search Engines, Detective Notes, .pext Extensions, Settings (Ctrl+,)\n\n"
         << "Shortcuts:\n"
         << "  Ctrl+T New tab | Ctrl+W Close tab | Ctrl+Shift+T Reopen closed tab | Ctrl+Tab Next tab\n"
-        << "  Ctrl+L Focus URL bar | Ctrl+F Find in page | Ctrl+D Bookmark | Alt+Left/Right History\n";
+        << "  Ctrl+L Focus URL bar | Ctrl+F Find in page | Ctrl+D Bookmark | Ctrl+J Downloads | Ctrl+H History\n"
+        << "  Ctrl+M Mute tab | Ctrl+P Print/PDF | Ctrl+, Settings | F11 Fullscreen | F12 DevTools | Alt+Left/Right History\n";
 }
 
 } // namespace
@@ -67,15 +69,25 @@ int main(int argc, char** argv) {
 
     prowseir::UserConfig config;
     config.load();
+    config.reset_session_privacy_controls();
 
 #if defined(__linux__)
-    prowseir::platform::set_env_no_overwrite("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    std::error_code dri_ec;
+    bool has_gpu_render_node = std::filesystem::exists("/dev/dri/renderD128", dri_ec) ||
+                               std::filesystem::exists("/dev/dri/card0", dri_ec);
+    if (!config.hardware_acceleration && (!config.smooth_media_playback || !has_gpu_render_node)) {
+        prowseir::platform::set_env_no_overwrite("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
 #endif
 
     prowseir::PrivacyManager privacy;
-    privacy.init_directories();
+    if (!privacy.init_directories()) {
+        std::cerr << "Error: cannot initialize private session directories.\n";
+        return 1;
+    }
     g_privacy = &privacy;
     std::atexit(cleanup_on_exit);
+    std::signal(SIGHUP, signal_handler);
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 

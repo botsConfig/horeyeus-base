@@ -1,3 +1,4 @@
+#include "navigation.hpp"
 #if defined(_WIN32)
 
 #ifndef NOMINMAX
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -52,12 +54,32 @@ constexpr int kIdReload = 1003;
 constexpr int kIdHome = 1004;
 constexpr int kIdUrl = 1005;
 constexpr int kIdGo = 1006;
-constexpr int kIdBm = 1007;
-constexpr int kIdBms = 1008;
-constexpr int kIdSettings = 1009;
-constexpr int kIdCmd = 1010;
-constexpr int kIdRunCmd = 1011;
-constexpr int kIdToast = 1012;
+constexpr int kIdIso = 1007;
+constexpr int kIdTor = 1008;
+constexpr int kIdJs = 1009;
+constexpr int kIdScale = 1010;
+constexpr int kIdTheme = 1011;
+constexpr int kIdCmd = 1012;
+constexpr int kIdRunCmd = 1013;
+constexpr int kIdToast = 1014;
+constexpr int kIdDl = 1015;
+constexpr int kIdShare = 1016;
+constexpr int kIdMenu = 1017;
+constexpr int kIdMenuNewTab = 2001;
+constexpr int kIdMenuDl = 2002;
+constexpr int kIdMenuHistory = 2003;
+constexpr int kIdMenuBm = 2004;
+constexpr int kIdMenuNotes = 2005;
+constexpr int kIdMenuAccount = 2006;
+constexpr int kIdMenuSaveSite = 2007;
+constexpr int kIdMenuPrint = 2008;
+constexpr int kIdMenuIso = 2009;
+constexpr int kIdMenuTor = 2010;
+constexpr int kIdMenuJs = 2011;
+constexpr int kIdMenuThemes = 2012;
+constexpr int kIdMenuExts = 2013;
+constexpr int kIdMenuSettings = 2014;
+constexpr int kIdMenuDevtools = 2015;
 constexpr UINT kMsgToast = WM_APP + 11;
 
 std::wstring to_wide(const std::string& s) {
@@ -78,49 +100,54 @@ std::string to_utf8(const std::wstring& w) {
     return out;
 }
 
-std::string normalize_url(const std::string& raw, const UserConfig& cfg) {
-    std::string s = raw;
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
-    if (s.empty() || s == "about:home") return "prowseir://home/";
-    if (s == "about:bookmarks") return "prowseir://bookmarks/";
-    if (s.rfind("?w ", 0) == 0) return "https://en.wikipedia.org/w/index.php?search=" + url_encode(s.substr(3));
-    if (s.rfind("?s ", 0) == 0) return "https://scholar.google.com/scholar?q=" + url_encode(s.substr(3));
-    if (s.rfind("?b ", 0) == 0) return "https://search.brave.com/search?q=" + url_encode(s.substr(3));
-    if (s.rfind("?ddg ", 0) == 0) return "https://duckduckgo.com/?q=" + url_encode(s.substr(5));
-    if (s.rfind("http://", 0) == 0 || s.rfind("https://", 0) == 0 ||
-        s.rfind("file://", 0) == 0 || s.rfind("prowseir://", 0) == 0) {
-        return s;
-    }
-    if (s.find('.') != std::string::npos && s.find(' ') == std::string::npos) {
-        return "https://" + s;
-    }
-    return cfg.search_url_for(url_encode(s));
-}
+std::string normalize_url(const std::string& raw, const UserConfig& cfg) { return normalize_browser_input(raw, cfg); }
 
-std::string inline_logo_data_uri() {
-    fs::path exe = platform::executable_dir();
-    for (const fs::path& p : {exe / "assets/prowseir.svg", fs::path("assets/prowseir.svg")}) {
-        std::error_code ec;
-        if (fs::exists(p, ec)) {
-            std::ifstream in(p, std::ios::binary);
-            std::ostringstream ss; ss << in.rdbuf();
-            return "data:image/svg+xml;utf8," + url_encode(ss.str());
+void copy_text_win32(HWND hwnd, const std::string& utf8) {
+    if (utf8.empty() || !OpenClipboard(hwnd)) return;
+    EmptyClipboard();
+    std::wstring w = to_wide(utf8);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t));
+    if (mem) {
+        void* ptr = GlobalLock(mem);
+        if (ptr) {
+            memcpy(ptr, w.c_str(), (w.size() + 1) * sizeof(wchar_t));
+            GlobalUnlock(mem);
+            SetClipboardData(CF_UNICODETEXT, mem);
+        } else {
+            GlobalFree(mem);
         }
     }
-    return {};
+    CloseClipboard();
 }
 
-std::string replace_logo_uri(std::string html) {
-    std::string data_uri = inline_logo_data_uri();
-    if (data_uri.empty()) return html;
-    std::string needle = "prowseir://logo/";
-    size_t pos = 0;
-    while ((pos = html.find(needle, pos)) != std::string::npos) {
-        html.replace(pos, needle.size(), data_uri);
-        pos += data_uri.size();
+std::string origin_of_win(const std::string& raw) {
+    size_t pos = raw.find("://");
+    if (pos == std::string::npos) return {};
+    size_t s = pos + 3, e = raw.find_first_of("/?#", s);
+    std::string sch = raw.substr(0, pos), host = (e == std::string::npos) ? raw.substr(s) : raw.substr(s, e - s);
+    for (char& c : sch) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return host.empty() ? std::string{} : (sch + "://" + host);
+}
+
+std::string extract_json_str_win(const std::string& json, const std::string& key) {
+    std::string pat = "\"" + key + "\"";
+    size_t k = json.find(pat);
+    if (k == std::string::npos) return {};
+    size_t col = json.find(':', k + pat.size());
+    if (col == std::string::npos) return {};
+    size_t i = col + 1;
+    while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
+    if (i >= json.size() || json[i] != '"') return {};
+    ++i;
+    std::string v;
+    while (i < json.size()) {
+        char ch = json[i++];
+        if (ch == '\\' && i < json.size()) v.push_back(json[i++]);
+        else if (ch == '"') return v;
+        else if (static_cast<unsigned char>(ch) >= 0x20) v.push_back(ch);
     }
-    return html;
+    return {};
 }
 
 } // namespace
@@ -130,6 +157,8 @@ struct BrowserApp::Impl {
     BookmarkManager& bookmarks;
     UserConfig& config;
     ExtensionsManager extensions;
+    AccountSession account;
+    std::vector<DownloadItemInfo> downloads;
 
     HWND hwnd = nullptr;
     HWND url_edit = nullptr;
@@ -143,15 +172,33 @@ struct BrowserApp::Impl {
     ComPtr<ICoreWebView2> webview;
     std::string current_url = "prowseir://home/";
     std::string initial_url;
+    bool internal_doc = false;
+    bool pending_internal_doc = false;
+    std::string pending_tor_url;
+    bool is_fullscreen = false;
+    bool is_auto_media_fs = false;
+    DWORD saved_style = 0;
+    WINDOWPLACEMENT saved_placement{sizeof(WINDOWPLACEMENT)};
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
+        if (config.bridge_token.empty()) config.bridge_token = UserConfig::new_bridge_token();
+        account = load_account_session(UserConfig::data_root_dir());
         extensions.init(config.extensions_dir());
     }
 
     std::string build_user_agent() const {
-        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Prowseir/1.0.0 (Base; Theme/" +
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Horeyeus/2.0.0 (Theme/" +
                config.theme_name() + ")";
+    }
+
+    std::string build_boot_flags_js() const {
+        return "(function(){try{window.__PROWSEIR_VIM_MODE__=" + std::string(config.vim_mode_enabled ? "true" : "false") + ";"
+               "window.__PROWSEIR_AUTO_FS_VIDEO__=" + std::string(config.auto_fullscreen_videos ? "true" : "false") + ";"
+               "window.__PROWSEIR_SMOOTH_MEDIA__=" + std::string(config.smooth_media_playback ? "true" : "false") + ";"
+               "window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
+               "window.__PROWSEIR_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__PROWSEIR_THEME__,bridge:true};"
+               "window.dispatchEvent(new CustomEvent('prowseir-theme-change',{detail:{theme:window.__PROWSEIR_THEME__}}));}catch(_){}})();";
     }
 
     void sync_theme_to_webview() {
@@ -159,49 +206,87 @@ struct BrowserApp::Impl {
         ComPtr<ICoreWebView2Settings> s;
         if (SUCCEEDED(webview->get_Settings(&s)) && s) {
             ComPtr<ICoreWebView2Settings2> s2;
-            if (SUCCEEDED(s.As(&s2)) && s2) {
-                s2->put_UserAgent(to_wide(build_user_agent()).c_str());
-            }
+            if (SUCCEEDED(s.As(&s2)) && s2) s2->put_UserAgent(to_wide(build_user_agent()).c_str());
         }
-        std::string js =
-            "(function(){try{window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
-            "window.__PROWSEIR_BROWSER__={product:'Prowseir',tier:'Base',version:'1.0.0',theme:window.__PROWSEIR_THEME__,bridge:true};"
-            "window.dispatchEvent(new CustomEvent('prowseir-theme-change',{detail:{theme:window.__PROWSEIR_THEME__}}));}catch(_){}})();";
-        webview->ExecuteScript(to_wide(js).c_str(), nullptr);
+        webview->ExecuteScript(to_wide(build_boot_flags_js()).c_str(), nullptr);
+    }
+
+    void set_fullscreen(bool enable, bool from_auto_media = false) {
+        if (!hwnd) return;
+        if (enable == is_fullscreen) {
+            if (enable) is_auto_media_fs = is_auto_media_fs || from_auto_media;
+            return;
+        }
+        is_fullscreen = enable;
+        is_auto_media_fs = enable && from_auto_media;
+        if (enable) {
+            saved_style = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
+            saved_placement.length = sizeof(WINDOWPLACEMENT);
+            GetWindowPlacement(hwnd, &saved_placement);
+            MONITORINFO mi{sizeof(MONITORINFO)};
+            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                SetWindowLongW(hwnd, GWL_STYLE, saved_style & ~WS_OVERLAPPEDWINDOW);
+                SetWindowPos(hwnd, HWND_TOP,
+                             mi.rcMonitor.left, mi.rcMonitor.top,
+                             mi.rcMonitor.right - mi.rcMonitor.left,
+                             mi.rcMonitor.bottom - mi.rcMonitor.top,
+                             SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            }
+        } else {
+            SetWindowLongW(hwnd, GWL_STYLE, saved_style ? saved_style : (WS_OVERLAPPEDWINDOW | WS_VISIBLE));
+            SetWindowPlacement(hwnd, &saved_placement);
+            SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+        layout();
     }
 
     void set_toast(const std::string& msg) {
         if (!hwnd) return;
-        auto* copy = new std::string(msg);
-        PostMessageW(hwnd, kMsgToast, 0, reinterpret_cast<LPARAM>(copy));
+        PostMessageW(hwnd, kMsgToast, 0, reinterpret_cast<LPARAM>(new std::string(msg)));
+    }
+
+    void apply_js_policy() {
+        if (!webview) return;
+        ComPtr<ICoreWebView2Settings> st;
+        if (SUCCEEDED(webview->get_Settings(&st)) && st) {
+            BOOL allow = (current_url.rfind("prowseir://", 0) == 0) || !config.js_blocker_enabled;
+            st->put_IsScriptEnabled(allow);
+        }
+    }
+
+    void apply_scale() {
+        if (controller) controller->put_ZoomFactor(config.ui_scale * config.default_zoom);
     }
 
     void layout() {
         if (!hwnd) return;
         RECT rc{};
         GetClientRect(hwnd, &rc);
-        int w = rc.right - rc.left;
-        int h = rc.bottom - rc.top;
-        int top_h = 36;
-        int bot_h = 52;
-
+        int w = rc.right - rc.left, h = rc.bottom - rc.top;
+        int show_chrome = is_fullscreen ? SW_HIDE : SW_SHOW;
+        for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdGo, kIdDl, kIdShare, kIdTheme, kIdMenu, kIdToast}) {
+            ShowWindow(GetDlgItem(hwnd, id), show_chrome);
+        }
+        int show_cmd = (!is_fullscreen && config.vim_mode_enabled) ? SW_SHOW : SW_HIDE;
+        ShowWindow(cmd_edit, show_cmd);
+        ShowWindow(GetDlgItem(hwnd, kIdRunCmd), show_cmd);
+        if (is_fullscreen) {
+            if (controller) {
+                RECT wrc{0, 0, w, h};
+                controller->put_Bounds(wrc);
+            }
+            return;
+        }
+        int top_h = 36, bot_h = config.vim_mode_enabled ? 52 : 24;
         int x = 4;
-        auto place = [&](int id, int bw) {
-            MoveWindow(GetDlgItem(hwnd, id), x, 4, bw, 28, TRUE);
-            x += bw + 4;
-        };
-        place(kIdBack, 30);
-        place(kIdFwd, 30);
-        place(kIdReload, 32);
-        place(kIdHome, 54);
-        int right_btns = 40 + 32 + 38 + 64 + 20;
+        auto place = [&](int id, int bw) { MoveWindow(GetDlgItem(hwnd, id), x, 4, bw, 28, TRUE); x += bw + 4; };
+        place(kIdBack, 32); place(kIdFwd, 32); place(kIdReload, 32); place(kIdHome, 34);
+        int right_btns = 40 + 40 + 40 + 40 + 40 + 16;
         int url_w = std::max(140, w - x - right_btns);
         MoveWindow(url_edit, x, 4, url_w, 28, TRUE);
         x += url_w + 4;
-        place(kIdGo, 36);
-        place(kIdBm, 28);
-        place(kIdBms, 34);
-        place(kIdSettings, 74);
+        place(kIdGo, 36); place(kIdDl, 36); place(kIdShare, 36); place(kIdTheme, 36); place(kIdMenu, 36);
 
         int web_h = std::max(100, h - top_h - bot_h);
         if (controller) {
@@ -214,25 +299,38 @@ struct BrowserApp::Impl {
     }
 
     void navigate(const std::string& raw) {
-        std::string u = normalize_url(raw, config);
+        if (is_auto_media_fs) set_fullscreen(false, false);
+        std::string u = raw=="prowseir://tor-blocked/"?raw:normalize_url(raw, config);
+        internal_doc = false;
+        pending_internal_doc = u.rfind("prowseir://",0)==0;
+        if(config.tor_whole_browser && !pending_internal_doc) {
+            pending_tor_url=u;
+            set_toast("Tor blocked (fail-closed): this WebView2 build has no verified per-view SOCKS routing.");
+            webview->Stop();
+            u="prowseir://tor-blocked/";pending_internal_doc=true;
+        }
         current_url = u;
         SetWindowTextW(url_edit, to_wide(u).c_str());
         if (!webview) return;
-
+        apply_js_policy();
         if (u.rfind("prowseir://", 0) == 0) {
             std::string html;
-            if (u.find("prowseir://bookmarks") == 0) {
-                html = build_bookmarks_page_html(bookmarks, config);
-            } else if (u.find("prowseir://notes") == 0) {
-                html = build_notes_page_html(config);
-            } else if (u.find("prowseir://settings") == 0 || u.find("prowseir://extensions") == 0) {
-                std::string tab = (u.find("prowseir://extensions") == 0 || u.find("tab=extensions") != std::string::npos)
-                    ? "extensions" : (u.find("tab=themes") != std::string::npos ? "themes" : "general");
-                html = build_settings_page_html(config, extensions, tab);
-            } else {
-                html = build_home_page_html(bookmarks, config);
-            }
-            html = replace_logo_uri(std::move(html));
+            if(u=="prowseir://tor-blocked/") html=build_tor_blocked_page_html(config);
+            else if (u.find("prowseir://bookmarks") == 0) html = build_bookmarks_page_html(bookmarks, config);
+            else if (u.find("prowseir://downloads") == 0) html = build_downloads_page_html(downloads, config);
+            else if (u.find("prowseir://history") == 0) html = build_history_page_html(privacy.history(), config);
+            else if (u.find("prowseir://account") == 0) html = build_account_page_html(account, config);
+            else if (u.find("prowseir://notes") == 0) html = build_notes_page_html(config);
+            else if (u.find("prowseir://settings") == 0 || u.find("prowseir://extensions") == 0) {
+                std::string tab = "general";
+                if (u.find("prowseir://extensions") == 0 || u.find("tab=extensions") != std::string::npos) tab = "extensions";
+                else if (u.find("tab=privacy") != std::string::npos) tab = "privacy";
+                else if (u.find("tab=account") != std::string::npos) tab = "account";
+                else if (u.find("tab=themes") != std::string::npos) tab = "themes";
+                else if (u.find("tab=advanced") != std::string::npos) tab = "advanced";
+                html = build_settings_page_html(config, extensions, tab, &privacy, account);
+            } else html = build_home_page_html(bookmarks, config, &privacy, account);
+            html.insert(0,"<script>window.webkit={messageHandlers:{prowseir:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
             webview->NavigateToString(to_wide(html).c_str());
         } else {
             webview->Navigate(to_wide(u).c_str());
@@ -242,43 +340,145 @@ struct BrowserApp::Impl {
     void execute_command(const std::string& raw) {
         std::string cmd = raw;
         while (!cmd.empty() && (cmd.front() == ':' || std::isspace(static_cast<unsigned char>(cmd.front())))) cmd.erase(cmd.begin());
-        if (cmd == "q" || cmd == "quit") {
-            DestroyWindow(hwnd);
-        } else if (cmd == "s" || cmd == "save") {
-            privacy.save_all_browsing_data({current_url}, [this](const std::string& st) { set_toast(st); });
-        } else if (cmd == "rt" || cmd == "rmtrackers") {
+        if (cmd == "q" || cmd == "quit") DestroyWindow(hwnd);
+        else if (cmd == "s") privacy.save_all_browsing_data({current_url}, [this](const std::string& st) { set_toast(st); });
+        else if (cmd == "rt") {
             if (webview) webview->ExecuteScript(to_wide(kStripDomTrackersScript).c_str(), nullptr);
             privacy.remove_trackers({}, [this](const std::string& st) { set_toast(st); });
-        } else if (cmd == "rc" || cmd == "rmcookies") {
+        } else if (cmd == "rc") {
             if (webview) webview->ExecuteScript(to_wide(kClearDocCookiesScript).c_str(), nullptr);
             privacy.remove_all_cookies({}, [this](const std::string& st) { set_toast(st); });
-        } else if (cmd == "c" || cmd == "clearcache") {
-            privacy.purge_cache_now();
-            set_toast("CACHE PURGED NOW (auto-deletes on close).");
-        } else if (cmd.rfind("theme ", 0) == 0) {
-            config.set_theme_by_name(cmd.substr(6));
-            config.save();
-            set_toast("Theme switched to: " + config.theme_name());
-            if (current_url.rfind("prowseir://", 0) == 0) navigate(current_url);
+        } else if (cmd == "isolate" || cmd == "iso") {
+            config.isolate_tabs = !config.isolate_tabs;
+            config.isolate_tabs=false;
+            set_toast("ISO unavailable: this WebView2 build uses one profile; isolation has not been enabled.");
+        } else if (cmd == "tor") {
+            config.tor_whole_browser = !config.tor_whole_browser;
+            if(config.tor_whole_browser)navigate(current_url);
+            set_toast(config.tor_whole_browser ? "TOR BLOCKED (FAIL-CLOSED): SOCKS routing unavailable in this build" : "TOR MODE OFF");
+        } else if (cmd == "js" || cmd == "jsblock") {
+            config.js_blocker_enabled = !config.js_blocker_enabled;
+            apply_js_policy();
+            if (webview && current_url.rfind("prowseir://", 0) != 0) webview->Reload();
+            set_toast(config.js_blocker_enabled ? "JS BLOCKER ON" : "JS BLOCKER OFF");
+        } else if (cmd.rfind("scale ", 0) == 0) {
+            try {
+                double v = std::stod(cmd.substr(6));
+                if (v > 3.0) v /= 100.0;
+                config.set_ui_scale(v); config.save(); apply_scale();
+                set_toast("WINDOW SCALE -> " + std::to_string(static_cast<int>(std::round(config.ui_scale * 100.0))) + "%");
+            } catch (...) {}
         } else if (cmd == "theme") {
-            config.cycle_theme();
-            config.save();
-            set_toast("Theme switched to: " + config.theme_name());
+            config.cycle_theme(); config.save();
+            sync_theme_to_webview();
+            set_toast("Theme: " + config.theme_name());
             if (current_url.rfind("prowseir://", 0) == 0) navigate(current_url);
-        } else if (cmd.rfind("engine ", 0) == 0) {
-            config.search_engine = cmd.substr(7);
+        } else if (cmd == "fs" || cmd == "fullscreen") {
+            set_fullscreen(!is_fullscreen, false);
+        } else if (cmd == "autofs") {
+            config.auto_fullscreen_videos = !config.auto_fullscreen_videos;
             config.save();
-            set_toast("Search engine: " + config.search_engine);
-        } else if (cmd == "b" || cmd == "bm") {
-            bookmarks.add_or_update_page(current_url, current_url);
-            set_toast("BOOKMARKED: " + current_url);
-        } else if (cmd == "bms" || cmd == "bookmarks") {
-            navigate("prowseir://bookmarks/");
-        } else if (cmd == "home") {
-            navigate("prowseir://home/");
-        } else if (!cmd.empty()) {
-            navigate(cmd);
+            sync_theme_to_webview();
+            set_toast(std::string("AUTO FULL-SCREEN VIDEOS -> ") + (config.auto_fullscreen_videos ? "ON" : "OFF"));
+        } else if (cmd == "smoothmedia" || cmd == "smooth") {
+            config.smooth_media_playback = !config.smooth_media_playback;
+            config.save();
+            sync_theme_to_webview();
+            set_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (config.smooth_media_playback ? "ON" : "OFF"));
+        } else if (cmd == "b") { bookmarks.add_or_update_page(current_url, current_url); set_toast("BOOKMARKED"); }
+        else if (cmd == "bms") navigate("prowseir://bookmarks/");
+        else if (cmd == "home") navigate(config.homepage);
+        else if (cmd == "settings") navigate("prowseir://settings/");
+        else if (cmd == "c") privacy.purge_cache_now();
+        else if (cmd == "devtools") {if(webview)webview->OpenDevToolsWindow();}
+        else if (cmd == "cleantrack") {config.strip_tracking_params=!config.strip_tracking_params;config.save();}
+        else if (cmd.rfind("tortab",0)==0) {config.tor_whole_browser=true;set_toast("Tor blocked (fail-closed): SOCKS routing unavailable");}
+        else if (cmd.rfind("tiso",0)==0) set_toast("ISO unavailable: no independent WebView2 profile");
+        else if (!cmd.empty()) navigate(cmd);
+    }
+
+    void handle_message(std::string msg, const std::string& source) {
+        if(msg.size()>24*1024*1024)return;
+        const std::string prefix="@internal:"+config.bridge_token+":";
+        std::string allowedProj=origin_of_win(account.api_origin.empty()?"https://prowseir.prowseir.workers.dev":account.api_origin);
+        bool trusted=internal_doc && source=="about:blank" && msg.rfind(prefix,0)==0;
+        if(trusted)msg.erase(0,prefix.size());
+        else if(msg=="open_cmd") {if(config.vim_mode_enabled)SetFocus(cmd_edit);return;}
+        else if(msg=="media_fs:enter") {
+            if(config.auto_fullscreen_videos && !internal_doc && current_url.rfind("prowseir://",0)!=0) set_fullscreen(true,true);
+            return;
+        } else if(msg=="media_fs:exit") {
+            if(is_auto_media_fs) set_fullscreen(false,false);
+            return;
+        } else if(msg.rfind("resources:",0)==0) {
+            std::vector<std::string> hosts;std::istringstream ss(msg.substr(10));std::string h;
+            while(std::getline(ss,h,','))if(!h.empty())hosts.push_back(h);
+            privacy.observe_third_party_hosts(hosts);return;
         }
+        else if(msg.rfind("ext_install:",0)==0 && msg.size()<=1024*1024 && source.rfind("https://",0)==0) {}
+        else if(msg.rfind("theme_install:",0)==0 && msg.size()<=65536 && source.rfind("https://",0)==0) {}
+        else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && origin_of_win(source)==allowedProj) {}
+        else return;
+        if(msg=="tor_retry") {set_toast("Tor still blocked: no verified per-view SOCKS routing in this build");return;}
+        if(msg=="tor_direct") {config.tor_whole_browser=false;auto target=pending_tor_url;pending_tor_url.clear();if(!target.empty())navigate(target);return;}
+        if(msg=="devtools" || msg=="cfg_devtools") {if(webview)webview->OpenDevToolsWindow();return;}
+        if(msg=="share_url") {copy_text_win32(hwnd,current_url);set_toast("SHARE LINK COPIED -> "+current_url);return;}
+        if(msg=="dl_clear_done:") {downloads.clear();navigate("prowseir://downloads/");return;}
+        if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate("prowseir://settings/?tab=privacy");return;}
+        if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate("prowseir://settings/?tab=privacy");return;}
+        if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate("prowseir://settings/?tab=privacy");return;}
+        if(msg=="history_clear:") {privacy.clear_history();navigate("prowseir://history/");return;}
+        if(msg.rfind("account_sync:",0)==0) {
+            std::string p=msg.substr(13),u=extract_json_str_win(p,"username"),t=extract_json_str_win(p,"token");
+            if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(internal_doc)navigate("prowseir://account/");set_toast("Signed in -> @"+u);}
+            return;
+        }
+        if(msg=="account_signout:") {account=AccountSession{};clear_account_session(UserConfig::data_root_dir());if(internal_doc)navigate("prowseir://account/");set_toast("Signed out");return;}
+        if(msg.rfind("cfg_auto_update:",0)==0) {config.auto_update_enabled=msg.substr(16)=="1";config.save();navigate("prowseir://settings/");return;}
+        if(msg.rfind("cfg_strict_trk:",0)==0) {config.strict_tracker_block_on_start=msg.substr(15)=="1";config.save();navigate("prowseir://settings/?tab=privacy");return;}
+        if(msg=="priv_isolate_toggle" || msg=="priv_new_iso_tab")execute_command("isolate");
+        else if(msg=="priv_tor_browser_toggle" || msg=="priv_new_tor_tab")execute_command("tor");
+        else if(msg=="priv_js_toggle")execute_command("js");
+        else if(msg.rfind("priv_scale:",0)==0)execute_command("scale "+msg.substr(11));
+        else if(msg.rfind("cfg_autofs:",0)==0) {
+            config.auto_fullscreen_videos=msg.substr(11)=="1";config.save();sync_theme_to_webview();navigate("prowseir://settings/");
+            set_toast(std::string("AUTO FULL-SCREEN VIDEOS -> ")+(config.auto_fullscreen_videos?"ON":"OFF"));return;
+        } else if(msg.rfind("cfg_smooth_media:",0)==0) {
+            config.smooth_media_playback=msg.substr(17)=="1";config.save();sync_theme_to_webview();navigate("prowseir://settings/");
+            set_toast(std::string("SMOOTH MEDIA PLAYBACK -> ")+(config.smooth_media_playback?"ON":"OFF"));return;
+        }
+        else if(msg.rfind("cfg_hardware:",0)==0)config.hardware_acceleration=msg.substr(13)=="1";
+        else if(msg.rfind("cfg_cleantrack:",0)==0)config.strip_tracking_params=msg.substr(15)=="1";
+        else if(msg.rfind("cfg_engine:",0)==0)config.search_engine=msg.substr(11);
+        else if(msg.rfind("cfg_theme:",0)==0) {if(msg.substr(10)=="cycle")config.cycle_theme();else config.set_theme_by_name(msg.substr(10));sync_theme_to_webview();if(current_url.rfind("prowseir://",0)==0)navigate("prowseir://settings/?tab=themes");}
+        else if(msg.rfind("theme_import:",0)==0 || msg.rfind("theme_install:",0)==0) {
+            size_t off=(msg.rfind("theme_install:",0)==0)?14:13;
+            if(config.import_shared_theme(msg.substr(off),true)) {
+                sync_theme_to_webview();
+                if(off==13)navigate("prowseir://settings/?tab=themes");
+                set_toast("Shared theme applied -> "+config.custom_theme_label);
+            }
+        }
+        else if(msg.rfind("cfg_vim_mode:",0)==0) {config.vim_mode_enabled=msg.substr(13)=="1";layout();sync_theme_to_webview();}
+        else if(msg.rfind("cfg_homepage:",0)==0)config.homepage=normalize_browser_input(msg.substr(13),config);
+        else if(msg.rfind("cfg_popups:",0)==0)config.allow_popups=msg.substr(11)=="1";
+        else if(msg.rfind("cfg_zoom:",0)==0) {try {double z=std::stod(msg.substr(9))/100;if(std::isfinite(z))config.default_zoom=std::clamp(z,0.5,2.5);apply_scale();}catch(...) {}}
+        else if(msg.rfind("cfg_tor_port:",0)==0) {try{int port=std::stoi(msg.substr(13));if(port>0&&port<=65535)config.tor_socks_port=port;}catch(...) {}}
+        else if(msg=="cfg_export")set_toast("Config exported -> "+config.export_config_to_file());
+        else if(msg.rfind("cfg_import:",0)==0) {config.import_config_text(msg.substr(11));layout();apply_scale();}
+        else if(msg.rfind("notes_sync:",0)==0) {if(!save_notes_store_json(msg.substr(11)))set_toast("Notes save failed");}
+        else if(msg.rfind("notes_save:",0)==0) {if(handle_notes_save_file_message(msg.substr(11)).empty())set_toast("Note export failed");}
+        else if(msg.rfind("bm_del_page:",0)==0) {bookmarks.remove_page(msg.substr(12));navigate("prowseir://bookmarks/");}
+        else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
+            bool install=msg.rfind("ext_install:",0)==0;
+            auto ext=ExtensionsManager::parse_json_payload(msg.substr(install?12:9));
+            if(install && MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?").c_str(),L"Prowseir Extension Consent",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+            auto saved=extensions.install_or_update(ext);
+            if(saved.id.empty()) {set_toast("Extension save failed");return;}
+            if(webview)webview->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(),nullptr);
+        } else if(msg.rfind("ext_toggle:",0)==0) {auto id=msg.substr(11);if(auto* ex=extensions.find(id))extensions.set_enabled(id,!ex->enabled);}
+        else if(msg.rfind("ext_delete:",0)==0)extensions.remove(msg.substr(11));
+        config.save();
     }
 
     void init_webview() {
@@ -287,10 +487,7 @@ struct BrowserApp::Impl {
             nullptr, user_data.c_str(), nullptr,
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [this](HRESULT hr, ICoreWebView2Environment* created_env) -> HRESULT {
-                    if (FAILED(hr) || !created_env) {
-                        set_toast("Microsoft Edge WebView2 Runtime is required (pre-installed on Windows 10/11).");
-                        return S_OK;
-                    }
+                    if (FAILED(hr) || !created_env) return S_OK;
                     env = created_env;
                     env->CreateCoreWebView2Controller(
                         hwnd,
@@ -300,123 +497,80 @@ struct BrowserApp::Impl {
                                 controller = ctrl;
                                 controller->get_CoreWebView2(&webview);
                                 layout();
-
-                                const wchar_t* shim =
-                                    L"window.webkit={messageHandlers:{prowseir:{postMessage:function(m){"
-                                    L"window.chrome.webview.postMessage(String(m));}}}};";
-                                webview->AddScriptToExecuteOnDocumentCreated(shim, nullptr);
-                                webview->AddScriptToExecuteOnDocumentCreated(to_wide(kBootUserScript).c_str(), nullptr);
-                                std::string activeExt = extensions.build_all_active_script();
-                                if (!activeExt.empty()) {
-                                    webview->AddScriptToExecuteOnDocumentCreated(to_wide(activeExt).c_str(), nullptr);
+                                apply_scale();
+                                ComPtr<ICoreWebView2Settings> st;
+                                if (SUCCEEDED(webview->get_Settings(&st)) && st) {
+                                    ComPtr<ICoreWebView2Settings2> s2;
+                                    if (SUCCEEDED(st.As(&s2)) && s2) s2->put_UserAgent(to_wide(build_user_agent()).c_str());
                                 }
+                                EventRegistrationToken token{};
+                                webview->AddScriptToExecuteOnDocumentCreated(
+                                    L"window.webkit={messageHandlers:{prowseir:{postMessage:function(m){window.chrome.webview.postMessage(String(m));}}}};",nullptr);
+                                webview->AddScriptToExecuteOnDocumentCreated(to_wide(kBootUserScript).c_str(),nullptr);
+                                webview->AddScriptToExecuteOnDocumentCreated(to_wide(build_boot_flags_js()).c_str(),nullptr);
                                 sync_theme_to_webview();
-
-                                EventRegistrationToken tok{};
-                                webview->add_WebMessageReceived(
-                                    Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                                        [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                                            LPWSTR wmsg = nullptr;
-                                            if (SUCCEEDED(args->TryGetWebMessageAsString(&wmsg)) && wmsg) {
-                                                std::string msg = to_utf8(wmsg);
-                                                CoTaskMemFree(wmsg);
-                                                if (msg == "open_cmd") {
-                                                    SetFocus(cmd_edit);
-                                                } else if (msg == "cfg_theme:cycle") {
-                                                    execute_command("theme");
-                                                    sync_theme_to_webview();
-                                                } else if (msg.rfind("cfg_theme:", 0) == 0) {
-                                                    config.set_theme_by_name(msg.substr(10));
-                                                    config.save();
-                                                    sync_theme_to_webview();
-                                                    navigate("prowseir://settings/?tab=themes");
-                                                } else if (msg.rfind("cfg_engine:", 0) == 0) {
-                                                    config.search_engine = msg.substr(11);
-                                                    config.save();
-                                                    set_toast("Search engine: " + config.search_engine);
-                                                } else if (msg.rfind("cfg_popups:", 0) == 0) {
-                                                    config.allow_popups = (msg.substr(11) == "1");
-                                                    config.save();
-                                                    navigate("prowseir://settings/");
-                                                } else if (msg == "cfg_export") {
-                                                    set_toast("Config exported -> " + config.export_config_to_file());
-                                                } else if (msg.rfind("notes_sync:", 0) == 0) {
-                                                    save_notes_store_json(msg.substr(11));
-                                                } else if (msg.rfind("notes_save:", 0) == 0) {
-                                                    std::string saved = handle_notes_save_file_message(msg.substr(11));
-                                                    if (!saved.empty()) set_toast("Saved note file -> " + saved);
-                                                } else if (msg.rfind("cfg_import:", 0) == 0) {
-                                                    config.import_config_text(msg.substr(11));
-                                                    config.save();
-                                                    sync_theme_to_webview();
-                                                    navigate("prowseir://settings/");
-                                                } else if (msg.rfind("ext_install:", 0) == 0) {
-                                                    ProwseirExtension ext = ExtensionsManager::parse_json_payload(msg.substr(12));
-                                                    int r = MessageBoxW(hwnd,
-                                                        L"Use this extension GLOBALLY across all websites?\nYES = Global (All Sites)\nNO = Specific Website Only\nCANCEL = Abort",
-                                                        to_wide("Install Extension: " + ext.name).c_str(),
-                                                        MB_YESNOCANCEL | MB_ICONQUESTION);
-                                                    if (r != IDCANCEL) {
-                                                        ext.global = (r == IDYES);
-                                                        ext.enabled = true;
-                                                        if (ext.global) ext.site_pattern = "*";
-                                                        auto saved = extensions.install_or_update(ext);
-                                                        webview->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(), nullptr);
-                                                        set_toast("Installed live extension: " + saved.name);
-                                                    }
-                                                } else if (msg.rfind("ext_save:", 0) == 0) {
-                                                    auto saved = extensions.install_or_update(ExtensionsManager::parse_json_payload(msg.substr(9)));
-                                                    webview->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(), nullptr);
-                                                    navigate("prowseir://extensions/");
-                                                } else if (msg.rfind("ext_toggle:", 0) == 0) {
-                                                    std::string id = msg.substr(11);
-                                                    if (const auto* ex = extensions.find(id)) {
-                                                        extensions.set_enabled(id, !ex->enabled);
-                                                        if (const auto* up = extensions.find(id))
-                                                            webview->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(*up)).c_str(), nullptr);
-                                                        navigate("prowseir://extensions/");
-                                                    }
-                                                } else if (msg.rfind("ext_delete:", 0) == 0) {
-                                                    std::string id = msg.substr(11);
-                                                    extensions.remove(id);
-                                                    webview->ExecuteScript(to_wide(ExtensionsManager::build_live_remove_script(id)).c_str(), nullptr);
-                                                    navigate("prowseir://extensions/");
-                                                } else if (msg.rfind("resources:", 0) == 0) {
-                                                    std::vector<std::string> hosts;
-                                                    std::istringstream ss(msg.substr(10));
-                                                    std::string h;
-                                                    while (std::getline(ss, h, ',')) if (!h.empty()) hosts.push_back(h);
-                                                    privacy.observe_third_party_hosts(hosts);
-                                                } else if (msg.rfind("bm_del_page:", 0) == 0) {
-                                                    bookmarks.remove_page(msg.substr(12));
-                                                    navigate("prowseir://bookmarks/");
-                                                }
+                                webview->add_ContainsFullScreenElementChanged(
+                                    Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
+                                        [this](ICoreWebView2* sender, IUnknown*) -> HRESULT {
+                                            BOOL fs = FALSE;
+                                            if (sender && SUCCEEDED(sender->get_ContainsFullScreenElement(&fs))) {
+                                                set_fullscreen(fs == TRUE, false);
                                             }
                                             return S_OK;
                                         }).Get(),
-                                    &tok);
-
-                                webview->add_NavigationStarting(
-                                    Callback<ICoreWebView2NavigationStartingEventHandler>(
-                                        [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
-                                            LPWSTR wuri = nullptr;
-                                            if (SUCCEEDED(args->get_Uri(&wuri)) && wuri) {
-                                                std::string u = to_utf8(wuri);
-                                                CoTaskMemFree(wuri);
-                                                if (u.rfind("prowseir://", 0) == 0) {
-                                                    args->put_Cancel(TRUE);
-                                                    navigate(u);
-                                                } else if (u.rfind("http", 0) == 0) {
-                                                    current_url = u;
-                                                    SetWindowTextW(url_edit, to_wide(u).c_str());
-                                                    privacy.record_history(u);
-                                                }
+                                    &token);
+                                webview->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+                                    [this](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT {
+                                        LPWSTR value=nullptr,source=nullptr;
+                                        if(SUCCEEDED(args->TryGetWebMessageAsString(&value)) && value) {
+                                            args->get_Source(&source);handle_message(to_utf8(value),source?to_utf8(source):"");
+                                        }
+                                        CoTaskMemFree(value);CoTaskMemFree(source);return S_OK;
+                                    }).Get(),&token);
+                                webview->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+                                    [this](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs* args)->HRESULT {
+                                        LPWSTR raw=nullptr;args->get_Uri(&raw);std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
+                                        if(is_auto_media_fs)set_fullscreen(false,false);
+                                        internal_doc=false;
+                                        if(u=="about:blank" && pending_internal_doc)return S_OK;
+                                        pending_internal_doc=false;
+                                        if(u.rfind("prowseir://",0)==0) {args->put_Cancel(TRUE);navigate(u);return S_OK;}
+                                        if(!parse_web_address(u).valid || config.tor_whole_browser) {args->put_Cancel(TRUE);return S_OK;}
+                                        current_url=u;apply_js_policy();return S_OK;
+                                    }).Get(),&token);
+                                webview->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                                    [this](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs* args)->HRESULT {
+                                        args->put_Handled(TRUE);
+                                        if(config.allow_popups) {LPWSTR raw=nullptr;args->get_Uri(&raw);if(raw)navigate(to_utf8(raw));CoTaskMemFree(raw);}
+                                        return S_OK;
+                                    }).Get(),&token);
+                                controller->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                                    [this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* args)->HRESULT {
+                                        UINT key=0;COREWEBVIEW2_KEY_EVENT_KIND kind{};args->get_VirtualKey(&key);args->get_KeyEventKind(&kind);
+                                        if(kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) {
+                                            if(key==VK_F11) {
+                                                bool was_auto=is_auto_media_fs;
+                                                set_fullscreen(!is_fullscreen,false);
+                                                if(was_auto && webview)webview->ExecuteScript(L"try{if(window.__prowseirExitMediaFs)window.__prowseirExitMediaFs();}catch(_){}",nullptr);
+                                                args->put_Handled(TRUE);
+                                            } else if(key==VK_ESCAPE && is_auto_media_fs) {
+                                                set_fullscreen(false,false);
+                                                if(webview)webview->ExecuteScript(L"try{if(window.__prowseirExitMediaFs)window.__prowseirExitMediaFs();}catch(_){}",nullptr);
+                                                args->put_Handled(TRUE);
+                                            } else if(key==VK_F12 && webview) {
+                                                webview->OpenDevToolsWindow();
+                                                args->put_Handled(TRUE);
                                             }
-                                            return S_OK;
-                                        }).Get(),
-                                    &tok);
-
-                                navigate(initial_url.empty() ? "prowseir://home/" : initial_url);
+                                        }
+                                        return S_OK;
+                                    }).Get(),&token);
+                                webview->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                                    [this](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT {
+                                        BOOL ok=FALSE;args->get_IsSuccess(&ok);internal_doc=pending_internal_doc && ok;
+                                        if(ok && !internal_doc)webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
+                                        return S_OK;
+                                    }).Get(),&token);
+                                navigate(initial_url.empty() ? config.homepage : initial_url);
                                 return S_OK;
                             }).Get());
                     return S_OK;
@@ -424,7 +578,7 @@ struct BrowserApp::Impl {
     }
 };
 
-static LRESULT CALLBACK prowseir_base_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+static LRESULT CALLBACK prowseir_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
@@ -432,69 +586,87 @@ static LRESULT CALLBACK prowseir_base_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
         return TRUE;
     }
     if (!impl) return DefWindowProcW(hwnd, msg, wp, lp);
-
     switch (msg) {
-        case WM_SIZE:
-            impl->layout();
-            return 0;
+        case WM_SIZE: impl->layout(); return 0;
         case WM_COMMAND: {
             int id = LOWORD(wp);
             if (id == kIdBack && impl->webview) impl->webview->GoBack();
             else if (id == kIdFwd && impl->webview) impl->webview->GoForward();
             else if (id == kIdReload && impl->webview) impl->webview->Reload();
-            else if (id == kIdHome) impl->navigate("prowseir://home/");
-            else if (id == kIdGo) {
-                wchar_t buf[2048] = {};
-                GetWindowTextW(impl->url_edit, buf, 2047);
-                impl->navigate(to_utf8(buf));
-            } else if (id == kIdBm) impl->execute_command("b");
-            else if (id == kIdBms) impl->navigate("prowseir://bookmarks/");
-            else if (id == kIdSettings) impl->navigate("prowseir://settings/");
-            else if (id == kIdRunCmd) {
-                wchar_t buf[512] = {};
-                GetWindowTextW(impl->cmd_edit, buf, 511);
-                SetWindowTextW(impl->cmd_edit, L"");
-                impl->execute_command(to_utf8(buf));
+            else if (id == kIdHome) impl->navigate(impl->config.homepage);
+            else if (id == kIdGo) { wchar_t b[2048]={}; GetWindowTextW(impl->url_edit, b, 2047); impl->navigate(to_utf8(b)); }
+            else if (id == kIdDl) impl->navigate("prowseir://downloads/");
+            else if (id == kIdShare) { copy_text_win32(hwnd, impl->current_url); impl->set_toast("SHARE LINK COPIED -> " + impl->current_url); }
+            else if (id == kIdTheme) impl->navigate("prowseir://settings/");
+            else if (id == kIdMenu) {
+                HMENU hmenu = CreatePopupMenu();
+                AppendMenuW(hmenu, MF_STRING, kIdMenuNewTab, L"New Home Tab");
+                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(hmenu, MF_STRING, kIdMenuDl, L"Downloads Manager");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuHistory, L"History");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuBm, L"Bookmarks");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuNotes, L"Detective Notes");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuAccount, L"Project Account");
+                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(hmenu, MF_STRING, kIdMenuSaveSite, L"Save / Forget Current Site Data");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuPrint, L"Print / Save PDF");
+                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(hmenu, MF_STRING, kIdMenuIso, L"Toggle Tab Isolation");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuTor, L"Toggle Whole-Browser Tor");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuJs, L"Toggle JS Blocker");
+                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(hmenu, MF_STRING, kIdMenuThemes, L"Themes & Custom Studio");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuExts, L"Extensions Manager");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuSettings, L"All Settings");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuDevtools, L"DevTools Inspector");
+                RECT br{}; GetWindowRect(GetDlgItem(hwnd, kIdMenu), &br);
+                TrackPopupMenu(hmenu, TPM_RIGHTALIGN | TPM_TOPALIGN, br.right, br.bottom, 0, hwnd, nullptr);
+                DestroyMenu(hmenu);
             }
+            else if (id == kIdMenuNewTab) impl->navigate("prowseir://home/");
+            else if (id == kIdMenuDl) impl->navigate("prowseir://downloads/");
+            else if (id == kIdMenuHistory) impl->navigate("prowseir://history/");
+            else if (id == kIdMenuBm) impl->navigate("prowseir://bookmarks/");
+            else if (id == kIdMenuNotes) impl->navigate("prowseir://notes/");
+            else if (id == kIdMenuAccount) impl->navigate("prowseir://account/");
+            else if (id == kIdMenuSaveSite) {
+                std::string host = PrivacyManager::extract_site_host(impl->current_url);
+                if (host.empty()) impl->set_toast("Open a website first to save site data.");
+                else if (impl->privacy.is_site_saved(host)) { impl->privacy.remove_saved_site(host); impl->set_toast("REMOVED SAVED SITE DATA: " + host); }
+                else { impl->privacy.save_site_data(host, "{}"); impl->set_toast("SAVED SITE DATA FOR: " + host); }
+            }
+            else if (id == kIdMenuPrint && impl->webview) impl->webview->ExecuteScript(L"window.print()", nullptr);
+            else if (id == kIdMenuIso) impl->execute_command("isolate");
+            else if (id == kIdMenuTor) impl->execute_command("tor");
+            else if (id == kIdMenuJs) impl->execute_command("js");
+            else if (id == kIdMenuThemes) impl->navigate("prowseir://settings/?tab=themes");
+            else if (id == kIdMenuExts) impl->navigate("prowseir://extensions/");
+            else if (id == kIdMenuSettings) impl->navigate("prowseir://settings/");
+            else if (id == kIdMenuDevtools && impl->webview) impl->webview->OpenDevToolsWindow();
+            else if (id == kIdRunCmd) { wchar_t b[512]={}; GetWindowTextW(impl->cmd_edit, b, 511); SetWindowTextW(impl->cmd_edit, L""); impl->execute_command(to_utf8(b)); }
             return 0;
         }
         case kMsgToast: {
             auto* s = reinterpret_cast<std::string*>(lp);
-            if (s) {
-                SetWindowTextW(impl->toast_lbl, to_wide(*s).c_str());
-                delete s;
-            }
+            if (s) { SetWindowTextW(impl->toast_lbl, to_wide(*s).c_str()); delete s; }
             return 0;
         }
-        case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLOREDIT: {
-            HDC hdc = reinterpret_cast<HDC>(wp);
-            SetTextColor(hdc, RGB(255, 255, 255));
-            SetBkColor(hdc, RGB(9, 11, 16));
-            return reinterpret_cast<LRESULT>(impl->bg_brush);
-        }
         case WM_DESTROY:
-            impl->controller.Reset();
-            impl->webview.Reset();
+            impl->controller.Reset(); impl->webview.Reset();
             impl->privacy.shutdown_and_delete_cache();
             PostQuitMessage(0);
             return 0;
-        default:
-            return DefWindowProcW(hwnd, msg, wp, lp);
+        default: return DefWindowProcW(hwnd, msg, wp, lp);
     }
 }
 
-BrowserApp::BrowserApp(PrivacyManager& privacy,
-                       BookmarkManager& bookmarks,
-                       UserConfig& config)
+BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
     : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
-
 BrowserApp::~BrowserApp() {
     if (impl_->mono_font) DeleteObject(impl_->mono_font);
     if (impl_->bg_brush) DeleteObject(impl_->bg_brush);
     impl_->privacy.shutdown_and_delete_cache();
 }
-
 void BrowserApp::init_ui(const std::string& initial_url) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     impl_->initial_url = initial_url;
@@ -502,65 +674,35 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     impl_->mono_font = CreateFontW(16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                    DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                    CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
-
     WNDCLASSW wc{};
-    wc.lpfnWndProc = prowseir_base_wnd_proc;
+    wc.lpfnWndProc = prowseir_priv_wnd_proc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"ProwseirBaseWindowClass";
     wc.hbrBackground = impl_->bg_brush;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
-
-    impl_->hwnd = CreateWindowExW(
-        0, wc.lpszClassName, L"PROWSEIR BASE (FREE NO-AI BROWSER) // by roman a. s. arco",
-        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1320, 840,
-        nullptr, nullptr, wc.hInstance, impl_.get());
-
-    auto mkBtn = [&](int id, const wchar_t* label) {
-        HWND b = CreateWindowW(L"BUTTON", label, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                               0, 0, 40, 28, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)),
-                               wc.hInstance, nullptr);
+    impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"HOR EYE US // by roman a. s. arco",
+                                  WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1340, 860,
+                                  nullptr, nullptr, wc.hInstance, impl_.get());
+    auto mkBtn = [&](int id, const wchar_t* lbl) {
+        HWND b = CreateWindowW(L"BUTTON", lbl, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 40, 28,
+                               impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), wc.hInstance, nullptr);
         SendMessageW(b, WM_SETFONT, reinterpret_cast<WPARAM>(impl_->mono_font), TRUE);
     };
-
-    mkBtn(kIdBack, L"<");
-    mkBtn(kIdFwd, L">");
-    mkBtn(kIdReload, L"R");
-    mkBtn(kIdHome, L"HOME");
-    mkBtn(kIdGo, L"GO");
-    mkBtn(kIdBm, L"*");
-    mkBtn(kIdBms, L"BM");
-    mkBtn(kIdSettings, L"\x2699");
-    mkBtn(kIdRunCmd, L"RUN :");
-
-    impl_->url_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"prowseir://home/",
-                                      WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                      0, 0, 400, 28, impl_->hwnd,
-                                      reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdUrl)), wc.hInstance, nullptr);
-    impl_->cmd_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                                      WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                      0, 0, 400, 24, impl_->hwnd,
-                                      reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdCmd)), wc.hInstance, nullptr);
-    impl_->toast_lbl = CreateWindowW(L"STATIC", L"PROWSEIR BASE (NO AI) // Auto-delete cache ON // by roman a. s. arco",
-                                     WS_CHILD | WS_VISIBLE,
-                                     0, 0, 600, 18, impl_->hwnd,
-                                     reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdToast)), wc.hInstance, nullptr);
-
-    for (HWND h : {impl_->url_edit, impl_->cmd_edit, impl_->toast_lbl}) {
-        SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(impl_->mono_font), TRUE);
-    }
-
+    mkBtn(kIdBack, L"\x2190"); mkBtn(kIdFwd, L"\x2192"); mkBtn(kIdReload, L"\x21BB"); mkBtn(kIdHome, L"\x2302");
+    mkBtn(kIdGo, L"GO"); mkBtn(kIdDl, L"\x2193"); mkBtn(kIdShare, L"\x2197");
+    mkBtn(kIdTheme, L"\x2699"); mkBtn(kIdMenu, L"\x22EE"); mkBtn(kIdRunCmd, L"RUN :");
+    impl_->url_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"prowseir://home/", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                      0, 0, 400, 28, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdUrl)), wc.hInstance, nullptr);
+    impl_->cmd_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+                                      0, 0, 400, 24, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdCmd)), wc.hInstance, nullptr);
+    impl_->toast_lbl = CreateWindowW(L"STATIC", L"HOR EYE US // 100% Free Native Browser (Privacy Controls Opt-In)",
+                                     WS_CHILD | WS_VISIBLE, 0, 0, 600, 18, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdToast)), wc.hInstance, nullptr);
     impl_->layout();
     impl_->init_webview();
 }
-
 void BrowserApp::run() {
     MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     CoUninitialize();
 }
 

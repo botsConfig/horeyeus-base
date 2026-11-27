@@ -22,6 +22,16 @@
 
 namespace prowseir::platform {
 
+inline void atomic_replace_file(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec) {
+#if defined(_WIN32)
+    if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    else ec.clear();
+#else
+    std::filesystem::rename(from, to, ec);
+#endif
+}
+
 inline long long current_pid() {
 #if defined(_WIN32)
     return static_cast<long long>(_getpid());

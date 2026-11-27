@@ -1,0 +1,178 @@
+#include "config.hpp"
+#include "platform.hpp"
+#include "updater.hpp"
+
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#if defined(_WIN32)
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+#else
+  #include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace {
+
+void print_help() {
+    std::cout << "HOR EYE US Auto-Updating Launcher v" << prowseir::updater::kHorEyeUsVersion << " (by roman a. s. arco)\n"
+              << "Usage: prowseir-launcher [options] [--] [url_or_browser_args...]\n\n"
+              << "Options:\n"
+              << "  --check-only         Check remote manifest and report whether an update exists\n"
+              << "  --update-only        Download, SHA-256 verify, and stage any newer update without launching\n"
+              << "  --no-update          Skip update check and launch immediately\n"
+              << "  --manifest-url <u >  Override update manifest URL\n"
+              << "  --version            Print installed version\n"
+              << "  --help               Show this help text\n";
+}
+
+int launch_binary(const fs::path& bin_path, const std::vector<std::string>& pass_args) {
+#if defined(_WIN32)
+    std::string cmd = "\"" + bin_path.string() + "\"";
+    for (const auto& a : pass_args) {
+        cmd += " \"";
+        for (char c : a) {
+            if (c == '"') cmd += "\\\"";
+            else cmd += c;
+        }
+        cmd += "\"";
+    }
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::vector<char> buf(cmd.begin(), cmd.end());
+    buf.push_back('\0');
+    if (!CreateProcessA(bin_path.string().c_str(), buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        std::cerr << "[launcher] Failed to launch " << bin_path.string() << "\n";
+        return 1;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+#else
+    std::vector<char*> argv;
+    argv.reserve(pass_args.size() + 2);
+    std::string argv0 = bin_path.string();
+    argv.push_back(const_cast<char*>(argv0.c_str()));
+    for (const auto& a : pass_args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    ::execv(bin_path.c_str(), argv.data());
+    std::perror("[launcher] execv failed");
+    return 127;
+#endif
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    bool check_only = false;
+    bool update_only = false;
+    bool no_update = false;
+    std::string manifest_override;
+    std::vector<std::string> pass_args;
+
+    bool pass_all = false;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i] ? argv[i] : "";
+        if (!pass_all && a == "--") {
+            pass_all = true;
+            continue;
+        }
+        if (!pass_all && (a == "--help" || a == "-h")) {
+            print_help();
+            return 0;
+        }
+        if (!pass_all && (a == "--version" || a == "-v")) {
+            std::cout << "HOR EYE US " << prowseir::updater::read_installed_version(prowseir::UserConfig::data_root_dir()) << "\n";
+            return 0;
+        }
+        if (!pass_all && a == "--check-only") {
+            check_only = true;
+            continue;
+        }
+        if (!pass_all && a == "--update-only") {
+            update_only = true;
+            continue;
+        }
+        if (!pass_all && a == "--no-update") {
+            no_update = true;
+            continue;
+        }
+        if (!pass_all && a == "--manifest-url" && i + 1 < argc) {
+            manifest_override = argv[++i] ? argv[i] : "";
+            continue;
+        }
+        pass_args.push_back(a);
+    }
+
+    prowseir::UserConfig cfg;
+    cfg.load();
+    const std::string data_dir = prowseir::UserConfig::data_root_dir();
+    const fs::path exe_dir = prowseir::platform::executable_dir();
+    const std::string installed_ver = prowseir::updater::read_installed_version(data_dir);
+    const std::string manifest_url = manifest_override.empty() ? cfg.update_manifest_url : manifest_override;
+
+    const bool should_check = !no_update && (check_only || update_only || cfg.auto_update_enabled);
+    if (should_check) {
+        std::string body, err;
+        if (!prowseir::updater::fetch_url_text(manifest_url, body, err)) {
+            if (check_only || update_only) {
+                std::cout << "Update check unavailable (" << err << ") — current v" << installed_ver << "\n";
+                return update_only ? 1 : 0;
+            }
+            std::cerr << "[launcher] Offline/skip update check (" << err << ")\n";
+        } else {
+            auto man = prowseir::updater::parse_release_manifest(body, prowseir::updater::current_platform_key());
+            if (!man.valid()) {
+                if (check_only || update_only) {
+                    std::cout << "HOR EYE US v" << installed_ver << " (no remote package in manifest)\n";
+                    return update_only ? 1 : 0;
+                }
+            } else if (prowseir::updater::compare_semver(man.version, installed_ver) > 0) {
+                if (check_only) {
+                    std::cout << "Update available: v" << installed_ver << " -> v" << man.version << " (" << man.file << ")\n";
+                    return 0;
+                }
+                std::string pkg_name = man.file.empty() ? "horeyeus-update.pkg" : prowseir::platform::sanitize_filename(man.file, "horeyeus-update.pkg");
+                fs::path tmp_pkg = prowseir::platform::temp_root_dir() / ("horeyeus-upd-" + pkg_name);
+                if (prowseir::updater::download_url_to_file(man.url, tmp_pkg, err) &&
+                    prowseir::updater::apply_update_package(tmp_pkg, man, exe_dir, data_dir, err)) {
+                    std::error_code ec;
+                    fs::remove(tmp_pkg, ec);
+                    std::cout << "Updated HOR EYE US to v" << man.version << "\n";
+                    if (update_only) return 0;
+                } else {
+                    std::error_code ec;
+                    fs::remove(tmp_pkg, ec);
+                    std::cerr << "[launcher] Update skipped (" << err << ")\n";
+                    if (update_only) return 1;
+                }
+            } else if (check_only || update_only) {
+                std::cout << "HOR EYE US is up to date (v" << installed_ver << ")\n";
+                return 0;
+            }
+        }
+    }
+
+    if (check_only || update_only) return 0;
+
+    fs::path bin = prowseir::updater::resolve_browser_binary(exe_dir, data_dir);
+    std::error_code ec;
+    if (!fs::is_regular_file(bin, ec)) {
+        const std::string fallback_name =
+#if defined(_WIN32)
+            "prowseir-base.exe";
+#else
+            "prowseir-base";
+#endif
+        if (fs::is_regular_file(exe_dir / fallback_name, ec)) bin = exe_dir / fallback_name;
+    }
+    return launch_binary(bin, pass_args);
+}

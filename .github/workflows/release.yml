@@ -43,24 +43,24 @@ jobs:
           if [ "${{ matrix.arch }}" = "arm64" ]; then
             make test CXXFLAGS="-std=c++20 -O2 -pthread -Wall -Wextra -Wno-unused-parameter -arch arm64"
           fi
-          APP="dist/Prowseir Base.app"
+          APP="dist/HOR EYE US.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/assets" release-assets
-          cp prowseir-base "$APP/Contents/MacOS/prowseir-base"
+          cp prowseir-base prowseir-launcher "$APP/Contents/MacOS/"
           cp -r assets/* "$APP/Contents/Resources/assets/"
           cat > "$APP/Contents/Info.plist" <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
-            <key>CFBundleName</key><string>Prowseir Base</string>
+            <key>CFBundleName</key><string>HOR EYE US</string>
             <key>CFBundleIdentifier</key><string>org.prowseir.base</string>
-            <key>CFBundleExecutable</key><string>prowseir-base</string>
+            <key>CFBundleExecutable</key><string>prowseir-launcher</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>1.0.0</string>
+            <key>CFBundleShortVersionString</key><string>2.0.0</string>
             <key>NSHumanReadableCopyright</key><string>Copyright 2026 Roman A. S. Arco (by roman a. s. arco)</string>
           </dict></plist>
           PLIST
           ./scripts/installers/build_macos_pkg.sh \
-            "Prowseir Base" "$APP" "org.prowseir.base" "1.0.0" \
+            "HOR EYE US" "$APP" "org.prowseir.base" "2.0.0" \
             "LICENSE" \
             "release-assets/Prowseir-Base-macOS-${{ matrix.arch }}.pkg"
       - uses: actions/upload-artifact@v4
@@ -89,9 +89,10 @@ jobs:
           $stage = "$PWD\dist\prowseir-base-windows-x64"
           New-Item -ItemType Directory -Force -Path "$stage\assets" | Out-Null
           Copy-Item build-win\Release\prowseir-base.exe "$stage\"
+          Copy-Item build-win\Release\prowseir-launcher.exe "$stage\"
           Copy-Item assets\* "$stage\assets\" -Recurse
           Copy-Item LICENSE, README.md "$stage\"
-          & $iscc /O"$PWD\dist\installers" /DAppName="Prowseir Base" /DAppVersion="1.0.0" /DAppExe="prowseir-base.exe" `
+          & $iscc /O"$PWD\dist\installers" /DAppName="HOR EYE US" /DAppVersion="2.0.0" /DAppExe="prowseir-launcher.exe" `
                '/DAppId={{A1B2C3D4-1001-4B5C-8D9E-000000000001}}' `
                "/DSourceDir=$stage" /DOutputName="Prowseir-Base-Setup-x64" `
                scripts\installers\prowseir.iss

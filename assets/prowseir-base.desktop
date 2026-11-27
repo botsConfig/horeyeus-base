@@ -1,14 +1,14 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Prowseir Base
+Name=HOR EYE US
 GenericName=Web Browser
-Comment=Free lightweight high-contrast No-AI C++ browser with 7 themes, auto-delete cache, and : privacy prompt
-Exec=prowseir-base %u
-TryExec=prowseir-base
+Comment=Free native C++20 privacy-first desktop browser with auto-updating launcher, shareable themes & open extensions
+Exec=prowseir-launcher %u
+TryExec=prowseir-launcher
 Icon=prowseir-base
 Terminal=false
 Categories=Network;WebBrowser;
-Keywords=browser;web;internet;privacy;lightweight;no-ai;
+Keywords=browser;web;internet;privacy;lightweight;no-ai;horeyeus;
 MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 StartupWMClass=prowseir-base

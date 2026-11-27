@@ -34,9 +34,9 @@ h1 { font-size: 20px; margin-bottom: 6px; }
   <div class="tag">by roman a. s. arco // v${VERSION}</div>
   <p>This installer wizard will install <strong>${APP_NAME}</strong> into your <strong>/Applications</strong> folder.</p>
   <ul>
-    <li>Native C++20 Cocoa + WKWebView browser</li>
-    <li>7 High-Contrast Themes &amp; Auto-Delete Cache on Close</li>
-    <li>Zero telemetry &amp; Vim-style <code>:</code> privacy command bar</li>
+    <li>Native C++20 Cocoa + WKWebView browser (100% free &amp; zero built-in AI)</li>
+    <li>Built-in Auto-Updating Launcher (SHA-256 verified updates)</li>
+    <li>7+ Shareable Themes, Auto-Delete Cache on Close &amp; Opt-In Privacy Shield</li>
   </ul>
   <p>Click <strong>Continue</strong> to review the license and complete installation.</p>
 </body>

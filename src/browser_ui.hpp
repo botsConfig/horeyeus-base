@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include "extensions_manager.hpp"
 #include "privacy_manager.hpp"
+#include "tor_proxy.hpp"
 
 #include <memory>
 #include <string>
@@ -16,14 +17,25 @@ namespace prowseir {
 
 struct BrowserTab {
     WebKitWebView* web_view = nullptr;
+    // Dedicated isolated / Tor per-tab WebKit context & data manager (nullptr when using shared context)
+    WebKitWebsiteDataManager* own_wdm = nullptr;
+    WebKitWebContext* own_ctx = nullptr;
+
     GtkWidget* tab_box = nullptr;
     GtkWidget* tab_btn = nullptr;
     GtkWidget* tab_label = nullptr;
     GtkWidget* close_btn = nullptr;
 
+    WebKitUserContentManager* content_manager = nullptr;
+    std::string pending_tor_url;
     std::string uri;
     std::string title = "New Tab";
     double zoom_level = 1.0;
+
+    bool isolated = false;
+    bool tor_enabled = false;
+    bool muted = false;
+    bool reader_mode = false;
 };
 
 class BrowserApp {
@@ -36,8 +48,11 @@ public:
     void init_ui(const std::string& initial_url = "");
     void run();
 
-    // Navigation & scalable multi-tab management
-    BrowserTab* open_tab(const std::string& url, bool switch_to = true);
+    // Navigation & multi-tab management
+    BrowserTab* open_tab(const std::string& url,
+                         bool switch_to = true,
+                         bool force_isolated = false,
+                         bool force_tor = false);
     void close_tab(BrowserTab* tab);
     void reopen_closed_tab();
     void select_tab(BrowserTab* tab);
@@ -48,19 +63,47 @@ public:
     void load_uri_in_tab(BrowserTab* tab, const std::string& url);
     void adjust_zoom(double delta, bool reset = false);
 
-    // Settings, Extensions & Split-Screen Tabs
+    // Privacy Tier Features (all OFF / 100% by default, easily toggled ON/OFF)
+    void toggle_tab_isolation_mode();
+    void toggle_active_tab_isolation();
+    void toggle_tor_whole_browser();
+    void toggle_active_tab_tor();
+    void toggle_js_blocker();
+    void set_window_scale(double scale, bool persist = true);
+    void adjust_window_scale(double delta, bool reset = false);
+    void update_privacy_control_buttons();
+
+    // Settings, Extensions, Downloads, History, Account, Share, Three-Dots Menu
     void open_settings(const std::string& tab = "general");
+    void open_downloads_page();
+    void open_history_page();
+    void open_account_page();
+    void share_current_url();
+    void toggle_save_current_site();
+    void toggle_mute_current_tab();
+    void duplicate_current_tab();
+    void toggle_reader_mode();
+    void print_current_page();
+    void open_three_dots_menu();
+    void rebuild_three_dots_menu();
+    void update_downloads_button();
+    void copy_text_to_clipboard(const std::string& text);
+    void sync_account_to_project_origins(WebKitWebView* view = nullptr);
+    void check_for_updates_now();
     void toggle_split_screen(const std::string& second_url = "");
     void split_with_tab(BrowserTab* tab);
     void swap_split_tabs();
     void close_split_screen();
     void rebuild_user_scripts();
-    void apply_extensions_live_to_all_tabs();
     void apply_extension_live_to_all_tabs(const ProwseirExtension& ext);
     void remove_extension_live_from_all_tabs(const std::string& ext_id);
     void prompt_install_extension(const ProwseirExtension& incoming);
     void sync_theme_to_webviews();
     void sync_popup_setting_to_webviews();
+    void sync_media_settings_to_webviews();
+    void enter_media_fullscreen(WebKitWebView* view, bool from_auto_media = false);
+    void leave_media_fullscreen(bool notify_js = false);
+    void toggle_browser_fullscreen();
     std::string build_user_agent() const;
 
     // Theme & appearance (7 high-contrast themes)
@@ -93,9 +136,15 @@ public:
 private:
     void build_window();
     void update_tab_styles();
+    void update_tab_label(BrowserTab* tab);
     void update_nav_buttons();
     void update_security_badge();
     void render_privacy_panel();
+    void apply_media_settings(WebKitSettings* settings);
+    void apply_js_policy_for_tab(BrowserTab* tab);
+    void apply_tor_proxy_to_wdm(WebKitWebsiteDataManager* wdm, bool enable, const std::string& proxy_uri);
+    void rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool want_tor);
+    void release_tab_context(BrowserTab* tab);
     std::vector<WebKitWebView*> all_web_views() const;
     std::vector<std::string> all_open_urls() const;
 
@@ -111,7 +160,15 @@ private:
     static void on_bookmarks_open_clicked(GtkButton* btn, gpointer data);
     static void on_split_btn_clicked(GtkButton* btn, gpointer data);
     static void on_settings_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_iso_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_tor_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_js_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_scale_btn_clicked(GtkButton* btn, gpointer data);
     static void on_privacy_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_downloads_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_share_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_menu_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_download_started(WebKitWebContext* ctx, WebKitDownload* download, gpointer data);
     static void on_cmd_btn_clicked(GtkButton* btn, gpointer data);
     static GtkWidget* on_create_popup(WebKitWebView* view, WebKitNavigationAction* action, gpointer data);
     static void on_url_activate(GtkEntry* entry, gpointer data);
@@ -127,12 +184,16 @@ private:
     static void on_progress_notify(GObject* obj, void* pspec, gpointer data);
     static gboolean on_decide_policy(WebKitWebView* view, WebKitPolicyDecision* decision,
                                      WebKitPolicyDecisionType type, gpointer data);
+    static gboolean on_enter_fullscreen(WebKitWebView* view, gpointer data);
+    static gboolean on_leave_fullscreen(WebKitWebView* view, gpointer data);
     static void on_prowseir_scheme(WebKitURISchemeRequest* request, gpointer data);
 
     PrivacyManager& privacy_;
     BookmarkManager& bookmarks_;
     UserConfig& config_;
     ExtensionsManager extensions_;
+    TorManager tor_;
+    std::string active_tor_proxy_uri_ = "socks5://127.0.0.1:9050";
 
     GtkCssProvider* css_provider_ = nullptr;
     WebKitWebsiteDataManager* wdm_ = nullptr;
@@ -154,20 +215,36 @@ private:
     GtkWidget* url_entry_ = nullptr;
     GtkWidget* bookmark_btn_ = nullptr;
     GtkWidget* bookmarks_open_btn_ = nullptr;
+    GtkWidget* iso_btn_ = nullptr;
+    GtkWidget* tor_btn_ = nullptr;
+    GtkWidget* js_btn_ = nullptr;
+    GtkWidget* scale_btn_ = nullptr;
     GtkWidget* split_btn_ = nullptr;
+    GtkWidget* downloads_btn_ = nullptr;
+    GtkWidget* share_btn_ = nullptr;
     GtkWidget* settings_btn_ = nullptr;
+    GtkWidget* menu_btn_ = nullptr;
+    GtkWidget* menu_popover_ = nullptr;
+    GtkWidget* menu_box_ = nullptr;
     GtkWidget* privacy_btn_ = nullptr;
     GtkWidget* cmd_toggle_btn_ = nullptr;
     GtkWidget* load_bar_ = nullptr;
+
+    struct ActiveDownload { uint64_t id = 0; WebKitDownload* handle = nullptr; };
+    AccountSession account_;
+    std::vector<DownloadItemInfo> downloads_;
+    std::vector<ActiveDownload> active_downloads_;
+    uint64_t next_download_id_ = 1;
 
     GtkWidget* paned_ = nullptr;
     GtkWidget* workspace_paned_ = nullptr;
     GtkWidget* notebook_ = nullptr;
     GtkWidget* split_container_ = nullptr;
+    GtkWidget* split_bar_ = nullptr;
     GtkWidget* split_title_lbl_ = nullptr;
     GtkWidget* split_web_holder_ = nullptr;
 
-    // Right Privacy Control Sidebar (Themes relocated to Settings)
+    // Right Privacy & Controls Sidebar
     GtkWidget* privacy_panel_ = nullptr;
     GtkWidget* privacy_body_box_ = nullptr;
 
@@ -180,12 +257,21 @@ private:
     GtkWidget* cmd_entry_ = nullptr;
     GtkWidget* toast_bar_ = nullptr;
     GtkWidget* toast_lbl_ = nullptr;
+    guint toast_source_id_ = 0;
+    guint shutdown_timer_id_ = 0;
 
     std::vector<std::unique_ptr<BrowserTab>> tabs_;
     std::vector<std::string> closed_tabs_stack_;
     BrowserTab* current_tab_ = nullptr;
     BrowserTab* split_tab_ = nullptr;
+    WebKitWebView* fullscreen_view_ = nullptr;
     bool page_is_loading_ = false;
+    bool is_html_fullscreen_ = false;
+    bool is_auto_media_fullscreen_ = false;
+    bool is_window_fullscreen_ = false;
+    bool fs_restore_panel_ = false;
+    bool fs_restore_split_ = false;
+    bool fs_restore_notebook_ = false;
 };
 
 #else

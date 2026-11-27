@@ -17,17 +17,12 @@ inline std::filesystem::path notes_store_file_path() {
 inline std::string notes_escape_json_for_script(const std::string& raw) {
     if (raw.empty()) return "null";
     std::string out;
-    out.reserve(raw.size() + 16);
-    for (size_t i = 0; i < raw.size(); ++i) {
-        if (raw[i] == '<' && i + 1 < raw.size() && raw[i + 1] == '/') {
-            out += "<\\/";
-            ++i;
-        } else if (raw[i] == '<' && i + 3 < raw.size() && raw.compare(i, 4, "<!--") == 0) {
-            out += "<\\!--";
-            i += 3;
-        } else {
-            out.push_back(raw[i]);
-        }
+    out.reserve(raw.size() + 32);
+    for (unsigned char uc : raw) {
+        if (uc == '<') out += "\\u003c";
+        else if (uc == '>') out += "\\u003e";
+        else if (uc == '&') out += "\\u0026";
+        else out.push_back(static_cast<char>(uc));
     }
     return out;
 }
@@ -46,15 +41,34 @@ inline std::string load_notes_store_json(const std::filesystem::path& override_p
 }
 
 inline bool save_notes_store_json(const std::string& json_str, const std::filesystem::path& override_path = {}) {
-    if (json_str.size() < 2 || json_str.front() != '{') return false;
+    if (json_str.size() < 2 || json_str.size() > (16u * 1024u * 1024u)) return false;
+    const size_t a = json_str.find_first_not_of(" \t\r\n");
+    const size_t b = json_str.find_last_not_of(" \t\r\n");
+    if (a == std::string::npos || b == std::string::npos) return false;
+    if (json_str[a] != '{' || json_str[b] != '}' || json_str.find("\"boards\"") == std::string::npos) {
+        return false;
+    }
     std::filesystem::path p = override_path.empty() ? notes_store_file_path() : override_path;
     std::error_code ec;
     std::filesystem::create_directories(p.parent_path(), ec);
-    std::ofstream out(p, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out.write(json_str.data(), static_cast<std::streamsize>(json_str.size()));
-    out.close();
-    return static_cast<bool>(out);
+    std::filesystem::path tmp = p;
+    tmp += ".tmp." + std::to_string(platform::current_pid());
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(json_str.data(), static_cast<std::streamsize>(json_str.size()));
+        out.flush();
+        if (!out.good()) {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    }
+    platform::atomic_replace_file(tmp, p, ec); // std::filesystem::rename on POSIX
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return true;
 }
 
 // Parses "utf8:<filename>\n<payload>" or "base64:<filename>\n<payload>" from JS bridge
@@ -69,6 +83,7 @@ inline std::string handle_notes_save_file_message(const std::string& body,
     if (colon == std::string::npos) return {};
     std::string enc = header.substr(0, colon);
     std::string fname = header.substr(colon + 1);
+    if (enc != "base64" && enc != "utf8") return {};
     bool is_b64 = (enc == "base64");
     return platform::save_download_file(fname, data, is_b64, override_dir);
 }
@@ -511,13 +526,13 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
         <div class="sb-sec-title"><span>Download &amp; Export</span><span>Zero Empty Space</span></div>
         <button id="btn-dl-html" class="btn primary" type="button" style="width:100%;margin-bottom:6px;">Download Note Page (.html)</button>
         <div class="btn-grid">
-          <button id="btn-exp-json" class="btn" type="button">Save .pnote.json</button>
-          <button id="btn-imp-json" class="btn" type="button">Import .json</button>
+          <button id="btn-exp-json" class="btn" type="button">Export .pnote.json</button>
+          <button id="btn-imp-json" class="btn" type="button">Import .json / .html</button>
           <button id="btn-exp-svg" class="btn" type="button">Export .svg</button>
           <button id="btn-exp-png" class="btn" type="button">Export .png</button>
         </div>
         <button id="btn-exp-md" class="btn" type="button" style="width:100%;margin-top:6px;">Export Outline (.md)</button>
-        <input id="json-file-in" type="file" accept=".json,.pnote.json,application/json" style="display:none;">
+        <input id="json-file-in" type="file" accept=".json,.pnote.json,.html,.htm,application/json,text/html" style="display:none;">
       </div>
     </div>
   </aside>
@@ -568,12 +583,28 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 <script id="prowseir-notes-bootstrap" type="application/json">null</script>
 <script id="prowseir-notes-store" type="application/json">)N3" << notes_escape_json_for_script(saved_store) << R"N3(</script>
 <script id="prowseir-notes-clip" type="application/json">)N3" << notes_escape_json_for_script(initial_clip_json) << R"N3(</script>
+<script id="prowseir-notes-token" type="application/json">)N3" << notes_escape_json_for_script("\"" + cfg.bridge_token + "\"") << R"N3(</script>
 <script>
 (function() {
   const STORAGE_KEY = 'prowseir_infinite_notes_v1';
   const hasNativeBridge = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.prowseir);
+  const bridgeToken = (() => {
+    try {
+      const tEl = document.getElementById('prowseir-notes-token');
+      const v = tEl && tEl.textContent ? JSON.parse(tEl.textContent) : '';
+      return typeof v === 'string' ? v : '';
+    } catch (_) { return ''; }
+  })();
   let isStandaloneExport = false;
   let nativeSyncTimer = null;
+  let pendingSyncRaw = null;
+  function postNative(msg) {
+    if (!hasNativeBridge || isStandaloneExport) return;
+    try {
+      const wire = bridgeToken ? ('@internal:' + bridgeToken + ':' + msg) : msg;
+      window.webkit.messageHandlers.prowseir.postMessage(wire);
+    } catch (_) {}
+  }
   if (location.protocol !== 'prowseir:' && !hasNativeBridge) {
     const hl = document.getElementById('btn-home-link');
     if (hl) hl.style.display = 'none';
@@ -699,6 +730,109 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     };
   }
 
+  function sanitizeId(v, p) {
+    const s = String(v || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return s ? s.slice(0, 64) : uid(p);
+  }
+  function sanitizeColor(v, fallback) {
+    const s = String(v || '').trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
+  }
+  function isSafeImgSrc(v) {
+    const s = String(v || '').trim();
+    return /^https?:\/\//i.test(s) || /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(s);
+  }
+  function isSafeLinkUrl(v) {
+    const s = String(v || '').trim();
+    return /^https?:\/\//i.test(s);
+  }
+  function sanitizeStore(parsed) {
+    if (!parsed || !Array.isArray(parsed.boards) || !parsed.boards.length) return null;
+    const boards = [];
+    for (const rawB of parsed.boards) {
+      if (!rawB || typeof rawB !== 'object') continue;
+      const bid = sanitizeId(rawB.id, 'brd');
+      const presetKey = Object.prototype.hasOwnProperty.call(BG_PRESETS, rawB.bgPreset) ? rawB.bgPreset : 'soft-grid';
+      const rawEls = Array.isArray(rawB.elements) ? rawB.elements : [];
+      const els = [];
+      const validIds = new Set();
+      for (const re of rawEls) {
+        if (!re || typeof re !== 'object') continue;
+        const eid = sanitizeId(re.id, 'el');
+        if (validIds.has(eid)) continue;
+        validIds.add(eid);
+        const type = ['note','mindmap','image','checklist','clip'].includes(re.type) ? re.type : 'note';
+        const font = ['sans','mono','serif','typewriter','hand'].includes(re.font) ? re.font : 'sans';
+        const shape = ['box','pill','oval','banner','diamond'].includes(re.shape) ? re.shape : 'box';
+        const o = {
+          id: eid, type,
+          x: Number.isFinite(Number(re.x)) ? Number(re.x) : 0,
+          y: Number.isFinite(Number(re.y)) ? Number(re.y) : 0,
+          w: clamp(Number(re.w) || 240, 90, 2400),
+          h: clamp(Number(re.h) || 140, 60, 2400),
+          title: String(re.title || ''),
+          font, fontSize: clamp(Number(re.fontSize) || 14, 10, 42), shape,
+          bg: sanitizeColor(re.bg, '#1e2432'), fg: sanitizeColor(re.fg, '#eaf0fb'),
+          z: clamp(Number(re.z) || 1, 1, 100000), locked: !!re.locked
+        };
+        if (re.body !== undefined) o.body = String(re.body);
+        if (type === 'image' && re.src && isSafeImgSrc(re.src)) o.src = String(re.src).trim();
+        if (re.url && isSafeLinkUrl(re.url)) o.url = String(re.url).trim();
+        if (Array.isArray(re.items)) {
+          o.items = re.items.slice(0, 200).map((it) => ({
+            text: String(it && it.text !== undefined ? it.text : ''),
+            done: !!(it && it.done)
+          }));
+        }
+        els.push(o);
+      }
+      const rawLinks = Array.isArray(rawB.links) ? rawB.links : [];
+      const links = [];
+      for (const rl of rawLinks) {
+        if (!rl || typeof rl !== 'object') continue;
+        const from = sanitizeId(rl.from, '');
+        const to = sanitizeId(rl.to, '');
+        if (!validIds.has(from) || !validIds.has(to) || from === to) continue;
+        links.push({
+          id: sanitizeId(rl.id, 'lk'),
+          from, to,
+          style: ['string','mindmap','arrow','dashed'].includes(rl.style) ? rl.style : 'string',
+          color: sanitizeColor(rl.color, '#d63638'),
+          label: String(rl.label || '')
+        });
+      }
+      boards.push({
+        id: bid,
+        name: String(rawB.name || 'Case Board').slice(0, 120),
+        bgPreset: presetKey,
+        bgColor: sanitizeColor(rawB.bgColor, BG_PRESETS[presetKey].bg),
+        bgPattern: ['grid','dots','none'].includes(rawB.bgPattern) ? rawB.bgPattern : BG_PRESETS[presetKey].pattern,
+        gridOpacity: clamp(Number(rawB.gridOpacity ?? BG_PRESETS[presetKey].opacity), 0, 25),
+        snapGrid: !!rawB.snapGrid,
+        defaultFont: ['sans','mono','serif','typewriter','hand'].includes(rawB.defaultFont) ? rawB.defaultFont : 'sans',
+        elements: els,
+        links
+      });
+    }
+    if (!boards.length) return null;
+    const act = boards.some((b) => b.id === parsed.activeBoardId) ? parsed.activeBoardId : boards[0].id;
+    return { activeBoardId: act, boards };
+  }
+
+  function flushNativeSync() {
+    if (nativeSyncTimer) {
+      clearTimeout(nativeSyncTimer);
+      nativeSyncTimer = null;
+    }
+    if (pendingSyncRaw && hasNativeBridge && !isStandaloneExport) {
+      const payload = pendingSyncRaw;
+      pendingSyncRaw = null;
+      postNative('notes_sync:' + payload);
+    }
+  }
+  window.addEventListener('pagehide', flushNativeSync);
+  window.addEventListener('beforeunload', flushNativeSync);
+
   function persist() {
     try {
       const compact = {
@@ -708,10 +842,9 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       const raw = JSON.stringify(compact);
       try { localStorage.setItem(STORAGE_KEY, raw); } catch (_) {}
       if (hasNativeBridge && !isStandaloneExport) {
+        pendingSyncRaw = raw;
         clearTimeout(nativeSyncTimer);
-        nativeSyncTimer = setTimeout(() => {
-          try { window.webkit.messageHandlers.prowseir.postMessage('notes_sync:' + raw); } catch (_) {}
-        }, 180);
+        nativeSyncTimer = setTimeout(flushNativeSync, 180);
       }
       const bytes = new Blob([JSON.stringify(serializeBoardSparse(board()))]).size;
       document.getElementById('sparse-kb').textContent = bytes > 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B';
@@ -726,8 +859,10 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 
   function applySnapshot(jsonStr) {
     const parsed = JSON.parse(jsonStr);
+    const clean = sanitizeStore({ activeBoardId: parsed.id, boards: [parsed] });
+    if (!clean || !clean.boards.length) return;
     const idx = store.boards.findIndex((x) => x.id === board().id);
-    if (idx >= 0) store.boards[idx] = parsed;
+    if (idx >= 0) store.boards[idx] = clean.boards[0];
     selectedIds.clear();
     selectedLinkId = null;
     persist();
@@ -740,9 +875,10 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       const bootEl = document.getElementById('prowseir-notes-bootstrap');
       if (bootEl && bootEl.textContent && bootEl.textContent.trim() !== 'null') {
         const b = JSON.parse(bootEl.textContent);
-        if (b && Array.isArray(b.elements)) {
+        const clean = sanitizeStore({ activeBoardId: b && b.id, boards: [b] });
+        if (clean) {
           isStandaloneExport = true;
-          store = { activeBoardId: b.id || uid('brd'), boards: [b] };
+          store = clean;
           return;
         }
       }
@@ -752,9 +888,9 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     try {
       const stEl = document.getElementById('prowseir-notes-store');
       if (stEl && stEl.textContent && stEl.textContent.trim() !== 'null') {
-        const parsed = JSON.parse(stEl.textContent);
-        if (parsed && Array.isArray(parsed.boards) && parsed.boards.length) {
-          store = parsed;
+        const clean = sanitizeStore(JSON.parse(stEl.textContent));
+        if (clean) {
+          store = clean;
           return;
         }
       }
@@ -764,9 +900,9 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.boards) && parsed.boards.length) {
-          store = parsed;
+        const clean = sanitizeStore(JSON.parse(raw));
+        if (clean) {
+          store = clean;
           return;
         }
       }
@@ -1377,7 +1513,14 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   function renderBoardsUi() {
     const b = board();
     const sel = document.getElementById('board-select');
-    sel.innerHTML = store.boards.map((x) => `<option value="${x.id}" ${x.id === b.id ? 'selected' : ''}>${escHtml(x.name)}</option>`).join('');
+    sel.innerHTML = '';
+    store.boards.forEach((x) => {
+      const opt = document.createElement('option');
+      opt.value = x.id;
+      opt.textContent = x.name || 'Case Board';
+      opt.selected = (x.id === b.id);
+      sel.appendChild(opt);
+    });
     document.getElementById('board-name-in').value = b.name || '';
     document.getElementById('bg-preset').value = b.bgPreset || 'soft-grid';
     document.getElementById('bg-color-in').value = b.bgColor || '#14171f';
@@ -1530,9 +1673,9 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
             const res = String(reader.result || '');
             const comma = res.indexOf(',');
             const b64 = comma >= 0 ? res.slice(comma + 1) : res;
-            window.webkit.messageHandlers.prowseir.postMessage('notes_save:base64:' + filename + '\n' + b64);
+            postNative('notes_save:base64:' + filename + '\n' + b64);
           } else {
-            window.webkit.messageHandlers.prowseir.postMessage('notes_save:utf8:' + filename + '\n' + String(reader.result || ''));
+            postNative('notes_save:utf8:' + filename + '\n' + String(reader.result || ''));
           }
         } catch (_) {}
       };
@@ -1549,14 +1692,19 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 
   function safeSlug(s) { return String(s || 'prowseir-notes').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'prowseir-notes'; }
 
+  function safeJsonForHtml(obj) {
+    return JSON.stringify(obj).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  }
+
   // Download 100% self-contained offline interactive .html note page (embeds ONLY sparse JSON)
   function downloadStandaloneHtml() {
     const b = serializeBoardSparse(board());
     const clone = document.documentElement.cloneNode(true);
     const boot = clone.querySelector('#prowseir-notes-bootstrap');
-    if (boot) boot.textContent = JSON.stringify(b).replace(/<\//g, '<\\/');
+    if (boot) boot.textContent = safeJsonForHtml(b);
     const st = clone.querySelector('#prowseir-notes-store'); if (st) st.textContent = 'null';
     const cl = clone.querySelector('#prowseir-notes-clip'); if (cl) cl.textContent = 'null';
+    const tk = clone.querySelector('#prowseir-notes-token'); if (tk) tk.textContent = 'null';
     // Clear live DOM children inside dynamic containers so exported HTML stays lean
     const nl = clone.querySelector('#nodes-layer'); if (nl) nl.innerHTML = '';
     const lg = clone.querySelector('#links-g'); if (lg) lg.innerHTML = '';
@@ -1884,12 +2032,18 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const r = new FileReader();
     r.onload = () => {
       try {
-        const parsed = JSON.parse(r.result);
-        if (!Array.isArray(parsed.elements)) throw new Error('Invalid');
-        parsed.id = uid('brd');
-        store.boards.push(parsed); store.activeBoardId = parsed.id;
+        let rawText = String(r.result || '');
+        const bootMatch = /<script\s+id=["']prowseir-notes-bootstrap["'][^>]*>([\s\S]*?)<\/script>/i.exec(rawText);
+        if (bootMatch && bootMatch[1] && bootMatch[1].trim() !== 'null') rawText = bootMatch[1];
+        const parsed = JSON.parse(rawText);
+        const rawBoards = Array.isArray(parsed && parsed.boards) ? parsed.boards : [parsed];
+        const clean = sanitizeStore({ activeBoardId: rawBoards[0] && rawBoards[0].id, boards: rawBoards });
+        if (!clean || !clean.boards.length) throw new Error('Invalid');
+        const nb = clean.boards[0];
+        nb.id = uid('brd');
+        store.boards.push(nb); store.activeBoardId = nb.id;
         persist(); renderAll(); fitAll(); toast('Imported board!');
-      } catch (_) { toast('Invalid .pnote.json file.'); }
+      } catch (_) { toast('Invalid .pnote.json or .html note file.'); }
     };
     r.readAsText(f); e.target.value = '';
   });
