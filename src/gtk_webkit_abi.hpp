@@ -67,7 +67,7 @@ gulong g_signal_connect_data(gpointer instance,
                              GClosureNotify destroy_data,
                              int connect_flags);
 
-inline gulong prowseir_signal_connect(gpointer instance, const gchar* sig, GCallback cb, gpointer data) {
+inline gulong horeyeus_signal_connect(gpointer instance, const gchar* sig, GCallback cb, gpointer data) {
     return g_signal_connect_data(instance, sig, cb, data, nullptr, 0);
 }
 

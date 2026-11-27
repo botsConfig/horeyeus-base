@@ -16,7 +16,31 @@
 #include <utility>
 #include <vector>
 
-namespace prowseir {
+namespace horeyeus {
+
+// ---- Legacy (pre-rename) compatibility ------------------------------------------------------
+// Builds released before the 2026-11 rename stored user data under "prowseir-base", used the
+// internal "prowseir://" scheme and pointed at the old Worker origin. Carry that state forward.
+inline constexpr const char* kDefaultOrigin = "https://horeyeus.com";
+inline constexpr const char* kLegacyOrigin = "https://prowseir.prowseir.workers.dev";
+inline constexpr const char* kLegacyDataDirName = "prowseir-base";
+inline constexpr const char* kLegacyScheme = "prowseir://";
+
+// Rewrites a saved URL from a legacy build (old origin / old internal scheme) to the current one.
+inline std::string migrate_legacy_url(std::string v) {
+    const std::string legacy_origin(kLegacyOrigin);
+    if (v.rfind(legacy_origin, 0) == 0) {
+        const char next = v.size() > legacy_origin.size() ? v[legacy_origin.size()] : '/';
+        if (next == '/' || next == '?' || next == '#') v = std::string(kDefaultOrigin) + v.substr(legacy_origin.size());
+    }
+    const std::string legacy_scheme(kLegacyScheme);
+    if (v.size() >= legacy_scheme.size()) {
+        std::string head = v.substr(0, legacy_scheme.size());
+        std::transform(head.begin(), head.end(), head.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (head == legacy_scheme) v = "horeyeus://" + v.substr(legacy_scheme.size());
+    }
+    return v;
+}
 
 inline std::string url_encode(const std::string& raw) {
     std::string out;
@@ -94,10 +118,10 @@ struct UserConfig {
     bool auto_fullscreen_videos = false;
     bool smooth_media_playback = true;
     bool auto_update_enabled = true;
-    std::string homepage = "prowseir://home/";
-    std::string extensions_store_url = "https://prowseir.prowseir.workers.dev/extensions";
-    std::string forum_url = "https://prowseir.prowseir.workers.dev/forum";
-    std::string update_manifest_url = "https://prowseir.prowseir.workers.dev/api/releases";
+    std::string homepage = "horeyeus://home/";
+    std::string extensions_store_url = std::string(kDefaultOrigin) + "/extensions";
+    std::string forum_url = std::string(kDefaultOrigin) + "/forum";
+    std::string update_manifest_url = std::string(kDefaultOrigin) + "/api/releases";
 
     // Opt-In Privacy Suite (Collapsed into Free Base — ALL OFF / 100% by default, 1-click toggleable)
     double ui_scale = 1.0;
@@ -126,7 +150,7 @@ struct UserConfig {
     }
 
     static std::string data_root_dir() {
-        return platform::user_data_dir("prowseir-base");
+        return platform::user_data_dir("horeyeus-base");
     }
 
     static const std::vector<std::pair<std::string, std::string>>& all_themes() {
@@ -337,7 +361,7 @@ struct UserConfig {
     std::string export_ptheme_text() const {
         const ThemePalette p = palette();
         std::ostringstream out;
-        out << "# PROWSEIR Shared Theme (.ptheme) — by roman a. s. arco\n"
+        out << "# HOREYEUS Shared Theme (.ptheme) — by roman a. s. arco\n"
             << "name=" << sanitize_theme_label(theme_display_label()) << "\n"
             << "share_code=" << export_theme_share_code() << "\n"
             << "bg=" << p.bg << "\n"
@@ -533,13 +557,14 @@ struct UserConfig {
             } else if (k == "auto_update_enabled") {
                 auto_update_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "update_manifest_url" && !v.empty()) {
+                v = migrate_legacy_url(v);
                 if (v.rfind("https://", 0) == 0) update_manifest_url = v;
             } else if (k == "homepage" && !v.empty()) {
-                homepage = v;
+                homepage = migrate_legacy_url(v);
             } else if (k == "extensions_store_url" && !v.empty()) {
-                extensions_store_url = v;
+                extensions_store_url = migrate_legacy_url(v);
             } else if (k == "forum_url" && !v.empty()) {
-                forum_url = v;
+                forum_url = migrate_legacy_url(v);
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -553,7 +578,7 @@ struct UserConfig {
 
     std::string export_config_text() const {
         std::ostringstream out;
-        out << "# PROWSEIR BASE Config Export (by roman a. s. arco)\n";
+        out << "# HOREYEUS BASE Config Export (by roman a. s. arco)\n";
         if (has_custom_theme) out << "custom_theme_code=" << export_custom_theme_share_code() << "\n";
         out << "theme=" << theme_name() << "\n"
             << "search_engine=" << search_engine << "\n"
@@ -581,7 +606,7 @@ struct UserConfig {
             ? (std::filesystem::path(data_root_dir()) / "exports")
             : std::filesystem::path(override_dir);
         std::filesystem::create_directories(dir, ec);
-        std::filesystem::path out_path = dir / ("prowseir-base-config-" + std::to_string(static_cast<long long>(std::time(nullptr))) + ".ini");
+        std::filesystem::path out_path = dir / ("horeyeus-base-config-" + std::to_string(static_cast<long long>(std::time(nullptr))) + ".ini");
         std::ofstream out(out_path, std::ios::trunc);
         out << export_config_text();
         return out_path.string();
@@ -636,7 +661,7 @@ struct AccountSession {
     std::string username;
     std::string token;
     int karma = 0;
-    std::string api_origin = "https://prowseir.prowseir.workers.dev";
+    std::string api_origin = kDefaultOrigin;
     bool is_signed_in() const { return !username.empty() && !token.empty(); }
 };
 
@@ -661,10 +686,54 @@ inline AccountSession load_account_session(const std::string& data_dir = UserCon
         else if (k == "karma") {
             try { acc.karma = std::stoi(v); } catch (...) {}
         } else if (k == "api_origin" && !v.empty()) {
-            acc.api_origin = v;
+            acc.api_origin = migrate_legacy_url(v);
         }
     }
     return acc;
+}
+
+// One-time copy of a legacy "prowseir-base" data directory into the current one, so users of
+// pre-rename builds keep bookmarks, settings, notes, saved sites, extensions and their account.
+// Only runs when the current directory does not exist yet. The legacy directory is left intact.
+// The old auto-updater payload (app/, staging, backup, installed version) is skipped so the new
+// launcher fetches a fresh build. Returns true when a migration happened.
+inline bool migrate_legacy_data_dir(const std::string& new_dir = UserConfig::data_root_dir(),
+                                    const std::string& old_dir = platform::user_data_dir(kLegacyDataDirName)) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (new_dir.empty() || old_dir.empty() || fs::path(new_dir) == fs::path(old_dir)) return false;
+    if (fs::exists(new_dir, ec) || !fs::is_directory(old_dir, ec)) return false;
+
+    static const char* const kSkip[] = {"app", "app.staging", "app.backup", "installed_version.ini"};
+    const fs::path staging = fs::path(new_dir + ".migrating-" + std::to_string(platform::current_pid()));
+    fs::remove_all(staging, ec);
+    ec.clear();
+    fs::create_directories(staging, ec);
+    if (ec) return false;
+
+    bool ok = true;
+    for (fs::directory_iterator it(old_dir, ec), end; ok && !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (std::find(std::begin(kSkip), std::end(kSkip), name) != std::end(kSkip)) continue;
+        std::error_code cec;
+        fs::copy(it->path(), staging / name, fs::copy_options::recursive | fs::copy_options::copy_symlinks, cec);
+        if (cec) ok = false;
+    }
+    if (ec) ok = false;
+    if (ok) {
+        fs::rename(staging, new_dir, ec);  // atomic; loses cleanly if another process won the race
+        ok = !ec;
+    }
+    if (!ok) {
+        std::error_code rec;
+        fs::remove_all(staging, rec);
+        return false;
+    }
+#if !defined(_WIN32)
+    fs::permissions(fs::path(new_dir) / "account.ini", fs::perms::owner_read | fs::perms::owner_write,
+                    fs::perm_options::replace, ec);
+#endif
+    return true;
 }
 
 inline bool save_account_session(const AccountSession& acc, const std::string& data_dir = UserConfig::data_root_dir()) {
@@ -692,4 +761,4 @@ inline void clear_account_session(const std::string& data_dir = UserConfig::data
     std::filesystem::remove(account_session_path(data_dir), ec);
 }
 
-} // namespace prowseir
+} // namespace horeyeus

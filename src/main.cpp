@@ -13,27 +13,27 @@
 #include <iostream>
 #include <string>
 
-namespace prowseir {
+namespace horeyeus {
 volatile std::sig_atomic_t g_shutdown_requested = 0;
 }
 
 namespace {
 
-prowseir::PrivacyManager* g_privacy = nullptr;
+horeyeus::PrivacyManager* g_privacy = nullptr;
 
 void cleanup_on_exit() {
     if (g_privacy) g_privacy->shutdown_and_delete_cache();
 }
 
 void signal_handler(int) {
-    prowseir::g_shutdown_requested = 1;
+    horeyeus::g_shutdown_requested = 1;
 }
 
 void print_help(const char* prog) {
     std::cout
         << "HOR EYE US (Base) — Free Lightweight High-Contrast No-AI C++ Browser (by roman a. s. arco)\n"
         << "Copyright (c) 2026 Roman A. S. Arco. All Rights Reserved (Freeware License — see LICENSE file).\n"
-        << "Platform: " << prowseir::platform::os_name() << "\n\n"
+        << "Platform: " << horeyeus::platform::os_name() << "\n\n"
         << "Usage:\n"
         << "  " << prog << " [URL]\n"
         << "  " << prog << " --help    Show this help message\n\n"
@@ -67,7 +67,8 @@ int main(int argc, char** argv) {
         }
     }
 
-    prowseir::UserConfig config;
+    horeyeus::migrate_legacy_data_dir();  // no-op unless a pre-rename data dir exists and the new one doesn't
+    horeyeus::UserConfig config;
     config.load();
     config.reset_session_privacy_controls();
 
@@ -76,11 +77,11 @@ int main(int argc, char** argv) {
     bool has_gpu_render_node = std::filesystem::exists("/dev/dri/renderD128", dri_ec) ||
                                std::filesystem::exists("/dev/dri/card0", dri_ec);
     if (!config.hardware_acceleration && (!config.smooth_media_playback || !has_gpu_render_node)) {
-        prowseir::platform::set_env_no_overwrite("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        horeyeus::platform::set_env_no_overwrite("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 #endif
 
-    prowseir::PrivacyManager privacy;
+    horeyeus::PrivacyManager privacy;
     if (!privacy.init_directories()) {
         std::cerr << "Error: cannot initialize private session directories.\n";
         return 1;
@@ -91,14 +92,14 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
 
-    prowseir::BookmarkManager bookmarks;
+    horeyeus::BookmarkManager bookmarks;
     bookmarks.init();
 
 #if defined(__linux__)
     gtk_init(&argc, &argv);
 #endif
 
-    prowseir::BrowserApp app(privacy, bookmarks, config);
+    horeyeus::BrowserApp app(privacy, bookmarks, config);
     app.init_ui(initial_url);
     app.run();
 

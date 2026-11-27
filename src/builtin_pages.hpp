@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-namespace prowseir {
+namespace horeyeus {
 
 inline std::string html_escape(const std::string& s) {
     std::string out;
@@ -120,7 +120,7 @@ inline std::string build_creator_arch_svg(const std::string& fg_color = "#FFFFFF
 }
 
 inline std::string build_tor_blocked_page_html(const UserConfig& cfg) {
-    return "<!doctype html><title>Tor Blocked (Fail-Closed)</title><style>body{background:#10141c;color:white;font:18px system-ui;max-width:680px;margin:12vh auto}button{padding:14px;margin:12px}</style><h1>Tor Blocked (Fail-Closed)</h1><p>The requested address has not been opened. Restore Tor and retry, or explicitly choose a clearnet connection.</p><button onclick=\"post('tor_retry')\">Retry Tor</button><button onclick=\"post('tor_direct')\">Open Directly (Clearnet)</button><script>function post(m){window.webkit.messageHandlers.prowseir.postMessage(" + ExtensionsManager::js_string_literal("@internal:" + cfg.bridge_token + ":") + "+m)}</script>";
+    return "<!doctype html><title>Tor Blocked (Fail-Closed)</title><style>body{background:#10141c;color:white;font:18px system-ui;max-width:680px;margin:12vh auto}button{padding:14px;margin:12px}</style><h1>Tor Blocked (Fail-Closed)</h1><p>The requested address has not been opened. Restore Tor and retry, or explicitly choose a clearnet connection.</p><button onclick=\"post('tor_retry')\">Retry Tor</button><button onclick=\"post('tor_direct')\">Open Directly (Clearnet)</button><script>function post(m){window.webkit.messageHandlers.horeyeus.postMessage(" + ExtensionsManager::js_string_literal("@internal:" + cfg.bridge_token + ":") + "+m)}</script>";
 }
 
 inline std::string build_home_page_html(const BookmarkManager& bm,
@@ -161,17 +161,17 @@ kbd{font:11px monospace;border:1px solid var(--border);padding:1px 5px;color:var
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";";
     out << R"HOME(
-function post(m){try{window.webkit.messageHandlers.prowseir.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
+function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
 function setEngine(e){engine=e;post('cfg_engine:'+e);document.querySelectorAll('[data-eng]').forEach(b=>{const active=b.dataset.eng===e;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));});}
 function searchTarget(raw){
  const q=raw.trim();if(!q)return '';
  const low=q.toLowerCase();
  const pages=['home','bookmarks','settings','extensions','notes','downloads','history','account'];
- for(const p of pages)if(low==='about:'+p||low==='prowseir://'+p)return 'prowseir://'+p+'/';
+ for(const p of pages)if(low==='about:'+p||low==='horeyeus://'+p)return 'horeyeus://'+p+'/';
  const map={ddg:'https://duckduckgo.com/?q=',wikipedia:'https://en.wikipedia.org/w/index.php?search=',scholar:'https://scholar.google.com/scholar?q=',brave:'https://search.brave.com/search?q=',startpage:'https://www.startpage.com/sp/search?query='};
  const bang=q.match(/^\?(w|s|b|ddg|sp)\s+([\s\S]*)$/i);
  if(bang){const keys={w:'wikipedia',s:'scholar',b:'brave',ddg:'ddg',sp:'startpage'};return map[keys[bang[1].toLowerCase()]]+encodeURIComponent(bang[2].trim()).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());}
- if(/^(https?:\/\/|file:\/\/|prowseir:\/\/)/i.test(q)||low==='about:blank')return q;
+ if(/^(https?:\/\/|file:\/\/|horeyeus:\/\/)/i.test(q)||low==='about:blank')return q;
  const authority=low.split(/[/?#]/)[0];
  const match=authority.match(/^(localhost|127\.0\.0\.1|\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::([0-9]{1,5}))?$/i);
  if(match&&!/[\s<>"'\\]/.test(q)&&(!match[2]||(+match[2]>0&&+match[2]<=65535))&&validSearchHost(match[1])){const local=['localhost','127.0.0.1','[::1]'].includes(match[1]);return (local?'http://':'https://')+q;}
@@ -181,26 +181,26 @@ function validSearchHost(host){if(host==='localhost')return true;if(host.startsW
 function goSearch(){const target=searchTarget(document.getElementById('q').value);if(target)location.href=target;return false;}
 function filterBookmarks(){const query=document.getElementById('bookmark-filter').value.trim().toLocaleLowerCase();let visible=0;document.querySelectorAll('[data-bookmark]').forEach(row=>{row.hidden=!row.textContent.toLocaleLowerCase().includes(query);if(!row.hidden)visible++;});document.getElementById('bookmark-count').textContent=visible+' shown';document.getElementById('no-matches').hidden=visible!==0;}
 document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;const el=e.target;if(el.closest&&el.closest('input,textarea,select,[contenteditable="true"],button,a'))return;if(e.key==='/'){e.preventDefault();document.getElementById('q').focus();}});
-</script></head><body><div class="shell"><aside class="rail"><a class="brand" href="prowseir://home/" aria-label="HOR EYE US home">)HOME"
+</script></head><body><div class="shell"><aside class="rail"><a class="brand" href="horeyeus://home/" aria-label="HOR EYE US home">)HOME"
         << build_horeyeus_mark_svg(44)
         << R"HOME(<div>HOR EYE US<span class="edition">BASE &middot; FREE &middot; NO AI</span></div></a><nav aria-label="Workspace">
-<a aria-current="page" href="prowseir://home/"><span>01</span> Start page</a><a href="prowseir://downloads/"><span>02</span> Downloads</a><a href="prowseir://history/"><span>03</span> History ()HOME"
+<a aria-current="page" href="horeyeus://home/"><span>01</span> Start page</a><a href="horeyeus://downloads/"><span>02</span> Downloads</a><a href="horeyeus://history/"><span>03</span> History ()HOME"
         << hist_cnt
-        << R"HOME()</a><a href="prowseir://bookmarks/"><span>04</span> Bookmarks</a><a href="prowseir://notes/"><span>05</span> Notes &amp; mindmap</a><a href="prowseir://account/"><span>06</span> )HOME"
+        << R"HOME()</a><a href="horeyeus://bookmarks/"><span>04</span> Bookmarks</a><a href="horeyeus://notes/"><span>05</span> Notes &amp; mindmap</a><a href="horeyeus://account/"><span>06</span> )HOME"
         << (acc.is_signed_in() ? ("@" + html_escape(acc.username)) : std::string("Project Account"))
-        << R"HOME(</a><a href="prowseir://extensions/"><span>07</span> Extensions</a><a href="prowseir://settings/"><span>08</span> Settings</a>
+        << R"HOME(</a><a href="horeyeus://extensions/"><span>07</span> Extensions</a><a href="horeyeus://settings/"><span>08</span> Settings</a>
 </nav><div class="rail-note"><strong><i class="status-dot" aria-hidden="true"></i>100% Free &amp; Built-In Privacy.</strong>Cache always auto-deletes on close. Saved sites ()HOME"
-        << saved_sites_cnt << R"HOME(), Tab Isolation, Tor &amp; JS Blocker live in Settings.<a href="prowseir://account/" style="display:block;margin-top:10px;font:11px monospace;color:var(--accent);">)HOME"
+        << saved_sites_cnt << R"HOME(), Tab Isolation, Tor &amp; JS Blocker live in Settings.<a href="horeyeus://account/" style="display:block;margin-top:10px;font:11px monospace;color:var(--accent);">)HOME"
         << (acc.is_signed_in() ? ("Signed in as @" + html_escape(acc.username) + " &rarr;") : "Sign in for Forum &amp; Store Sync &rarr;")
         << R"HOME(</a>
 )HOME"
         << build_creator_arch_svg(pal.fg)
         << "</div></aside><main><header class=\"topline\"><span class=\"eyebrow\">HOR EYE US // Obsidian Sanctuary</span>"
         << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;align-items:center;\">"
-        << "<a class=\"theme-link\" href=\"prowseir://account/\">"
+        << "<a class=\"theme-link\" href=\"horeyeus://account/\">"
         << (acc.is_signed_in() ? ("@" + html_escape(acc.username) + " &middot; Karma " + std::to_string(acc.karma)) : "SIGN IN / ACCOUNT")
         << "</a>"
-        << "<a class=\"theme-link\" href=\"prowseir://settings/?tab=themes\">THEME / " << html_escape(cfg.theme_name()) << "</a></div></header>"
+        << "<a class=\"theme-link\" href=\"horeyeus://settings/?tab=themes\">THEME / " << html_escape(cfg.theme_name()) << "</a></div></header>"
         << R"HOME(<section class="hero" aria-labelledby="welcome"><span class="eyebrow">Sacred Geometry &middot; Zero Telemetry</span><h1 id="welcome">Explore the web.<br><span>Keep your own perspective.</span></h1><p>A fast, high-contrast browser inspired by ancient clarity: every privacy control, per-site data saving toggle, download manager, and creative workspace is built right into Settings.</p></section>
 <section aria-label="Web search"><div class="search-panel"><form class="search-box" onsubmit="return goSearch();"><label class="sr-only" for="q">Search the web or enter a web address</label><input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Search or enter a web address"><button class="go" type="submit">Go &rarr;</button></form><div class="engines"><span>SEARCH WITH</span>
 )HOME";
@@ -212,8 +212,8 @@ document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isC
             << "\" aria-pressed=\"" << (active ? "true" : "false") << "\" onclick=\"setEngine('" << key << "')\">" << label << "</button>";
     }
     out << R"HOME(</div></div><p class="search-hint"><kbd>/</kbd> Focus search &nbsp; &middot; &nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>
-<div class="section-head"><h2>Make room for your ideas</h2><span class="count">BUILT IN</span></div><section class="workspace-grid" aria-label="Workspace tools"><a class="workspace-card" href="prowseir://notes/"><span class="number">01 / THINK IT THROUGH</span><h3>Connect the dots.</h3><p>Notes, images, and red-string connections on an infinite canvas. Keep it local or export your board.</p><span class="cta">OPEN NOTES &amp; MINDMAP &rarr;</span></a><a class="workspace-card" href="prowseir://extensions/"><span class="number">02 / MAKE IT YOURS</span><h3>Your browser, your tools.</h3><p>Manage your extensions and choose which websites they run on.</p><span class="cta">MANAGE EXTENSIONS &rarr;</span></a></section>
-<div class="section-head"><h2>Saved for later</h2><a href="prowseir://bookmarks/">Open library &rarr;</a></div><section class="library" aria-label="Saved bookmarks"><div class="library-tools"><label class="sr-only" for="bookmark-filter">Filter bookmarks by title or address</label><input id="bookmark-filter" type="search" placeholder="Find a bookmark by title or address" oninput="filterBookmarks()" onkeydown="if(event.key==='Escape'){this.value='';filterBookmarks();}"><span class="count" id="bookmark-count" role="status" aria-live="polite">)HOME"
+<div class="section-head"><h2>Make room for your ideas</h2><span class="count">BUILT IN</span></div><section class="workspace-grid" aria-label="Workspace tools"><a class="workspace-card" href="horeyeus://notes/"><span class="number">01 / THINK IT THROUGH</span><h3>Connect the dots.</h3><p>Notes, images, and red-string connections on an infinite canvas. Keep it local or export your board.</p><span class="cta">OPEN NOTES &amp; MINDMAP &rarr;</span></a><a class="workspace-card" href="horeyeus://extensions/"><span class="number">02 / MAKE IT YOURS</span><h3>Your browser, your tools.</h3><p>Manage your extensions and choose which websites they run on.</p><span class="cta">MANAGE EXTENSIONS &rarr;</span></a></section>
+<div class="section-head"><h2>Saved for later</h2><a href="horeyeus://bookmarks/">Open library &rarr;</a></div><section class="library" aria-label="Saved bookmarks"><div class="library-tools"><label class="sr-only" for="bookmark-filter">Filter bookmarks by title or address</label><input id="bookmark-filter" type="search" placeholder="Find a bookmark by title or address" oninput="filterBookmarks()" onkeydown="if(event.key==='Escape'){this.value='';filterBookmarks();}"><span class="count" id="bookmark-count" role="status" aria-live="polite">)HOME"
         << bm.page_bookmarks().size() << " saved</span></div>";
     size_t index = 0;
     for (const auto& page : bm.page_bookmarks()) {
@@ -229,7 +229,7 @@ document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isC
         << "</p></section><div class=\"shortcuts\" aria-label=\"Keyboard shortcuts\"><span><kbd>Ctrl+L</kbd> Address bar</span>"
         << "<span><kbd>Ctrl+D</kbd> Save page</span><span><kbd>Ctrl+F</kbd> Find in page</span>"
         << "<span><kbd>Ctrl+J</kbd> Downloads</span><span><kbd>Ctrl+H</kbd> History</span>"
-        << "<span><kbd>Ctrl+M</kbd> Mute tab</span><a href=\"prowseir://settings/\"><kbd>Ctrl+,</kbd> Settings &rarr;</a>";
+        << "<span><kbd>Ctrl+M</kbd> Mute tab</span><a href=\"horeyeus://settings/\"><kbd>Ctrl+,</kbd> Settings &rarr;</a>";
     out << "</div><footer><span>HOR EYE US &middot; 100% FREE DESKTOP BROWSER &middot; NO BUILT-IN AI</span>"
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All Rights Reserved</span>"
         << "</footer></main></div></body></html>";
@@ -241,7 +241,7 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>PROWSEIR BASE // Bookmarks</title><style>:root{--bg:" << pal.bg << ";--panel:" << pal.bar
+        << "<title>HOREYEUS BASE // Bookmarks</title><style>:root{--bg:" << pal.bg << ";--panel:" << pal.bar
         << ";--fg:" << pal.fg << ";--muted:" << pal.muted << ";--accent:" << pal.accent << ";--border:" << pal.border << ";--danger:" << pal.danger << ";}"
         << R"LIBRARY(
 *{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font-family:'DejaVu Sans',system-ui,sans-serif;padding:30px 22px;margin:0;line-height:1.5}.wrap{max-width:1050px;margin:auto}a{color:inherit;text-decoration:none}button,input,select{font:inherit}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
@@ -251,9 +251,9 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
 )LIBRARY"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << R"LIBRARY(
-function post(m){try{window.webkit.messageHandlers.prowseir.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
+function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
 function updateLibrary(){const q=document.getElementById('library-search').value.trim().toLocaleLowerCase();const mode=document.getElementById('library-sort').value;const rows=Array.from(document.querySelectorAll('[data-saved-page]'));rows.sort((a,b)=>mode==='title'?a.querySelector('.link').textContent.localeCompare(b.querySelector('.link').textContent):mode==='address'?a.querySelector('.url').textContent.localeCompare(b.querySelector('.url').textContent):Number(a.dataset.order)-Number(b.dataset.order));let shown=0;const list=document.getElementById('saved-pages');rows.forEach(row=>{list.appendChild(row);row.hidden=!row.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);if(!row.hidden)shown++;});document.getElementById('library-status').textContent=shown+' of '+rows.length+' bookmarks';document.getElementById('library-empty').hidden=shown!==0;}
-</script></head><body><main class="wrap"><header class="top"><div><span class="eyebrow">YOUR LOCAL LIBRARY</span><h1>SAVED BOOKMARKS</h1><p class="sub">The pages you want to come back to. Search by title or web address.</p></div><div class="top-actions"><a class="btn" href="prowseir://home/">&larr; START PAGE</a><button class="btn" onclick="post('bm_export')">EXPORT .TXT</button></div></header>
+</script></head><body><main class="wrap"><header class="top"><div><span class="eyebrow">YOUR LOCAL LIBRARY</span><h1>SAVED BOOKMARKS</h1><p class="sub">The pages you want to come back to. Search by title or web address.</p></div><div class="top-actions"><a class="btn" href="horeyeus://home/">&larr; START PAGE</a><button class="btn" onclick="post('bm_export')">EXPORT .TXT</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label for="library-sort">SORT BY</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="sub" id="library-status" role="status" aria-live="polite">)LIBRARY"
         << bm.page_bookmarks().size() << " bookmarks</p></section><section id=\"saved-pages\" aria-label=\"Saved pages\" style=\"margin-top:16px\">";
     size_t order = 0;
@@ -331,18 +331,18 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << ".grid-2{display:grid;grid-template-columns:1fr 1fr;gap:10px;}"
         << "</style><script>"
         << "const BRIDGE_PREFIX = " << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
-        << "function post(m){try{window.webkit.messageHandlers.prowseir.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "const EXT_LIST = " << exts.export_all_json() << ";"
         << "const ACTIVE_THEME_SHARE = " << ExtensionsManager::js_string_literal(cfg.export_theme_share_code()) << ";"
         << "const ACTIVE_PTHEME_TEXT = " << ExtensionsManager::js_string_literal(cfg.export_ptheme_text()) << ";"
         << "const STORE_URL = " << ExtensionsManager::js_string_literal(cfg.extensions_store_url) << ";"
         << "function copyThemeCode(code,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(code);}else{const t=document.createElement('textarea');t.value=code;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove();}if(btn){const o=btn.textContent;btn.textContent='COPIED!';setTimeout(()=>{btn.textContent=o;},1400);}}catch(_){}}"
-        << "function exportPthemeFile(){post('notes_save:utf8:prowseir-theme.ptheme\\n'+ACTIVE_PTHEME_TEXT);const b=new Blob([ACTIVE_PTHEME_TEXT],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='prowseir-theme.ptheme';a.click();}"
-        << "function exportThemeJsonFile(){const j=JSON.stringify({name:" << ExtensionsManager::js_string_literal(cfg.theme_display_label()) << ",share_code:ACTIVE_THEME_SHARE,bg:" << ExtensionsManager::js_string_literal(pal.bg) << ",bar:" << ExtensionsManager::js_string_literal(pal.bar) << ",fg:" << ExtensionsManager::js_string_literal(pal.fg) << ",accent:" << ExtensionsManager::js_string_literal(pal.accent) << ",ok:" << ExtensionsManager::js_string_literal(pal.ok) << ",danger:" << ExtensionsManager::js_string_literal(pal.danger) << ",border:" << ExtensionsManager::js_string_literal(pal.border) << "},null,2);post('notes_save:utf8:prowseir-theme.json\\n'+j);const b=new Blob([j],{type:'application/json;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='prowseir-theme.json';a.click();}"
+        << "function exportPthemeFile(){post('notes_save:utf8:horeyeus-theme.ptheme\\n'+ACTIVE_PTHEME_TEXT);const b=new Blob([ACTIVE_PTHEME_TEXT],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='horeyeus-theme.ptheme';a.click();}"
+        << "function exportThemeJsonFile(){const j=JSON.stringify({name:" << ExtensionsManager::js_string_literal(cfg.theme_display_label()) << ",share_code:ACTIVE_THEME_SHARE,bg:" << ExtensionsManager::js_string_literal(pal.bg) << ",bar:" << ExtensionsManager::js_string_literal(pal.bar) << ",fg:" << ExtensionsManager::js_string_literal(pal.fg) << ",accent:" << ExtensionsManager::js_string_literal(pal.accent) << ",ok:" << ExtensionsManager::js_string_literal(pal.ok) << ",danger:" << ExtensionsManager::js_string_literal(pal.danger) << ",border:" << ExtensionsManager::js_string_literal(pal.border) << "},null,2);post('notes_save:utf8:horeyeus-theme.json\\n'+j);const b=new Blob([j],{type:'application/json;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='horeyeus-theme.json';a.click();}"
         << "function loadConfigIniFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{document.getElementById('cfg-export-box').value=String(r.result||'');importConfigIni();};r.readAsText(f);}"
         << "function buildPextContent(ext){return ['id='+(ext.id||'custom-ext'),'name='+(ext.name||'Custom Extension'),'version='+(ext.version||'1.0.0'),'author='+(ext.author||'local'),'description='+String(ext.description||'').replace(/\\r?\\n/g,' '),'site_pattern='+(ext.site_pattern||'*'),'global='+(ext.global?'1':'0'),'enabled='+(ext.enabled===false?'0':'1'),'---CODE---',ext.js_code||'','---CSS---',ext.css_code||''].join('\\n');}"
         << "function exportExtPext(id){const ext=EXT_LIST.find(e=>e.id===id);if(!ext)return;const txt=buildPextContent(ext);const fn=(ext.id||'extension')+'.pext';post('notes_save:utf8:'+fn+'\\n'+txt);const b=new Blob([txt],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=fn;a.click();}"
-        << "function exportAllExtJson(){const txt=JSON.stringify(EXT_LIST,null,2);post('notes_save:utf8:prowseir-extensions.json\\n'+txt);const b=new Blob([txt],{type:'application/json;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='prowseir-extensions.json';a.click();}"
+        << "function exportAllExtJson(){const txt=JSON.stringify(EXT_LIST,null,2);post('notes_save:utf8:horeyeus-extensions.json\\n'+txt);const b=new Blob([txt],{type:'application/json;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='horeyeus-extensions.json';a.click();}"
         << "function exportDraftPext(){const nm=document.getElementById('nx-name').value.trim()||'Draft Extension';const id=(document.getElementById('nx-id').value.trim()||nm).toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'')||'draft-ext';const site=document.getElementById('nx-site').value.trim()||'*';const txt=buildPextContent({id,name:nm,version:document.getElementById('nx-ver').value.trim()||'1.0.0',author:'local',description:document.getElementById('nx-desc').value.trim(),site_pattern:site,global:site==='*',enabled:true,js_code:document.getElementById('nx-js').value,css_code:document.getElementById('nx-css').value});post('notes_save:utf8:'+id+'.pext\\n'+txt);const b=new Blob([txt],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=id+'.pext';a.click();}"
         << "function importExtPextFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{const raw=String(r.result||'');if(raw.trim().startsWith('{')||raw.trim().startsWith('[')){try{const p=JSON.parse(raw);const arr=Array.isArray(p)?p:[p];arr.forEach(x=>post('ext_install:'+JSON.stringify(x)));return;}catch(_){}}const cm='\\n---CODE---\\n',sm='\\n---CSS---\\n',ci=raw.indexOf(cm);const hdr=ci<0?raw:raw.slice(0,ci),rest=ci<0?'':raw.slice(ci+cm.length),si=rest.indexOf(sm);const kv={};hdr.split(/\\r?\\n/).forEach(l=>{const eq=l.indexOf('=');if(eq>0)kv[l.slice(0,eq).trim()]=l.slice(eq+1).trim();});document.getElementById('nx-id').value=kv.id||'';document.getElementById('nx-name').value=kv.name||f.name.replace(/\\.pext$/i,'');document.getElementById('nx-ver').value=kv.version||'1.0.0';document.getElementById('nx-site').value=kv.site_pattern||'*';document.getElementById('nx-desc').value=kv.description||'';document.getElementById('nx-js').value=si<0?rest:rest.slice(0,si);document.getElementById('nx-css').value=si<0?'':rest.slice(si+sm.length);installLocalExt();};r.readAsText(f);}"
         << "function applySharedThemeInput(){const v=document.getElementById('theme-share-in').value.trim();if(v)post('theme_import:'+v);}"
@@ -357,7 +357,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "  post('cfg_export');"
         << "  const txt=document.getElementById('cfg-export-box').value;"
         << "  const blob=new Blob([txt],{type:'text/plain;charset=utf-8'});"
-        << "  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='prowseir-config.ini';a.click();"
+        << "  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='horeyeus-config.ini';a.click();"
         << "}"
         << "function importConfigIni(){"
         << "  const txt=document.getElementById('cfg-export-box').value;"
@@ -393,9 +393,9 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<div class=\"muted\">Every browser, privacy, site-data, account, theme &amp; extension control built cleanly into one sanctuary</div></div></div>"
         << "<div style=\"display:flex;align-items:center;gap:10px;flex-wrap:wrap;\">"
         << build_creator_arch_svg(pal.fg)
-        << "<a class=\"btn\" href=\"prowseir://downloads/\">&#8595; DOWNLOADS</a>"
-        << "<a class=\"btn\" href=\"prowseir://history/\">HISTORY</a>"
-        << "<a class=\"btn\" href=\"prowseir://home/\">&#8962; HOME</a>"
+        << "<a class=\"btn\" href=\"horeyeus://downloads/\">&#8595; DOWNLOADS</a>"
+        << "<a class=\"btn\" href=\"horeyeus://history/\">HISTORY</a>"
+        << "<a class=\"btn\" href=\"horeyeus://home/\">&#8962; HOME</a>"
         << "</div></div>"
         << "<div class=\"tabs\">"
         << "<button class=\"tab-btn" << (active_tab == "general" ? " active" : "") << "\" data-tab=\"general\" onclick=\"showTab('general')\">GENERAL &amp; MEDIA</button>"
@@ -427,8 +427,8 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<button class=\"btn btn-accent\" onclick=\"post('split_toggle')\">TOGGLE SPLIT-SCREEN</button></div>"
         << "<div class=\"row\"><div><strong>Downloads &amp; History Managers</strong><div class=\"muted\">Inspect saved files or browse/clear session history anytime</div></div>"
         << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
-        << "<a class=\"btn btn-ok\" href=\"prowseir://downloads/\">OPEN DOWNLOADS (Ctrl+J)</a>"
-        << "<a class=\"btn\" href=\"prowseir://history/\">OPEN HISTORY (Ctrl+H)</a>"
+        << "<a class=\"btn btn-ok\" href=\"horeyeus://downloads/\">OPEN DOWNLOADS (Ctrl+J)</a>"
+        << "<a class=\"btn\" href=\"horeyeus://history/\">OPEN HISTORY (Ctrl+H)</a>"
         << "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">SHARE CURRENT URL</button>"
         << "</div></div>"
         << "<div class=\"row\"><div><strong>GPU Hardware Acceleration</strong><div class=\"muted\">Force always-on WebKit GPU compositing &amp; DMA-BUF renderer across every page (applies to new tabs &amp; next launch)</div></div>"
@@ -510,14 +510,14 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
             << "<span class=\"badge badge-acc\">Karma: " << acc.karma << "</span>"
             << "<div class=\"muted\" style=\"margin-top:6px;\">Your account stays signed in across this Browser, the Website, Extensions Market, and Community Forum.</div></div>"
             << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
-            << "<a class=\"btn btn-accent\" href=\"prowseir://account/\">MANAGE ACCOUNT</a>"
+            << "<a class=\"btn btn-accent\" href=\"horeyeus://account/\">MANAGE ACCOUNT</a>"
             << "<a class=\"btn btn-ok\" href=\"" << html_escape(cfg.forum_url) << "\">OPEN FORUM</a>"
             << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('account_signout:')\">SIGN OUT</button>"
             << "</div></div>";
     } else {
         out << "<div class=\"row\"><div><strong>Not signed in yet</strong>"
             << "<div class=\"muted\" style=\"margin-top:4px;\">Use your Forum username + password (no email or phone) across the whole project and inside HOR EYE US.</div></div>"
-            << "<a class=\"btn btn-accent\" href=\"prowseir://account/\">SIGN IN OR CREATE ACCOUNT &rarr;</a></div>";
+            << "<a class=\"btn btn-accent\" href=\"horeyeus://account/\">SIGN IN OR CREATE ACCOUNT &rarr;</a></div>";
     }
     out << "</div></div>";
 
@@ -541,7 +541,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
 
     // === PANE 5: THEMES ===
     out << "<div id=\"pane-themes\" class=\"pane" << (active_tab == "themes" ? " active" : "") << "\">"
-        << "<div class=\"card\"><h2>Prowseir High-Contrast &amp; Shareable Themes</h2>"
+        << "<div class=\"card\"><h2>Horeyeus High-Contrast &amp; Shareable Themes</h2>"
         << "<div class=\"muted\" style=\"margin-bottom:14px;\">Click any theme to apply live, or copy its 1-line <code>PTHEME1:</code> code to share with anyone. Syncs to the Extensions &amp; Themes Market and Forum.</div>"
         << "<div class=\"theme-grid\">";
     for (const auto& [tk, tl] : UserConfig::all_themes()) {
@@ -628,19 +628,19 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
 
     // === PANE 6: EXTENSIONS ===
     out << "<div id=\"pane-extensions\" class=\"pane" << (active_tab == "extensions" ? " active" : "") << "\">"
-        << "<div class=\"card\"><h2>Prowseir Extensions Bridge &amp; Community Store</h2>"
+        << "<div class=\"card\"><h2>Horeyeus Extensions Bridge &amp; Community Store</h2>"
         << "<div class=\"muted\" style=\"margin-bottom:12px;\">Extensions append live JS/CSS directly into websites without restarting. "
         << "Installing prompts whether to run <strong>Globally</strong> or on a <strong>Specific Website</strong>, and auto-imports into every future browser session.</div>"
         << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
-        << "<a class=\"btn btn-ok\" href=\"" << html_escape(cfg.extensions_store_url) << "\">OPEN PROWSEIR EXTENSIONS STORE</a>"
+        << "<a class=\"btn btn-ok\" href=\"" << html_escape(cfg.extensions_store_url) << "\">OPEN HOREYEUS EXTENSIONS STORE</a>"
         << "<a class=\"btn btn-accent\" href=\"" << html_escape(cfg.extensions_store_url) << "#docs\">DIRECT EXTENSION DOCS &amp; AI SCAFFOLD</a>"
-        << "<a class=\"btn\" href=\"" << html_escape(cfg.forum_url) << "\">OPEN PROWSEIR FORUM</a>"
+        << "<a class=\"btn\" href=\"" << html_escape(cfg.forum_url) << "\">OPEN HOREYEUS FORUM</a>"
         << "<span class=\"muted\" style=\"align-self:center;\">Auto-import folder: " << html_escape(exts.storage_dir()) << "</span>"
         << "</div></div>"
         << "<div class=\"card\"><h2>Direct Extension API Quick-Reference (.pext)</h2>"
-        << "<div class=\"muted\">Every <code>.pext</code> file in <code>" << html_escape(exts.storage_dir()) << "</code> auto-loads on startup and receives <code>prowseirExt</code>: "
-        << "<code>prowseirExt.appendCSS(css)</code>, <code>prowseirExt.appendHTML(selector, html)</code>, <code>prowseirExt.onCleanup(fn)</code>, "
-        << "plus <code>window.prowseirBridge.installExtension(obj)</code> and <code>window.prowseirBridge.installTheme(code)</code>. "
+        << "<div class=\"muted\">Every <code>.pext</code> file in <code>" << html_escape(exts.storage_dir()) << "</code> auto-loads on startup and receives <code>horeyeusExt</code>: "
+        << "<code>horeyeusExt.appendCSS(css)</code>, <code>horeyeusExt.appendHTML(selector, html)</code>, <code>horeyeusExt.onCleanup(fn)</code>, "
+        << "plus <code>window.horeyeusBridge.installExtension(obj)</code> and <code>window.horeyeusBridge.installTheme(code)</code>. "
         << "Download the free <strong>Antigravity / Claude Code AI Scaffold (.zip)</strong> on the Extensions Store to generate extensions from plain English.</div></div>"
         << "<div class=\"card\"><div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;\"><h2 style=\"margin:0;\">Installed Extensions (" << exts.all().size() << ")</h2>"
         << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
@@ -694,7 +694,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "</div>"
         << "<div style=\"margin-bottom:8px;\"><div class=\"muted\">Description</div><input id=\"nx-desc\" type=\"text\" placeholder=\"What does this extension modify?\"></div>"
         << "<div style=\"margin-bottom:8px;\"><div class=\"muted\">JavaScript Code (appended to site via live bridge)</div>"
-        << "<textarea id=\"nx-js\" placeholder=\"// Example: prowseirExt.appendCSS('body { outline: 2px solid #FFD400; }');\"></textarea></div>"
+        << "<textarea id=\"nx-js\" placeholder=\"// Example: horeyeusExt.appendCSS('body { outline: 2px solid #FFD400; }');\"></textarea></div>"
         << "<div style=\"margin-bottom:10px;\"><div class=\"muted\">CSS Code (optional)</div>"
         << "<textarea id=\"nx-css\" style=\"min-height:64px;\" placeholder=\"/* Optional live CSS */\" ></textarea></div>"
         << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
@@ -707,4 +707,4 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
     return out.str();
 }
 
-} // namespace prowseir
+} // namespace horeyeus

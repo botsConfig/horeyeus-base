@@ -1,15 +1,15 @@
-# PROWSEIR BASE — Free No-AI High-Contrast C++ Browser
+# HOREYEUS BASE — Free No-AI High-Contrast C++ Browser
 
 `by roman a. s. arco`
 
-**Prowseir Base** is the free, fast, **100% AI-free** base browser edition of Prowseir, built on the scalable Prowseir Beta UI architecture with zero AI modules, zero Clearview Atlas telemetry/taxonomies, and zero paywalls.
+**Horeyeus Base** is the free, fast, **100% AI-free** base browser edition of Horeyeus, built on the scalable Horeyeus Beta UI architecture with zero AI modules, zero Clearview Atlas telemetry/taxonomies, and zero paywalls.
 
 ## Features
 
 - **100% No AI**: Completely stripped of all local AI engines, fact-checkers, DOM scrapers, and external HTTP API clients (does not even link `libcurl`).
-- **7 High-Contrast Themes**: Live switching between `obsidian`, `oled`, `light`, `cyberpunk`, `solarized`, `emerald`, and `crimson` via `:theme`, the `THEME` toolbar button, the `SHIELD` sidebar, or the Home page — persisted in `~/.local/share/prowseir-base/config.ini`.
+- **7 High-Contrast Themes**: Live switching between `obsidian`, `oled`, `light`, `cyberpunk`, `solarized`, `emerald`, and `crimson` via `:theme`, the `THEME` toolbar button, the `SHIELD` sidebar, or the Home page — persisted in `~/.local/share/horeyeus-base/config.ini`.
 - **Ephemeral Privacy Shield & Auto-Delete Cache**:
-  - Every session runs in an isolated runtime directory (`/tmp/prowseir-base-session-<pid>`).
+  - Every session runs in an isolated runtime directory (`/tmp/horeyeus-base-session-<pid>`).
   - **Cache ALWAYS auto-deletes on close/exit/signal** (and on demand via `:c`).
   - Live `SHIELD T:x C:y` toolbar button + toggleable Privacy & Theme sidebar.
 - **Vim-Style `:` Bottom Command Prompt**:
@@ -19,7 +19,7 @@
   - `:c` — Purge cache immediately
   - `:theme [name]` — Cycle or select any of the 7 themes
   - `:engine <ddg|wikipedia|scholar|brave|startpage>` — Change default search engine
-  - `:b` / `:bms` — Bookmark current page / open Bookmarks (`prowseir://bookmarks/`)
+  - `:b` / `:bms` — Bookmark current page / open Bookmarks (`horeyeus://bookmarks/`)
   - `:find <text>` — Find in page (`Ctrl+F`)
   - `:zoom <pct>` — Set per-tab zoom (`Ctrl++` / `Ctrl+-` / `Ctrl+0`)
   - `:q` — Quit cleanly and auto-delete cache
@@ -33,7 +33,7 @@
 ```bash
 make -j4
 make test
-./prowseir-base
+./horeyeus-base
 ```
 
 To build a portable release tarball:

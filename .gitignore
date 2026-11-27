@@ -2,10 +2,10 @@ build/
 build-win/
 dist/
 release-assets/
-prowseir-base
-prowseir-base.exe
-prowseir-launcher
-prowseir-launcher.exe
+horeyeus-base
+horeyeus-base.exe
+horeyeus-launcher
+horeyeus-launcher.exe
 *.o
 *.tar.gz
 *.zip

@@ -13,7 +13,7 @@
 #if defined(__linux__)
 #include "gtk_webkit_abi.hpp"
 
-namespace prowseir {
+namespace horeyeus {
 
 struct BrowserTab {
     WebKitWebView* web_view = nullptr;
@@ -95,9 +95,9 @@ public:
     void swap_split_tabs();
     void close_split_screen();
     void rebuild_user_scripts();
-    void apply_extension_live_to_all_tabs(const ProwseirExtension& ext);
+    void apply_extension_live_to_all_tabs(const HoreyeusExtension& ext);
     void remove_extension_live_from_all_tabs(const std::string& ext_id);
-    void prompt_install_extension(const ProwseirExtension& incoming);
+    void prompt_install_extension(const HoreyeusExtension& incoming);
     void sync_theme_to_webviews();
     void sync_popup_setting_to_webviews();
     void sync_media_settings_to_webviews();
@@ -186,7 +186,7 @@ private:
                                      WebKitPolicyDecisionType type, gpointer data);
     static gboolean on_enter_fullscreen(WebKitWebView* view, gpointer data);
     static gboolean on_leave_fullscreen(WebKitWebView* view, gpointer data);
-    static void on_prowseir_scheme(WebKitURISchemeRequest* request, gpointer data);
+    static void on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer data);
 
     PrivacyManager& privacy_;
     BookmarkManager& bookmarks_;
@@ -276,7 +276,7 @@ private:
 
 #else
 
-namespace prowseir {
+namespace horeyeus {
 
 class BrowserApp {
 public:
@@ -295,4 +295,4 @@ private:
 
 #endif
 
-} // namespace prowseir
+} // namespace horeyeus

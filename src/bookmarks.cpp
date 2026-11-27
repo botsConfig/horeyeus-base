@@ -10,7 +10,7 @@
 
 namespace fs = std::filesystem;
 
-namespace prowseir {
+namespace horeyeus {
 
 namespace {
 
@@ -55,7 +55,7 @@ bool BookmarkManager::init(const std::string& custom_dir) {
     if (!custom_dir.empty()) {
         storage_dir_ = custom_dir;
     } else {
-        storage_dir_ = platform::user_data_dir("prowseir-base");
+        storage_dir_ = platform::user_data_dir("horeyeus-base");
     }
 
     std::error_code ec;
@@ -127,7 +127,7 @@ bool BookmarkManager::is_bookmarked(const std::string& url) const {
 std::string BookmarkManager::export_all_text() const {
     std::ostringstream out;
     out << "================================================================\n";
-    out << "PROWSEIR BASE — BOOKMARKS (by roman a. s. arco)\n";
+    out << "HOREYEUS BASE — BOOKMARKS (by roman a. s. arco)\n";
     out << "================================================================\n\n";
     out << "--- SAVED BOOKMARKS (" << pages_.size() << ") ---\n";
     for (const auto& p : pages_) {
@@ -136,4 +136,4 @@ std::string BookmarkManager::export_all_text() const {
     return out.str();
 }
 
-} // namespace prowseir
+} // namespace horeyeus

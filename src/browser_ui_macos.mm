@@ -22,7 +22,7 @@
 
 namespace fs = std::filesystem;
 
-namespace prowseir {
+namespace horeyeus {
 
 namespace {
 
@@ -34,9 +34,9 @@ std::string load_logo_svg() {
              exe / "assets/horeyeus-mark.svg",
              exe.parent_path() / "Resources/assets/horeyeus-mark.svg",
              fs::path("assets/horeyeus-mark.svg"),
-             exe / "assets/prowseir.svg",
-             exe.parent_path() / "Resources/assets/prowseir.svg",
-             fs::path("assets/prowseir.svg")}) {
+             exe / "assets/horeyeus.svg",
+             exe.parent_path() / "Resources/assets/horeyeus.svg",
+             fs::path("assets/horeyeus.svg")}) {
         std::error_code ec;
         if (fs::exists(p, ec)) {
             std::ifstream in(p, std::ios::binary);
@@ -148,12 +148,12 @@ struct BrowserApp::Impl {
     }
 
     std::string build_boot_flags_js() const {
-        return "(function(){try{window.__PROWSEIR_VIM_MODE__=" + std::string(config.vim_mode_enabled ? "true" : "false") + ";"
-               "window.__PROWSEIR_AUTO_FS_VIDEO__=" + std::string(config.auto_fullscreen_videos ? "true" : "false") + ";"
-               "window.__PROWSEIR_SMOOTH_MEDIA__=" + std::string(config.smooth_media_playback ? "true" : "false") + ";"
-               "window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
-               "window.__PROWSEIR_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__PROWSEIR_THEME__,bridge:true};"
-               "window.dispatchEvent(new CustomEvent('prowseir-theme-change',{detail:{theme:window.__PROWSEIR_THEME__}}));}catch(_){}})();";
+        return "(function(){try{window.__HOREYEUS_VIM_MODE__=" + std::string(config.vim_mode_enabled ? "true" : "false") + ";"
+               "window.__HOREYEUS_AUTO_FS_VIDEO__=" + std::string(config.auto_fullscreen_videos ? "true" : "false") + ";"
+               "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config.smooth_media_playback ? "true" : "false") + ";"
+               "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
+               "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__,bridge:true};"
+               "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));}catch(_){}})();";
     }
 
     void copy_to_clipboard(const std::string& text) {
@@ -237,7 +237,7 @@ struct BrowserApp::Impl {
             config.tor_whole_browser = !config.tor_whole_browser;
             if(config.tor_whole_browser)for(WKWebView* view:tabs) {
                 [view stopLoading];NSURL* target=view.URL;
-                if(target && ![target.scheme isEqualToString:@"prowseir"]) [view loadRequest:[NSURLRequest requestWithURL:target]];
+                if(target && ![target.scheme isEqualToString:@"horeyeus"]) [view loadRequest:[NSURLRequest requestWithURL:target]];
             }
             show_toast(config.tor_whole_browser ? "TOR BLOCKED (FAIL-CLOSED): this WKWebView build has no verified SOCKS routing" : "TOR MODE OFF");
         } else if (cmd == "js" || cmd == "jsblock") {
@@ -258,7 +258,7 @@ struct BrowserApp::Impl {
             config.cycle_theme();
             config.save();
             show_toast("Theme: " + config.theme_name());
-            navigate("prowseir://home/");
+            navigate("horeyeus://home/");
         } else if (cmd == "b") {
             WKWebView* wv = active_view();
             if (wv && wv.URL.absoluteString) {
@@ -267,12 +267,12 @@ struct BrowserApp::Impl {
                 bookmarks.add_or_update_page(u, t);
                 show_toast("BOOKMARKED: " + t);
             }
-        } else if (cmd == "bms") navigate("prowseir://bookmarks/");
+        } else if (cmd == "bms") navigate("horeyeus://bookmarks/");
         else if (cmd == "home") navigate(config.homepage);
-        else if (cmd == "settings") navigate("prowseir://settings/");
+        else if (cmd == "settings") navigate("horeyeus://settings/");
         else if (cmd == "c") privacy.purge_cache_now();
-        else if (cmd == "tiso" || cmd.rfind("tiso ",0)==0) {if(create_tab)create_tab(cmd.size()>5?normalize_browser_input(cmd.substr(5),config):"prowseir://home/",true,false);}
-        else if (cmd == "tortab" || cmd.rfind("tortab ",0)==0) {if(create_tab)create_tab(cmd.size()>7?normalize_browser_input(cmd.substr(7),config):"prowseir://home/",true,true);}
+        else if (cmd == "tiso" || cmd.rfind("tiso ",0)==0) {if(create_tab)create_tab(cmd.size()>5?normalize_browser_input(cmd.substr(5),config):"horeyeus://home/",true,false);}
+        else if (cmd == "tortab" || cmd.rfind("tortab ",0)==0) {if(create_tab)create_tab(cmd.size()>7?normalize_browser_input(cmd.substr(7),config):"horeyeus://home/",true,true);}
         else if (cmd == "cleantrack") {config.strip_tracking_params=!config.strip_tracking_params;config.save();}
         else if (cmd == "fs" || cmd == "fullscreen") { set_media_fullscreen(!in_media_fs); }
         else if (cmd == "autofs") { config.auto_fullscreen_videos = !config.auto_fullscreen_videos; config.save(); sync_theme_to_tabs(); show_toast(std::string("AUTO FULL-SCREEN VIDEOS -> ") + (config.auto_fullscreen_videos ? "ON" : "OFF")); }
@@ -281,24 +281,24 @@ struct BrowserApp::Impl {
     }
 };
 
-} // namespace prowseir
+} // namespace horeyeus
 
-@interface ProwseirBaseSchemeHandler : NSObject <WKURLSchemeHandler>
-@property (nonatomic, assign) prowseir::BrowserApp::Impl* impl;
+@interface HoreyeusBaseSchemeHandler : NSObject <WKURLSchemeHandler>
+@property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
 @end
 
-@implementation ProwseirBaseSchemeHandler
+@implementation HoreyeusBaseSchemeHandler
 - (void)webView:(WKWebView*)webView startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
     std::string host = urlSchemeTask.request.URL.host ? std::string([urlSchemeTask.request.URL.host UTF8String]) : "home";
     std::string body, mime = "text/html";
-    if (host == "logo") { body = prowseir::load_logo_svg(); mime = "image/svg+xml"; }
-    else if (host == "creator") { body = prowseir::build_creator_arch_svg(self.impl->config.palette().fg); mime = "image/svg+xml"; }
-    else if (host == "bookmarks") { body = prowseir::build_bookmarks_page_html(self.impl->bookmarks, self.impl->config); }
-    else if (host == "downloads") { body = prowseir::build_downloads_page_html(self.impl->downloads, self.impl->config); }
-    else if (host == "history") { body = prowseir::build_history_page_html(self.impl->privacy.history(), self.impl->config); }
-    else if (host == "account") { body = prowseir::build_account_page_html(self.impl->account, self.impl->config); }
-    else if(host=="tor-blocked") {body=prowseir::build_tor_blocked_page_html(self.impl->config);}
-    else if (host == "notes") { body = prowseir::build_notes_page_html(self.impl->config); }
+    if (host == "logo") { body = horeyeus::load_logo_svg(); mime = "image/svg+xml"; }
+    else if (host == "creator") { body = horeyeus::build_creator_arch_svg(self.impl->config.palette().fg); mime = "image/svg+xml"; }
+    else if (host == "bookmarks") { body = horeyeus::build_bookmarks_page_html(self.impl->bookmarks, self.impl->config); }
+    else if (host == "downloads") { body = horeyeus::build_downloads_page_html(self.impl->downloads, self.impl->config); }
+    else if (host == "history") { body = horeyeus::build_history_page_html(self.impl->privacy.history(), self.impl->config); }
+    else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
+    else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
+    else if (host == "notes") { body = horeyeus::build_notes_page_html(self.impl->config); }
     else if (host == "settings" || host == "extensions") {
         std::string tab = (host == "extensions") ? "extensions" : "general";
         std::string full = urlSchemeTask.request.URL.absoluteString ? std::string([urlSchemeTask.request.URL.absoluteString UTF8String]) : "";
@@ -307,9 +307,9 @@ struct BrowserApp::Impl {
         else if (full.find("tab=themes") != std::string::npos) tab = "themes";
         else if (full.find("tab=extensions") != std::string::npos) tab = "extensions";
         else if (full.find("tab=advanced") != std::string::npos) tab = "advanced";
-        body = prowseir::build_settings_page_html(self.impl->config, self.impl->extensions, tab, &self.impl->privacy, self.impl->account);
+        body = horeyeus::build_settings_page_html(self.impl->config, self.impl->extensions, tab, &self.impl->privacy, self.impl->account);
     }
-    else { body = prowseir::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account); }
+    else { body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account); }
     NSData* data = [NSData dataWithBytes:body.data() length:body.size()];
     NSURLResponse* resp = [[NSURLResponse alloc] initWithURL:urlSchemeTask.request.URL
                                                     MIMEType:[NSString stringWithUTF8String:mime.c_str()]
@@ -322,12 +322,12 @@ struct BrowserApp::Impl {
 - (void)webView:(WKWebView*)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {}
 @end
 
-@interface ProwseirBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate>
-@property (nonatomic, assign) prowseir::BrowserApp::Impl* impl;
-@property (nonatomic, strong) ProwseirBaseSchemeHandler* schemeHandler;
+@interface HoreyeusBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate>
+@property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
+@property (nonatomic, strong) HoreyeusBaseSchemeHandler* schemeHandler;
 @end
 
-@implementation ProwseirBaseMacController
+@implementation HoreyeusBaseMacController
 
 - (WKWebView*)createTabWithUrl:(NSString*)urlStr isolated:(BOOL)iso tor:(BOOL)useTor {
     WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
@@ -339,10 +339,10 @@ struct BrowserApp::Impl {
     }
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     cfg.allowsAirPlayForMediaPlayback = YES;
-    [cfg setURLSchemeHandler:self.schemeHandler forURLScheme:@"prowseir"];
+    [cfg setURLSchemeHandler:self.schemeHandler forURLScheme:@"horeyeus"];
     WKUserContentController* ucc = [[WKUserContentController alloc] init];
-    [ucc addScriptMessageHandler:self name:@"prowseir"];
-    WKUserScript* boot = [[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:prowseir::kBootUserScript]
+    [ucc addScriptMessageHandler:self name:@"horeyeus"];
+    WKUserScript* boot = [[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:horeyeus::kBootUserScript]
                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                              forMainFrameOnly:NO];
     [ucc addUserScript:boot];
@@ -366,7 +366,7 @@ struct BrowserApp::Impl {
     self.impl->tab_tor.push_back(useTor);
     self.impl->pending_tor_urls.push_back("");
 
-    NSURL* u = [NSURL URLWithString:urlStr ?: @"prowseir://home/"];
+    NSURL* u = [NSURL URLWithString:urlStr ?: @"horeyeus://home/"];
     if (u) [wv loadRequest:[NSURLRequest requestWithURL:u]];
     return wv;
 }
@@ -375,14 +375,14 @@ struct BrowserApp::Impl {
     preferences:(WKWebpagePreferences*)preferences
     decisionHandler:(void (^)(WKNavigationActionPolicy, WKWebpagePreferences*))decisionHandler {
     NSString* scheme = navigationAction.request.URL.scheme;
-    BOOL isInternal = [scheme isEqualToString:@"prowseir"];
+    BOOL isInternal = [scheme isEqualToString:@"horeyeus"];
     auto found=std::find(self.impl->tabs.begin(),self.impl->tabs.end(),webView);
     bool tabTor=found!=self.impl->tabs.end() && self.impl->tab_tor[static_cast<size_t>(found-self.impl->tabs.begin())];
     if(!isInternal && (tabTor || self.impl->config.tor_whole_browser)) {
         self.impl->show_toast("Tor blocked (fail-closed): no verified WKWebView SOCKS routing; disable Tor explicitly for clearnet.");
         if(found!=self.impl->tabs.end())self.impl->pending_tor_urls[static_cast<size_t>(found-self.impl->tabs.begin())]=navigationAction.request.URL.absoluteString.UTF8String;
         decisionHandler(WKNavigationActionPolicyCancel,preferences);
-        [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"prowseir://tor-blocked/"]]];return;
+        [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"horeyeus://tor-blocked/"]]];return;
     }
     if(!isInternal && ![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"]) {decisionHandler(WKNavigationActionPolicyCancel,preferences);return;}
     preferences.allowsContentJavaScript = isInternal || !self.impl->config.js_blocker_enabled;
@@ -393,16 +393,16 @@ struct BrowserApp::Impl {
 - (void)onFwd:(id)sender { [self.impl->active_view() goForward]; }
 - (void)onReload:(id)sender { [self.impl->active_view() reload]; }
 - (void)onHome:(id)sender { self.impl->navigate(self.impl->config.homepage); }
-- (void)onDownloads:(id)sender { self.impl->navigate("prowseir://downloads/"); }
+- (void)onDownloads:(id)sender { self.impl->navigate("horeyeus://downloads/"); }
 - (void)onShare:(id)sender { self.impl->share_current_url(); }
-- (void)onHistory:(id)sender { self.impl->navigate("prowseir://history/"); }
-- (void)onBookmarks:(id)sender { self.impl->navigate("prowseir://bookmarks/"); }
-- (void)onNotes:(id)sender { self.impl->navigate("prowseir://notes/"); }
-- (void)onAccount:(id)sender { self.impl->navigate("prowseir://account/"); }
+- (void)onHistory:(id)sender { self.impl->navigate("horeyeus://history/"); }
+- (void)onBookmarks:(id)sender { self.impl->navigate("horeyeus://bookmarks/"); }
+- (void)onNotes:(id)sender { self.impl->navigate("horeyeus://notes/"); }
+- (void)onAccount:(id)sender { self.impl->navigate("horeyeus://account/"); }
 - (void)onSaveSite:(id)sender {
     WKWebView* wv = self.impl->active_view();
     std::string u = (wv && wv.URL.absoluteString) ? std::string([wv.URL.absoluteString UTF8String]) : "";
-    std::string host = prowseir::PrivacyManager::extract_site_host(u);
+    std::string host = horeyeus::PrivacyManager::extract_site_host(u);
     if (host.empty()) { self.impl->show_toast("Open a website first to save its site data."); return; }
     if (self.impl->privacy.is_site_saved(host)) {
         self.impl->privacy.remove_saved_site(host);
@@ -416,14 +416,14 @@ struct BrowserApp::Impl {
     WKWebView* wv = self.impl->active_view();
     if (wv) [wv evaluateJavaScript:@"try{window.print();}catch(_){}" completionHandler:nil];
 }
-- (void)onNewTab:(id)sender { [self createTabWithUrl:@"prowseir://home/" isolated:NO tor:NO]; }
-- (void)onNewIsoTab:(id)sender { [self createTabWithUrl:@"prowseir://home/" isolated:YES tor:NO]; }
+- (void)onNewTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:NO tor:NO]; }
+- (void)onNewIsoTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:NO]; }
 - (void)onIso:(id)sender { self.impl->execute_command("isolate"); }
 - (void)onTor:(id)sender { self.impl->execute_command("tor"); }
 - (void)onJs:(id)sender { self.impl->execute_command("js"); }
-- (void)onSettings:(id)sender { self.impl->navigate("prowseir://settings/"); }
-- (void)onThemes:(id)sender { self.impl->navigate("prowseir://settings/?tab=themes"); }
-- (void)onExtensions:(id)sender { self.impl->navigate("prowseir://extensions/"); }
+- (void)onSettings:(id)sender { self.impl->navigate("horeyeus://settings/"); }
+- (void)onThemes:(id)sender { self.impl->navigate("horeyeus://settings/?tab=themes"); }
+- (void)onExtensions:(id)sender { self.impl->navigate("horeyeus://extensions/"); }
 - (void)onMenu:(NSButton*)sender {
     NSMenu* m = [[NSMenu alloc] initWithTitle:@"Options"];
     auto addItem = [&](NSString* title, SEL act) {
@@ -470,10 +470,10 @@ struct BrowserApp::Impl {
         }
     }
     if (self.impl->account.is_signed_in()) {
-        std::string allowed = prowseir::origin_of(self.impl->account.api_origin);
-        if (!allowed.empty() && prowseir::origin_of(u) == allowed) {
-            std::string sync = "try{localStorage.setItem('prowseir_comm_token'," +
-                               prowseir::ExtensionsManager::js_string_literal(self.impl->account.token) + ");}catch(_){}";
+        std::string allowed = horeyeus::origin_of(self.impl->account.api_origin);
+        if (!allowed.empty() && horeyeus::origin_of(u) == allowed) {
+            std::string sync = "try{localStorage.setItem('horeyeus_comm_token'," +
+                               horeyeus::ExtensionsManager::js_string_literal(self.impl->account.token) + ");}catch(_){}";
             [webView evaluateJavaScript:[NSString stringWithUTF8String:sync.c_str()] completionHandler:nil];
         }
     }
@@ -486,12 +486,12 @@ struct BrowserApp::Impl {
     const std::string prefix="@internal:"+self.impl->config.bridge_token+":";
     NSString* source=message.frameInfo.request.URL.absoluteString;
     std::string srcStr = source ? std::string([source UTF8String]) : "";
-    std::string allowedProj = prowseir::origin_of(self.impl->account.api_origin.empty() ? "https://prowseir.prowseir.workers.dev" : self.impl->account.api_origin);
-    bool trusted=message.frameInfo.mainFrame && [source hasPrefix:@"prowseir://"] && [message.webView.URL.scheme isEqualToString:@"prowseir"] && msg.rfind(prefix,0)==0;
+    std::string allowedProj = horeyeus::origin_of(self.impl->account.api_origin.empty() ? "https://horeyeus.com" : self.impl->account.api_origin);
+    bool trusted=message.frameInfo.mainFrame && [source hasPrefix:@"horeyeus://"] && [message.webView.URL.scheme isEqualToString:@"horeyeus"] && msg.rfind(prefix,0)==0;
     if(trusted)msg.erase(0,prefix.size());
     else if(msg=="open_cmd") {if(self.impl->config.vim_mode_enabled)[self.impl->window makeFirstResponder:self.impl->cmd_field];return;}
     else if(msg=="media_fs:enter") {
-        if(self.impl->config.auto_fullscreen_videos && message.webView == self.impl->active_view() && ![message.webView.URL.scheme isEqualToString:@"prowseir"]) {
+        if(self.impl->config.auto_fullscreen_videos && message.webView == self.impl->active_view() && ![message.webView.URL.scheme isEqualToString:@"horeyeus"]) {
             self.impl->set_media_fullscreen(true);
         }
         return;
@@ -501,7 +501,7 @@ struct BrowserApp::Impl {
     }
     else if(msg.rfind("ext_install:",0)==0 && msg.size()<=1024*1024 && [source hasPrefix:@"https://"]) {}
     else if(msg.rfind("theme_install:",0)==0 && msg.size()<=65536 && [source hasPrefix:@"https://"]) {}
-    else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && prowseir::origin_of(srcStr)==allowedProj) {}
+    else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && horeyeus::origin_of(srcStr)==allowedProj) {}
     else return;
     if(msg=="tor_retry") {self.impl->show_toast("Tor still blocked: no verified WKWebView SOCKS routing in this build");return;}
     if(msg=="tor_direct") {
@@ -515,30 +515,30 @@ struct BrowserApp::Impl {
     }
     if (msg == "open_cmd") {if(self.impl->config.vim_mode_enabled)[self.impl->window makeFirstResponder:self.impl->cmd_field];}
     else if (msg == "priv_isolate_toggle") self.impl->execute_command("isolate");
-    else if (msg == "priv_new_iso_tab") [self createTabWithUrl:@"prowseir://home/" isolated:YES tor:NO];
+    else if (msg == "priv_new_iso_tab") [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:NO];
     else if (msg == "priv_tor_browser_toggle") self.impl->execute_command("tor");
-    else if (msg == "priv_new_tor_tab") [self createTabWithUrl:@"prowseir://home/" isolated:YES tor:YES];
+    else if (msg == "priv_new_tor_tab") [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:YES];
     else if (msg == "priv_js_toggle") self.impl->execute_command("js");
     else if (msg.rfind("priv_scale:", 0) == 0) self.impl->execute_command("scale " + msg.substr(11));
     else if (msg.rfind("cfg_theme:", 0) == 0) {
         self.impl->config.set_theme_by_name(msg.substr(10));
         self.impl->config.save();
         self.impl->sync_theme_to_tabs();
-        self.impl->navigate("prowseir://settings/?tab=themes");
+        self.impl->navigate("horeyeus://settings/?tab=themes");
     } else if (msg.rfind("theme_import:", 0) == 0 || msg.rfind("theme_install:", 0) == 0) {
         size_t off = (msg.rfind("theme_install:", 0) == 0) ? 14 : 13;
         if (self.impl->config.import_shared_theme(msg.substr(off), true)) {
             self.impl->config.save();
             self.impl->sync_theme_to_tabs();
-            if (off == 13) self.impl->navigate("prowseir://settings/?tab=themes");
+            if (off == 13) self.impl->navigate("horeyeus://settings/?tab=themes");
             self.impl->show_toast("Shared theme applied -> " + self.impl->config.custom_theme_label);
         }
     } else if(msg.rfind("cfg_hardware:",0)==0) {
         self.impl->config.hardware_acceleration=msg.substr(13)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_autofs:",0)==0) {
-        self.impl->config.auto_fullscreen_videos=msg.substr(11)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();self.impl->navigate("prowseir://settings/");
+        self.impl->config.auto_fullscreen_videos=msg.substr(11)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();self.impl->navigate("horeyeus://settings/");
     } else if(msg.rfind("cfg_smooth_media:",0)==0) {
-        self.impl->config.smooth_media_playback=msg.substr(17)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();self.impl->navigate("prowseir://settings/");
+        self.impl->config.smooth_media_playback=msg.substr(17)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();self.impl->navigate("horeyeus://settings/");
     } else if(msg.rfind("cfg_cleantrack:",0)==0) {
         self.impl->config.strip_tracking_params=msg.substr(15)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_tor_port:",0)==0) {
@@ -547,23 +547,23 @@ struct BrowserApp::Impl {
         self.impl->config.vim_mode_enabled=msg.substr(13)=="1";
         [self.impl->cmd_field setHidden:!self.impl->config.vim_mode_enabled];self.impl->config.save();
     } else if(msg.rfind("cfg_homepage:",0)==0) {
-        self.impl->config.homepage=prowseir::normalize_browser_input(msg.substr(13),self.impl->config);self.impl->config.save();
+        self.impl->config.homepage=horeyeus::normalize_browser_input(msg.substr(13),self.impl->config);self.impl->config.save();
     } else if(msg.rfind("cfg_zoom:",0)==0) {
         try{double z=std::stod(msg.substr(9))/100;if(std::isfinite(z))self.impl->config.default_zoom=std::clamp(z,0.5,2.5);self.impl->config.save();self.impl->apply_scale();}catch(...) {}
     } else if (msg == "cfg_export") {
         self.impl->show_toast("Exported config -> " + self.impl->config.export_config_to_file());
     } else if (msg.rfind("notes_sync:", 0) == 0) {
-        prowseir::save_notes_store_json(msg.substr(11));
+        horeyeus::save_notes_store_json(msg.substr(11));
     } else if (msg.rfind("notes_save:", 0) == 0) {
-        std::string saved = prowseir::handle_notes_save_file_message(msg.substr(11));
+        std::string saved = horeyeus::handle_notes_save_file_message(msg.substr(11));
         if (!saved.empty()) self.impl->show_toast("Saved note file -> " + saved);
     } else if (msg.rfind("cfg_import:", 0) == 0) {
         self.impl->config.import_config_text(msg.substr(11));
         self.impl->config.save();
         self.impl->sync_theme_to_tabs();
-        self.impl->navigate("prowseir://settings/");
+        self.impl->navigate("horeyeus://settings/");
     } else if (msg.rfind("ext_install:", 0) == 0) {
-        prowseir::ProwseirExtension ext = prowseir::ExtensionsManager::parse_json_payload(msg.substr(12));
+        horeyeus::HoreyeusExtension ext = horeyeus::ExtensionsManager::parse_json_payload(msg.substr(12));
         NSAlert* alert = [[NSAlert alloc] init];
         alert.messageText = [NSString stringWithUTF8String:("Install Extension: " + ext.name).c_str()];
         alert.informativeText = @"Use this extension GLOBALLY across all websites, or only on its target website? Auto-imported next session.";
@@ -576,85 +576,85 @@ struct BrowserApp::Impl {
             ext.enabled = true;
             if (ext.global) ext.site_pattern = "*";
             auto saved = self.impl->extensions.install_or_update(ext);
-            NSString* njs = [NSString stringWithUTF8String:prowseir::ExtensionsManager::build_live_apply_script(saved).c_str()];
+            NSString* njs = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_apply_script(saved).c_str()];
             for (WKWebView* wv : self.impl->tabs) [wv evaluateJavaScript:njs completionHandler:nil];
             self.impl->show_toast("Installed live extension: " + saved.name);
         }
     } else if (msg.rfind("ext_save:", 0) == 0) {
-        auto saved = self.impl->extensions.install_or_update(prowseir::ExtensionsManager::parse_json_payload(msg.substr(9)));
-        NSString* njs = [NSString stringWithUTF8String:prowseir::ExtensionsManager::build_live_apply_script(saved).c_str()];
+        auto saved = self.impl->extensions.install_or_update(horeyeus::ExtensionsManager::parse_json_payload(msg.substr(9)));
+        NSString* njs = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_apply_script(saved).c_str()];
         for (WKWebView* wv : self.impl->tabs) [wv evaluateJavaScript:njs completionHandler:nil];
-        self.impl->navigate("prowseir://extensions/");
+        self.impl->navigate("horeyeus://extensions/");
     } else if (msg.rfind("ext_toggle:", 0) == 0) {
         std::string id = msg.substr(11);
         if (const auto* ex = self.impl->extensions.find(id)) {
             self.impl->extensions.set_enabled(id, !ex->enabled);
             if (const auto* up = self.impl->extensions.find(id)) {
-                NSString* njs = [NSString stringWithUTF8String:prowseir::ExtensionsManager::build_live_apply_script(*up).c_str()];
+                NSString* njs = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_apply_script(*up).c_str()];
                 for (WKWebView* wv : self.impl->tabs) [wv evaluateJavaScript:njs completionHandler:nil];
             }
-            self.impl->navigate("prowseir://extensions/");
+            self.impl->navigate("horeyeus://extensions/");
         }
     } else if (msg.rfind("ext_delete:", 0) == 0) {
         std::string id = msg.substr(11);
         self.impl->extensions.remove(id);
-        NSString* rm = [NSString stringWithUTF8String:prowseir::ExtensionsManager::build_live_remove_script(id).c_str()];
+        NSString* rm = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_remove_script(id).c_str()];
         for (WKWebView* wv : self.impl->tabs) [wv evaluateJavaScript:rm completionHandler:nil];
-        self.impl->navigate("prowseir://extensions/");
+        self.impl->navigate("horeyeus://extensions/");
     } else if (msg == "share_url") {
         self.impl->share_current_url();
     } else if (msg == "dl_clear_done:") {
         self.impl->downloads.clear();
-        self.impl->navigate("prowseir://downloads/");
+        self.impl->navigate("horeyeus://downloads/");
     } else if (msg.rfind("site_save:", 0) == 0) {
         self.impl->privacy.save_site_data(msg.substr(10), "{}");
-        self.impl->navigate("prowseir://settings/?tab=privacy");
+        self.impl->navigate("horeyeus://settings/?tab=privacy");
     } else if (msg.rfind("site_remove:", 0) == 0) {
         self.impl->privacy.remove_saved_site(msg.substr(12));
-        self.impl->navigate("prowseir://settings/?tab=privacy");
+        self.impl->navigate("horeyeus://settings/?tab=privacy");
     } else if (msg == "site_clear_all:") {
         self.impl->privacy.clear_all_saved_sites();
-        self.impl->navigate("prowseir://settings/?tab=privacy");
+        self.impl->navigate("horeyeus://settings/?tab=privacy");
     } else if (msg == "history_clear:") {
         self.impl->privacy.clear_history();
-        self.impl->navigate("prowseir://history/");
+        self.impl->navigate("horeyeus://history/");
     } else if (msg.rfind("account_sync:", 0) == 0) {
         std::string payload = msg.substr(13);
-        std::string u = prowseir::extract_json_str(payload, "username");
-        std::string tok = prowseir::extract_json_str(payload, "token");
-        int k = prowseir::extract_json_num(payload, "karma", self.impl->account.karma);
+        std::string u = horeyeus::extract_json_str(payload, "username");
+        std::string tok = horeyeus::extract_json_str(payload, "token");
+        int k = horeyeus::extract_json_num(payload, "karma", self.impl->account.karma);
         if (!u.empty() && !tok.empty()) {
             self.impl->account.username = u; self.impl->account.token = tok; self.impl->account.karma = k;
-            prowseir::save_account_session(self.impl->account, prowseir::UserConfig::data_root_dir());
-            if ([source hasPrefix:@"prowseir://"]) self.impl->navigate("prowseir://account/");
+            horeyeus::save_account_session(self.impl->account, horeyeus::UserConfig::data_root_dir());
+            if ([source hasPrefix:@"horeyeus://"]) self.impl->navigate("horeyeus://account/");
             self.impl->show_toast("Signed in unified account -> @" + u);
         }
     } else if (msg == "account_signout:") {
-        self.impl->account = prowseir::AccountSession{};
-        prowseir::clear_account_session(prowseir::UserConfig::data_root_dir());
-        if ([source hasPrefix:@"prowseir://"]) self.impl->navigate("prowseir://account/");
+        self.impl->account = horeyeus::AccountSession{};
+        horeyeus::clear_account_session(horeyeus::UserConfig::data_root_dir());
+        if ([source hasPrefix:@"horeyeus://"]) self.impl->navigate("horeyeus://account/");
         self.impl->show_toast("Signed out of unified account");
     } else if (msg.rfind("cfg_auto_update:", 0) == 0) {
         self.impl->config.auto_update_enabled = (msg.substr(16) == "1");
         self.impl->config.save();
-        self.impl->navigate("prowseir://settings/");
+        self.impl->navigate("horeyeus://settings/");
     } else if (msg.rfind("cfg_strict_trk:", 0) == 0) {
         self.impl->config.strict_tracker_block_on_start = (msg.substr(15) == "1");
         self.impl->config.save();
-        self.impl->navigate("prowseir://settings/?tab=privacy");
+        self.impl->navigate("horeyeus://settings/?tab=privacy");
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
         self.impl->config.search_engine = msg.substr(11);
         self.impl->config.save();
     } else if (msg.rfind("bm_del_page:", 0) == 0) {
         self.impl->bookmarks.remove_page(msg.substr(12));
-        self.impl->navigate("prowseir://bookmarks/");
+        self.impl->navigate("horeyeus://bookmarks/");
     }
 }
 
 - (void)applicationWillTerminate:(NSNotification*)notification { self.impl->privacy.shutdown_and_delete_cache(); }
 @end
 
-namespace prowseir {
+namespace horeyeus {
 
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
     : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
@@ -665,9 +665,9 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        static ProwseirBaseMacController* ctrl = [[ProwseirBaseMacController alloc] init];
+        static HoreyeusBaseMacController* ctrl = [[HoreyeusBaseMacController alloc] init];
         ctrl.impl = impl_.get();
-        ctrl.schemeHandler = [[ProwseirBaseSchemeHandler alloc] init];
+        ctrl.schemeHandler = [[HoreyeusBaseSchemeHandler alloc] init];
         ctrl.schemeHandler.impl = impl_.get();
         [NSApp setDelegate:ctrl];
 
@@ -752,6 +752,6 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
 void BrowserApp::run() { @autoreleasepool { [NSApp run]; } }
 
-} // namespace prowseir
+} // namespace horeyeus
 
 #endif // defined(__APPLE__)

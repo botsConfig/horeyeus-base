@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace prowseir {
+namespace horeyeus {
 
 struct WebAddress {
     std::string scheme;
@@ -149,20 +149,21 @@ inline std::string strip_tracking_parameters(const std::string& url) {
 // The address bar on every native platform uses the same routing rules.
 inline std::string normalize_browser_input(const std::string& raw, const UserConfig& cfg) {
     const auto first = raw.find_first_not_of(" \t\r\n\f\v");
-    if (first == std::string::npos) return "prowseir://home/";
-    const std::string s = raw.substr(first, raw.find_last_not_of(" \t\r\n\f\v") - first + 1);
+    if (first == std::string::npos) return "horeyeus://home/";
+    // Old bookmarks/history/links from pre-rename builds use prowseir:// and the old origin.
+    const std::string s = migrate_legacy_url(raw.substr(first, raw.find_last_not_of(" \t\r\n\f\v") - first + 1));
     std::string lower = s;
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
     for (const char* page : {"home", "bookmarks", "settings", "extensions", "notes"}) {
         const std::string p(page);
-        if (lower == p || lower == "about:" + p || lower == "prowseir://" + p)
-            return "prowseir://" + p + "/";
-        if (lower.rfind("prowseir://" + p + "/", 0) == 0)
-            return "prowseir://" + p + "/" + s.substr(("prowseir://" + p + "/").size());
-        if (lower.rfind("prowseir://" + p + "?", 0) == 0)
-            return "prowseir://" + p + "/" + s.substr(("prowseir://" + p).size());
+        if (lower == p || lower == "about:" + p || lower == "horeyeus://" + p)
+            return "horeyeus://" + p + "/";
+        if (lower.rfind("horeyeus://" + p + "/", 0) == 0)
+            return "horeyeus://" + p + "/" + s.substr(("horeyeus://" + p + "/").size());
+        if (lower.rfind("horeyeus://" + p + "?", 0) == 0)
+            return "horeyeus://" + p + "/" + s.substr(("horeyeus://" + p).size());
     }
     const std::array<std::pair<const char*, const char*>, 5> shortcuts = {{
         {"?w", "https://en.wikipedia.org/w/index.php?search="},
@@ -179,7 +180,7 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
             return std::string(target) + url_encode(query == std::string::npos ? "" : s.substr(query));
         }
     }
-    for (const char* scheme : {"file://", "prowseir://"}) {
+    for (const char* scheme : {"file://", "horeyeus://"}) {
         if (lower.rfind(scheme, 0) == 0) return s;
     }
     if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0) {
@@ -220,4 +221,4 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
     return cfg.search_url_for(url_encode(s));
 }
 
-} // namespace prowseir
+} // namespace horeyeus

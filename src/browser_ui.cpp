@@ -27,7 +27,7 @@
 
 namespace fs = std::filesystem;
 
-namespace prowseir {
+namespace horeyeus {
 
 namespace {
 
@@ -53,8 +53,8 @@ std::string build_theme_css(const UserConfig& cfg) {
     std::ostringstream css;
     css << "* { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: " << px(13)
         << "px; border-radius: 0px; box-shadow: none; text-shadow: none; }\n"
-        << "window, #prowseir-window { background-color: " << bg << "; color: " << fg << "; }\n"
-        << "#prowseir-window.prowseir-fullscreen { background-color: #000000; }\n"
+        << "window, #horeyeus-window { background-color: " << bg << "; color: " << fg << "; }\n"
+        << "#horeyeus-window.horeyeus-fullscreen { background-color: #000000; }\n"
         << "#tab-bar { background-color: " << bg << "; border-bottom: 1px solid " << border << "; padding: " << px(2) << "px " << px(4) << "px 0px " << px(4) << "px; }\n"
         << ".tab-item { background-color: " << bar << "; border: 1px solid " << border << "; border-bottom: none; margin-right: 3px; }\n"
         << ".tab-item.tab-active { background-color: " << bg << "; border: 1px solid " << strong << "; border-top: 3px solid " << accent << "; border-bottom: none; }\n"
@@ -288,7 +288,7 @@ void BrowserApp::apply_js_policy_for_tab(BrowserTab* tab) {
     if (!tab || !tab->web_view) return;
     WebKitSettings* settings = webkit_web_view_get_settings(tab->web_view);
     if (!settings) return;
-    bool is_internal = (tab->uri.rfind("prowseir://", 0) == 0);
+    bool is_internal = (tab->uri.rfind("horeyeus://", 0) == 0);
     bool allow_js = is_internal || !config_.js_blocker_enabled;
     webkit_settings_set_enable_javascript(settings, 1);
     webkit_settings_set_enable_javascript_markup(settings, allow_js ? 1 : 0);
@@ -329,13 +329,13 @@ void BrowserApp::sync_theme_to_webviews() {
         : "{signedIn:false,username:'',karma:0}";
     std::string js =
         "(function(){try{"
-        "window.__PROWSEIR_VIM_MODE__=" + std::string(config_.vim_mode_enabled ? "true" : "false") + ";"
-        "window.__PROWSEIR_AUTO_FS_VIDEO__=" + std::string(config_.auto_fullscreen_videos ? "true" : "false") + ";"
-        "window.__PROWSEIR_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
-        "window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(tname) + ";"
-        "window.__PROWSEIR_ACCOUNT__=" + acct_js + ";"
-        "window.__PROWSEIR_BROWSER__=Object.assign(window.__PROWSEIR_BROWSER__||{},{product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__PROWSEIR_THEME__});"
-        "window.dispatchEvent(new CustomEvent('prowseir-theme-change',{detail:{theme:window.__PROWSEIR_THEME__}}));"
+        "window.__HOREYEUS_VIM_MODE__=" + std::string(config_.vim_mode_enabled ? "true" : "false") + ";"
+        "window.__HOREYEUS_AUTO_FS_VIDEO__=" + std::string(config_.auto_fullscreen_videos ? "true" : "false") + ";"
+        "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
+        "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(tname) + ";"
+        "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
+        "window.__HOREYEUS_BROWSER__=Object.assign(window.__HOREYEUS_BROWSER__||{},{product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__});"
+        "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));"
         "}catch(_){}})();";
     for (const auto& t : tabs_) {
         if (!t->web_view) continue;
@@ -382,8 +382,8 @@ void BrowserApp::apply_media_settings(WebKitSettings* settings) {
 void BrowserApp::sync_media_settings_to_webviews() {
     std::string js =
         "(function(){try{"
-        "window.__PROWSEIR_AUTO_FS_VIDEO__=" + std::string(config_.auto_fullscreen_videos ? "true" : "false") + ";"
-        "window.__PROWSEIR_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
+        "window.__HOREYEUS_AUTO_FS_VIDEO__=" + std::string(config_.auto_fullscreen_videos ? "true" : "false") + ";"
+        "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
         "}catch(_){}})();";
     for (const auto& t : tabs_) {
         if (!t->web_view) continue;
@@ -420,7 +420,7 @@ void BrowserApp::enter_media_fullscreen(WebKitWebView* view, bool from_auto_medi
         }
     }
 
-    gtk_style_context_add_class(gtk_widget_get_style_context(window_), "prowseir-fullscreen");
+    gtk_style_context_add_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
     gtk_window_fullscreen(reinterpret_cast<GtkWindow*>(window_));
     if (view) gtk_widget_grab_focus(reinterpret_cast<GtkWidget*>(view));
 }
@@ -433,7 +433,7 @@ void BrowserApp::leave_media_fullscreen(bool notify_js) {
     fullscreen_view_ = nullptr;
 
     if (window_) {
-        gtk_style_context_remove_class(gtk_widget_get_style_context(window_), "prowseir-fullscreen");
+        gtk_style_context_remove_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
     }
     if (!is_window_fullscreen_) {
         if (tab_bar_) gtk_widget_show(tab_bar_);
@@ -455,7 +455,7 @@ void BrowserApp::leave_media_fullscreen(bool notify_js) {
             if (t->web_view == prev_view) {
                 webkit_web_view_evaluate_javascript(
                     prev_view,
-                    "try{if(window.__prowseirExitMediaFs)window.__prowseirExitMediaFs();}catch(_){}",
+                    "try{if(window.__horeyeusExitMediaFs)window.__horeyeusExitMediaFs();}catch(_){}",
                     -1, nullptr, nullptr, nullptr, nullptr, nullptr);
                 break;
             }
@@ -476,11 +476,11 @@ void BrowserApp::toggle_browser_fullscreen() {
     if (is_window_fullscreen_) {
         if (tab_bar_) gtk_widget_hide(tab_bar_);
         if (home_bar_) gtk_widget_hide(home_bar_);
-        gtk_style_context_add_class(gtk_widget_get_style_context(window_), "prowseir-fullscreen");
+        gtk_style_context_add_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_fullscreen(reinterpret_cast<GtkWindow*>(window_));
         show_status_toast("FULLSCREEN ON (Press F11 or Esc to exit)", 2800);
     } else {
-        gtk_style_context_remove_class(gtk_widget_get_style_context(window_), "prowseir-fullscreen");
+        gtk_style_context_remove_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(window_));
         if (tab_bar_) gtk_widget_show(tab_bar_);
         if (home_bar_) gtk_widget_show(home_bar_);
@@ -505,12 +505,12 @@ void BrowserApp::rebuild_user_scripts() {
            ",karma:" + std::to_string(account_.karma) + "}")
         : "{signedIn:false,username:'',karma:0}";
     std::string theme_boot =
-        "(function(){window.__PROWSEIR_VIM_MODE__=" + std::string(config_.vim_mode_enabled ? "true" : "false") + ";"
-        "window.__PROWSEIR_AUTO_FS_VIDEO__=" + std::string(config_.auto_fullscreen_videos ? "true" : "false") + ";"
-        "window.__PROWSEIR_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
-        "window.__PROWSEIR_THEME__=" + ExtensionsManager::js_string_literal(config_.theme_name()) + ";"
-        "window.__PROWSEIR_ACCOUNT__=" + acct_js + ";"
-        "window.__PROWSEIR_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__PROWSEIR_THEME__,bridge:true};})();";
+        "(function(){window.__HOREYEUS_VIM_MODE__=" + std::string(config_.vim_mode_enabled ? "true" : "false") + ";"
+        "window.__HOREYEUS_AUTO_FS_VIDEO__=" + std::string(config_.auto_fullscreen_videos ? "true" : "false") + ";"
+        "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
+        "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config_.theme_name()) + ";"
+        "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
+        "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__,bridge:true};})();";
     WebKitUserScript* tscript = webkit_user_script_new(
         theme_boot.c_str(), WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
         WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
@@ -528,10 +528,10 @@ void BrowserApp::rebuild_user_scripts() {
     }
 }
 
-void BrowserApp::apply_extension_live_to_all_tabs(const ProwseirExtension& ext) {
+void BrowserApp::apply_extension_live_to_all_tabs(const HoreyeusExtension& ext) {
     std::string script = ExtensionsManager::build_live_apply_script(ext);
     for (const auto& t : tabs_) {
-        if (!t->web_view || t->uri.rfind("prowseir://", 0) == 0) continue;
+        if (!t->web_view || t->uri.rfind("horeyeus://", 0) == 0) continue;
         webkit_web_view_evaluate_javascript(t->web_view, script.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
 }
@@ -539,19 +539,19 @@ void BrowserApp::apply_extension_live_to_all_tabs(const ProwseirExtension& ext) 
 void BrowserApp::remove_extension_live_from_all_tabs(const std::string& ext_id) {
     std::string script = ExtensionsManager::build_live_remove_script(ext_id);
     for (const auto& t : tabs_) {
-        if (!t->web_view || t->uri.rfind("prowseir://", 0) == 0) continue;
+        if (!t->web_view || t->uri.rfind("horeyeus://", 0) == 0) continue;
         webkit_web_view_evaluate_javascript(t->web_view, script.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
 }
 
 void BrowserApp::open_settings(const std::string& tab) {
-    std::string target = "prowseir://settings/";
-    if (tab == "extensions") target = "prowseir://extensions/";
+    std::string target = "horeyeus://settings/";
+    if (tab == "extensions") target = "horeyeus://extensions/";
     else if (tab == "themes" || tab == "privacy" || tab == "account" || tab == "advanced") {
-        target = "prowseir://settings/?tab=" + tab;
+        target = "horeyeus://settings/?tab=" + tab;
     }
     for (const auto& t : tabs_) {
-        if (t->uri.rfind("prowseir://settings", 0) == 0 || t->uri.rfind("prowseir://extensions", 0) == 0) {
+        if (t->uri.rfind("horeyeus://settings", 0) == 0 || t->uri.rfind("horeyeus://extensions", 0) == 0) {
             select_tab(t.get());
             load_uri_in_tab(t.get(), target);
             return;
@@ -562,35 +562,35 @@ void BrowserApp::open_settings(const std::string& tab) {
 
 void BrowserApp::open_downloads_page() {
     for (const auto& t : tabs_) {
-        if (t->uri.rfind("prowseir://downloads", 0) == 0) {
+        if (t->uri.rfind("horeyeus://downloads", 0) == 0) {
             select_tab(t.get());
-            load_uri_in_tab(t.get(), "prowseir://downloads/");
+            load_uri_in_tab(t.get(), "horeyeus://downloads/");
             return;
         }
     }
-    open_tab("prowseir://downloads/", true);
+    open_tab("horeyeus://downloads/", true);
 }
 
 void BrowserApp::open_history_page() {
     for (const auto& t : tabs_) {
-        if (t->uri.rfind("prowseir://history", 0) == 0) {
+        if (t->uri.rfind("horeyeus://history", 0) == 0) {
             select_tab(t.get());
-            load_uri_in_tab(t.get(), "prowseir://history/");
+            load_uri_in_tab(t.get(), "horeyeus://history/");
             return;
         }
     }
-    open_tab("prowseir://history/", true);
+    open_tab("horeyeus://history/", true);
 }
 
 void BrowserApp::open_account_page() {
     for (const auto& t : tabs_) {
-        if (t->uri.rfind("prowseir://account", 0) == 0) {
+        if (t->uri.rfind("horeyeus://account", 0) == 0) {
             select_tab(t.get());
-            load_uri_in_tab(t.get(), "prowseir://account/");
+            load_uri_in_tab(t.get(), "horeyeus://account/");
             return;
         }
     }
-    open_tab("prowseir://account/", true);
+    open_tab("horeyeus://account/", true);
 }
 
 void BrowserApp::copy_text_to_clipboard(const std::string& text) {
@@ -667,7 +667,7 @@ void BrowserApp::duplicate_current_tab() {
 
 void BrowserApp::toggle_reader_mode() {
     if (!current_tab_ || !current_tab_->web_view) return;
-    if (current_tab_->uri.rfind("prowseir://", 0) == 0) {
+    if (current_tab_->uri.rfind("horeyeus://", 0) == 0) {
         show_status_toast("Reader Mode applies to web articles (http/https).", 3500);
         return;
     }
@@ -715,19 +715,19 @@ void BrowserApp::update_downloads_button() {
 
 void BrowserApp::sync_account_to_project_origins(WebKitWebView* view) {
     if (!account_.is_signed_in()) return;
-    const std::string allowed_origin = origin_of_url(account_.api_origin.empty() ? "https://prowseir.prowseir.workers.dev" : account_.api_origin);
+    const std::string allowed_origin = origin_of_url(account_.api_origin.empty() ? "https://horeyeus.com" : account_.api_origin);
     std::string script =
         "(function(){try{"
-        "localStorage.setItem('prowseir_comm_token'," + ExtensionsManager::js_string_literal(account_.token) + ");"
-        "window.__PROWSEIR_ACCOUNT__={signedIn:true,username:" + ExtensionsManager::js_string_literal(account_.username) + ",karma:" + std::to_string(account_.karma) + "};"
-        "window.dispatchEvent(new CustomEvent('prowseir-account-change',{detail:window.__PROWSEIR_ACCOUNT__}));"
+        "localStorage.setItem('horeyeus_comm_token'," + ExtensionsManager::js_string_literal(account_.token) + ");"
+        "window.__HOREYEUS_ACCOUNT__={signedIn:true,username:" + ExtensionsManager::js_string_literal(account_.username) + ",karma:" + std::to_string(account_.karma) + "};"
+        "window.dispatchEvent(new CustomEvent('horeyeus-account-change',{detail:window.__HOREYEUS_ACCOUNT__}));"
         "}catch(_){}})();";
     auto apply_one = [&](WebKitWebView* wv) {
         if (!wv) return;
         const char* u = webkit_web_view_get_uri(wv);
         if (!u) return;
         std::string org = origin_of_url(u);
-        if (org == allowed_origin || std::string(u).rfind("prowseir://", 0) == 0) {
+        if (org == allowed_origin || std::string(u).rfind("horeyeus://", 0) == 0) {
             webkit_web_view_evaluate_javascript(wv, script.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
         }
     };
@@ -738,13 +738,13 @@ void BrowserApp::sync_account_to_project_origins(WebKitWebView* view) {
 void BrowserApp::check_for_updates_now() {
     fs::path launcher = platform::executable_dir() /
 #if defined(_WIN32)
-        "prowseir-launcher.exe";
+        "horeyeus-launcher.exe";
 #else
-        "prowseir-launcher";
+        "horeyeus-launcher";
 #endif
     std::error_code ec;
     if (!fs::exists(launcher, ec)) {
-        show_status_toast("Check for updates on https://prowseir.prowseir.workers.dev (launcher binary not colocated).", 6000);
+        show_status_toast("Check for updates on https://horeyeus.com (launcher binary not colocated).", 6000);
         return;
     }
     show_status_toast("Checking for HOR EYE US updates...", 3000);
@@ -843,9 +843,9 @@ void BrowserApp::rebuild_three_dots_menu() {
     };
 
     add_sec("TABS & WORKSPACE");
-    add_item("New Tab (Ctrl+T)", false, [this]() { open_tab("prowseir://home/", true); });
-    add_item("New Isolated Tab [ISO]", false, [this]() { open_tab("prowseir://home/", true, true, false); });
-    add_item("New Tor Tab [TOR]", false, [this]() { open_tab("prowseir://home/", true, true, true); });
+    add_item("New Tab (Ctrl+T)", false, [this]() { open_tab("horeyeus://home/", true); });
+    add_item("New Isolated Tab [ISO]", false, [this]() { open_tab("horeyeus://home/", true, true, false); });
+    add_item("New Tor Tab [TOR]", false, [this]() { open_tab("horeyeus://home/", true, true, true); });
     add_item("Duplicate Current Tab", false, [this]() { duplicate_current_tab(); });
     add_item(split_tab_ ? "Close Split-Screen (Ctrl+\\)" : "Split-Screen Two Tabs (Ctrl+\\)",
              split_tab_ != nullptr, [this]() { toggle_split_screen(); });
@@ -854,8 +854,8 @@ void BrowserApp::rebuild_three_dots_menu() {
     add_sec("LIBRARY, DOWNLOADS & ACCOUNT");
     add_item("Downloads Manager (Ctrl+J)", false, [this]() { open_downloads_page(); });
     add_item("History (Ctrl+H)", false, [this]() { open_history_page(); });
-    add_item("Bookmarks & Library", false, [this]() { open_tab("prowseir://bookmarks/", true); });
-    add_item("Detective Notes & Mindmap", false, [this]() { open_tab("prowseir://notes/", true); });
+    add_item("Bookmarks & Library", false, [this]() { open_tab("horeyeus://bookmarks/", true); });
+    add_item("Detective Notes & Mindmap", false, [this]() { open_tab("horeyeus://notes/", true); });
     add_item(account_.is_signed_in() ? ("Account (@" + account_.username + ")") : "Project Account (Sign In)",
              account_.is_signed_in(), [this]() { open_account_page(); });
 
@@ -899,10 +899,10 @@ void BrowserApp::rebuild_three_dots_menu() {
     gtk_widget_show_all(menu_box_);
 }
 
-void BrowserApp::prompt_install_extension(const ProwseirExtension& incoming) {
+void BrowserApp::prompt_install_extension(const HoreyeusExtension& incoming) {
     GtkWidget* dlg = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(dlg, "ext-dialog");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "INSTALL PROWSEIR EXTENSION");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "INSTALL HOREYEUS EXTENSION");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(dlg), 520, 260);
     gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(window_));
     gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
@@ -916,7 +916,7 @@ void BrowserApp::prompt_install_extension(const ProwseirExtension& incoming) {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), make_wrapped_lbl(hdr, "panel-title", 58), 0, 1, 0);
 
     std::string desc = incoming.description.empty()
-        ? "Use this extension GLOBALLY across all websites, or only on specific website(s)?\n(Auto-imported into Prowseir next session.)"
+        ? "Use this extension GLOBALLY across all websites, or only on specific website(s)?\n(Auto-imported into Horeyeus next session.)"
         : incoming.description + "\n\nUse GLOBALLY across all websites, or only on specific website(s)? (Auto-imported next session.)";
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), make_wrapped_lbl(desc, "panel-summary", 60), 0, 1, 0);
 
@@ -944,44 +944,44 @@ void BrowserApp::prompt_install_extension(const ProwseirExtension& incoming) {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(btn_row), cancel_btn, 0, 0, 0);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(box), btn_row, 0, 1, 4);
 
-    struct PromptState { BrowserApp* app; ProwseirExtension ext; GtkWidget* dlg; GtkWidget* site_entry; };
+    struct PromptState { BrowserApp* app; HoreyeusExtension ext; GtkWidget* dlg; GtkWidget* site_entry; };
     auto* st = new PromptState{this, incoming, dlg, site_entry};
 
-    prowseir_signal_connect(global_btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+    horeyeus_signal_connect(global_btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
         auto* ps = static_cast<PromptState*>(d);
-        ProwseirExtension e = ps->ext;
+        HoreyeusExtension e = ps->ext;
         e.global = true; e.enabled = true; e.site_pattern = "*";
-        ProwseirExtension saved = ps->app->extensions_.install_or_update(e);
+        HoreyeusExtension saved = ps->app->extensions_.install_or_update(e);
         if(saved.id.empty()){ps->app->show_status_toast("Extension save failed");return;}
         ps->app->rebuild_user_scripts();
         ps->app->apply_extension_live_to_all_tabs(saved);
         for (const auto& t : ps->app->tabs_) {
-            if (t->uri.rfind("prowseir://settings", 0) == 0 || t->uri.rfind("prowseir://extensions", 0) == 0)
-                ps->app->load_uri_in_tab(t.get(), "prowseir://extensions/");
+            if (t->uri.rfind("horeyeus://settings", 0) == 0 || t->uri.rfind("horeyeus://extensions", 0) == 0)
+                ps->app->load_uri_in_tab(t.get(), "horeyeus://extensions/");
         }
         ps->app->show_status_toast("INSTALLED LIVE: " + saved.name + " [GLOBAL — auto-imports next session]", 8000);
         gtk_widget_destroy(ps->dlg);
     }), st);
 
-    prowseir_signal_connect(site_btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+    horeyeus_signal_connect(site_btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
         auto* ps = static_cast<PromptState*>(d);
-        ProwseirExtension e = ps->ext;
+        HoreyeusExtension e = ps->ext;
         e.global = false; e.enabled = true;
         const gchar* txt = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(ps->site_entry));
         e.site_pattern = (txt && *txt) ? trim_ws(txt) : "example.com";
-        ProwseirExtension saved = ps->app->extensions_.install_or_update(e);
+        HoreyeusExtension saved = ps->app->extensions_.install_or_update(e);
         if(saved.id.empty()){ps->app->show_status_toast("Extension save failed");return;}
         ps->app->rebuild_user_scripts();
         ps->app->apply_extension_live_to_all_tabs(saved);
         for (const auto& t : ps->app->tabs_) {
-            if (t->uri.rfind("prowseir://settings", 0) == 0 || t->uri.rfind("prowseir://extensions", 0) == 0)
-                ps->app->load_uri_in_tab(t.get(), "prowseir://extensions/");
+            if (t->uri.rfind("horeyeus://settings", 0) == 0 || t->uri.rfind("horeyeus://extensions", 0) == 0)
+                ps->app->load_uri_in_tab(t.get(), "horeyeus://extensions/");
         }
         ps->app->show_status_toast("INSTALLED LIVE: " + saved.name + " [SITE: " + saved.site_pattern + "]", 8000);
         gtk_widget_destroy(ps->dlg);
     }), st);
 
-    prowseir_signal_connect(cancel_btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+    horeyeus_signal_connect(cancel_btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
         gtk_widget_destroy(static_cast<PromptState*>(d)->dlg);
     }), st);
 
@@ -996,7 +996,7 @@ void BrowserApp::toggle_split_screen(const std::string& second_url) {
     if (!second_url.empty()) candidate = open_tab(second_url, false);
     else {
         for (const auto& t : tabs_) if (t.get() != current_tab_) { candidate = t.get(); break; }
-        if (!candidate) candidate = open_tab("prowseir://home/", false);
+        if (!candidate) candidate = open_tab("horeyeus://home/", false);
     }
     split_with_tab(candidate);
 }
@@ -1059,13 +1059,13 @@ void BrowserApp::set_theme(const std::string& name) {
     rebuild_user_scripts();
     sync_theme_to_webviews();
     for (const auto& t : tabs_) {
-        if (t->uri.rfind("prowseir://home", 0) == 0 ||
-            t->uri.rfind("prowseir://bookmarks", 0) == 0 ||
-            t->uri.rfind("prowseir://downloads", 0) == 0 ||
-            t->uri.rfind("prowseir://history", 0) == 0 ||
-            t->uri.rfind("prowseir://account", 0) == 0 ||
-            t->uri.rfind("prowseir://settings", 0) == 0 ||
-            t->uri.rfind("prowseir://extensions", 0) == 0) {
+        if (t->uri.rfind("horeyeus://home", 0) == 0 ||
+            t->uri.rfind("horeyeus://bookmarks", 0) == 0 ||
+            t->uri.rfind("horeyeus://downloads", 0) == 0 ||
+            t->uri.rfind("horeyeus://history", 0) == 0 ||
+            t->uri.rfind("horeyeus://account", 0) == 0 ||
+            t->uri.rfind("horeyeus://settings", 0) == 0 ||
+            t->uri.rfind("horeyeus://extensions", 0) == 0) {
             load_uri_in_tab(t.get(), t->uri);
         }
     }
@@ -1089,8 +1089,8 @@ void BrowserApp::set_window_scale(double scale, bool persist) {
         }
     }
     update_privacy_control_buttons();
-    if (current_tab_ && current_tab_->uri.rfind("prowseir://home", 0) == 0) {
-        load_uri_in_tab(current_tab_, "prowseir://home/");
+    if (current_tab_ && current_tab_->uri.rfind("horeyeus://home", 0) == 0) {
+        load_uri_in_tab(current_tab_, "horeyeus://home/");
     }
     if (privacy_panel_ && gtk_widget_is_visible(privacy_panel_)) render_privacy_panel();
     int pct = static_cast<int>(std::round(config_.ui_scale * 100.0));
@@ -1104,8 +1104,8 @@ void BrowserApp::adjust_window_scale(double delta, bool reset) {
 void BrowserApp::toggle_tab_isolation_mode() {
     config_.isolate_tabs = !config_.isolate_tabs;
     update_privacy_control_buttons();
-    if (current_tab_ && current_tab_->uri.rfind("prowseir://home", 0) == 0) {
-        load_uri_in_tab(current_tab_, "prowseir://home/");
+    if (current_tab_ && current_tab_->uri.rfind("horeyeus://home", 0) == 0) {
+        load_uri_in_tab(current_tab_, "horeyeus://home/");
     }
     if (privacy_panel_ && gtk_widget_is_visible(privacy_panel_)) render_privacy_panel();
     show_status_toast(config_.isolate_tabs
@@ -1143,7 +1143,7 @@ void BrowserApp::toggle_tor_whole_browser() {
                 if(t->own_wdm) apply_tor_proxy_to_wdm(t->own_wdm,true,active_tor_proxy_uri_);
                 webkit_web_view_stop_loading(t->web_view);
                 t->pending_tor_url=t->uri;
-                load_uri_in_tab(t.get(),"prowseir://tor-blocked/");
+                load_uri_in_tab(t.get(),"horeyeus://tor-blocked/");
             }
             update_tab_styles();
             update_privacy_control_buttons();
@@ -1168,8 +1168,8 @@ void BrowserApp::toggle_tor_whole_browser() {
     }
     update_tab_styles();
     update_privacy_control_buttons();
-    if (current_tab_ && current_tab_->uri.rfind("prowseir://home", 0) == 0) {
-        load_uri_in_tab(current_tab_, "prowseir://home/");
+    if (current_tab_ && current_tab_->uri.rfind("horeyeus://home", 0) == 0) {
+        load_uri_in_tab(current_tab_, "horeyeus://home/");
     }
     if (privacy_panel_ && gtk_widget_is_visible(privacy_panel_)) render_privacy_panel();
 }
@@ -1182,7 +1182,7 @@ void BrowserApp::toggle_active_tab_tor() {
         TorStatus st = tor_.ensure_tor_ready(config_.tor_socks_port);
         if (!st.running) {
             current_tab_->pending_tor_url=current_tab_->uri;
-            current_tab_->uri="prowseir://tor-blocked/";
+            current_tab_->uri="horeyeus://tor-blocked/";
             rebuild_tab_webview(current_tab_,true,true);
             show_status_toast(st.message, 9000); return;
         }
@@ -1204,13 +1204,13 @@ void BrowserApp::toggle_js_blocker() {
     config_.js_blocker_enabled = !config_.js_blocker_enabled;
     for (auto& t : tabs_) {
         apply_js_policy_for_tab(t.get());
-        if (t.get() == current_tab_ && t->web_view && t->uri.rfind("prowseir://", 0) != 0) {
+        if (t.get() == current_tab_ && t->web_view && t->uri.rfind("horeyeus://", 0) != 0) {
             webkit_web_view_reload(t->web_view);
         }
     }
     update_privacy_control_buttons();
-    if (current_tab_ && current_tab_->uri.rfind("prowseir://home", 0) == 0) {
-        load_uri_in_tab(current_tab_, "prowseir://home/");
+    if (current_tab_ && current_tab_->uri.rfind("horeyeus://home", 0) == 0) {
+        load_uri_in_tab(current_tab_, "horeyeus://home/");
     }
     if (privacy_panel_ && gtk_widget_is_visible(privacy_panel_)) render_privacy_panel();
     show_status_toast(config_.js_blocker_enabled
@@ -1256,16 +1256,16 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     apply_tor_proxy_to_wdm(wdm_, false, active_tor_proxy_uri_);
     web_ctx_ = webkit_web_context_new_with_website_data_manager(wdm_);
     webkit_web_context_set_cache_model(web_ctx_, WEBKIT_CACHE_MODEL_WEB_BROWSER);
-    webkit_web_context_register_uri_scheme(web_ctx_, "prowseir", on_prowseir_scheme, this, nullptr);
-    prowseir_signal_connect(web_ctx_, "download-started", reinterpret_cast<GCallback>(on_download_started), this);
+    webkit_web_context_register_uri_scheme(web_ctx_, "horeyeus", on_horeyeus_scheme, this, nullptr);
+    horeyeus_signal_connect(web_ctx_, "download-started", reinterpret_cast<GCallback>(on_download_started), this);
     privacy_.attach_webkit(web_ctx_, wdm_);
 
     extensions_.init(config_.extensions_dir());
 
     ucm_ = webkit_user_content_manager_new();
     rebuild_user_scripts();
-    webkit_user_content_manager_register_script_message_handler(ucm_, "prowseir");
-    prowseir_signal_connect(ucm_, "script-message-received::prowseir",
+    webkit_user_content_manager_register_script_message_handler(ucm_, "horeyeus");
+    horeyeus_signal_connect(ucm_, "script-message-received::horeyeus",
                             reinterpret_cast<GCallback>(on_script_message), this);
 
     apply_theme_css();
@@ -1282,7 +1282,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         show_status_toast("RESTORED SESSION (" + std::to_string(privacy_.restored_tabs().size()) +
                           " tabs) — " + std::to_string(extensions_.all().size()) + " extension(s) auto-imported.");
     } else {
-        open_tab(config_.homepage.empty() ? "prowseir://home/" : config_.homepage, true);
+        open_tab(config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
     }
     update_privacy_badge();
     update_privacy_control_buttons();
@@ -1290,18 +1290,18 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
 void BrowserApp::build_window() {
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_widget_set_name(window_, "prowseir-window");
+    gtk_widget_set_name(window_, "horeyeus-window");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "HOR EYE US");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window_), 1360, 860);
-    gtk_window_set_icon_name(reinterpret_cast<GtkWindow*>(window_), "prowseir-base");
+    gtk_window_set_icon_name(reinterpret_cast<GtkWindow*>(window_), "horeyeus-base");
 
     fs::path exe = platform::executable_dir();
     for (const fs::path& p : {
              exe / "assets/horeyeus-mark.svg",
              fs::path("assets/horeyeus-mark.svg"),
-             exe / "assets/prowseir.png",
-             fs::path("assets/prowseir.png"),
-             fs::path("assets/prowseir.svg")}) {
+             exe / "assets/horeyeus.png",
+             fs::path("assets/horeyeus.png"),
+             fs::path("assets/horeyeus.svg")}) {
         std::error_code ec;
         if (fs::exists(p, ec)) {
             GError* e = nullptr;
@@ -1309,8 +1309,8 @@ void BrowserApp::build_window() {
             if (e) g_error_free(e);
         }
     }
-    prowseir_signal_connect(window_, "destroy", reinterpret_cast<GCallback>(on_window_destroy), this);
-    prowseir_signal_connect(window_, "key-press-event", reinterpret_cast<GCallback>(on_window_key_press), this);
+    horeyeus_signal_connect(window_, "destroy", reinterpret_cast<GCallback>(on_window_destroy), this);
+    horeyeus_signal_connect(window_, "key-press-event", reinterpret_cast<GCallback>(on_window_key_press), this);
 
     root_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(window_), root_box_);
@@ -1329,7 +1329,7 @@ void BrowserApp::build_window() {
     new_tab_btn_ = gtk_button_new_with_label("+");
     gtk_style_context_add_class(gtk_widget_get_style_context(new_tab_btn_), "plain-btn");
     gtk_widget_set_tooltip_text(new_tab_btn_, "New Tab (Ctrl+T)");
-    prowseir_signal_connect(new_tab_btn_, "clicked", reinterpret_cast<GCallback>(on_new_tab_clicked), this);
+    horeyeus_signal_connect(new_tab_btn_, "clicked", reinterpret_cast<GCallback>(on_new_tab_clicked), this);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), new_tab_btn_, 0, 0, 2);
 
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll), tab_row);
@@ -1345,7 +1345,7 @@ void BrowserApp::build_window() {
         GtkWidget* b = gtk_button_new_with_label(lbl);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "plain-btn");
         gtk_widget_set_tooltip_text(b, tip);
-        prowseir_signal_connect(b, "clicked", cb, self);
+        horeyeus_signal_connect(b, "clicked", cb, self);
         return b;
     };
 
@@ -1361,7 +1361,7 @@ void BrowserApp::build_window() {
     gtk_widget_set_name(url_entry_, "url-entry");
     gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(url_entry_),
                                    "Search the web or enter an address (?w / ?s / ?b)...");
-    prowseir_signal_connect(url_entry_, "activate", reinterpret_cast<GCallback>(on_url_activate), this);
+    horeyeus_signal_connect(url_entry_, "activate", reinterpret_cast<GCallback>(on_url_activate), this);
 
     bookmark_btn_ = make_plain("\xE2\x98\x86", "Bookmark this page (Ctrl+D)",
                                reinterpret_cast<GCallback>(on_bookmark_clicked), this);
@@ -1369,17 +1369,17 @@ void BrowserApp::build_window() {
     downloads_btn_ = gtk_button_new_with_label("\xE2\x86\x93");
     gtk_widget_set_name(downloads_btn_, "downloads-btn");
     gtk_widget_set_tooltip_text(downloads_btn_, "Downloads Manager (Ctrl+J)");
-    prowseir_signal_connect(downloads_btn_, "clicked", reinterpret_cast<GCallback>(on_downloads_btn_clicked), this);
+    horeyeus_signal_connect(downloads_btn_, "clicked", reinterpret_cast<GCallback>(on_downloads_btn_clicked), this);
 
     share_btn_ = gtk_button_new_with_label("\xE2\x86\x97");
     gtk_widget_set_name(share_btn_, "share-btn");
     gtk_widget_set_tooltip_text(share_btn_, "Share / Copy Link");
-    prowseir_signal_connect(share_btn_, "clicked", reinterpret_cast<GCallback>(on_share_btn_clicked), this);
+    horeyeus_signal_connect(share_btn_, "clicked", reinterpret_cast<GCallback>(on_share_btn_clicked), this);
 
     privacy_btn_ = gtk_button_new_with_label("\xE2\x98\xA5 T:0 C:0");
     gtk_widget_set_name(privacy_btn_, "privacy-btn");
     gtk_widget_set_tooltip_text(privacy_btn_, "Privacy Shield, Per-Site Saved Data & Opt-In Controls");
-    prowseir_signal_connect(privacy_btn_, "clicked", reinterpret_cast<GCallback>(on_privacy_btn_clicked), this);
+    horeyeus_signal_connect(privacy_btn_, "clicked", reinterpret_cast<GCallback>(on_privacy_btn_clicked), this);
 
     cmd_toggle_btn_ = make_plain(":", "Open Command Prompt (Optional Setting)",
                                  reinterpret_cast<GCallback>(on_cmd_btn_clicked), this);
@@ -1390,7 +1390,7 @@ void BrowserApp::build_window() {
     menu_btn_ = gtk_button_new_with_label("\xE2\x8B\xAE");
     gtk_widget_set_name(menu_btn_, "menu-btn");
     gtk_widget_set_tooltip_text(menu_btn_, "More Options (Tabs, Downloads, History, Account, Mute, Reader, Print, Privacy)");
-    prowseir_signal_connect(menu_btn_, "clicked", reinterpret_cast<GCallback>(on_menu_btn_clicked), this);
+    horeyeus_signal_connect(menu_btn_, "clicked", reinterpret_cast<GCallback>(on_menu_btn_clicked), this);
 
     menu_popover_ = gtk_popover_new(menu_btn_);
     gtk_style_context_add_class(gtk_widget_get_style_context(menu_popover_), "menu-popover");
@@ -1482,7 +1482,7 @@ void BrowserApp::build_window() {
 
     GtkWidget* close_btn = gtk_button_new_with_label("X");
     gtk_style_context_add_class(gtk_widget_get_style_context(close_btn), "plain-btn");
-    prowseir_signal_connect(close_btn, "clicked",
+    horeyeus_signal_connect(close_btn, "clicked",
                             reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
                                 static_cast<BrowserApp*>(d)->close_privacy_panel();
                             }), this);
@@ -1511,8 +1511,8 @@ void BrowserApp::build_window() {
     gtk_widget_set_name(find_entry_, "find-entry");
     gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(find_entry_),
                                    "Search text on page (Enter=next, Esc=close)...");
-    prowseir_signal_connect(find_entry_, "changed", reinterpret_cast<GCallback>(on_find_changed), this);
-    prowseir_signal_connect(find_entry_, "key-press-event", reinterpret_cast<GCallback>(on_find_key_press), this);
+    horeyeus_signal_connect(find_entry_, "changed", reinterpret_cast<GCallback>(on_find_changed), this);
+    horeyeus_signal_connect(find_entry_, "key-press-event", reinterpret_cast<GCallback>(on_find_key_press), this);
     GtkWidget* fprev = make_plain("PREV", "Previous match", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
         auto* app = static_cast<BrowserApp*>(d);
         const gchar* t = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(app->find_entry_));
@@ -1550,8 +1550,8 @@ void BrowserApp::build_window() {
     gtk_widget_set_name(cmd_entry_, "cmd-entry");
     gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(cmd_entry_),
                                    "s | rt | rc | c | isolate | tiso | tor | tortab | js | scale <pct> | theme | q");
-    prowseir_signal_connect(cmd_entry_, "activate", reinterpret_cast<GCallback>(on_cmd_activate), this);
-    prowseir_signal_connect(cmd_entry_, "key-press-event", reinterpret_cast<GCallback>(on_cmd_key_press), this);
+    horeyeus_signal_connect(cmd_entry_, "activate", reinterpret_cast<GCallback>(on_cmd_activate), this);
+    horeyeus_signal_connect(cmd_entry_, "key-press-event", reinterpret_cast<GCallback>(on_cmd_key_press), this);
     GtkWidget* hint = gtk_label_new("[isolate  tor/tortab  js  scale  s/rt/rc/c  theme  q]");
     gtk_widget_set_name(hint, "cmd-hint");
 
@@ -1585,7 +1585,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     if (is_html_fullscreen_ && tab->web_view == fullscreen_view_) leave_media_fullscreen(false);
     bool was_split = (tab == split_tab_);
     if (was_split) close_split_screen();
-    std::string target_url = tab->uri.empty() ? "prowseir://home/" : tab->uri;
+    std::string target_url = tab->uri.empty() ? "horeyeus://home/" : tab->uri;
 
     // Remove old WebView page if present
     if (tab->web_view) {
@@ -1610,14 +1610,14 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         }
         tab->own_ctx = webkit_web_context_new_with_website_data_manager(tab->own_wdm);
         webkit_web_context_set_cache_model(tab->own_ctx, WEBKIT_CACHE_MODEL_WEB_BROWSER);
-        webkit_web_context_register_uri_scheme(tab->own_ctx, "prowseir", on_prowseir_scheme, this, nullptr);
-        prowseir_signal_connect(tab->own_ctx, "download-started", reinterpret_cast<GCallback>(on_download_started), this);
+        webkit_web_context_register_uri_scheme(tab->own_ctx, "horeyeus", on_horeyeus_scheme, this, nullptr);
+        horeyeus_signal_connect(tab->own_ctx, "download-started", reinterpret_cast<GCallback>(on_download_started), this);
         ctx_to_use = tab->own_ctx;
     }
 
     tab->content_manager = webkit_user_content_manager_new();
-    webkit_user_content_manager_register_script_message_handler(tab->content_manager, "prowseir");
-    prowseir_signal_connect(tab->content_manager, "script-message-received::prowseir", reinterpret_cast<GCallback>(on_script_message), this);
+    webkit_user_content_manager_register_script_message_handler(tab->content_manager, "horeyeus");
+    horeyeus_signal_connect(tab->content_manager, "script-message-received::horeyeus", reinterpret_cast<GCallback>(on_script_message), this);
     rebuild_user_scripts();
     tab->web_view = reinterpret_cast<WebKitWebView*>(
         g_object_new(webkit_web_view_get_type(),
@@ -1639,15 +1639,15 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
                              reinterpret_cast<GtkWidget*>(tab->web_view), nullptr);
     gtk_widget_show(reinterpret_cast<GtkWidget*>(tab->web_view));
 
-    prowseir_signal_connect(tab->web_view, "load-changed", reinterpret_cast<GCallback>(on_load_changed), this);
-    prowseir_signal_connect(tab->web_view, "load-failed", reinterpret_cast<GCallback>(on_load_failed), this);
-    prowseir_signal_connect(tab->web_view, "notify::title", reinterpret_cast<GCallback>(on_title_notify), this);
-    prowseir_signal_connect(tab->web_view, "notify::estimated-load-progress",
+    horeyeus_signal_connect(tab->web_view, "load-changed", reinterpret_cast<GCallback>(on_load_changed), this);
+    horeyeus_signal_connect(tab->web_view, "load-failed", reinterpret_cast<GCallback>(on_load_failed), this);
+    horeyeus_signal_connect(tab->web_view, "notify::title", reinterpret_cast<GCallback>(on_title_notify), this);
+    horeyeus_signal_connect(tab->web_view, "notify::estimated-load-progress",
                             reinterpret_cast<GCallback>(on_progress_notify), this);
-    prowseir_signal_connect(tab->web_view, "decide-policy", reinterpret_cast<GCallback>(on_decide_policy), this);
-    prowseir_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
-    prowseir_signal_connect(tab->web_view, "enter-fullscreen", reinterpret_cast<GCallback>(on_enter_fullscreen), this);
-    prowseir_signal_connect(tab->web_view, "leave-fullscreen", reinterpret_cast<GCallback>(on_leave_fullscreen), this);
+    horeyeus_signal_connect(tab->web_view, "decide-policy", reinterpret_cast<GCallback>(on_decide_policy), this);
+    horeyeus_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
+    horeyeus_signal_connect(tab->web_view, "enter-fullscreen", reinterpret_cast<GCallback>(on_enter_fullscreen), this);
+    horeyeus_signal_connect(tab->web_view, "leave-fullscreen", reinterpret_cast<GCallback>(on_leave_fullscreen), this);
 
     if (tab == current_tab_) {
         gint pg = gtk_notebook_page_num(reinterpret_cast<GtkNotebook*>(notebook_),
@@ -1665,7 +1665,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
                                  bool force_tor) {
     auto tab = std::make_unique<BrowserTab>();
     tab->zoom_level = config_.default_zoom;
-    tab->uri = url.empty() ? "prowseir://home/" : url;
+    tab->uri = url.empty() ? "horeyeus://home/" : url;
 
     bool want_tor = force_tor;
     if (want_tor) {
@@ -1674,7 +1674,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
             active_tor_proxy_uri_ = st.proxy_uri;
         } else {
             tab->pending_tor_url = normalize_browser_input(tab->uri, config_);
-            tab->uri = "prowseir://tor-blocked/";
+            tab->uri = "horeyeus://tor-blocked/";
             show_status_toast(st.message, 9000);
         }
     }
@@ -1862,7 +1862,7 @@ void BrowserApp::update_security_badge() {
     if (u.rfind("https://", 0) == 0) {
         gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "HTTPS");
         gtk_style_context_add_class(sc, "sec-https");
-    } else if (u.rfind("prowseir://", 0) == 0 || u.rfind("file://", 0) == 0 || u.rfind("about:", 0) == 0) {
+    } else if (u.rfind("horeyeus://", 0) == 0 || u.rfind("file://", 0) == 0 || u.rfind("about:", 0) == 0) {
         gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "LOCAL");
         gtk_style_context_add_class(sc, "sec-local");
     } else {
@@ -1874,9 +1874,9 @@ void BrowserApp::update_security_badge() {
 void BrowserApp::load_uri_in_tab(BrowserTab* tab, const std::string& raw_url) {
     if (!tab || !tab->web_view) return;
     if (is_html_fullscreen_ && tab->web_view == fullscreen_view_) leave_media_fullscreen(false);
-    std::string uri = raw_url == "prowseir://tor-blocked/" ? raw_url : normalize_user_input(raw_url, config_);
-    if ((tab->tor_enabled || config_.tor_whole_browser) && uri.rfind("prowseir://", 0) != 0 && !tab->pending_tor_url.empty()) {
-        tab->pending_tor_url = uri; uri = "prowseir://tor-blocked/";
+    std::string uri = raw_url == "horeyeus://tor-blocked/" ? raw_url : normalize_user_input(raw_url, config_);
+    if ((tab->tor_enabled || config_.tor_whole_browser) && uri.rfind("horeyeus://", 0) != 0 && !tab->pending_tor_url.empty()) {
+        tab->pending_tor_url = uri; uri = "horeyeus://tor-blocked/";
     }
     tab->uri = uri;
     apply_js_policy_for_tab(tab);
@@ -1992,7 +1992,7 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
         if (arg == "tab") toggle_active_tab_isolation();
         else toggle_tab_isolation_mode();
     } else if (verb == "tiso" || verb == "isotab") {
-        open_tab(arg.empty() ? "prowseir://home/" : arg, true, true, false);
+        open_tab(arg.empty() ? "horeyeus://home/" : arg, true, true, false);
         show_status_toast("OPENED NEW ISOLATED TAB [ISO]");
     } else if (verb == "tor") {
         if (arg == "tab") toggle_active_tab_tor();
@@ -2028,7 +2028,7 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
     } else if (verb == "b" || verb == "bm") {
         toggle_bookmark_current_page();
     } else if (verb == "bms" || verb == "bookmarks") {
-        open_tab("prowseir://bookmarks/", true);
+        open_tab("horeyeus://bookmarks/", true);
     } else if (verb == "theme") {
         if (!arg.empty()) set_theme(arg);
         else cycle_theme();
@@ -2053,11 +2053,11 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
         privacy_.purge_cache_now();
         show_status_toast("CACHE PURGED NOW (all cache also auto-deletes on close).");
     } else if (verb == "home") {
-        navigate_active("prowseir://home/");
+        navigate_active("horeyeus://home/");
     } else if ((verb == "o" || verb == "open") && !arg.empty()) {
         navigate_active(arg);
     } else if (verb == "t" || verb == "tabnew") {
-        open_tab(arg.empty() ? "prowseir://home/" : arg, true);
+        open_tab(arg.empty() ? "horeyeus://home/" : arg, true);
     } else if (verb == "u" || verb == "undo") {
         reopen_closed_tab();
     } else if (verb == "shield" || verb == "privacy") {
@@ -2067,7 +2067,7 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
     } else if (verb == "ext" || verb == "extensions") {
         open_settings("extensions");
     } else if (verb == "notes" || verb == "mindmap") {
-        open_tab("prowseir://notes/", true);
+        open_tab("horeyeus://notes/", true);
     } else if (verb == "store" || verb == "extstore") {
         open_tab(config_.extensions_store_url, true);
     } else if (verb == "forum") {
@@ -2141,7 +2141,7 @@ void BrowserApp::update_privacy_badge() {
 void BrowserApp::toggle_bookmark_current_page() {
     if (!current_tab_ || current_tab_->uri.empty()) return;
     const std::string& uri = current_tab_->uri;
-    if (uri.rfind("prowseir://bookmarks", 0) == 0) return;
+    if (uri.rfind("horeyeus://bookmarks", 0) == 0) return;
     if (bookmarks_.is_bookmarked(uri)) {
         bookmarks_.remove_page(uri);
         update_bookmark_button();
@@ -2247,7 +2247,7 @@ void BrowserApp::render_privacy_panel() {
             [this]() { toggle_active_tab_isolation(); });
 
     add_btn("+ OPEN NEW ISOLATED TAB", "",
-            [this]() { open_tab("prowseir://home/", true, true, false); });
+            [this]() { open_tab("horeyeus://home/", true, true, false); });
 
     add_btn(config_.tor_whole_browser ? "WHOLE-BROWSER TOR: ON (Click to Turn OFF)" : "WHOLE-BROWSER TOR: OFF (Route All Tabs)",
             config_.tor_whole_browser ? "toggle-tor" : "",
@@ -2258,7 +2258,7 @@ void BrowserApp::render_privacy_panel() {
             [this]() { toggle_active_tab_tor(); });
 
     add_btn("+ OPEN NEW TOR TAB", "",
-            [this]() { open_tab("prowseir://home/", true, true, true); });
+            [this]() { open_tab("horeyeus://home/", true, true, true); });
 
     add_btn(config_.js_blocker_enabled ? "JS BLOCKER: ON (Click to Turn OFF)" : "JS BLOCKER: OFF (Block Site JS)",
             config_.js_blocker_enabled ? "toggle-warn" : "",
@@ -2355,7 +2355,7 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
         return 0;
     }
     if (ctrl && shift && (keyval == GDK_KEY_t || keyval == 'T')) { app->reopen_closed_tab(); return 1; }
-    if (ctrl && (keyval == GDK_KEY_t || keyval == 'T')) { app->open_tab("prowseir://home/", true); return 1; }
+    if (ctrl && (keyval == GDK_KEY_t || keyval == 'T')) { app->open_tab("horeyeus://home/", true); return 1; }
     if (ctrl && (keyval == GDK_KEY_w || keyval == 'W')) { app->close_tab(app->current_tab_); return 1; }
     if (ctrl && (keyval == GDK_KEY_l || keyval == 'L')) {
         gtk_widget_grab_focus(app->url_entry_);
@@ -2423,11 +2423,11 @@ void BrowserApp::on_reload_clicked(GtkButton*, gpointer data) {
 }
 
 void BrowserApp::on_home_clicked(GtkButton*, gpointer data) {
-    static_cast<BrowserApp*>(data)->navigate_active("prowseir://home/");
+    static_cast<BrowserApp*>(data)->navigate_active("horeyeus://home/");
 }
 
 void BrowserApp::on_new_tab_clicked(GtkButton*, gpointer data) {
-    static_cast<BrowserApp*>(data)->open_tab("prowseir://home/", true);
+    static_cast<BrowserApp*>(data)->open_tab("horeyeus://home/", true);
 }
 
 void BrowserApp::on_bookmark_clicked(GtkButton*, gpointer data) {
@@ -2435,7 +2435,7 @@ void BrowserApp::on_bookmark_clicked(GtkButton*, gpointer data) {
 }
 
 void BrowserApp::on_bookmarks_open_clicked(GtkButton*, gpointer data) {
-    static_cast<BrowserApp*>(data)->open_tab("prowseir://bookmarks/", true);
+    static_cast<BrowserApp*>(data)->open_tab("horeyeus://bookmarks/", true);
 }
 
 void BrowserApp::on_iso_btn_clicked(GtkButton*, gpointer data) {
@@ -2594,8 +2594,8 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
                                [&](const ActiveDownload& a) { return a.id == c->id; }),
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
-            if (c->app->current_tab_ && c->app->current_tab_->uri.rfind("prowseir://downloads", 0) == 0) {
-                c->app->load_uri_in_tab(c->app->current_tab_, "prowseir://downloads/");
+            if (c->app->current_tab_ && c->app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0) {
+                c->app->load_uri_in_tab(c->app->current_tab_, "horeyeus://downloads/");
             }
             c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
         }),
@@ -2618,7 +2618,7 @@ GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationActi
         webkit_settings_set_enable_javascript(st, app->config_.js_blocker_enabled ? 0 : 1);
     }
     GtkWidget* pwin = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_widget_set_name(pwin, "prowseir-window");
+    gtk_widget_set_name(pwin, "horeyeus-window");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(pwin), "HOR EYE US POP-UP");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(pwin), 860, 620);
 
@@ -2643,34 +2643,34 @@ GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationActi
 
     struct PopupData { BrowserApp* app; GtkWidget* win; GtkWidget* bar; WebKitWebView* wv; GtkWidget* url_lbl; };
     auto* pd = new PopupData{app, pwin, pbar, popup_wv, purl};
-    prowseir_signal_connect(popup_wv, "enter-fullscreen", reinterpret_cast<GCallback>(+[](WebKitWebView*, gpointer d) -> gboolean {
+    horeyeus_signal_connect(popup_wv, "enter-fullscreen", reinterpret_cast<GCallback>(+[](WebKitWebView*, gpointer d) -> gboolean {
         auto* p = static_cast<PopupData*>(d);
         if (p->bar) gtk_widget_hide(p->bar);
         gtk_window_fullscreen(reinterpret_cast<GtkWindow*>(p->win));
         return 0;
     }), pd);
-    prowseir_signal_connect(popup_wv, "leave-fullscreen", reinterpret_cast<GCallback>(+[](WebKitWebView*, gpointer d) -> gboolean {
+    horeyeus_signal_connect(popup_wv, "leave-fullscreen", reinterpret_cast<GCallback>(+[](WebKitWebView*, gpointer d) -> gboolean {
         auto* p = static_cast<PopupData*>(d);
         gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(p->win));
         if (p->bar) gtk_widget_show(p->bar);
         return 0;
     }), pd);
-    prowseir_signal_connect(dock_btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+    horeyeus_signal_connect(dock_btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
         auto* p = static_cast<PopupData*>(d);
         const gchar* u = webkit_web_view_get_uri(p->wv);
         if (u && *u) p->app->open_tab(u, true);
         gtk_widget_destroy(p->win);
     }), pd);
-    prowseir_signal_connect(popup_wv, "ready-to-show", reinterpret_cast<GCallback>(+[](WebKitWebView*, gpointer d) {
+    horeyeus_signal_connect(popup_wv, "ready-to-show", reinterpret_cast<GCallback>(+[](WebKitWebView*, gpointer d) {
         gtk_widget_show_all(static_cast<PopupData*>(d)->win);
     }), pd);
-    prowseir_signal_connect(popup_wv, "close", reinterpret_cast<GCallback>(+[](WebKitWebView*, gpointer d) {
+    horeyeus_signal_connect(popup_wv, "close", reinterpret_cast<GCallback>(+[](WebKitWebView*, gpointer d) {
         gtk_widget_destroy(static_cast<PopupData*>(d)->win);
     }), pd);
-    prowseir_signal_connect(popup_wv, "notify::title", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
+    horeyeus_signal_connect(popup_wv, "notify::title", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
         auto* p = static_cast<PopupData*>(d);
         const gchar* t = webkit_web_view_get_title(reinterpret_cast<WebKitWebView*>(obj));
-        if (t && *t) gtk_window_set_title(reinterpret_cast<GtkWindow*>(p->win), (std::string(t) + " — PROWSEIR POP-UP").c_str());
+        if (t && *t) gtk_window_set_title(reinterpret_cast<GtkWindow*>(p->win), (std::string(t) + " — HOREYEUS POP-UP").c_str());
         const gchar* u = webkit_web_view_get_uri(reinterpret_cast<WebKitWebView*>(obj));
         if (u && *u) gtk_label_set_text(reinterpret_cast<GtkLabel*>(p->url_lbl), u);
     }), pd);
@@ -2746,12 +2746,12 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
     const std::string prefix = "@internal:" + app->config_.bridge_token + ":";
     const std::string src_origin = origin_of_url(source_uri);
     const std::string allowed_proj_origin = origin_of_url(
-        app->account_.api_origin.empty() ? "https://prowseir.prowseir.workers.dev" : app->account_.api_origin);
-    bool trusted = msg.rfind(prefix,0)==0 && source_uri.rfind("prowseir://",0)==0;
+        app->account_.api_origin.empty() ? "https://horeyeus.com" : app->account_.api_origin);
+    bool trusted = msg.rfind(prefix,0)==0 && source_uri.rfind("horeyeus://",0)==0;
     if (trusted) msg.erase(0,prefix.size());
     else if (msg == "open_cmd") { if(app->config_.vim_mode_enabled) app->open_command_prompt(); return; }
     else if (msg == "media_fs:enter") {
-        if (app->config_.auto_fullscreen_videos && sender == app->current_tab_ && !app->split_tab_ && source_uri.rfind("prowseir://", 0) != 0) {
+        if (app->config_.auto_fullscreen_videos && sender == app->current_tab_ && !app->split_tab_ && source_uri.rfind("horeyeus://", 0) != 0) {
             app->enter_media_fullscreen(sender->web_view, true);
         }
         return;
@@ -2789,7 +2789,7 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
     } else if (msg == "check_updates") {
         app->check_for_updates_now();
     } else if (msg == "new_tab:") {
-        app->open_tab("prowseir://home/", true);
+        app->open_tab("horeyeus://home/", true);
     } else if (msg == "dup_tab:") {
         app->duplicate_current_tab();
     } else if (msg == "mute_tab:") {
@@ -2806,8 +2806,8 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
                            [](const DownloadItemInfo& d) { return d.status != "downloading"; }),
             app->downloads_.end());
         app->update_downloads_button();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://downloads", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://downloads/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://downloads/");
     } else if (msg == "dl_open_dir:") {
         app->show_status_toast("Downloads folder: " + platform::downloads_dir().string(), 7500);
     } else if (msg.rfind("site_save:", 0) == 0) {
@@ -2815,27 +2815,27 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         if (!host.empty()) {
             app->privacy_.save_site_data(host, "{}");
             if (app->privacy_panel_ && gtk_widget_is_visible(app->privacy_panel_)) app->render_privacy_panel();
-            if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-                app->load_uri_in_tab(app->current_tab_, "prowseir://settings/?tab=privacy");
+            if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
             app->show_status_toast("SAVED SITE DATA ALLOWLIST -> " + host);
         }
     } else if (msg.rfind("site_remove:", 0) == 0) {
         std::string host = trim_ws(msg.substr(12));
         app->privacy_.remove_saved_site(host);
         if (app->privacy_panel_ && gtk_widget_is_visible(app->privacy_panel_)) app->render_privacy_panel();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/?tab=privacy");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast("REMOVED SAVED SITE -> " + host);
     } else if (msg == "site_clear_all:") {
         size_t n = app->privacy_.clear_all_saved_sites();
         if (app->privacy_panel_ && gtk_widget_is_visible(app->privacy_panel_)) app->render_privacy_panel();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/?tab=privacy");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast("CLEARED " + std::to_string(n) + " SAVED SITES");
     } else if (msg == "history_clear:") {
         app->privacy_.clear_history();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://history", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://history/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://history", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://history/");
         app->show_status_toast("HISTORY CLEARED");
     } else if (msg.rfind("account_sync:", 0) == 0) {
         std::string payload = msg.substr(13);
@@ -2851,10 +2851,10 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
             save_account_session(app->account_, UserConfig::data_root_dir());
             app->sync_theme_to_webviews();
             app->sync_account_to_project_origins();
-            if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://account", 0) == 0)
-                app->load_uri_in_tab(app->current_tab_, "prowseir://account/");
-            else if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-                app->load_uri_in_tab(app->current_tab_, "prowseir://settings/?tab=account");
+            if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://account", 0) == 0)
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://account/");
+            else if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=account");
             app->show_status_toast("SIGNED IN UNIFIED ACCOUNT -> @" + app->account_.username, 6000);
         }
     } else if (msg == "account_signout:") {
@@ -2864,57 +2864,57 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
             if (!t->web_view) continue;
             const char* wu = webkit_web_view_get_uri(t->web_view);
             std::string wo = wu ? origin_of_url(wu) : "";
-            if (wo == allowed_proj_origin || (wu && std::string(wu).rfind("prowseir://", 0) == 0)) {
+            if (wo == allowed_proj_origin || (wu && std::string(wu).rfind("horeyeus://", 0) == 0)) {
                 webkit_web_view_evaluate_javascript(
                     t->web_view,
-                    "try{localStorage.removeItem('prowseir_comm_token');window.__PROWSEIR_ACCOUNT__={signedIn:false,username:'',karma:0};}catch(_){}",
+                    "try{localStorage.removeItem('horeyeus_comm_token');window.__HOREYEUS_ACCOUNT__={signedIn:false,username:'',karma:0};}catch(_){}",
                     -1, nullptr, nullptr, nullptr, nullptr, nullptr);
             }
         }
         app->sync_theme_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://account", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://account/");
-        else if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/?tab=account");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://account", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://account/");
+        else if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=account");
         app->show_status_toast("SIGNED OUT OF UNIFIED ACCOUNT");
     } else if (msg.rfind("cfg_auto_update:", 0) == 0) {
         app->config_.auto_update_enabled = (msg.substr(16) == "1");
         app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("AUTO-UPDATE LAUNCHER -> ") + (app->config_.auto_update_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_strict_trk:", 0) == 0) {
         app->config_.strict_tracker_block_on_start = (msg.substr(15) == "1");
         app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/?tab=privacy");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("STRICT 3P TRACKER BLOCK -> ") + (app->config_.strict_tracker_block_on_start ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_hardware:",0)==0) {
         app->config_.hardware_acceleration=msg.substr(13)=="1";app->config_.save();
         app->sync_media_settings_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("HARDWARE ACCELERATION -> ") + (app->config_.hardware_acceleration ? "ON" : "OFF (default)"));
     } else if (msg.rfind("cfg_cleantrack:",0)==0) {
         app->config_.strip_tracking_params=msg.substr(15)=="1";app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/?tab=privacy");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("STRIP TRACKING PARAMS -> ") + (app->config_.strip_tracking_params ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_autofs:", 0) == 0) {
         app->config_.auto_fullscreen_videos = (msg.substr(11) == "1");
         app->config_.save();
         app->rebuild_user_scripts();
         app->sync_media_settings_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("AUTO FULL-SCREEN VIDEOS -> ") + (app->config_.auto_fullscreen_videos ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_smooth_media:", 0) == 0) {
         app->config_.smooth_media_playback = (msg.substr(17) == "1");
         app->config_.save();
         app->rebuild_user_scripts();
         app->sync_media_settings_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (app->config_.smooth_media_playback ? "ON (GPU video & MSE enabled)" : "OFF"));
     } else if (msg == "cfg_theme:cycle") {
         app->cycle_theme();
@@ -2936,16 +2936,16 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         app->config_.allow_popups = (msg.substr(11) == "1");
         app->config_.save();
         app->sync_popup_setting_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("POP-UP WINDOWS -> ") + (app->config_.allow_popups ? "ALLOWED" : "BLOCKED"));
     } else if (msg.rfind("cfg_zoom:", 0) == 0) {
         try {
             double pct = std::stod(msg.substr(9));
             app->config_.default_zoom = std::clamp(pct / 100.0, 0.5, 2.5);
             app->config_.save();
-            if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-                app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+            if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
             app->show_status_toast("DEFAULT ZOOM -> " + std::to_string(static_cast<int>(pct)) + "%");
         } catch (...) {}
     } else if (msg.rfind("cfg_homepage:", 0) == 0) {
@@ -2956,8 +2956,8 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         if (!u.empty()) {
             app->config_.extensions_store_url = u;
             app->config_.save();
-            if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-                app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+            if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
             app->show_status_toast("EXTENSIONS STORE URL SAVED -> " + u);
         }
     } else if (msg.rfind("cfg_forum_url:", 0) == 0) {
@@ -2965,8 +2965,8 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         if (!u.empty()) {
             app->config_.forum_url = u;
             app->config_.save();
-            if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-                app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+            if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
             app->show_status_toast("FORUM URL SAVED -> " + u);
         }
     } else if (msg.rfind("cfg_tor_port:", 0) == 0) {
@@ -2976,8 +2976,8 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
                 app->config_.tor_socks_port = p;
                 app->config_.save();
 
-                if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-                    app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+                if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+                    app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
                 app->show_status_toast("TOR SOCKS5 PORT SAVED -> " + std::to_string(p));
             }
         } catch (...) {}
@@ -2990,8 +2990,8 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         }
         app->rebuild_user_scripts();
         app->sync_theme_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("VIM ':' MODE -> ") + (app->config_.vim_mode_enabled ? "ON (press : to open command bar)" : "OFF (DEFAULT)"));
     } else if (msg == "cfg_export") {
         app->show_status_toast("CONFIG EXPORTED -> " + app->config_.export_config_to_file(), 8000);
@@ -3012,55 +3012,55 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         app->sync_theme_to_webviews();
         app->sync_popup_setting_to_webviews();
         app->sync_media_settings_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "prowseir://settings/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast("CONFIG IMPORTED & APPLIED LIVE!");
     } else if (msg == "split_toggle") {
         app->toggle_split_screen();
     } else if (msg.rfind("ext_install:", 0) == 0) {
-        ProwseirExtension incoming = ExtensionsManager::parse_json_payload(msg.substr(12));
+        HoreyeusExtension incoming = ExtensionsManager::parse_json_payload(msg.substr(12));
         if (!incoming.name.empty() || !incoming.id.empty()) app->prompt_install_extension(incoming);
     } else if (msg.rfind("ext_save:", 0) == 0) {
-        ProwseirExtension updated = ExtensionsManager::parse_json_payload(msg.substr(9));
+        HoreyeusExtension updated = ExtensionsManager::parse_json_payload(msg.substr(9));
         if (!updated.id.empty() || !updated.name.empty()) {
-            ProwseirExtension saved = app->extensions_.install_or_update(updated);
+            HoreyeusExtension saved = app->extensions_.install_or_update(updated);
         if(saved.id.empty()){app->show_status_toast("Extension save failed");return;}
             app->rebuild_user_scripts();
             app->apply_extension_live_to_all_tabs(saved);
-            if (app->current_tab_ && (app->current_tab_->uri.rfind("prowseir://settings", 0) == 0 ||
-                                      app->current_tab_->uri.rfind("prowseir://extensions", 0) == 0))
-                app->load_uri_in_tab(app->current_tab_, "prowseir://extensions/");
+            if (app->current_tab_ && (app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0 ||
+                                      app->current_tab_->uri.rfind("horeyeus://extensions", 0) == 0))
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://extensions/");
             app->show_status_toast("EXTENSION UPDATED LIVE: " + saved.name);
         }
     } else if (msg.rfind("ext_toggle:", 0) == 0) {
         std::string id = msg.substr(11);
-        if (const ProwseirExtension* ex = app->extensions_.find(id)) {
+        if (const HoreyeusExtension* ex = app->extensions_.find(id)) {
             if(!app->extensions_.set_enabled(id, !ex->enabled)){app->show_status_toast("Extension save failed");return;}
             app->rebuild_user_scripts();
-            if (const ProwseirExtension* up = app->extensions_.find(id)) app->apply_extension_live_to_all_tabs(*up);
-            if (app->current_tab_ && (app->current_tab_->uri.rfind("prowseir://settings", 0) == 0 ||
-                                      app->current_tab_->uri.rfind("prowseir://extensions", 0) == 0))
-                app->load_uri_in_tab(app->current_tab_, "prowseir://extensions/");
+            if (const HoreyeusExtension* up = app->extensions_.find(id)) app->apply_extension_live_to_all_tabs(*up);
+            if (app->current_tab_ && (app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0 ||
+                                      app->current_tab_->uri.rfind("horeyeus://extensions", 0) == 0))
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://extensions/");
         }
     } else if (msg.rfind("ext_delete:", 0) == 0) {
         std::string id = msg.substr(11);
         if (app->extensions_.remove(id)) {
             app->rebuild_user_scripts();
             app->remove_extension_live_from_all_tabs(id);
-            if (app->current_tab_ && (app->current_tab_->uri.rfind("prowseir://settings", 0) == 0 ||
-                                      app->current_tab_->uri.rfind("prowseir://extensions", 0) == 0))
-                app->load_uri_in_tab(app->current_tab_, "prowseir://extensions/");
+            if (app->current_tab_ && (app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0 ||
+                                      app->current_tab_->uri.rfind("horeyeus://extensions", 0) == 0))
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://extensions/");
             app->show_status_toast("REMOVED EXTENSION LIVE: " + id);
         }
     } else if (msg == "priv_isolate_toggle") {
         app->toggle_tab_isolation_mode();
     } else if (msg == "priv_new_iso_tab") {
-        app->open_tab("prowseir://home/", true, true, false);
+        app->open_tab("horeyeus://home/", true, true, false);
         app->show_status_toast("OPENED NEW ISOLATED TAB [ISO]");
     } else if (msg == "priv_tor_browser_toggle") {
         app->toggle_tor_whole_browser();
     } else if (msg == "priv_new_tor_tab") {
-        app->open_tab("prowseir://home/", true, true, true);
+        app->open_tab("horeyeus://home/", true, true, true);
         app->show_status_toast("OPENED NEW TOR TAB [TOR]");
     } else if (msg == "priv_js_toggle") {
         app->toggle_js_blocker();
@@ -3075,8 +3075,8 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         std::string url = msg.substr(12);
         app->bookmarks_.remove_page(url);
         app->update_bookmark_button();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("prowseir://bookmarks", 0) == 0) {
-            app->load_uri_in_tab(app->current_tab_, "prowseir://bookmarks/");
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://bookmarks", 0) == 0) {
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://bookmarks/");
         }
         app->show_status_toast("DELETED BOOKMARK: " + url);
     } else if (msg.rfind("resources:", 0) == 0) {
@@ -3238,8 +3238,8 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
     std::string msg = (error && error->message) ? error->message : "Load failed";
     if (msg.find("Load request cancelled") != std::string::npos) return 0;
 
-    for(auto& tab:app->tabs_) if(tab->web_view==view && (tab->tor_enabled || app->config_.tor_whole_browser) && uri.rfind("prowseir://",0)!=0) {
-        tab->pending_tor_url=uri;app->load_uri_in_tab(tab.get(),"prowseir://tor-blocked/");return 1;
+    for(auto& tab:app->tabs_) if(tab->web_view==view && (tab->tor_enabled || app->config_.tor_whole_browser) && uri.rfind("horeyeus://",0)!=0) {
+        tab->pending_tor_url=uri;app->load_uri_in_tab(tab.get(),"horeyeus://tor-blocked/");return 1;
     }
     ThemePalette pal = app->config_.palette();
     std::ostringstream html;
@@ -3252,20 +3252,20 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
          << "<div class='top'><h1>PAGE FAILED TO LOAD</h1>" << build_creator_arch_svg(pal.fg) << "</div>"
          << "<p>URL: <code>" << html_escape(uri) << "</code></p>"
          << "<p>Reason: " << html_escape(msg) << "</p>"
-         << "<p><a href='prowseir://home/'>Return to Home</a></p>"
+         << "<p><a href='horeyeus://home/'>Return to Home</a></p>"
          << "</body></html>";
     webkit_web_view_load_html(view, html.str().c_str(), uri.c_str());
     app->show_status_toast("LOAD ERROR: " + msg);
     return 1;
 }
 
-void BrowserApp::on_prowseir_scheme(WebKitURISchemeRequest* request, gpointer data) {
+void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     const gchar* raw_uri = webkit_uri_scheme_request_get_uri(request);
-    std::string uri = raw_uri ? raw_uri : "prowseir://home/";
+    std::string uri = raw_uri ? raw_uri : "horeyeus://home/";
     size_t q = uri.find_first_of("?#");
     std::string clean = (q == std::string::npos) ? uri : uri.substr(0, q);
-    std::string rest = (clean.rfind("prowseir://", 0) == 0) ? clean.substr(11) : clean;
+    std::string rest = (clean.rfind("horeyeus://", 0) == 0) ? clean.substr(11) : clean;
     size_t slash = rest.find('/');
     std::string host = (slash == std::string::npos) ? rest : rest.substr(0, slash);
 
@@ -3282,8 +3282,8 @@ void BrowserApp::on_prowseir_scheme(WebKitURISchemeRequest* request, gpointer da
         for (const fs::path& p : {
                  exe / "assets/horeyeus-mark.svg",
                  fs::path("assets/horeyeus-mark.svg"),
-                 exe / "assets/prowseir.svg",
-                 fs::path("assets/prowseir.svg")}) {
+                 exe / "assets/horeyeus.svg",
+                 fs::path("assets/horeyeus.svg")}) {
             std::error_code ec;
             if (fs::exists(p, ec)) {
                 std::ifstream in(p, std::ios::binary);
@@ -3332,7 +3332,7 @@ void BrowserApp::on_prowseir_scheme(WebKitURISchemeRequest* request, gpointer da
             "text/html; charset=utf-8");
         return;
     }
-    finish_scheme_with_string(request, "<h1>Unknown prowseir:// page</h1>", "text/html; charset=utf-8");
+    finish_scheme_with_string(request, "<h1>Unknown horeyeus:// page</h1>", "text/html; charset=utf-8");
 }
 
-} // namespace prowseir
+} // namespace horeyeus

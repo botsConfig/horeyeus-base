@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-namespace prowseir {
+namespace horeyeus {
 
 struct PageBookmark {
     std::string url;
@@ -33,4 +33,4 @@ private:
     std::vector<PageBookmark> pages_;
 };
 
-} // namespace prowseir
+} // namespace horeyeus

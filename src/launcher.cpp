@@ -22,8 +22,8 @@ namespace fs = std::filesystem;
 namespace {
 
 void print_help() {
-    std::cout << "HOR EYE US Auto-Updating Launcher v" << prowseir::updater::kHorEyeUsVersion << " (by roman a. s. arco)\n"
-              << "Usage: prowseir-launcher [options] [--] [url_or_browser_args...]\n\n"
+    std::cout << "HOR EYE US Auto-Updating Launcher v" << horeyeus::updater::kHorEyeUsVersion << " (by roman a. s. arco)\n"
+              << "Usage: horeyeus-launcher [options] [--] [url_or_browser_args...]\n\n"
               << "Options:\n"
               << "  --check-only         Check remote manifest and report whether an update exists\n"
               << "  --update-only        Download, SHA-256 verify, and stage any newer update without launching\n"
@@ -72,6 +72,7 @@ int launch_binary(const fs::path& bin_path, const std::vector<std::string>& pass
 } // namespace
 
 int main(int argc, char* argv[]) {
+    horeyeus::migrate_legacy_data_dir();  // carry pre-rename user data forward before anything reads it
     bool check_only = false;
     bool update_only = false;
     bool no_update = false;
@@ -90,7 +91,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (!pass_all && (a == "--version" || a == "-v")) {
-            std::cout << "HOR EYE US " << prowseir::updater::read_installed_version(prowseir::UserConfig::data_root_dir()) << "\n";
+            std::cout << "HOR EYE US " << horeyeus::updater::read_installed_version(horeyeus::UserConfig::data_root_dir()) << "\n";
             return 0;
         }
         if (!pass_all && a == "--check-only") {
@@ -112,38 +113,38 @@ int main(int argc, char* argv[]) {
         pass_args.push_back(a);
     }
 
-    prowseir::UserConfig cfg;
+    horeyeus::UserConfig cfg;
     cfg.load();
-    const std::string data_dir = prowseir::UserConfig::data_root_dir();
-    const fs::path exe_dir = prowseir::platform::executable_dir();
-    const std::string installed_ver = prowseir::updater::read_installed_version(data_dir);
+    const std::string data_dir = horeyeus::UserConfig::data_root_dir();
+    const fs::path exe_dir = horeyeus::platform::executable_dir();
+    const std::string installed_ver = horeyeus::updater::read_installed_version(data_dir);
     const std::string manifest_url = manifest_override.empty() ? cfg.update_manifest_url : manifest_override;
 
     const bool should_check = !no_update && (check_only || update_only || cfg.auto_update_enabled);
     if (should_check) {
         std::string body, err;
-        if (!prowseir::updater::fetch_url_text(manifest_url, body, err)) {
+        if (!horeyeus::updater::fetch_url_text(manifest_url, body, err)) {
             if (check_only || update_only) {
                 std::cout << "Update check unavailable (" << err << ") — current v" << installed_ver << "\n";
                 return update_only ? 1 : 0;
             }
             std::cerr << "[launcher] Offline/skip update check (" << err << ")\n";
         } else {
-            auto man = prowseir::updater::parse_release_manifest(body, prowseir::updater::current_platform_key());
+            auto man = horeyeus::updater::parse_release_manifest(body, horeyeus::updater::current_platform_key());
             if (!man.valid()) {
                 if (check_only || update_only) {
                     std::cout << "HOR EYE US v" << installed_ver << " (no remote package in manifest)\n";
                     return update_only ? 1 : 0;
                 }
-            } else if (prowseir::updater::compare_semver(man.version, installed_ver) > 0) {
+            } else if (horeyeus::updater::compare_semver(man.version, installed_ver) > 0) {
                 if (check_only) {
                     std::cout << "Update available: v" << installed_ver << " -> v" << man.version << " (" << man.file << ")\n";
                     return 0;
                 }
-                std::string pkg_name = man.file.empty() ? "horeyeus-update.pkg" : prowseir::platform::sanitize_filename(man.file, "horeyeus-update.pkg");
-                fs::path tmp_pkg = prowseir::platform::temp_root_dir() / ("horeyeus-upd-" + pkg_name);
-                if (prowseir::updater::download_url_to_file(man.url, tmp_pkg, err) &&
-                    prowseir::updater::apply_update_package(tmp_pkg, man, exe_dir, data_dir, err)) {
+                std::string pkg_name = man.file.empty() ? "horeyeus-update.pkg" : horeyeus::platform::sanitize_filename(man.file, "horeyeus-update.pkg");
+                fs::path tmp_pkg = horeyeus::platform::temp_root_dir() / ("horeyeus-upd-" + pkg_name);
+                if (horeyeus::updater::download_url_to_file(man.url, tmp_pkg, err) &&
+                    horeyeus::updater::apply_update_package(tmp_pkg, man, exe_dir, data_dir, err)) {
                     std::error_code ec;
                     fs::remove(tmp_pkg, ec);
                     std::cout << "Updated HOR EYE US to v" << man.version << "\n";
@@ -163,14 +164,14 @@ int main(int argc, char* argv[]) {
 
     if (check_only || update_only) return 0;
 
-    fs::path bin = prowseir::updater::resolve_browser_binary(exe_dir, data_dir);
+    fs::path bin = horeyeus::updater::resolve_browser_binary(exe_dir, data_dir);
     std::error_code ec;
     if (!fs::is_regular_file(bin, ec)) {
         const std::string fallback_name =
 #if defined(_WIN32)
-            "prowseir-base.exe";
+            "horeyeus-base.exe";
 #else
-            "prowseir-base";
+            "horeyeus-base";
 #endif
         if (fs::is_regular_file(exe_dir / fallback_name, ec)) bin = exe_dir / fallback_name;
     }

@@ -1,11 +1,11 @@
-; PROWSEIR Windows GUI Install Wizard (Inno Setup 6)
+; HOREYEUS Windows GUI Install Wizard (Inno Setup 6)
 ; Creator: Roman A. S. Arco (by roman a. s. arco)
 ; Build via:
-;   iscc /DAppName="Prowseir Base" /DAppVersion="1.0.0" /DAppExe="prowseir-base.exe" \
+;   iscc /DAppName="Horeyeus Base" /DAppVersion="1.0.0" /DAppExe="horeyeus-base.exe" \
 ;        /DAppId="{{A1B2C3D4-1001-4B5C-8D9E-000000000001}}" \
-;        /DSourceDir="dist\prowseir-base-windows-x64" \
-;        /DOutputName="Prowseir-Base-Setup-x64" \
-;        scripts\installers\prowseir.iss
+;        /DSourceDir="dist\horeyeus-base-windows-x64" \
+;        /DOutputName="Horeyeus-Base-Setup-x64" \
+;        scripts\installers\horeyeus.iss
 
 #ifndef AppName
   #define AppName "HOR EYE US"
@@ -14,16 +14,16 @@
   #define AppVersion "2.0.0"
 #endif
 #ifndef AppExe
-  #define AppExe "prowseir-launcher.exe"
+  #define AppExe "horeyeus-launcher.exe"
 #endif
 #ifndef AppId
   #define AppId "{{A1B2C3D4-1001-4B5C-8D9E-000000000001}}"
 #endif
 #ifndef SourceDir
-  #define SourceDir "dist\prowseir-base-windows-x64"
+  #define SourceDir "dist\horeyeus-base-windows-x64"
 #endif
 #ifndef OutputName
-  #define OutputName "Prowseir-Base-Setup-x64"
+  #define OutputName "Horeyeus-Base-Setup-x64"
 #endif
 
 [Setup]
@@ -31,8 +31,8 @@ AppId={#AppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=Roman A. S. Arco (by roman a. s. arco)
-AppPublisherURL=https://prowseir.prowseir.workers.dev
-AppSupportURL=https://prowseir.prowseir.workers.dev
+AppPublisherURL=https://horeyeus.com
+AppSupportURL=https://horeyeus.com
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 LicenseFile={#SourceDir}\LICENSE

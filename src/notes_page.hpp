@@ -8,7 +8,7 @@
 #include <sstream>
 #include <string>
 
-namespace prowseir {
+namespace horeyeus {
 
 inline std::filesystem::path notes_store_file_path() {
     return std::filesystem::path(UserConfig::data_root_dir()) / "notes_boards.json";
@@ -88,7 +88,7 @@ inline std::string handle_notes_save_file_message(const std::string& body,
     return platform::save_download_file(fname, data, is_b64, override_dir);
 }
 
-// Built-in Infinite Detective Mindmap & Notes Board (prowseir://notes/)
+// Built-in Infinite Detective Mindmap & Notes Board (horeyeus://notes/)
 // - Infinite canvas with sparse (x, y) distance-from-center storage (zero empty space saved)
 // - Default low-contrast, non-blinding grid + changeable backgrounds (Soft Grid, Dots, Warm Paper,
 //   Detective Corkboard/Brownboard, Matte Slate, Blueprint, Custom Color + Grid Opacity)
@@ -98,7 +98,7 @@ inline std::string handle_notes_save_file_message(const std::string& body,
 // - Importable images (file picker, drag-drop, Ctrl+V paste, URL) embedded compactly
 // - Collapsible left-side menu for organizing & clicking through every element
 // - Downloadable standalone interactive .html note page, sparse .pnote.json, .md outline, cropped .svg & .png
-// - Native Prowseir bridge saves directly to ~/Downloads & persists sparse boards across sessions
+// - Native Horeyeus bridge saves directly to ~/Downloads & persists sparse boards across sessions
 // - Undo/Redo, Mini-Map radar, Multi-select, Checklists, Double-click quick note, Web-clip ?clip= support
 //
 // NOTE: Raw string literals are split into <10 KB chunks to satisfy MSVC C2026 limits on Windows.
@@ -113,7 +113,7 @@ inline std::string build_notes_page_html(const UserConfig& cfg,
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PROWSEIR // Infinite Detective Notes &amp; Mindmap Board</title>
+<title>HOREYEUS // Infinite Detective Notes &amp; Mindmap Board</title>
 <style>
 :root {
   --ui-bg: #10131a;
@@ -363,11 +363,11 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     <div class="sb-head">
       <div class="sb-brand">
         <div>
-          <span class="sb-brand-title">PROWSEIR NOTES</span>
+          <span class="sb-brand-title">HOREYEUS NOTES</span>
           <span class="sb-brand-sub">Infinite Detective Board &amp; Mindmap</span>
         </div>
       </div>
-      <a id="btn-home-link" class="btn sm" href="prowseir://home/" title="Return to Prowseir Home">HOME</a>
+      <a id="btn-home-link" class="btn sm" href="horeyeus://home/" title="Return to Horeyeus Home">HOME</a>
     </div>
 
     <div class="sb-scroll">
@@ -580,17 +580,17 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   </main>
 </div>
 
-<script id="prowseir-notes-bootstrap" type="application/json">null</script>
-<script id="prowseir-notes-store" type="application/json">)N3" << notes_escape_json_for_script(saved_store) << R"N3(</script>
-<script id="prowseir-notes-clip" type="application/json">)N3" << notes_escape_json_for_script(initial_clip_json) << R"N3(</script>
-<script id="prowseir-notes-token" type="application/json">)N3" << notes_escape_json_for_script("\"" + cfg.bridge_token + "\"") << R"N3(</script>
+<script id="horeyeus-notes-bootstrap" type="application/json">null</script>
+<script id="horeyeus-notes-store" type="application/json">)N3" << notes_escape_json_for_script(saved_store) << R"N3(</script>
+<script id="horeyeus-notes-clip" type="application/json">)N3" << notes_escape_json_for_script(initial_clip_json) << R"N3(</script>
+<script id="horeyeus-notes-token" type="application/json">)N3" << notes_escape_json_for_script("\"" + cfg.bridge_token + "\"") << R"N3(</script>
 <script>
 (function() {
-  const STORAGE_KEY = 'prowseir_infinite_notes_v1';
-  const hasNativeBridge = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.prowseir);
+  const STORAGE_KEY = 'horeyeus_infinite_notes_v1';
+  const hasNativeBridge = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.horeyeus);
   const bridgeToken = (() => {
     try {
-      const tEl = document.getElementById('prowseir-notes-token');
+      const tEl = document.getElementById('horeyeus-notes-token');
       const v = tEl && tEl.textContent ? JSON.parse(tEl.textContent) : '';
       return typeof v === 'string' ? v : '';
     } catch (_) { return ''; }
@@ -602,10 +602,10 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     if (!hasNativeBridge || isStandaloneExport) return;
     try {
       const wire = bridgeToken ? ('@internal:' + bridgeToken + ':' + msg) : msg;
-      window.webkit.messageHandlers.prowseir.postMessage(wire);
+      window.webkit.messageHandlers.horeyeus.postMessage(wire);
     } catch (_) {}
   }
-  if (location.protocol !== 'prowseir:' && !hasNativeBridge) {
+  if (location.protocol !== 'horeyeus:' && !hasNativeBridge) {
     const hl = document.getElementById('btn-home-link');
     if (hl) hl.style.display = 'none';
   }
@@ -701,7 +701,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   // Sparse serializer: saves ONLY each element's (x, y) distance from (0,0) and metadata — ZERO empty space!
   function serializeBoardSparse(b) {
     return {
-      format: 'prowseir-sparse-notes-v1',
+      format: 'horeyeus-sparse-notes-v1',
       origin: [0, 0],
       id: b.id,
       name: b.name,
@@ -872,7 +872,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   function loadInitial() {
     // 1. Check embedded standalone exported HTML bootstrap
     try {
-      const bootEl = document.getElementById('prowseir-notes-bootstrap');
+      const bootEl = document.getElementById('horeyeus-notes-bootstrap');
       if (bootEl && bootEl.textContent && bootEl.textContent.trim() !== 'null') {
         const b = JSON.parse(bootEl.textContent);
         const clean = sanitizeStore({ activeBoardId: b && b.id, boards: [b] });
@@ -884,9 +884,9 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       }
     } catch (_) {}
 
-    // 2. Check native Prowseir disk-persisted multi-board store (survives auto-delete cache!)
+    // 2. Check native Horeyeus disk-persisted multi-board store (survives auto-delete cache!)
     try {
-      const stEl = document.getElementById('prowseir-notes-store');
+      const stEl = document.getElementById('horeyeus-notes-store');
       if (stEl && stEl.textContent && stEl.textContent.trim() !== 'null') {
         const clean = sanitizeStore(JSON.parse(stEl.textContent));
         if (clean) {
@@ -915,7 +915,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   function handleUrlClip() {
     try {
       let clip = null;
-      const clipEl = document.getElementById('prowseir-notes-clip');
+      const clipEl = document.getElementById('horeyeus-notes-clip');
       if (clipEl && clipEl.textContent && clipEl.textContent.trim() !== 'null') {
         clip = JSON.parse(clipEl.textContent);
       }
@@ -1690,7 +1690,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
-  function safeSlug(s) { return String(s || 'prowseir-notes').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'prowseir-notes'; }
+  function safeSlug(s) { return String(s || 'horeyeus-notes').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'horeyeus-notes'; }
 
   function safeJsonForHtml(obj) {
     return JSON.stringify(obj).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
@@ -1700,11 +1700,11 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   function downloadStandaloneHtml() {
     const b = serializeBoardSparse(board());
     const clone = document.documentElement.cloneNode(true);
-    const boot = clone.querySelector('#prowseir-notes-bootstrap');
+    const boot = clone.querySelector('#horeyeus-notes-bootstrap');
     if (boot) boot.textContent = safeJsonForHtml(b);
-    const st = clone.querySelector('#prowseir-notes-store'); if (st) st.textContent = 'null';
-    const cl = clone.querySelector('#prowseir-notes-clip'); if (cl) cl.textContent = 'null';
-    const tk = clone.querySelector('#prowseir-notes-token'); if (tk) tk.textContent = 'null';
+    const st = clone.querySelector('#horeyeus-notes-store'); if (st) st.textContent = 'null';
+    const cl = clone.querySelector('#horeyeus-notes-clip'); if (cl) cl.textContent = 'null';
+    const tk = clone.querySelector('#horeyeus-notes-token'); if (tk) tk.textContent = 'null';
     // Clear live DOM children inside dynamic containers so exported HTML stays lean
     const nl = clone.querySelector('#nodes-layer'); if (nl) nl.innerHTML = '';
     const lg = clone.querySelector('#links-g'); if (lg) lg.innerHTML = '';
@@ -1716,7 +1716,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 
   function exportMarkdownOutline() {
     const b = board();
-    const lines = ['# ' + (b.name || 'Prowseir Detective Notes'), '', '> Sparse coordinates relative to center `(0, 0)`', ''];
+    const lines = ['# ' + (b.name || 'Horeyeus Detective Notes'), '', '> Sparse coordinates relative to center `(0, 0)`', ''];
     b.elements.forEach((e) => {
       lines.push(`## [${(e.type || 'note').toUpperCase()}] ${e.title || 'Untitled'} — \`(${Math.round(e.x)}, ${Math.round(e.y)})\``);
       if (e.type === 'checklist' && Array.isArray(e.items)) {
@@ -2033,7 +2033,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     r.onload = () => {
       try {
         let rawText = String(r.result || '');
-        const bootMatch = /<script\s+id=["']prowseir-notes-bootstrap["'][^>]*>([\s\S]*?)<\/script>/i.exec(rawText);
+        const bootMatch = /<script\s+id=["']horeyeus-notes-bootstrap["'][^>]*>([\s\S]*?)<\/script>/i.exec(rawText);
         if (bootMatch && bootMatch[1] && bootMatch[1].trim() !== 'null') rawText = bootMatch[1];
         const parsed = JSON.parse(rawText);
         const rawBoards = Array.isArray(parsed && parsed.boards) ? parsed.boards : [parsed];
@@ -2110,4 +2110,4 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     return out.str();
 }
 
-} // namespace prowseir
+} // namespace horeyeus

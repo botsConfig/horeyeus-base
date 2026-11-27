@@ -55,7 +55,7 @@ cat > "$WORK/Distribution.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
   <title>${APP_NAME}</title>
-  <organization>org.prowseir</organization>
+  <organization>org.horeyeus</organization>
   <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>
   <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
   <welcome file="welcome.html" mime-type="text/html"/>

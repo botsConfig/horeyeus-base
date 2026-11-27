@@ -20,7 +20,7 @@
   #include <unistd.h>
 #endif
 
-namespace prowseir::platform {
+namespace horeyeus::platform {
 
 inline void atomic_replace_file(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec) {
 #if defined(_WIN32)
@@ -154,7 +154,7 @@ inline std::filesystem::path downloads_dir() {
 #endif
 }
 
-inline std::string sanitize_filename(const std::string& raw, const std::string& fallback = "prowseir-note.html") {
+inline std::string sanitize_filename(const std::string& raw, const std::string& fallback = "horeyeus-note.html") {
     size_t slash = raw.find_last_of("/\\");
     std::string base = (slash == std::string::npos) ? raw : raw.substr(slash + 1);
     std::string out;
@@ -234,4 +234,4 @@ inline std::string save_download_file(const std::string& raw_filename,
     return target.string();
 }
 
-} // namespace prowseir::platform
+} // namespace horeyeus::platform

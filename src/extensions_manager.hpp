@@ -13,9 +13,9 @@
 #include <string>
 #include <vector>
 
-namespace prowseir {
+namespace horeyeus {
 
-struct ProwseirExtension {
+struct HoreyeusExtension {
     std::string id;
     std::string name;
     std::string version = "1.0.0";
@@ -47,7 +47,7 @@ public:
         }
         std::sort(files.begin(), files.end());
         for (const auto& f : files) {
-            ProwseirExtension ext;
+            HoreyeusExtension ext;
             if (load_pext_file(f, ext)) {
                 extensions_.push_back(std::move(ext));
             }
@@ -55,23 +55,23 @@ public:
     }
 
     const std::string& storage_dir() const { return dir_; }
-    const std::vector<ProwseirExtension>& all() const { return extensions_; }
+    const std::vector<HoreyeusExtension>& all() const { return extensions_; }
 
-    const ProwseirExtension* find(const std::string& id) const {
+    const HoreyeusExtension* find(const std::string& id) const {
         for (const auto& e : extensions_) {
             if (e.id == id) return &e;
         }
         return nullptr;
     }
 
-    ProwseirExtension* find_mut(const std::string& id) {
+    HoreyeusExtension* find_mut(const std::string& id) {
         for (auto& e : extensions_) {
             if (e.id == id) return &e;
         }
         return nullptr;
     }
 
-    ProwseirExtension install_or_update(ProwseirExtension ext) {
+    HoreyeusExtension install_or_update(HoreyeusExtension ext) {
         ext.id = sanitize_id(ext.id.empty() ? ext.name : ext.id);
         if (ext.id.empty()) {
             ext.id = "ext-" + std::to_string(static_cast<long long>(std::time(nullptr)));
@@ -101,7 +101,7 @@ public:
 
     bool remove(const std::string& id) {
         auto it = std::find_if(extensions_.begin(), extensions_.end(),
-                               [&](const ProwseirExtension& e) { return e.id == id; });
+                               [&](const HoreyeusExtension& e) { return e.id == id; });
         if (it == extensions_.end()) return false;
         if (!dir_.empty()) {
             std::error_code ec;
@@ -113,9 +113,9 @@ public:
     }
 
     bool set_enabled(const std::string& id, bool enabled) {
-        ProwseirExtension* ext = find_mut(id);
+        HoreyeusExtension* ext = find_mut(id);
         if (!ext) return false;
-        ProwseirExtension updated = *ext;
+        HoreyeusExtension updated = *ext;
         updated.enabled = enabled;
         if (!save_pext_file(updated)) return false;
         *ext = updated;
@@ -123,9 +123,9 @@ public:
     }
 
     bool set_scope(const std::string& id, bool global, const std::string& site_pattern) {
-        ProwseirExtension* ext = find_mut(id);
+        HoreyeusExtension* ext = find_mut(id);
         if (!ext) return false;
-        ProwseirExtension updated = *ext;
+        HoreyeusExtension updated = *ext;
         updated.global = global;
         updated.site_pattern = global ? "*" : (site_pattern.empty() ? "example.com" : site_pattern);
         if (!save_pext_file(updated)) return false;
@@ -158,7 +158,7 @@ public:
         return host;
     }
 
-    static bool matches_url(const ProwseirExtension& ext, const std::string& url) {
+    static bool matches_url(const HoreyeusExtension& ext, const std::string& url) {
         const auto u = parse_web_address(url);
         if (!ext.enabled || !u.valid) return false;
         if (ext.global) return true;
@@ -227,24 +227,24 @@ public:
         js << "(function(){\n"
            << "  try {\n"
            << "    var id = " << js_string_literal(ext_id) << ";\n"
-           << "    if (window.__prowseirExtCleanup && typeof window.__prowseirExtCleanup[id] === 'function') {\n"
-           << "      try { window.__prowseirExtCleanup[id](); } catch(_) {}\n"
-           << "      delete window.__prowseirExtCleanup[id];\n"
+           << "    if (window.__horeyeusExtCleanup && typeof window.__horeyeusExtCleanup[id] === 'function') {\n"
+           << "      try { window.__horeyeusExtCleanup[id](); } catch(_) {}\n"
+           << "      delete window.__horeyeusExtCleanup[id];\n"
            << "    }\n"
-           << "    document.querySelectorAll('[data-prowseir-ext=\"' + id + '\"]').forEach(function(el){ el.remove(); });\n"
-           << "    if (window.__prowseirExtensions) delete window.__prowseirExtensions[id];\n"
+           << "    document.querySelectorAll('[data-horeyeus-ext=\"' + id + '\"]').forEach(function(el){ el.remove(); });\n"
+           << "    if (window.__horeyeusExtensions) delete window.__horeyeusExtensions[id];\n"
            << "  } catch(_) {}\n"
            << "})();\n";
         return js.str();
     }
 
-    static std::string build_live_apply_script(const ProwseirExtension& ext) {
+    static std::string build_live_apply_script(const HoreyeusExtension& ext) {
         if (!ext.enabled) return build_live_remove_script(ext.id);
         std::ostringstream js;
         js << "(function(){\n"
            << "  try {\n"
            << "    var href = String(location.href || '');\n"
-           << "    if (href.indexOf('prowseir://') === 0 || href.indexOf('about:') === 0) return;\n"
+           << "    if (href.indexOf('horeyeus://') === 0 || href.indexOf('about:') === 0) return;\n"
            << "    var host = String(location.hostname || '').toLowerCase();\n"
            << "    var isGlobal = " << (ext.global ? "true" : "false") << ";\n"
            << "    var pattern = " << js_string_literal(ext.site_pattern) << ";\n"
@@ -263,28 +263,28 @@ public:
            << "      });\n"
            << "    }\n"
            << "    var id = " << js_string_literal(ext.id) << ";\n"
-           << "    window.__prowseirExtCleanup = window.__prowseirExtCleanup || {};\n"
-           << "    window.__prowseirExtensions = window.__prowseirExtensions || {};\n"
-           << "    if (typeof window.__prowseirExtCleanup[id] === 'function') {\n"
-           << "      try { window.__prowseirExtCleanup[id](); } catch(_) {}\n"
-           << "      delete window.__prowseirExtCleanup[id];\n"
+           << "    window.__horeyeusExtCleanup = window.__horeyeusExtCleanup || {};\n"
+           << "    window.__horeyeusExtensions = window.__horeyeusExtensions || {};\n"
+           << "    if (typeof window.__horeyeusExtCleanup[id] === 'function') {\n"
+           << "      try { window.__horeyeusExtCleanup[id](); } catch(_) {}\n"
+           << "      delete window.__horeyeusExtCleanup[id];\n"
            << "    }\n"
-           << "    document.querySelectorAll('[data-prowseir-ext=\"' + id + '\"]').forEach(function(el){ el.remove(); });\n"
-           << "    if (!matchSite()) { delete window.__prowseirExtensions[id]; return; }\n"
+           << "    document.querySelectorAll('[data-horeyeus-ext=\"' + id + '\"]').forEach(function(el){ el.remove(); });\n"
+           << "    if (!matchSite()) { delete window.__horeyeusExtensions[id]; return; }\n"
            << "    var css = " << js_string_literal(ext.css_code) << ";\n"
            << "    if (css && css.trim()) {\n"
            << "      var st = document.createElement('style');\n"
-           << "      st.setAttribute('data-prowseir-ext', id);\n"
+           << "      st.setAttribute('data-horeyeus-ext', id);\n"
            << "      st.textContent = css;\n"
            << "      (document.head || document.documentElement).appendChild(st);\n"
            << "    }\n"
-           << "    var prowseirExt = {\n"
+           << "    var horeyeusExt = {\n"
            << "      id: id,\n"
            << "      name: " << js_string_literal(ext.name) << ",\n"
            << "      version: " << js_string_literal(ext.version) << ",\n"
            << "      appendCSS: function(c) {\n"
            << "        var s = document.createElement('style');\n"
-           << "        s.setAttribute('data-prowseir-ext', id);\n"
+           << "        s.setAttribute('data-horeyeus-ext', id);\n"
            << "        s.textContent = String(c || '');\n"
            << "        (document.head || document.documentElement).appendChild(s);\n"
            << "        return s;\n"
@@ -293,21 +293,21 @@ public:
            << "        var target = sel ? document.querySelector(sel) : document.body;\n"
            << "        if (!target) return null;\n"
            << "        var wrap = document.createElement('div');\n"
-           << "        wrap.setAttribute('data-prowseir-ext', id);\n"
+           << "        wrap.setAttribute('data-horeyeus-ext', id);\n"
            << "        wrap.innerHTML = String(html || '');\n"
            << "        target.appendChild(wrap);\n"
            << "        return wrap;\n"
            << "      },\n"
-           << "      onCleanup: function(fn) { if (typeof fn === 'function') window.__prowseirExtCleanup[id] = fn; }\n"
+           << "      onCleanup: function(fn) { if (typeof fn === 'function') window.__horeyeusExtCleanup[id] = fn; }\n"
            << "    };\n"
-           << "    window.__prowseirExtensions[id] = { name: prowseirExt.name, version: prowseirExt.version, active: true };\n"
+           << "    window.__horeyeusExtensions[id] = { name: horeyeusExt.name, version: horeyeusExt.version, active: true };\n"
            << "    var code = " << js_string_literal(ext.js_code) << ";\n"
            << "    if (code && code.trim()) {\n"
-           << "      var fn = new Function('prowseirExt', code);\n"
-           << "      fn(prowseirExt);\n"
+           << "      var fn = new Function('horeyeusExt', 'prowseirExt', code);\n"  // legacy name for pre-rename .pext files
+           << "      fn(horeyeusExt, horeyeusExt);\n"
            << "    }\n"
            << "  } catch(err) {\n"
-           << "    try { console.error('[Prowseir Ext Error]', err); } catch(_) {}\n"
+           << "    try { console.error('[Horeyeus Ext Error]', err); } catch(_) {}\n"
            << "  }\n"
            << "})();\n";
         return js.str();
@@ -348,8 +348,8 @@ public:
     }
 
     // Minimal resilient JSON object parser for extension install/save bridge payloads
-    static ProwseirExtension parse_json_payload(const std::string& json) {
-        ProwseirExtension ext;
+    static HoreyeusExtension parse_json_payload(const std::string& json) {
+        HoreyeusExtension ext;
         ext.id = extract_json_string(json, "id");
         ext.name = extract_json_string(json, "name");
         ext.version = extract_json_string(json, "version");
@@ -391,7 +391,7 @@ private:
         return out;
     }
 
-    bool save_pext_file(const ProwseirExtension& ext) const {
+    bool save_pext_file(const HoreyeusExtension& ext) const {
         if (dir_.empty() || ext.id.empty()) return false;
         std::error_code ec;
         std::filesystem::create_directories(dir_, ec);
@@ -428,7 +428,7 @@ private:
         return true;
     }
 
-    static bool load_pext_file(const std::filesystem::path& path, ProwseirExtension& ext) {
+    static bool load_pext_file(const std::filesystem::path& path, HoreyeusExtension& ext) {
         std::ifstream in(path, std::ios::binary);
         if (!in) return false;
         std::ostringstream ss;
@@ -537,7 +537,7 @@ private:
     }
 
     std::string dir_;
-    std::vector<ProwseirExtension> extensions_;
+    std::vector<HoreyeusExtension> extensions_;
 };
 
-} // namespace prowseir
+} // namespace horeyeus

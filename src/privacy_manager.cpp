@@ -16,7 +16,7 @@
 
 namespace fs = std::filesystem;
 
-namespace prowseir {
+namespace horeyeus {
 
 namespace {
 
@@ -75,7 +75,7 @@ bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
     alive_ = std::make_shared<std::atomic<bool>>(true);
     const long long pid = platform::current_pid();
     fs::path tmp_root = platform::temp_root_dir();
-    session_dir_ = (tmp_root / ("prowseir-base-session-" + std::to_string(pid) + "-" + UserConfig::new_bridge_token().substr(0, 12))).string();
+    session_dir_ = (tmp_root / ("horeyeus-base-session-" + std::to_string(pid) + "-" + UserConfig::new_bridge_token().substr(0, 12))).string();
     cache_dir_ = (fs::path(session_dir_) / "cache").string();
     data_dir_ = (fs::path(session_dir_) / "data").string();
     cookie_db_path_ = (fs::path(data_dir_) / "cookies.sqlite").string();
@@ -83,7 +83,7 @@ bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
     if (!custom_saved_dir.empty()) {
         saved_dir_ = custom_saved_dir;
     } else {
-        saved_dir_ = (fs::path(platform::user_data_dir("prowseir-base")) / "saved_data").string();
+        saved_dir_ = (fs::path(platform::user_data_dir("horeyeus-base")) / "saved_data").string();
     }
 
     std::error_code ec;
@@ -277,7 +277,7 @@ std::string PrivacyManager::extract_site_host(const std::string& raw_url) {
         if (scheme != "http" && scheme != "https") return {};
         s = s.substr(scheme_pos + 3);
     } else if (s.rfind("about:", 0) == 0 || s.rfind("data:", 0) == 0 ||
-               s.rfind("javascript:", 0) == 0 || s.rfind("prowseir:", 0) == 0) {
+               s.rfind("javascript:", 0) == 0 || s.rfind("horeyeus:", 0) == 0) {
         return {};
     }
 
@@ -787,9 +787,9 @@ void PrivacyManager::shutdown_and_delete_cache() {
     if (!cache_dir_.empty()) {
         fs::remove_all(cache_dir_, ec);
     }
-    if (!session_dir_.empty() && session_dir_.find("prowseir-base-session-") != std::string::npos) {
+    if (!session_dir_.empty() && session_dir_.find("horeyeus-base-session-") != std::string::npos) {
         fs::remove_all(session_dir_, ec);
     }
 }
 
-} // namespace prowseir
+} // namespace horeyeus

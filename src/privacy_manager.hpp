@@ -12,7 +12,7 @@ struct WebKitWebContext;
 struct WebKitCookieManager;
 struct WebKitWebView;
 
-namespace prowseir {
+namespace horeyeus {
 
 struct PrivacyStats {
     size_t observed_trackers = 0;
@@ -26,7 +26,7 @@ public:
     PrivacyManager();
     ~PrivacyManager();
 
-    // Initializes ephemeral runtime session directories (prowseir-base-session-*)
+    // Initializes ephemeral runtime session directories (horeyeus-base-session-*)
     // and restores saved browsing data (cookies, storage, trackers, tabs) if `:s` was previously used.
     // Cache is NEVER restored and is ALWAYS auto-deleted on close.
     bool init_directories(const std::string& custom_saved_dir = "");
@@ -109,4 +109,4 @@ private:
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 };
 
-} // namespace prowseir
+} // namespace horeyeus

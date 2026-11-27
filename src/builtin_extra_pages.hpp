@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace prowseir {
+namespace horeyeus {
 
 inline std::string extra_html_escape(const std::string& s) {
     std::string out;
@@ -125,14 +125,14 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
-        << "function post(m){try{window.webkit.messageHandlers.prowseir.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function copyPath(p,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(p);if(btn){const o=btn.textContent;btn.textContent='COPIED';setTimeout(()=>{btn.textContent=o;},1200);}}catch(_){}}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
         << "<div><span class=\"eyebrow\">HOR EYE US // TRANSFERS</span><h1>Downloads Manager</h1>"
         << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; Auto-refresh or inspect paths below</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"prowseir://home/\">&larr; Home</a>"
-        << "<a class=\"btn\" href=\"prowseir://settings/\">&#9881; Settings</a>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a>"
         << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_downloads')\">Clear Finished</button></div></header>"
         << "<section class=\"card\"><h2>Session Downloads (" << downloads.size() << ")</h2>";
 
@@ -181,14 +181,14 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
-        << "function post(m){try{window.webkit.messageHandlers.prowseir.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function filterHist(){const q=(document.getElementById('hist-q').value||'').toLowerCase().trim();let n=0;document.querySelectorAll('[data-hist]').forEach(el=>{const ok=!q||el.textContent.toLowerCase().includes(q);el.style.display=ok?'flex':'none';if(ok)n++;});document.getElementById('hist-cnt').textContent=n+' entries';}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
         << "<div><span class=\"eyebrow\">HOR EYE US // LOG</span><h1>Browsing History</h1>"
         << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; Cache always auto-deletes on close</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"prowseir://home/\">&larr; Home</a>"
-        << "<a class=\"btn\" href=\"prowseir://settings/?tab=privacy\">Saved Sites</a>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved Sites</a>"
         << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_history')\">Clear History</button></div></header>"
         << "<section class=\"card\"><div style=\"display:flex;gap:10px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"hist-q\" type=\"search\" placeholder=\"Filter session history URLs...\" oninput=\"filterHist()\">"
@@ -215,7 +215,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
 inline std::string build_account_page_html(const AccountSession& acc,
                                             const UserConfig& cfg) {
     const auto pal = cfg.palette();
-    std::string origin = acc.api_origin.empty() ? "https://prowseir.prowseir.workers.dev" : acc.api_origin;
+    std::string origin = acc.api_origin.empty() ? "https://horeyeus.com" : acc.api_origin;
     while (!origin.empty() && origin.back() == '/') origin.pop_back();
     const std::string auth_url = origin + "/api/auth";
 
@@ -229,7 +229,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "const AUTH_API=" << ExtensionsManager::js_string_literal(auth_url) << ";"
         << "const STORE_URL=" << ExtensionsManager::js_string_literal(cfg.extensions_store_url) << ";"
         << "const FORUM_URL=" << ExtensionsManager::js_string_literal(cfg.forum_url) << ";"
-        << "function post(m){try{window.webkit.messageHandlers.prowseir.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function setStatus(msg,ok){const el=document.getElementById('acc-msg');if(!el)return;el.textContent=msg;el.style.color=ok?'" << pal.ok << "':'" << pal.danger << "';}"
         << "async function submitAccount(action){"
         << "const u=(document.getElementById('acc-user').value||'').trim();"
@@ -246,8 +246,8 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(64)
         << "<div><span class=\"eyebrow\">HOR EYE US // UNIFIED IDENTITY</span><h1>Forum &amp; Project Account</h1>"
         << "<div class=\"muted\">One account signs you into this Browser, the Website, Extensions Market &amp; Community Forum (no email or phone required)</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"prowseir://home/\">&larr; Home</a>"
-        << "<a class=\"btn\" href=\"prowseir://settings/\">&#9881; Settings</a></div></header>";
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>";
 
     if (acc.is_signed_in()) {
         out << "<section class=\"card\"><h2>Active Session</h2>"
@@ -311,4 +311,4 @@ inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) 
     return out.str();
 }
 
-} // namespace prowseir
+} // namespace horeyeus

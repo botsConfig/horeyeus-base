@@ -24,7 +24,7 @@
   #include <unistd.h>
 #endif
 
-namespace prowseir::updater {
+namespace horeyeus::updater {
 
 constexpr const char* kHorEyeUsVersion = "2.0.0";
 
@@ -562,9 +562,9 @@ inline bool apply_update_package(const std::filesystem::path& package_path,
     std::filesystem::path payload_root = stage;
     const std::string bin_name =
 #if defined(_WIN32)
-        "prowseir-base.exe";
+        "horeyeus-base.exe";
 #else
-        "prowseir-base";
+        "horeyeus-base";
 #endif
     if (!std::filesystem::is_regular_file(payload_root / bin_name, ec)) {
         for (const auto& entry : std::filesystem::directory_iterator(stage, ec)) {
@@ -608,9 +608,9 @@ inline std::filesystem::path resolve_browser_binary(const std::filesystem::path&
     std::error_code ec;
     const std::string bin_name =
 #if defined(_WIN32)
-        "prowseir-base.exe";
+        "horeyeus-base.exe";
 #else
-        "prowseir-base";
+        "horeyeus-base";
 #endif
     const std::filesystem::path updated = std::filesystem::path(data_dir) / "app" / bin_name;
     const std::string recorded = read_installed_version(data_dir);
@@ -620,4 +620,4 @@ inline std::filesystem::path resolve_browser_binary(const std::filesystem::path&
     return launcher_dir / bin_name;
 }
 
-} // namespace prowseir::updater
+} // namespace horeyeus::updater

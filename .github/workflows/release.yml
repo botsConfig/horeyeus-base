@@ -1,4 +1,4 @@
-name: Build Prowseir Base Native Install Wizards (Windows .exe, macOS .pkg, Linux .tar.gz)
+name: Build Horeyeus Base Native Install Wizards (Windows .exe, macOS .pkg, Linux .tar.gz)
 
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
-      - name: Build, test & package Prowseir Base (Linux x86_64)
+      - name: Build, test & package Horeyeus Base (Linux x86_64)
         run: |
           make -j$(nproc)
           make test
@@ -35,7 +35,7 @@ jobs:
         arch: [arm64, x86_64]
     steps:
       - uses: actions/checkout@v4
-      - name: Build Prowseir Base macOS Install Wizard (.pkg - ${{ matrix.arch }})
+      - name: Build Horeyeus Base macOS Install Wizard (.pkg - ${{ matrix.arch }})
         run: |
           chmod +x scripts/installers/build_macos_pkg.sh
           make clean
@@ -45,24 +45,24 @@ jobs:
           fi
           APP="dist/HOR EYE US.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/assets" release-assets
-          cp prowseir-base prowseir-launcher "$APP/Contents/MacOS/"
+          cp horeyeus-base horeyeus-launcher "$APP/Contents/MacOS/"
           cp -r assets/* "$APP/Contents/Resources/assets/"
           cat > "$APP/Contents/Info.plist" <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>CFBundleName</key><string>HOR EYE US</string>
-            <key>CFBundleIdentifier</key><string>org.prowseir.base</string>
-            <key>CFBundleExecutable</key><string>prowseir-launcher</string>
+            <key>CFBundleIdentifier</key><string>org.horeyeus.base</string>
+            <key>CFBundleExecutable</key><string>horeyeus-launcher</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>2.0.0</string>
             <key>NSHumanReadableCopyright</key><string>Copyright 2026 Roman A. S. Arco (by roman a. s. arco)</string>
           </dict></plist>
           PLIST
           ./scripts/installers/build_macos_pkg.sh \
-            "HOR EYE US" "$APP" "org.prowseir.base" "2.0.0" \
+            "HOR EYE US" "$APP" "org.horeyeus.base" "2.0.0" \
             "LICENSE" \
-            "release-assets/Prowseir-Base-macOS-${{ matrix.arch }}.pkg"
+            "release-assets/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}-installers
@@ -78,24 +78,24 @@ jobs:
           Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile webview2.nupkg.zip
           Expand-Archive -Path webview2.nupkg.zip -DestinationPath webview2-sdk -Force
           New-Item -ItemType Directory -Force -Path "$PWD\dist\installers" | Out-Null
-      - name: Build Prowseir Base Windows Install Wizard (.exe)
+      - name: Build Horeyeus Base Windows Install Wizard (.exe)
         shell: pwsh
         run: |
           $wv2 = "$PWD\webview2-sdk"
           $iscc = if (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" } else { "iscc" }
           cmake -B build-win -A x64 "-DWEBVIEW2_DIR=$wv2"
           cmake --build build-win --config Release
-          .\build-win\Release\prowseir_base_tests.exe
-          $stage = "$PWD\dist\prowseir-base-windows-x64"
+          .\build-win\Release\horeyeus_base_tests.exe
+          $stage = "$PWD\dist\horeyeus-base-windows-x64"
           New-Item -ItemType Directory -Force -Path "$stage\assets" | Out-Null
-          Copy-Item build-win\Release\prowseir-base.exe "$stage\"
-          Copy-Item build-win\Release\prowseir-launcher.exe "$stage\"
+          Copy-Item build-win\Release\horeyeus-base.exe "$stage\"
+          Copy-Item build-win\Release\horeyeus-launcher.exe "$stage\"
           Copy-Item assets\* "$stage\assets\" -Recurse
           Copy-Item LICENSE, README.md "$stage\"
-          & $iscc /O"$PWD\dist\installers" /DAppName="HOR EYE US" /DAppVersion="2.0.0" /DAppExe="prowseir-launcher.exe" `
+          & $iscc /O"$PWD\dist\installers" /DAppName="HOR EYE US" /DAppVersion="2.0.0" /DAppExe="horeyeus-launcher.exe" `
                '/DAppId={{A1B2C3D4-1001-4B5C-8D9E-000000000001}}' `
-               "/DSourceDir=$stage" /DOutputName="Prowseir-Base-Setup-x64" `
-               scripts\installers\prowseir.iss
+               "/DSourceDir=$stage" /DOutputName="Horeyeus-Base-Setup-x64" `
+               scripts\installers\horeyeus.iss
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installers

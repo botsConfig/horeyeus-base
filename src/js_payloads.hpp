@@ -1,21 +1,21 @@
 #pragma once
 
-namespace prowseir {
+namespace horeyeus {
 
 // Injected into every frame at document start:
 // 1. Captures ':' outside editable elements to open bottom command prompt
 // 2. Reports observed third-party resource hosts for live privacy shield
 inline constexpr const char* kBootUserScript = R"JS(
 (function() {
-  if (window.__prowseirBooted) return;
-  window.__prowseirBooted = true;
+  if (window.__horeyeusBooted) return;
+  window.__horeyeusBooted = true;
 
-  window.__PROWSEIR_BROWSER__ = window.__PROWSEIR_BROWSER__ || { product: 'HOR EYE US', bridge: true };
-  window.prowseirBridge = window.prowseirBridge || {
+  window.__HOREYEUS_BROWSER__ = window.__HOREYEUS_BROWSER__ || { product: 'HOR EYE US', bridge: true };
+  window.horeyeusBridge = window.horeyeusBridge || {
     post: function(msg) {
       try {
-        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.prowseir) {
-          window.webkit.messageHandlers.prowseir.postMessage(String(msg));
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.horeyeus) {
+          window.webkit.messageHandlers.horeyeus.postMessage(String(msg));
           return true;
         }
       } catch (_) {}
@@ -39,9 +39,11 @@ inline constexpr const char* kBootUserScript = R"JS(
       return this.post('account_signout:');
     },
     getAccount: function() {
-      return window.__PROWSEIR_ACCOUNT_INFO__ || { signedIn: false, username: '', karma: 0 };
+      return window.__HOREYEUS_ACCOUNT_INFO__ || { signedIn: false, username: '', karma: 0 };
     }
   };
+  // Legacy alias: pre-rename extensions and cached old store pages call window.prowseirBridge.
+  window.prowseirBridge = window.prowseirBridge || window.horeyeusBridge;
 
   function isEditable(el) {
     if (!el) return false;
@@ -52,12 +54,12 @@ inline constexpr const char* kBootUserScript = R"JS(
   }
 
   window.addEventListener('keydown', function(e) {
-    if (window.__PROWSEIR_VIM_MODE__ && e.key === ':' && !e.ctrlKey && !e.altKey && !e.metaKey && !isEditable(e.target) && !isEditable(document.activeElement)) {
+    if (window.__HOREYEUS_VIM_MODE__ && e.key === ':' && !e.ctrlKey && !e.altKey && !e.metaKey && !isEditable(e.target) && !isEditable(document.activeElement)) {
       e.preventDefault();
       e.stopPropagation();
       try {
-        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.prowseir) {
-          window.webkit.messageHandlers.prowseir.postMessage('open_cmd');
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.horeyeus) {
+          window.webkit.messageHandlers.horeyeus.postMessage('open_cmd');
         }
       } catch (_) {}
     }
@@ -79,7 +81,7 @@ inline constexpr const char* kBootUserScript = R"JS(
   }
   function send(batch) {
     if (!batch.length) return;
-    try { window.webkit.messageHandlers.prowseir.postMessage('resources:'+batch.join(',')); } catch (_) {}
+    try { window.webkit.messageHandlers.horeyeus.postMessage('resources:'+batch.join(',')); } catch (_) {}
   }
   try {
     new PerformanceObserver(list => reportEntries(list.getEntries())).observe({type:'resource',buffered:true});
@@ -92,20 +94,20 @@ inline constexpr const char* kBootUserScript = R"JS(
     const MEDIA_CSS = [
       'video:fullscreen,video:-webkit-full-screen{width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;object-fit:contain!important;background:#000!important;margin:0!important;}',
       ':fullscreen::backdrop,:-webkit-full-screen::backdrop{background:#000!important;}',
-      'video.prowseir-smooth-video{transform:translate3d(0,0,0)!important;backface-visibility:hidden!important;will-change:transform!important;}',
-      'html.prowseir-auto-fs-active,body.prowseir-auto-fs-active{overflow:hidden!important;background:#000!important;}',
-      '[data-prowseir-auto-fs="1"]{position:fixed!important;inset:0!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;margin:0!important;padding:0!important;z-index:2147483646!important;background:#000!important;transform:none!important;}',
-      '[data-prowseir-auto-fs="1"] video{width:100%!important;height:100%!important;max-width:100vw!important;max-height:100vh!important;object-fit:contain!important;}',
-      '[data-prowseir-fs-ancestor="1"]{transform:none!important;filter:none!important;perspective:none!important;contain:none!important;clip-path:none!important;mask:none!important;overflow:visible!important;z-index:2147483645!important;}',
-      '#prowseir-fs-hud{position:fixed!important;top:12px!important;right:16px!important;z-index:2147483647!important;display:flex!important;align-items:center!important;gap:8px!important;padding:7px 13px!important;background:rgba(9,11,16,0.88)!important;color:#fff!important;border:1px solid #FFD400!important;font:bold 12px/1.2 monospace!important;cursor:pointer!important;opacity:0!important;pointer-events:none!important;transition:opacity 0.2s ease!important;}',
-      '#prowseir-fs-hud.visible{opacity:1!important;pointer-events:auto!important;}'
+      'video.horeyeus-smooth-video{transform:translate3d(0,0,0)!important;backface-visibility:hidden!important;will-change:transform!important;}',
+      'html.horeyeus-auto-fs-active,body.horeyeus-auto-fs-active{overflow:hidden!important;background:#000!important;}',
+      '[data-horeyeus-auto-fs="1"]{position:fixed!important;inset:0!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;margin:0!important;padding:0!important;z-index:2147483646!important;background:#000!important;transform:none!important;}',
+      '[data-horeyeus-auto-fs="1"] video{width:100%!important;height:100%!important;max-width:100vw!important;max-height:100vh!important;object-fit:contain!important;}',
+      '[data-horeyeus-fs-ancestor="1"]{transform:none!important;filter:none!important;perspective:none!important;contain:none!important;clip-path:none!important;mask:none!important;overflow:visible!important;z-index:2147483645!important;}',
+      '#horeyeus-fs-hud{position:fixed!important;top:12px!important;right:16px!important;z-index:2147483647!important;display:flex!important;align-items:center!important;gap:8px!important;padding:7px 13px!important;background:rgba(9,11,16,0.88)!important;color:#fff!important;border:1px solid #FFD400!important;font:bold 12px/1.2 monospace!important;cursor:pointer!important;opacity:0!important;pointer-events:none!important;transition:opacity 0.2s ease!important;}',
+      '#horeyeus-fs-hud.visible{opacity:1!important;pointer-events:auto!important;}'
     ].join('\n');
 
     function ensureMediaStyle() {
       try {
-        if (document.getElementById('prowseir-media-style')) return;
+        if (document.getElementById('horeyeus-media-style')) return;
         const st = document.createElement('style');
-        st.id = 'prowseir-media-style';
+        st.id = 'horeyeus-media-style';
         st.textContent = MEDIA_CSS;
         (document.head || document.documentElement).appendChild(st);
       } catch (_) {}
@@ -150,10 +152,10 @@ inline constexpr const char* kBootUserScript = R"JS(
 
     function showFsHud() {
       try {
-        let hud = document.getElementById('prowseir-fs-hud');
+        let hud = document.getElementById('horeyeus-fs-hud');
         if (!hud) {
           hud = document.createElement('button');
-          hud.id = 'prowseir-fs-hud';
+          hud.id = 'horeyeus-fs-hud';
           hud.type = 'button';
           hud.textContent = 'EXIT FULLSCREEN [ESC]';
           hud.addEventListener('click', function(ev) {
@@ -174,7 +176,7 @@ inline constexpr const char* kBootUserScript = R"JS(
     function hideFsHud() {
       try {
         if (hudTimer) { clearTimeout(hudTimer); hudTimer = null; }
-        const hud = document.getElementById('prowseir-fs-hud');
+        const hud = document.getElementById('horeyeus-fs-hud');
         if (hud) hud.remove();
       } catch (_) {}
     }
@@ -184,7 +186,7 @@ inline constexpr const char* kBootUserScript = R"JS(
       ensureMediaStyle();
       try {
         if (window.top && window.top !== window) {
-          window.top.postMessage({ __prowseirAutoFsFrame: true }, '*');
+          window.top.postMessage({ __horeyeusAutoFsFrame: true }, '*');
           return;
         }
       } catch (_) { return; }
@@ -197,15 +199,15 @@ inline constexpr const char* kBootUserScript = R"JS(
 
       let p = target.parentElement;
       while (p && p !== document.body && p !== document.documentElement) {
-        p.setAttribute('data-prowseir-fs-ancestor', '1');
+        p.setAttribute('data-horeyeus-fs-ancestor', '1');
         autoFsState.ancestors.push(p);
         p = p.parentElement;
       }
-      target.setAttribute('data-prowseir-auto-fs', '1');
-      if (document.documentElement) document.documentElement.classList.add('prowseir-auto-fs-active');
-      if (document.body) document.body.classList.add('prowseir-auto-fs-active');
+      target.setAttribute('data-horeyeus-auto-fs', '1');
+      if (document.documentElement) document.documentElement.classList.add('horeyeus-auto-fs-active');
+      if (document.body) document.body.classList.add('horeyeus-auto-fs-active');
       showFsHud();
-      window.prowseirBridge.post('media_fs:enter');
+      window.horeyeusBridge.post('media_fs:enter');
     }
 
     function exitMediaFullscreen(markDismissed) {
@@ -220,19 +222,19 @@ inline constexpr const char* kBootUserScript = R"JS(
       }
       if (autoFsState.active) {
         try {
-          if (autoFsState.target) autoFsState.target.removeAttribute('data-prowseir-auto-fs');
+          if (autoFsState.target) autoFsState.target.removeAttribute('data-horeyeus-auto-fs');
           for (const a of autoFsState.ancestors) {
-            try { a.removeAttribute('data-prowseir-fs-ancestor'); } catch (_) {}
+            try { a.removeAttribute('data-horeyeus-fs-ancestor'); } catch (_) {}
           }
-          if (document.documentElement) document.documentElement.classList.remove('prowseir-auto-fs-active');
-          if (document.body) document.body.classList.remove('prowseir-auto-fs-active');
+          if (document.documentElement) document.documentElement.classList.remove('horeyeus-auto-fs-active');
+          if (document.body) document.body.classList.remove('horeyeus-auto-fs-active');
         } catch (_) {}
         hideFsHud();
         autoFsState.active = false;
         autoFsState.video = null;
         autoFsState.target = null;
         autoFsState.ancestors = [];
-        window.prowseirBridge.post('media_fs:exit');
+        window.horeyeusBridge.post('media_fs:exit');
       }
       const fsEl = getFsEl();
       if (fsEl) {
@@ -246,10 +248,10 @@ inline constexpr const char* kBootUserScript = R"JS(
       }
     }
 
-    window.__prowseirExitMediaFs = function() { exitMediaFullscreen(true); };
+    window.__horeyeusExitMediaFs = function() { exitMediaFullscreen(true); };
 
     function isAutoFullscreenCandidate(v) {
-      if (window.__PROWSEIR_AUTO_FS_VIDEO__ !== true || !isWebPage()) return false;
+      if (window.__HOREYEUS_AUTO_FS_VIDEO__ !== true || !isWebPage()) return false;
       if (document.hidden || getFsEl() || autoFsState.active) return false;
       if (!v || v.tagName !== 'VIDEO' || !v.isConnected) return false;
       if (v.paused || v.ended || v.readyState < 2) return false;
@@ -297,10 +299,10 @@ inline constexpr const char* kBootUserScript = R"JS(
     }
 
     function enhanceSmoothVideo(v) {
-      if (window.__PROWSEIR_SMOOTH_MEDIA__ === false) return;
+      if (window.__HOREYEUS_SMOOTH_MEDIA__ === false) return;
       ensureMediaStyle();
       try {
-        v.classList.add('prowseir-smooth-video');
+        v.classList.add('horeyeus-smooth-video');
         if (v.preload === 'none' || v.preload === 'metadata') v.preload = 'auto';
         if (!v.hasAttribute('playsinline')) v.playsInline = true;
       } catch (_) {}
@@ -309,7 +311,7 @@ inline constexpr const char* kBootUserScript = R"JS(
     function scheduleAutoFs(v) {
       if (!v || v.tagName !== 'VIDEO') return;
       enhanceSmoothVideo(v);
-      if (window.__PROWSEIR_AUTO_FS_VIDEO__ !== true || !isWebPage()) return;
+      if (window.__HOREYEUS_AUTO_FS_VIDEO__ !== true || !isWebPage()) return;
       const old = pendingTimers.get(v);
       if (old) clearTimeout(old);
       pendingTimers.set(v, setTimeout(function() {
@@ -327,14 +329,14 @@ inline constexpr const char* kBootUserScript = R"JS(
     document.addEventListener('pause', function(e) {
       const v = e.target;
       if (!v || v.tagName !== 'VIDEO') return;
-      try { v.classList.remove('prowseir-smooth-video'); } catch (_) {}
+      try { v.classList.remove('horeyeus-smooth-video'); } catch (_) {}
       const t = pendingTimers.get(v);
       if (t) { clearTimeout(t); pendingTimers.delete(v); }
     }, true);
     document.addEventListener('ended', function(e) {
       const v = e.target;
       if (!v || v.tagName !== 'VIDEO') return;
-      try { v.classList.remove('prowseir-smooth-video'); } catch (_) {}
+      try { v.classList.remove('horeyeus-smooth-video'); } catch (_) {}
       const t = pendingTimers.get(v);
       if (t) { clearTimeout(t); pendingTimers.delete(v); }
       if (autoFsState.active && autoFsState.video === v && !v.loop) {
@@ -350,12 +352,12 @@ inline constexpr const char* kBootUserScript = R"JS(
       const fsEl = getFsEl();
       if (fsEl && autoFsState.active) {
         try {
-          if (autoFsState.target) autoFsState.target.removeAttribute('data-prowseir-auto-fs');
+          if (autoFsState.target) autoFsState.target.removeAttribute('data-horeyeus-auto-fs');
           for (const a of autoFsState.ancestors) {
-            try { a.removeAttribute('data-prowseir-fs-ancestor'); } catch (_) {}
+            try { a.removeAttribute('data-horeyeus-fs-ancestor'); } catch (_) {}
           }
-          if (document.documentElement) document.documentElement.classList.remove('prowseir-auto-fs-active');
-          if (document.body) document.body.classList.remove('prowseir-auto-fs-active');
+          if (document.documentElement) document.documentElement.classList.remove('horeyeus-auto-fs-active');
+          if (document.body) document.body.classList.remove('horeyeus-auto-fs-active');
         } catch (_) {}
         hideFsHud();
         autoFsState.active = false;
@@ -390,8 +392,8 @@ inline constexpr const char* kBootUserScript = R"JS(
     }, { passive: true });
 
     window.addEventListener('message', function(e) {
-      if (window.top !== window || !e.data || e.data.__prowseirAutoFsFrame !== true) return;
-      if (window.__PROWSEIR_AUTO_FS_VIDEO__ !== true || getFsEl() || autoFsState.active || document.hidden) return;
+      if (window.top !== window || !e.data || e.data.__horeyeusAutoFsFrame !== true) return;
+      if (window.__HOREYEUS_AUTO_FS_VIDEO__ !== true || getFsEl() || autoFsState.active || document.hidden) return;
       const frames = document.querySelectorAll('iframe');
       for (const f of frames) {
         try {
@@ -412,7 +414,7 @@ inline constexpr const char* kBootUserScript = R"JS(
       try {
         document.querySelectorAll('video').forEach(function(v) {
           enhanceSmoothVideo(v);
-          if (window.__PROWSEIR_AUTO_FS_VIDEO__ === true && !v.paused && !v.ended) scheduleAutoFs(v);
+          if (window.__HOREYEUS_AUTO_FS_VIDEO__ === true && !v.paused && !v.ended) scheduleAutoFs(v);
         });
       } catch (_) {}
     }, { once: true });
@@ -459,4 +461,4 @@ inline constexpr const char* kClearDocCookiesScript = R"JS(
 })();
 )JS";
 
-} // namespace prowseir
+} // namespace horeyeus
