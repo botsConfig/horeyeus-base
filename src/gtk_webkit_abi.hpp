@@ -197,10 +197,17 @@ void gtk_window_set_position(GtkWindow* window, int position);
 void gtk_window_fullscreen(GtkWindow* window);
 void gtk_window_unfullscreen(GtkWindow* window);
 void gtk_window_present(GtkWindow* window);
+gboolean gtk_window_is_active(GtkWindow* window);
+void gtk_window_set_resizable(GtkWindow* window, gboolean resizable);
+void gtk_window_set_destroy_with_parent(GtkWindow* window, gboolean setting);
 
 GtkWidget* gtk_box_new(GtkOrientation orientation, gint spacing);
 void gtk_box_pack_start(GtkBox* box, GtkWidget* child, gboolean expand, gboolean fill, guint padding);
 void gtk_box_pack_end(GtkBox* box, GtkWidget* child, gboolean expand, gboolean fill, guint padding);
+void gtk_box_reorder_child(GtkBox* box, GtkWidget* child, gint position);
+void gtk_box_set_child_packing(GtkBox* box, GtkWidget* child, gboolean expand, gboolean fill, guint padding, int pack_type);
+struct GtkOrientable;
+void gtk_orientable_set_orientation(GtkOrientable* orientable, GtkOrientation orientation);
 
 GtkWidget* gtk_paned_new(GtkOrientation orientation);
 void gtk_paned_pack1(GtkPaned* paned, GtkWidget* child, gboolean resize, gboolean shrink);
@@ -217,6 +224,8 @@ gint gtk_notebook_page_num(GtkNotebook* notebook, GtkWidget* child);
 
 GtkWidget* gtk_scrolled_window_new(void* hadjustment, void* vadjustment);
 void gtk_scrolled_window_set_policy(GtkScrolledWindow* sw, GtkPolicyType hpol, GtkPolicyType vpol);
+void gtk_scrolled_window_set_propagate_natural_width(GtkScrolledWindow* sw, gboolean propagate);
+void gtk_scrolled_window_set_max_content_width(GtkScrolledWindow* sw, gint width);
 
 GtkWidget* gtk_button_new(void);
 GtkWidget* gtk_button_new_with_label(const gchar* label);
@@ -230,6 +239,10 @@ GtkWidget* gtk_entry_new(void);
 void gtk_entry_set_text(GtkEntry* entry, const gchar* text);
 const gchar* gtk_entry_get_text(GtkEntry* entry);
 void gtk_entry_set_placeholder_text(GtkEntry* entry, const gchar* text);
+void gtk_entry_set_visibility(GtkEntry* entry, gboolean visible);
+void gtk_entry_set_max_length(GtkEntry* entry, gint max);
+void gtk_entry_set_width_chars(GtkEntry* entry, gint n_chars);
+void gtk_entry_set_max_width_chars(GtkEntry* entry, gint n_chars);
 void gtk_editable_select_region(GtkEditable* editable, gint start_pos, gint end_pos);
 
 GtkWidget* gtk_label_new(const gchar* str);
@@ -240,6 +253,13 @@ void gtk_label_set_xalign(GtkLabel* label, float xalign);
 void gtk_label_set_selectable(GtkLabel* label, gboolean setting);
 void gtk_label_set_ellipsize(GtkLabel* label, int mode);
 void gtk_label_set_max_width_chars(GtkLabel* label, gint n_chars);
+
+struct GtkComboBox;
+struct GtkComboBoxText;
+GtkWidget* gtk_combo_box_text_new(void);
+void gtk_combo_box_text_append_text(GtkComboBoxText* combo_box, const gchar* text);
+void gtk_combo_box_set_active(GtkComboBox* combo_box, gint index_);
+gint gtk_combo_box_get_active(GtkComboBox* combo_box);
 
 GtkWidget* gtk_progress_bar_new(void);
 void gtk_progress_bar_set_fraction(GtkProgressBar* pbar, double fraction);
@@ -299,8 +319,11 @@ void soup_cookie_free(SoupCookie* cookie);
 
 // ==================== JavaScriptCore ====================
 struct JSCValue;
+struct JSCContext;
 gboolean jsc_value_is_string(JSCValue* value);
 gchar* jsc_value_to_string(JSCValue* value);
+JSCContext* jsc_value_get_context(JSCValue* value);
+JSCValue* jsc_value_new_string(JSCContext* context, const char* string);
 
 // ==================== WebKit2GTK 4.1 ====================
 struct WebKitWebsiteDataManager;
@@ -490,6 +513,18 @@ void webkit_user_content_manager_remove_all_scripts(WebKitUserContentManager* ma
 gboolean webkit_user_content_manager_register_script_message_handler(WebKitUserContentManager* manager,
                                                                      const gchar* name);
 JSCValue* webkit_javascript_result_get_js_value(WebKitJavascriptResult* js_result);
+
+// WebKitGTK >= 2.40 script-message replies ("script-message-with-reply-received::<name>" passes
+// JSCValue* + WebKitScriptMessageReply* and returns gboolean). Never linked directly: resolved with
+// dlsym at runtime so the browser still loads on older WebKitGTK (passkeys then fall back to
+// webkit_web_view_evaluate_javascript replies).
+struct WebKitScriptMessageReply;
+typedef gboolean (*HoreyeusRegisterMessageHandlerWithReplyFn)(WebKitUserContentManager* manager,
+                                                              const gchar* name,
+                                                              const gchar* world_name);
+typedef WebKitScriptMessageReply* (*HoreyeusScriptMessageReplyRefFn)(WebKitScriptMessageReply* reply);
+typedef void (*HoreyeusScriptMessageReplyUnrefFn)(WebKitScriptMessageReply* reply);
+typedef void (*HoreyeusScriptMessageReplyReturnValueFn)(WebKitScriptMessageReply* reply, JSCValue* value);
 
 GType webkit_web_view_get_type(void);
 void webkit_web_view_load_uri(WebKitWebView* web_view, const gchar* uri);

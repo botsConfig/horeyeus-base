@@ -4,7 +4,10 @@
 
 #include "builtin_pages.hpp"
 #include "js_payloads.hpp"
+#include "passkeys_gtk.hpp"
 #include "platform.hpp"
+#include "reskin_runtime.hpp"
+#include "updater.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -30,6 +33,131 @@ namespace fs = std::filesystem;
 namespace horeyeus {
 
 namespace {
+
+bool is_web_uri(const std::string& uri) {
+    return uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0;
+}
+
+// Reskin / developer beta layouts: tab look, placement-aware tab-bar chrome and density. Only emitted
+// for an active installed reskin (or HOREYEUS_DEV=1) and only for non-classic values, so the
+// Original look's CSS stays byte-identical.
+template <typename Px>
+std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px) {
+    const std::string style = cfg.beta.get(beta::kTabStyle);
+    const std::string pos = cfg.beta.get(beta::kTabPosition);
+    const std::string density = cfg.beta.get(beta::kDensity);
+    const std::string& bg = pal.bg;
+    const std::string& bar = pal.bar;
+    const std::string& panel = pal.panel;
+    const std::string& card = pal.card;
+    const std::string& fg = pal.fg;
+    const std::string& border = pal.border;
+    const std::string& accent = pal.accent;
+    const std::string& accent_fg = pal.accent_fg;
+    const std::string& info = pal.info;
+    const std::string& ok = pal.ok;
+    const char* tor = "#A855F7";
+    // Every state selector the classic rules use, so a style fully replaces the classic borders.
+    const std::string all_states =
+        ".tab-item, .tab-item.tab-active, .tab-item.tab-split, .tab-item.tab-iso, .tab-item.tab-tor";
+    std::ostringstream c;
+
+    if (style == "folder") {
+        const bool flip = (pos == "bottom");
+        const std::string radius = flip ? ("0px 0px " + std::to_string(px(10)) + "px " + std::to_string(px(10)) + "px")
+                                        : (std::to_string(px(10)) + "px " + std::to_string(px(10)) + "px 0px 0px");
+        const char* open_side = flip ? "border-top" : "border-bottom";
+        const char* edge_side = flip ? "border-bottom" : "border-top";
+        c << all_states << " { border-radius: " << radius << "; background-color: " << bg << "; border: 1px solid " << border
+          << "; " << open_side << ": none; margin-right: 2px; }\n"
+          << ".tab-item.tab-active { background-color: " << bar << "; }\n"
+          << ".tab-item.tab-iso { " << edge_side << ": 2px solid " << info << "; }\n"
+          << ".tab-item.tab-tor { " << edge_side << ": 2px solid " << tor << "; }\n"
+          << ".tab-item.tab-split { " << edge_side << ": 2px solid " << ok << "; }\n";
+        if (pos == "top") c << "#tab-bar { border-bottom: none; padding-top: " << px(5) << "px; }\n";
+        if (pos == "left" || pos == "inline")
+            c << all_states << " { border-radius: " << px(8) << "px; border: 1px solid " << border << "; }\n";
+    } else if (style == "underline") {
+        c << all_states << " { background-color: transparent; border: none; border-bottom: 2px solid transparent; margin-right: "
+          << px(6) << "px; }\n"
+          << ".tab-item.tab-iso { border-bottom-color: " << info << "; }\n"
+          << ".tab-item.tab-tor { border-bottom-color: " << tor << "; }\n"
+          << ".tab-item.tab-split { border-bottom-color: " << ok << "; }\n"
+          << ".tab-item.tab-active { border-bottom: 2px solid " << accent << "; }\n"
+          << ".tab-item.tab-active .tab-btn { color: " << fg << "; }\n";
+    } else if (style == "pill") {
+        c << all_states << " { border-radius: 999px; background-color: " << bar << "; border: 1px solid " << border
+          << "; margin: " << px(3) << "px " << px(4) << "px " << px(3) << "px 0px; padding: 0px " << px(4) << "px; }\n"
+          << ".tab-item.tab-iso { border-color: " << info << "; }\n"
+          << ".tab-item.tab-tor { border-color: " << tor << "; }\n"
+          << ".tab-item.tab-split { border-color: " << ok << "; }\n"
+          << ".tab-item.tab-active { background-color: " << accent << "; border-color: " << accent << "; }\n"
+          << ".tab-item.tab-active .tab-btn, .tab-item.tab-active .tab-close { color: " << accent_fg << "; }\n"
+          << ".tab-close { border-radius: 999px; }\n";
+    } else if (style == "bracket") {
+        c << all_states << " { border-radius: 0px; background-color: transparent; border: 1px solid transparent; margin-right: "
+          << px(4) << "px; }\n"
+          << ".tab-btn, .tab-btn label { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: " << px(11)
+          << "px; letter-spacing: 1px; }\n"
+          << ".tab-item.tab-iso { border-bottom: 1px solid " << info << "; }\n"
+          << ".tab-item.tab-tor { border-bottom: 1px solid " << tor << "; }\n"
+          << ".tab-item.tab-split { border-bottom: 1px solid " << ok << "; }\n"
+          << ".tab-item.tab-active { background-color: " << bar << "; border-left: 1px solid " << accent
+          << "; border-right: 1px solid " << accent << "; box-shadow: inset 0px 1px 0px 0px " << accent << "; }\n"
+          << ".tab-item.tab-active .tab-btn { color: " << accent << "; }\n";
+    } else if (style == "indicator") {
+        c << all_states << " { border-radius: 0px; background-color: transparent; border: none; border-left: 3px solid transparent; margin: 0px "
+          << px(2) << "px " << px(1) << "px 0px; }\n"
+          << ".tab-item.tab-iso { border-left-color: " << info << "; }\n"
+          << ".tab-item.tab-tor { border-left-color: " << tor << "; }\n"
+          << ".tab-item.tab-split { border-left-color: " << ok << "; }\n"
+          << ".tab-item.tab-active { background-color: " << card << "; border-left: 3px solid " << accent << "; }\n"
+          << ".tab-item.tab-active .tab-btn { color: " << fg << "; }\n";
+    }
+
+    // Placement-aware tab-bar chrome.
+    if (pos == "bottom") {
+        c << "#tab-bar.tabs-bottom { border-bottom: none; border-top: 1px solid " << border << "; padding: 0px " << px(4) << "px "
+          << px(2) << "px " << px(4) << "px; }\n";
+        if (style == "classic") {
+            c << "#tab-bar.tabs-bottom .tab-item { border: 1px solid " << border << "; border-top: none; }\n"
+              << "#tab-bar.tabs-bottom .tab-item.tab-active { border: 1px solid " << accent << "; border-top: none; border-bottom: 3px solid "
+              << accent << "; }\n";
+        }
+    } else if (pos == "left") {
+        c << "#tab-bar.tabs-left { background-color: " << panel << "; border-bottom: none; border-right: 1px solid " << border
+          << "; padding: " << px(6) << "px " << px(4) << "px; }\n"
+          << "#tab-bar.tabs-left .tab-btn { padding-top: " << px(6) << "px; padding-bottom: " << px(6) << "px; }\n";
+        if (style == "classic") {
+            c << "#tab-bar.tabs-left .tab-item { border: 1px solid " << border << "; margin: 0px 0px " << px(3) << "px 0px; }\n"
+              << "#tab-bar.tabs-left .tab-item.tab-active { border: 1px solid " << border << "; border-left: 3px solid " << accent << "; }\n";
+        }
+    } else if (pos == "inline") {
+        c << "#tab-bar.tabs-inline { background-color: transparent; border: none; padding: 0px; }\n"
+          << "#tab-bar.tabs-inline .tab-btn { padding-top: " << px(3) << "px; padding-bottom: " << px(3) << "px; }\n";
+        if (style == "classic") c << "#tab-bar.tabs-inline .tab-item { border-bottom: 1px solid " << border << "; }\n";
+    }
+
+    if (density == "compact") {
+        c << "#tab-bar { padding-top: " << px(1) << "px; }\n"
+          << ".tab-btn { padding: " << px(3) << "px " << px(6) << "px; min-height: " << px(17) << "px; }\n"
+          << ".tab-close { padding: " << px(1) << "px " << px(4) << "px; min-width: " << px(14) << "px; min-height: " << px(14) << "px; }\n"
+          << "#home-bar { padding: " << px(3) << "px " << px(4) << "px; }\n"
+          << ".plain-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(3) << "px " << px(6) << "px; min-height: " << px(18)
+          << "px; }\n"
+          << "#privacy-btn, #sec-badge { padding: " << px(2) << "px " << px(5) << "px; }\n"
+          << "#url-entry { padding: " << px(3) << "px " << px(7) << "px; min-height: " << px(18) << "px; }\n";
+    } else if (density == "comfortable") {
+        c << ".tab-btn { padding: " << px(7) << "px " << px(11) << "px; min-height: " << px(31) << "px; }\n"
+          << ".tab-close { padding: " << px(3) << "px " << px(8) << "px; min-width: " << px(26) << "px; min-height: " << px(26) << "px; }\n"
+          << "#home-bar { padding: " << px(7) << "px " << px(8) << "px; }\n"
+          << ".plain-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(6) << "px " << px(11) << "px; min-height: "
+          << px(34) << "px; min-width: " << px(34) << "px; }\n"
+          << "#privacy-btn, #sec-badge { padding: " << px(5) << "px " << px(9) << "px; }\n"
+          << "#url-entry { padding: " << px(6) << "px " << px(13) << "px; min-height: " << px(34) << "px; }\n";
+    }
+    return c.str();
+}
 
 std::string build_theme_css(const UserConfig& cfg) {
     const ThemePalette pal = cfg.palette();
@@ -116,6 +244,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#toast-bar { background-color: " << accent << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(10) << "px; }\n"
         << "#toast-lbl { color: " << accent_fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "scrollbar slider { background-color: " << border << "; min-width: 8px; min-height: 8px; }\n";
+    if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
     return css.str();
 }
 
@@ -254,6 +383,7 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
 
 BrowserApp::~BrowserApp() {
     if (app_alive_flag()) app_alive_flag()->store(false);
+    passkeys_.reset();  // cancels open passkey ceremonies and joins their worker threads
     privacy_.shutdown_and_delete_cache();
     if (toast_source_id_) g_source_remove(toast_source_id_);
     if (shutdown_timer_id_) g_source_remove(shutdown_timer_id_);
@@ -315,6 +445,292 @@ void BrowserApp::apply_theme_css() {
     }
 }
 
+namespace {
+
+// Moves `w` into GtkBox `box` (keeping it alive across the reparent) and sets its packing.
+// position < 0 appends; force re-appends even when `w` already lives in `box`.
+void beta_move_into_box(GtkWidget* w, GtkWidget* box, gint position, bool expand, guint padding, bool force = false) {
+    if (!w || !box) return;
+    GtkWidget* parent = gtk_widget_get_parent(w);
+    if (parent != box || force) {
+        g_object_ref(w);
+        if (parent) gtk_container_remove(reinterpret_cast<GtkContainer*>(parent), w);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), w, expand ? 1 : 0, expand ? 1 : 0, padding);
+        g_object_unref(w);
+    } else {
+        gtk_box_set_child_packing(reinterpret_cast<GtkBox*>(box), w, expand ? 1 : 0, expand ? 1 : 0, padding, 0 /* GTK_PACK_START */);
+    }
+    if (position >= 0) gtk_box_reorder_child(reinterpret_cast<GtkBox*>(box), w, position);
+}
+
+std::string ascii_upper(std::string s) {
+    for (char& ch : s) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (u < 0x80) ch = static_cast<char>(std::toupper(u));
+    }
+    return s;
+}
+
+}  // namespace
+
+int BrowserApp::tab_label_chars() const {
+    const std::string pos = config_.beta.get(beta::kTabPosition);
+    if (pos == "inline") return 14;
+    if (pos == "left") return 26;
+    return 24;
+}
+
+void BrowserApp::apply_beta_layout() {
+    if (!window_ || !root_box_ || !tab_bar_ || !home_bar_ || !content_row_ || !tab_scroll_ || !tab_row_) return;
+    // The Original widget tree from build_window() is never touched until a reskin (or
+    // HOREYEUS_DEV=1) is used; after that the engine also restores the Original arrangement.
+    if (!beta::dev_enabled() && !config_.beta.active() && !beta_layout_touched_) return;
+    beta_layout_touched_ = true;
+
+    const std::string pos = config_.beta.get(beta::kTabPosition);
+    const std::string newtab = config_.beta.get(beta::kNewTabButton);
+    const std::string toolbar = config_.beta.get(beta::kToolbar);
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+
+    // ---- Tab placement ----
+    GtkStyleContext* tsc = gtk_widget_get_style_context(tab_bar_);
+    for (const char* cls : {"tabs-top", "tabs-bottom", "tabs-left", "tabs-inline"}) gtk_style_context_remove_class(tsc, cls);
+    gtk_style_context_add_class(tsc, ("tabs-" + pos).c_str());
+
+    const bool vertical = (pos == "left");
+    const GtkOrientation orient = vertical ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL;
+    gtk_orientable_set_orientation(reinterpret_cast<GtkOrientable*>(tab_bar_), orient);
+    gtk_orientable_set_orientation(reinterpret_cast<GtkOrientable*>(tab_row_), orient);
+    gtk_orientable_set_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_), orient);
+    auto* sw = reinterpret_cast<GtkScrolledWindow*>(tab_scroll_);
+    gtk_scrolled_window_set_policy(sw, vertical ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC,
+                                   vertical ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
+    // Inline tabs size to their content (capped) so the address bar keeps the remaining width.
+    gtk_scrolled_window_set_propagate_natural_width(sw, pos == "inline" ? 1 : 0);
+    gtk_scrolled_window_set_max_content_width(sw, pos == "inline" ? static_cast<gint>(std::lround(560 * sc)) : -1);
+    gtk_widget_set_size_request(tab_bar_, vertical ? static_cast<gint>(std::lround(220 * sc)) : -1, -1);
+
+    if (pos == "top") {
+        beta_move_into_box(tab_bar_, root_box_, 0, false, 0);
+    } else if (pos == "bottom") {
+        // Appending a pack-start child puts it right under the page area and above the
+        // pack-end find / toast / command bars.
+        beta_move_into_box(tab_bar_, root_box_, -1, false, 0, true);
+    } else if (pos == "left") {
+        beta_move_into_box(tab_bar_, content_row_, 0, false, 0);
+    }  // "inline" is placed by arrange_toolbar() between the nav buttons and the address bar.
+
+    // ---- New-tab button ----
+    if (newtab == "start") beta_move_into_box(new_tab_btn_, tab_row_, 0, false, 2);
+    else if (newtab == "end") beta_move_into_box(new_tab_btn_, tab_row_, 1, false, 2);
+    gtk_button_set_label(reinterpret_cast<GtkButton*>(new_tab_btn_), (vertical && newtab != "toolbar") ? "+  New tab" : "+");
+
+    // ---- Toolbar arrangement (also hosts inline tabs / toolbar "+") ----
+    arrange_toolbar(toolbar, pos, newtab);
+
+    // ---- Tab labels (width + bracket caps) ----
+    const int chars = tab_label_chars();
+    for (const auto& t : tabs_) {
+        if (t->tab_label) gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), chars);
+        update_tab_label(t.get());
+    }
+}
+
+void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& pos, const std::string& newtab) {
+    struct Slot { GtkWidget* w; bool expand; guint pad; };
+    std::vector<Slot> order;
+    const bool inline_tabs = (pos == "inline");
+    const bool centered = (toolbar == "centered");
+    auto add = [&](GtkWidget* w) { if (w) order.push_back({w, false, 0}); };
+    auto address = [&](bool with_badge) {
+        if (inline_tabs) add(tab_bar_);
+        if (centered) order.push_back({tb_spacer_l_, true, 0});
+        if (with_badge) add(sec_badge_);
+        order.push_back({url_entry_, !centered, 2});
+        if (newtab == "toolbar") add(new_tab_btn_);
+        if (centered) order.push_back({tb_spacer_r_, true, 0});
+    };
+
+    std::vector<GtkWidget*> hidden;
+    if (toolbar == "centered") {
+        for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
+        address(true);
+        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, menu_btn_}) add(w);
+    } else if (toolbar == "split") {
+        for (GtkWidget* w : {settings_btn_, menu_btn_, privacy_btn_, downloads_btn_, share_btn_, cmd_toggle_btn_}) add(w);
+        address(true);
+        for (GtkWidget* w : {bookmark_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
+    } else if (toolbar == "minimal") {
+        for (GtkWidget* w : {back_btn_, reload_btn_}) add(w);
+        address(false);
+        add(menu_btn_);
+        // Everything hidden here stays reachable from the three-dots menu (see rebuild_three_dots_menu).
+        hidden = {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, privacy_btn_,
+                  cmd_toggle_btn_, settings_btn_};
+    } else if (toolbar == "cockpit") {
+        for (GtkWidget* w : {privacy_btn_, downloads_btn_, sec_badge_}) add(w);
+        address(false);
+        for (GtkWidget* w : {bookmark_btn_, share_btn_, cmd_toggle_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_,
+                             settings_btn_, menu_btn_}) add(w);
+    } else {  // classic
+        for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
+        address(true);
+        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, menu_btn_}) add(w);
+    }
+
+    for (size_t i = 0; i < order.size(); ++i) {
+        beta_move_into_box(order[i].w, home_bar_, static_cast<gint>(i), order[i].expand, order[i].pad);
+    }
+
+    // Address width: centred caps at ~760px between the spacers; inline keeps a usable minimum.
+    auto* entry = reinterpret_cast<GtkEntry*>(url_entry_);
+    gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : -1);
+    gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
+
+    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, privacy_btn_, settings_btn_}) {
+        if (w) gtk_widget_show(w);
+    }
+    if (cmd_toggle_btn_) {
+        if (config_.vim_mode_enabled) gtk_widget_show(cmd_toggle_btn_);
+        else gtk_widget_hide(cmd_toggle_btn_);
+    }
+    for (GtkWidget* w : hidden) if (w) gtk_widget_hide(w);
+    if (centered) { gtk_widget_show(tb_spacer_l_); gtk_widget_show(tb_spacer_r_); }
+    else { gtk_widget_hide(tb_spacer_l_); gtk_widget_hide(tb_spacer_r_); }
+}
+
+void BrowserApp::reload_beta_pages(bool theme_changed) {
+    for (const auto& t : tabs_) {
+        if (!t->web_view) continue;
+        const std::string& u = t->uri;
+        if (u.rfind("horeyeus://settings", 0) == 0) {
+            load_uri_in_tab(t.get(), "horeyeus://settings/?tab=beta");
+        } else if (u.rfind("horeyeus://home", 0) == 0 ||
+                   (theme_changed && (u.rfind("horeyeus://bookmarks", 0) == 0 || u.rfind("horeyeus://downloads", 0) == 0 ||
+                                      u.rfind("horeyeus://history", 0) == 0 || u.rfind("horeyeus://account", 0) == 0 ||
+                                      u.rfind("horeyeus://extensions", 0) == 0))) {
+            webkit_web_view_reload(t->web_view);
+        }
+    }
+}
+
+void BrowserApp::run_extension_action(const std::string& ext_id, const std::string& action_id) {
+    auto valid_id = [](const std::string& v, size_t max_len) {
+        if (v.empty() || v.size() > max_len) return false;
+        for (unsigned char ch : v) {
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')) return false;
+        }
+        return true;
+    };
+    if (!valid_id(ext_id, 64) || !valid_id(action_id, 24)) return;
+    const HoreyeusExtension* ext = nullptr;
+    for (const auto& e : extensions_.all()) if (e.id == ext_id) { ext = &e; break; }
+    if (!ext || !ext->enabled) {
+        show_status_toast("Extension is not installed or is turned off: " + ext_id);
+        return;
+    }
+    BrowserTab* target = nullptr;
+    if (current_tab_ && is_web_uri(current_tab_->uri)) {
+        target = current_tab_;
+    } else if (last_web_tab_) {
+        for (const auto& t : tabs_) {
+            if (t.get() == last_web_tab_ && t->web_view && is_web_uri(t->uri)) { target = t.get(); break; }
+        }
+    }
+    if (!target || !target->web_view) {
+        show_status_toast("Open a website first: " + ext->name + " works on web pages");
+        return;
+    }
+    std::string label = action_id;
+    for (const auto& a : ext->dock_actions) if (a.first == action_id) { label = a.second; break; }
+    if (target != current_tab_) select_tab(target);
+    const std::string js =
+        "(function(){try{window.dispatchEvent(new CustomEvent('horeyeus-ext-action',{detail:{id:" +
+        ExtensionsManager::js_string_literal(ext_id) + ",action:" + ExtensionsManager::js_string_literal(action_id) +
+        "}}));}catch(_){}})();";
+    webkit_web_view_evaluate_javascript(target->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+    show_status_toast(ext->name + ": " + label, 2500);
+}
+
+void BrowserApp::reload_reskin_pages() {
+    for (const auto& t : tabs_) {
+        if (!t->web_view) continue;
+        const std::string& u = t->uri;
+        for (const char* p : {"horeyeus://home", "horeyeus://settings", "horeyeus://reskins", "horeyeus://extensions",
+                              "horeyeus://bookmarks", "horeyeus://downloads", "horeyeus://history", "horeyeus://account"}) {
+            if (u.rfind(p, 0) == 0) { webkit_web_view_reload(t->web_view); break; }
+        }
+    }
+}
+
+void BrowserApp::switch_reskin(const std::string& id) {
+    if (!beta::find_preset(id)) return;
+    if (!config_.beta.is_installed(id) && !beta::dev_enabled()) {
+        show_status_toast("Reskin not installed: " + reskin::display_name(id) + " (choose it in Reskins first)");
+        return;
+    }
+    const std::string code = config_.beta.apply_preset(id);
+    if (!code.empty()) config_.import_shared_theme(code, true);
+    // Back to Original: drop the reskin's theme too (a theme the user picked themselves stays).
+    if (id == "classic" && reskin::theme_is_reskin_theme(config_)) config_.set_theme_by_name("obsidian");
+    config_.save();
+    apply_theme_css();
+    apply_beta_layout();
+    update_tab_styles();
+    for (const auto& t : tabs_) update_tab_label(t.get());
+    rebuild_user_scripts();
+    sync_theme_to_webviews();
+    reload_reskin_pages();
+    if (privacy_panel_ && gtk_widget_is_visible(privacy_panel_)) render_privacy_panel();
+    show_status_toast("RESKIN -> " + reskin::display_name(id), 3500);
+}
+
+void BrowserApp::send_reskin_vote(const std::string& payload) {
+    const reskin::VoteRequest req = reskin::parse_vote_payload(payload);
+    if (!req.ok) { show_status_toast("Vote not sent: " + req.error); return; }
+    if (vote_in_flight_) { show_status_toast("Vote not sent: the previous vote is still being sent"); return; }
+    // Whole-browser Tor: the vote goes through Tor as well, or not at all.
+    std::string proxy;
+    if (config_.tor_whole_browser) {
+        if (active_tor_proxy_uri_.rfind("socks5://", 0) != 0) { show_status_toast("Vote not sent: Tor proxy is not ready"); return; }
+        proxy = "socks5h://" + active_tor_proxy_uri_.substr(9);
+    }
+    if (!beta::valid_vote_id(config_.beta.vote_id)) config_.beta.vote_id = reskin::new_vote_id();
+    const std::string json = reskin::build_vote_json(config_.beta.vote_id, req.favourite, req.picks, updater::kHorEyeUsVersion);
+    if (json.empty()) { show_status_toast("Vote not sent: invalid vote"); return; }
+    const std::string previous = config_.beta.voted;
+    config_.beta.vote_consent = true;
+    config_.beta.voted = req.voted_text();
+    config_.save();
+    vote_in_flight_ = true;
+    show_status_toast("Sending anonymous vote...", 2500);
+    auto alive = app_alive_flag();
+    const std::string url = reskin::vote_url();
+    std::thread([this, alive, url, json, proxy, previous]() {
+        std::string err;
+        const bool ok = updater::post_json(url, json, err, proxy);
+        struct UiMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; bool ok; std::string err; std::string previous; };
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<UiMsg> m(static_cast<UiMsg*>(d));
+            if (!m->alive || !m->alive->load()) return 0;
+            BrowserApp* app = m->app;
+            app->vote_in_flight_ = false;
+            if (m->ok) {
+                app->show_status_toast("Vote counted, thank you", 5000);
+            } else {
+                app->config_.beta.voted = m->previous;  // nothing was counted; keep the old state
+                app->config_.save();
+                app->show_status_toast("Vote not sent: " + m->err, 7000);
+            }
+            for (const auto& t : app->tabs_) {
+                if (t->web_view && (t->uri.rfind("horeyeus://reskins", 0) == 0 || t->uri.rfind("horeyeus://settings", 0) == 0))
+                    webkit_web_view_reload(t->web_view);
+            }
+            return 0;
+        }, new UiMsg{this, alive, ok, err, previous});
+    }).detach();
+}
+
 std::string BrowserApp::build_user_agent() const {
     return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Horeyeus/2.0.0 (Theme/" +
            config_.theme_name() + ")";
@@ -336,7 +752,7 @@ void BrowserApp::sync_theme_to_webviews() {
         "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
         "window.__HOREYEUS_BROWSER__=Object.assign(window.__HOREYEUS_BROWSER__||{},{product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__});"
         "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));"
-        "}catch(_){}})();";
+        "}catch(_){}})();" + reskin::build_skin_broadcast_js(config_);
     for (const auto& t : tabs_) {
         if (!t->web_view) continue;
         WebKitSettings* st = webkit_web_view_get_settings(t->web_view);
@@ -500,6 +916,15 @@ void BrowserApp::rebuild_user_scripts() {
     webkit_user_content_manager_add_script(manager, boot);
     webkit_user_script_unref(boot);
 
+    // HOR EYE US Passkeys shim: top frame only, document start, carries the per-session token.
+    if (passkeys_ && !passkeys_->shim_script().empty()) {
+        WebKitUserScript* pk = webkit_user_script_new(
+            passkeys_->shim_script().c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
+        webkit_user_content_manager_add_script(manager, pk);
+        webkit_user_script_unref(pk);
+    }
+
     std::string acct_js = account_.is_signed_in()
         ? ("{signedIn:true,username:" + ExtensionsManager::js_string_literal(account_.username) +
            ",karma:" + std::to_string(account_.karma) + "}")
@@ -510,7 +935,8 @@ void BrowserApp::rebuild_user_scripts() {
         "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
         "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config_.theme_name()) + ";"
         "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
-        "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__,bridge:true};})();";
+        "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__,bridge:true};})();" +
+        reskin::build_skin_broadcast_js(config_);
     WebKitUserScript* tscript = webkit_user_script_new(
         theme_boot.c_str(), WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
         WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
@@ -547,7 +973,7 @@ void BrowserApp::remove_extension_live_from_all_tabs(const std::string& ext_id) 
 void BrowserApp::open_settings(const std::string& tab) {
     std::string target = "horeyeus://settings/";
     if (tab == "extensions") target = "horeyeus://extensions/";
-    else if (tab == "themes" || tab == "privacy" || tab == "account" || tab == "advanced") {
+    else if (tab == "themes" || tab == "privacy" || tab == "account" || tab == "advanced" || tab == "beta" || tab == "reskins") {
         target = "horeyeus://settings/?tab=" + tab;
     }
     for (const auto& t : tabs_) {
@@ -842,6 +1268,24 @@ void BrowserApp::rebuild_three_dots_menu() {
         gtk_box_pack_start(reinterpret_cast<GtkBox*>(menu_box_), b, 0, 1, 1);
     };
 
+    if (config_.beta.get(beta::kToolbar) == "minimal") {
+        // Minimal toolbar: every button it hides stays one click away here.
+        add_sec("TOOLBAR (MINIMAL LAYOUT)");
+        add_item("Forward (Alt+Right)", false, [this]() { on_forward_clicked(nullptr, this); });
+        add_item("Home", false, [this]() { navigate_active("horeyeus://home/"); });
+        const bool bm_on = current_tab_ && bookmarks_.is_bookmarked(current_tab_->uri);
+        add_item(bm_on ? "Remove Bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)", bm_on,
+                 [this]() { toggle_bookmark_current_page(); });
+        add_item("Share / Copy Link", false, [this]() { share_current_url(); });
+        const bool panel_on = privacy_panel_ && gtk_widget_is_visible(privacy_panel_);
+        add_item(panel_on ? "Close Privacy Panel" : "Privacy Panel", panel_on, [this]() { toggle_privacy_panel(); });
+        if (config_.vim_mode_enabled) {
+            const bool cmd_on = cmd_bar_ && gtk_widget_is_visible(cmd_bar_);
+            add_item(cmd_on ? "Close Command Bar (:)" : "Command Bar (:)", cmd_on, [this]() { on_cmd_btn_clicked(nullptr, this); });
+        }
+        add_sep();
+    }
+
     add_sec("TABS & WORKSPACE");
     add_item("New Tab (Ctrl+T)", false, [this]() { open_tab("horeyeus://home/", true); });
     add_item("New Isolated Tab [ISO]", false, [this]() { open_tab("horeyeus://home/", true, true, false); });
@@ -856,6 +1300,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add_item("History (Ctrl+H)", false, [this]() { open_history_page(); });
     add_item("Bookmarks & Library", false, [this]() { open_tab("horeyeus://bookmarks/", true); });
     add_item("Detective Notes & Mindmap", false, [this]() { open_tab("horeyeus://notes/", true); });
+    add_item("HOR EYE US Passkeys", false, [this]() { open_tab("horeyeus://passkeys/", true); });
     add_item(account_.is_signed_in() ? ("Account (@" + account_.username + ")") : "Project Account (Sign In)",
              account_.is_signed_in(), [this]() { open_account_page(); });
 
@@ -894,7 +1339,22 @@ void BrowserApp::rebuild_three_dots_menu() {
     add_item("Extensions Manager (.pext)", false, [this]() { open_settings("extensions"); });
     add_item("Check for Updates", false, [this]() { check_for_updates_now(); });
     add_item("All Settings (Ctrl+,)", false, [this]() { open_settings("general"); });
+    if (beta::dev_enabled()) add_item("Developer Beta Layouts", config_.beta.active(), [this]() { open_settings("beta"); });
     add_item("DevTools Inspector (F12)", false, [this]() { execute_command("devtools"); });
+
+    add_sep();
+    add_sec("RESKIN");
+    for (const auto& id : config_.beta.installed) {
+        const bool on = config_.beta.preset == id || (id == "classic" && !config_.beta.active());
+        add_item(std::string(on ? "\xE2\x97\x8F " : "\xE2\x97\x8B ") + reskin::display_name(id), on,
+                 [this, id]() { switch_reskin(id); });
+    }
+    add_item("Choose reskins...", false, [this]() {
+        for (const auto& t : tabs_) {
+            if (t->uri.rfind("horeyeus://reskins", 0) == 0) { select_tab(t.get()); load_uri_in_tab(t.get(), "horeyeus://reskins/"); return; }
+        }
+        open_tab("horeyeus://reskins/", true);
+    });
 
     gtk_widget_show_all(menu_box_);
 }
@@ -1083,6 +1543,7 @@ void BrowserApp::set_window_scale(double scale, bool persist) {
     config_.set_ui_scale(scale);
     if (persist) config_.save();
     apply_theme_css();
+    apply_beta_layout();  // sidebar / inline-tab widths follow the UI scale (no-op without HOREYEUS_DEV=1)
     for (auto& t : tabs_) {
         if (t->web_view) {
             webkit_web_view_set_zoom_level(t->web_view, std::clamp(t->zoom_level * config_.ui_scale, 0.5, 3.0));
@@ -1249,6 +1710,9 @@ void BrowserApp::update_privacy_control_buttons() {
 }
 
 void BrowserApp::init_ui(const std::string& initial_url) {
+    // Installer hand-off (reskins picked in the installer): consumed once, then deleted.
+    if (reskin::consume_seed_file(config_, UserConfig::data_root_dir())) config_.save();
+
     wdm_ = webkit_website_data_manager_new(
         "base-data-directory", privacy_.data_dir().c_str(),
         "base-cache-directory", privacy_.cache_dir().c_str(),
@@ -1261,6 +1725,23 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     privacy_.attach_webkit(web_ctx_, wdm_);
 
     extensions_.init(config_.extensions_dir());
+
+    passkeys_ = std::make_unique<passkeys::GtkPasskeyBridge>(
+        [this](WebKitUserContentManager* manager) {
+            passkeys::GtkPasskeyBridge::Sender s;
+            for (const auto& t : tabs_) {
+                if (t->content_manager != manager) continue;
+                s.view = t->web_view;
+                s.private_mode = t->isolated || t->tor_enabled || config_.tor_whole_browser;
+                // Only the visible tab of the focused browser window may open a passkey prompt.
+                s.foreground = (t.get() == current_tab_) && window_ &&
+                               gtk_window_is_active(reinterpret_cast<GtkWindow*>(window_));
+                break;
+            }
+            return s;
+        },
+        [this]() { return reinterpret_cast<GtkWindow*>(window_); },
+        app_alive_flag());
 
     ucm_ = webkit_user_content_manager_new();
     rebuild_user_scripts();
@@ -1284,8 +1765,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     } else {
         open_tab(config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
     }
+    // First run (fresh install, or first launch after updating from a build without reskins).
+    if (!config_.beta.prompted) open_tab("horeyeus://reskins/", true);
     update_privacy_badge();
     update_privacy_control_buttons();
+    ui_ready_ = true;
 }
 
 void BrowserApp::build_window() {
@@ -1319,21 +1803,21 @@ void BrowserApp::build_window() {
     tab_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_set_name(tab_bar_, "tab-bar");
 
-    GtkWidget* tab_scroll = gtk_scrolled_window_new(nullptr, nullptr);
-    gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(tab_scroll),
+    tab_scroll_ = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(tab_scroll_),
                                    GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
-    GtkWidget* tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    tab_row_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     tab_strip_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab_strip_, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), tab_strip_, 0, 0, 0);
 
     new_tab_btn_ = gtk_button_new_with_label("+");
     gtk_style_context_add_class(gtk_widget_get_style_context(new_tab_btn_), "plain-btn");
     gtk_widget_set_tooltip_text(new_tab_btn_, "New Tab (Ctrl+T)");
     horeyeus_signal_connect(new_tab_btn_, "clicked", reinterpret_cast<GCallback>(on_new_tab_clicked), this);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), new_tab_btn_, 0, 0, 2);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), new_tab_btn_, 0, 0, 2);
 
-    gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll), tab_row);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_bar_), tab_scroll, 1, 1, 0);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll_), tab_row_);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_bar_), tab_scroll_, 1, 1, 0);
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), tab_bar_, 0, 1, 0);
 
@@ -1416,6 +1900,12 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), settings_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), menu_btn_, 0, 0, 0);
 
+    // Flexible spacers for the beta "centered" toolbar; hidden (zero width) otherwise.
+    tb_spacer_l_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    tb_spacer_r_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_box_pack_end(reinterpret_cast<GtkBox*>(home_bar_), tb_spacer_l_, 0, 0, 0);
+    gtk_box_pack_end(reinterpret_cast<GtkBox*>(home_bar_), tb_spacer_r_, 0, 0, 0);
+
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), home_bar_, 0, 1, 0);
 
     load_bar_ = gtk_progress_bar_new();
@@ -1424,10 +1914,17 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), load_bar_, 0, 1, 0);
 
     // ==================== 3. SPLIT WORKSPACE ====================
+    // content_row_ is a plain horizontal wrapper; the beta "left" tab placement packs the tab bar
+    // in front of paned_ here. With the classic layout it only ever holds paned_.
+    content_row_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(content_row_, 1);
+    gtk_widget_set_vexpand(content_row_, 1);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), content_row_, 1, 1, 0);
+
     paned_ = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_widget_set_hexpand(paned_, 1);
     gtk_widget_set_vexpand(paned_, 1);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), paned_, 1, 1, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(content_row_), paned_, 1, 1, 0);
 
     workspace_paned_ = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_widget_set_hexpand(workspace_paned_, 1);
@@ -1568,6 +2065,9 @@ void BrowserApp::build_window() {
     gtk_widget_hide(find_bar_);
     gtk_widget_hide(cmd_bar_);
     gtk_widget_hide(toast_bar_);
+    gtk_widget_hide(tb_spacer_l_);
+    gtk_widget_hide(tb_spacer_r_);
+    apply_beta_layout();
 }
 
 extern volatile std::sig_atomic_t g_shutdown_requested;
@@ -1588,6 +2088,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     std::string target_url = tab->uri.empty() ? "horeyeus://home/" : tab->uri;
 
     // Remove old WebView page if present
+    if (tab->web_view && passkeys_) passkeys_->forget_view(tab->web_view);
     if (tab->web_view) {
         gint old_page = gtk_notebook_page_num(reinterpret_cast<GtkNotebook*>(notebook_),
                                               reinterpret_cast<GtkWidget*>(tab->web_view));
@@ -1618,6 +2119,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     tab->content_manager = webkit_user_content_manager_new();
     webkit_user_content_manager_register_script_message_handler(tab->content_manager, "horeyeus");
     horeyeus_signal_connect(tab->content_manager, "script-message-received::horeyeus", reinterpret_cast<GCallback>(on_script_message), this);
+    if (passkeys_) passkeys_->attach(tab->content_manager);
     rebuild_user_scripts();
     tab->web_view = reinterpret_cast<WebKitWebView*>(
         g_object_new(webkit_web_view_get_type(),
@@ -1686,7 +2188,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_btn), "tab-btn");
     tab->tab_label = gtk_label_new("New Tab");
     gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(tab->tab_label), 3);
-    gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), 24);
+    gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), tab_label_chars());
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(tab->tab_label), 0.0f);
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_label);
 
@@ -1699,7 +2201,20 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_widget_show_all(tab->tab_box);
 
     BrowserTab* raw = tab.get();
-    tabs_.push_back(std::move(tab));
+    // Beta "next to current": insert right after the active tab in tabs_ and in tab_strip_ so
+    // switching, closing, Ctrl+Tab and Ctrl+1..9 keep following the visible order.
+    size_t insert_at = tabs_.size();
+    if (ui_ready_ && current_tab_ && config_.beta.get(beta::kNewTabOpens) == "next") {
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+            if (tabs_[i].get() == current_tab_) { insert_at = i + 1; break; }
+        }
+    }
+    if (insert_at < tabs_.size()) {
+        tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(insert_at), std::move(tab));
+        gtk_box_reorder_child(reinterpret_cast<GtkBox*>(tab_strip_), raw->tab_box, static_cast<gint>(insert_at));
+    } else {
+        tabs_.push_back(std::move(tab));
+    }
 
     struct TabCbData { BrowserApp* app; BrowserTab* tab; };
     auto* sel = new TabCbData{this, raw};
@@ -1737,6 +2252,7 @@ void BrowserApp::close_tab(BrowserTab* tab) {
         if (closed_tabs_stack_.size() > 30) closed_tabs_stack_.erase(closed_tabs_stack_.begin());
     }
     size_t idx = static_cast<size_t>(std::distance(tabs_.begin(), it));
+    if (tab->web_view && passkeys_) passkeys_->forget_view(tab->web_view);
     if (tab->web_view) {
         gint page = gtk_notebook_page_num(reinterpret_cast<GtkNotebook*>(notebook_),
                                           reinterpret_cast<GtkWidget*>(tab->web_view));
@@ -1744,6 +2260,7 @@ void BrowserApp::close_tab(BrowserTab* tab) {
     }
     release_tab_context(tab);
     gtk_widget_destroy(tab->tab_box);
+    if (last_web_tab_ == tab) last_web_tab_ = nullptr;
     tabs_.erase(it);
 
     if (tabs_.empty()) {
@@ -1775,6 +2292,7 @@ void BrowserApp::update_tab_label(BrowserTab* tab) {
     if (tab->tor_enabled || config_.tor_whole_browser) prefix += "[TOR] ";
     else if (tab->isolated) prefix += "[ISO] ";
     std::string base = tab->title.empty() ? "New Tab" : tab->title;
+    if (config_.beta.get(beta::kTabStyle) == "bracket") base = ascii_upper(base);
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(tab->tab_label), (prefix + base).c_str());
 }
 
@@ -1783,6 +2301,8 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     if (is_html_fullscreen_ && tab->web_view != fullscreen_view_) leave_media_fullscreen(true);
     if (tab == split_tab_) { swap_split_tabs(); return; }
     current_tab_ = tab;
+    if (is_web_uri(tab->uri)) last_web_tab_ = tab;
+    if (passkeys_) passkeys_->on_tab_selected(tab->web_view);
     if (tab->web_view) {
         gint page = gtk_notebook_page_num(reinterpret_cast<GtkNotebook*>(notebook_),
                                           reinterpret_cast<GtkWidget*>(tab->web_view));
@@ -2837,6 +3357,12 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://history", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://history/");
         app->show_status_toast("HISTORY CLEARED");
+    } else if (trusted && msg.rfind("passkey_delete:", 0) == 0 && source_uri.rfind("horeyeus://passkeys", 0) == 0) {
+        const std::string cred_id = msg.substr(15);
+        std::string err;
+        bool ok = !cred_id.empty() && cred_id.size() <= 200 && app->passkeys_ && app->passkeys_->remove(cred_id, &err);
+        app->show_status_toast(ok ? "PASSKEY DELETED" : ("PASSKEY NOT DELETED: " + (err.empty() ? std::string("unknown error") : err)));
+        app->load_uri_in_tab(sender, "horeyeus://passkeys/");
     } else if (msg.rfind("account_sync:", 0) == 0) {
         std::string payload = msg.substr(13);
         std::string u = strip_ctrl_chars(trim_ws(extract_json_string_field(payload, "username")));
@@ -2987,6 +3513,7 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         if (app->cmd_toggle_btn_) {
             if (app->config_.vim_mode_enabled) gtk_widget_show(app->cmd_toggle_btn_);
             else { gtk_widget_hide(app->cmd_toggle_btn_); app->close_command_prompt(); }
+            app->apply_beta_layout();
         }
         app->rebuild_user_scripts();
         app->sync_theme_to_webviews();
@@ -3006,6 +3533,7 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
         if (app->cmd_toggle_btn_) {
             if (app->config_.vim_mode_enabled) gtk_widget_show(app->cmd_toggle_btn_);
             else { gtk_widget_hide(app->cmd_toggle_btn_); app->close_command_prompt(); }
+            app->apply_beta_layout();
         }
         app->apply_theme_css();
         app->rebuild_user_scripts();
@@ -3032,6 +3560,66 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
                 app->load_uri_in_tab(app->current_tab_, "horeyeus://extensions/");
             app->show_status_toast("EXTENSION UPDATED LIVE: " + saved.name);
         }
+    } else if (trusted && msg.rfind("reskins_install:", 0) == 0) {
+        std::vector<std::string> ids;
+        if (!reskin::parse_ids_csv(msg.substr(16), ids)) { app->show_status_toast("Unknown reskin selection."); return; }
+        const std::string before = app->config_.beta.preset;
+        app->config_.beta.set_installed(ids);
+        app->config_.beta.prompted = true;
+        app->config_.save();
+        if (app->config_.beta.preset != before) {
+            app->switch_reskin("classic");  // the active reskin was removed: back to Original
+        } else {
+            for (const auto& t : app->tabs_) {
+                if (t.get() != sender && t->web_view && t->uri.rfind("horeyeus://settings", 0) == 0) webkit_web_view_reload(t->web_view);
+            }
+        }
+        app->show_status_toast("RESKINS INSTALLED -> " + std::to_string(app->config_.beta.installed.size()) +
+                               " (Original always included)", 3500);
+    } else if (trusted && msg.rfind("reskin_switch:", 0) == 0) {
+        app->switch_reskin(msg.substr(14));
+    } else if (trusted && msg.rfind("reskin_vote:", 0) == 0) {
+        app->send_reskin_vote(msg.substr(12));
+    } else if (trusted && msg == "reskins_done") {
+        app->config_.beta.prompted = true;
+        app->config_.save();
+        if (sender->uri.rfind("horeyeus://reskins", 0) == 0)
+            app->load_uri_in_tab(sender, app->config_.homepage.empty() ? "horeyeus://home/" : app->config_.homepage);
+    } else if (trusted && beta::dev_enabled() &&
+               (msg.rfind("cfg_beta_preset:", 0) == 0 || msg.rfind("cfg_beta:", 0) == 0)) {
+        bool changed = false;
+        bool theme_changed = false;
+        std::string note;
+        if (msg.rfind("cfg_beta_preset:", 0) == 0) {
+            const std::string id = msg.substr(16);
+            if (const beta::Preset* p = beta::find_preset(id)) {
+                const std::string code = app->config_.beta.apply_preset(id);
+                if (!code.empty()) theme_changed = app->config_.import_shared_theme(code, true);
+                changed = true;
+                note = std::string("BETA LAYOUT -> ") + p->name;
+            }
+        } else {
+            const std::string kv = msg.substr(9);
+            const size_t eq = kv.find('=');
+            if (eq != std::string::npos && app->config_.beta.set(kv.substr(0, eq), kv.substr(eq + 1))) {
+                changed = true;
+                note = "BETA OPTION -> " + kv.substr(0, eq) + " = " + kv.substr(eq + 1);
+            }
+        }
+        if (!changed) { app->show_status_toast("Unknown beta layout option."); return; }
+        app->config_.save();
+        app->apply_theme_css();
+        app->apply_beta_layout();
+        app->update_tab_styles();
+        if (theme_changed) app->rebuild_user_scripts();
+        app->sync_theme_to_webviews();
+        app->reload_beta_pages(theme_changed);
+        if (theme_changed && app->privacy_panel_ && gtk_widget_is_visible(app->privacy_panel_)) app->render_privacy_panel();
+        app->show_status_toast(note, 3500);
+    } else if (trusted && msg.rfind("ext_action:", 0) == 0) {
+        const std::string rest = msg.substr(11);
+        const size_t colon = rest.find(':');
+        if (colon != std::string::npos) app->run_extension_action(rest.substr(0, colon), rest.substr(colon + 1));
     } else if (msg.rfind("ext_toggle:", 0) == 0) {
         std::string id = msg.substr(11);
         if (const HoreyeusExtension* ex = app->extensions_.find(id)) {
@@ -3101,11 +3689,15 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
     if (!tab) return;
 
     const gchar* cur_uri = webkit_web_view_get_uri(view);
+    // Passkeys: track the committed origin + navigation generation; any navigation start, redirect or
+    // commit closes an open passkey prompt of this view (its result is never delivered afterwards).
+    if (app->passkeys_) app->passkeys_->on_load_event(view, ev);
     if (ev == WEBKIT_LOAD_COMMITTED && app->is_auto_media_fullscreen_ && view == app->fullscreen_view_) {
         app->leave_media_fullscreen(false);
     }
     if (cur_uri && *cur_uri && std::string(cur_uri) != "about:blank") {
         tab->uri = cur_uri;
+        if (tab == app->current_tab_ && is_web_uri(tab->uri)) app->last_web_tab_ = tab;
         app->apply_js_policy_for_tab(tab);
         if (ev == WEBKIT_LOAD_COMMITTED) {
             if (!app->config_.tor_whole_browser && !tab->isolated && !tab->tor_enabled) {
@@ -3273,7 +3865,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         finish_scheme_with_string(request, build_tor_blocked_page_html(app->config_), "text/html; charset=utf-8"); return;
     }
     if (host == "home" || host.empty()) {
-        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_);
+        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all());
         finish_scheme_with_string(request, html, "text/html; charset=utf-8");
         return;
     }
@@ -3315,8 +3907,21 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         finish_scheme_with_string(request, build_account_page_html(app->account_, app->config_), "text/html; charset=utf-8");
         return;
     }
+    if (host == "passkeys") {
+        std::string err;
+        std::vector<passkeys::PasskeyEntry> entries;
+        if (app->passkeys_) entries = app->passkeys_->list(&err);
+        else err = "HOR EYE US Passkeys is not available.";
+        finish_scheme_with_string(request, build_passkeys_page_html(entries, app->config_, err), "text/html; charset=utf-8");
+        return;
+    }
     if (host == "notes") {
         finish_scheme_with_string(request, build_notes_page_html(app->config_), "text/html; charset=utf-8");
+        return;
+    }
+    if (host == "reskins") {
+        finish_scheme_with_string(request, build_reskins_page_html(app->config_, !app->config_.beta.prompted),
+                                  "text/html; charset=utf-8");
         return;
     }
     if (host == "settings" || host == "extensions") {
@@ -3326,6 +3931,8 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         else if (uri.find("tab=themes") != std::string::npos) tab = "themes";
         else if (uri.find("tab=extensions") != std::string::npos) tab = "extensions";
         else if (uri.find("tab=advanced") != std::string::npos) tab = "advanced";
+        else if (uri.find("tab=reskins") != std::string::npos) tab = "reskins";
+        else if (uri.find("tab=beta") != std::string::npos) tab = "beta";
         finish_scheme_with_string(
             request,
             build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_),

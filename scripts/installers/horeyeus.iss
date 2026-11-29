@@ -65,3 +65,185 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// ---- Reskin choice (hand-off file <data dir>\reskins.seed, read once by the browser) ----
+// Silent installs: /RESKINS=<csv> /RESKINACTIVE=<id> [/RESKINVOTE]. No params + silent = nothing written;
+// the browser's first-run chooser asks instead. Ids: classic terracotta ultraviolet sage avionics abyss.
+var
+  ReskinPage, ReskinUsePage, ReskinVotePage: TInputOptionWizardPage;
+  CmdReskins, CmdReskinActive: String;
+  CmdReskinVote, CmdReskinGiven: Boolean;
+
+function ReskinId(I: Integer): String;
+begin
+  case I of
+    0: Result := 'classic';
+    1: Result := 'terracotta';
+    2: Result := 'ultraviolet';
+    3: Result := 'sage';
+    4: Result := 'avionics';
+    5: Result := 'abyss';
+  else
+    Result := '';
+  end;
+end;
+
+function ReskinBlurb(I: Integer): String;
+begin
+  case I of
+    0: Result := 'Original - the current shipping layout (always installed)';
+    1: Result := 'Terracotta Architect - sunlit clay daylight, folder tabs, docked start-page cards';
+    2: Result := 'Velvet Ultraviolet - matte plum, tabs inside the toolbar row, underline tabs';
+    3: Result := 'Sage and Brass - pine slate with brass, pill tabs along the bottom';
+    4: Result := 'Orbital Avionics - cockpit slate and amber, bracket HUD tabs';
+    5: Result := 'Bioluminescent Abyss - midnight navy, vertical tab sidebar';
+  else
+    Result := '';
+  end;
+end;
+
+function ReskinListed(const Csv, Id: String): Boolean;
+begin
+  Result := Pos(',' + Id + ',', ',' + Lowercase(Csv) + ',') > 0;
+end;
+
+function ReskinParam(const Name: String): String;
+var
+  I: Integer;
+  P, Prefix: String;
+begin
+  Result := '';
+  Prefix := '/' + Uppercase(Name) + '=';
+  for I := 1 to ParamCount do
+  begin
+    P := ParamStr(I);
+    if Pos(Prefix, Uppercase(P)) = 1 then
+      Result := Copy(P, Length(Prefix) + 1, MaxInt);
+  end;
+end;
+
+function ReskinFlag(const Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if Uppercase(ParamStr(I)) = '/' + Uppercase(Name) then
+      Result := True;
+end;
+
+procedure InitializeWizard;
+var
+  I: Integer;
+begin
+  CmdReskins := ReskinParam('RESKINS');
+  CmdReskinActive := Lowercase(ReskinParam('RESKINACTIVE'));
+  CmdReskinVote := ReskinFlag('RESKINVOTE');
+  CmdReskinGiven := (CmdReskins <> '') or (CmdReskinActive <> '') or CmdReskinVote;
+
+  ReskinPage := CreateInputOptionPage(wpSelectTasks, 'Reskins',
+    'Which looks should be installed?',
+    'Original is always installed. Tick any others you want to be able to switch to in Settings.',
+    False, False);
+  for I := 0 to 5 do
+    ReskinPage.Add(ReskinBlurb(I));
+  ReskinPage.Values[0] := True;
+  ReskinPage.CheckListBox.ItemEnabled[0] := False;
+
+  ReskinUsePage := CreateInputOptionPage(ReskinPage.ID, 'Reskins',
+    'Which one should be used now?',
+    'Only the reskins you picked can be chosen. You can switch any time in Settings.',
+    True, False);
+  for I := 0 to 5 do
+    ReskinUsePage.Add(ReskinBlurb(I));
+  ReskinUsePage.Values[0] := True;
+
+  ReskinVotePage := CreateInputOptionPage(ReskinUsePage.ID, 'Reskins',
+    'Anonymous vote (optional)',
+    'Nothing is sent unless you tick this box and later press the vote button in the browser.',
+    False, False);
+  ReskinVotePage.Add('Count my picks as an anonymous vote');
+  ReskinVotePage.Values[0] := False;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  I: Integer;
+  Any: Boolean;
+begin
+  if CurPageID = ReskinUsePage.ID then
+  begin
+    for I := 0 to 5 do
+    begin
+      ReskinUsePage.CheckListBox.ItemEnabled[I] := ReskinPage.Values[I];
+      if (not ReskinPage.Values[I]) and ReskinUsePage.Values[I] then
+        ReskinUsePage.Values[I] := False;
+    end;
+    Any := False;
+    for I := 0 to 5 do
+      if ReskinUsePage.Values[I] then Any := True;
+    if not Any then ReskinUsePage.Values[0] := True;
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := False;
+  if (PageID = ReskinPage.ID) or (PageID = ReskinUsePage.ID) or (PageID = ReskinVotePage.ID) then
+    Result := WizardSilent or CmdReskinGiven;
+end;
+
+procedure WriteReskinSeed;
+var
+  I: Integer;
+  Installed, Active, Dir, Base: String;
+  Vote: Boolean;
+begin
+  Installed := 'classic';
+  Active := 'classic';
+  Vote := False;
+  if CmdReskinGiven then
+  begin
+    for I := 1 to 5 do
+      if ReskinListed(CmdReskins, ReskinId(I)) then
+        Installed := Installed + ',' + ReskinId(I);
+    if ReskinListed(Installed, CmdReskinActive) then
+      Active := CmdReskinActive;
+    Vote := CmdReskinVote;
+  end
+  else if WizardSilent then
+    Exit
+  else
+  begin
+    for I := 1 to 5 do
+      if ReskinPage.Values[I] then
+        Installed := Installed + ',' + ReskinId(I);
+    for I := 0 to 5 do
+      if ReskinUsePage.Values[I] and ReskinPage.Values[I] then
+        Active := ReskinId(I);
+    Vote := ReskinVotePage.Values[0];
+  end;
+
+  // Same folder as horeyeus::platform::user_data_dir("horeyeus-base") on Windows.
+  Base := GetEnv('LOCALAPPDATA');
+  if Base <> '' then
+    Dir := AddBackslash(Base) + 'horeyeus-base'
+  else
+  begin
+    Base := GetEnv('USERPROFILE');
+    if Base = '' then Exit;
+    Dir := AddBackslash(Base) + '.horeyeus-base';
+  end;
+  if not ForceDirectories(Dir) then Exit;
+  if Vote then
+    SaveStringToFile(AddBackslash(Dir) + 'reskins.seed', 'installed=' + Installed + #10 + 'active=' + Active + #10 + 'vote=1' + #10, False)
+  else
+    SaveStringToFile(AddBackslash(Dir) + 'reskins.seed', 'installed=' + Installed + #10 + 'active=' + Active + #10 + 'vote=0' + #10, False);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    WriteReskinSeed;
+end;

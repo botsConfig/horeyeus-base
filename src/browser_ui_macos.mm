@@ -8,17 +8,38 @@
 #include "builtin_pages.hpp"
 #include "extensions_manager.hpp"
 #include "js_payloads.hpp"
+#include "passkeys.hpp"
 #include "platform.hpp"
+#include "reskin_runtime.hpp"
+#include "updater.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
+#include <climits>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
+
+// HOR EYE US Passkeys (macOS): Security.framework keys, LocalAuthentication user verification,
+// CommonCrypto SHA-256 / PBKDF2. Imported after the portable headers so no Apple macro touches them.
+#import <LocalAuthentication/LocalAuthentication.h>
+#import <Security/Security.h>
+#include <CommonCrypto/CommonCryptor.h>
+#include <CommonCrypto/CommonDigest.h>
+#include <CommonCrypto/CommonKeyDerivation.h>
+
+typedef void (^HoreyeusPasskeyReplyBlock)(id reply, NSString* errorMessage);
 
 namespace fs = std::filesystem;
 
@@ -94,6 +115,750 @@ int extract_json_num(const std::string& json, const std::string& key, int fb = 0
 
 } // namespace
 
+// ==================== HOR EYE US Passkeys — macOS glue ====================
+//  * Shim: build_passkey_shim_script(token, /*force_install=*/true) as a document-start WKUserScript,
+//    forMainFrameOnly:YES, page world (the native PublicKeyCredential fails without Apple's entitlement).
+//  * Handler "horeyeusPasskey": WKScriptMessageHandlerWithReply on macOS 11+, otherwise a plain
+//    WKScriptMessageHandler + evaluateJavaScript(build_shim_delivery_script(...)).
+//  * Origin = the origin COMMITTED in the view (DocumentTracker, fed from didStartProvisionalNavigation /
+//    didReceiveServerRedirect / didCommitNavigation; WKWebView.URL is the provisional URL during a load and
+//    is never used). The shim's document-start location.origin and the MAIN frame's securityOrigin must both
+//    equal it; results are delivered only while no navigation happened since the request (generation).
+//  * Only the visible tab of the main window may ask; after the user dismisses a sheet the site is refused
+//    without prompting for 10 s (doubling, max 5 min). A page cancel cannot close a sheet before it was
+//    visible kMinPromptVisibleMs. One ceremony per web view; all ceremonies run one at a time on a
+//    serial dispatch queue (Authenticator::handle() blocks inside PromptUi::prompt()).
+//  * Keys: Security.framework P-256, Secure Enclave + kSecAccessControlUserPresence when available, else a
+//    software key in the login keychain. User verification = LocalAuthentication
+//    (LAPolicyDeviceOwnerAuthentication: Touch ID or the login password); the evaluated LAContext is handed to
+//    SecItemCopyMatching so the Secure Enclave key's own UserPresence check is satisfied without a 2nd prompt.
+//    No passkey PIN on macOS (CryptoBackend::verifies_user() == true); passkeys.json stays the shared store.
+namespace passkeys {
+namespace mac {
+
+inline NSString* ns_utf8(const std::string& s) {
+    NSString* r = [[NSString alloc] initWithBytes:s.data() length:s.size() encoding:NSUTF8StringEncoding];
+    return r ? r : @"";
+}
+
+inline std::string std_utf8(NSString* s) {
+    if (!s) return {};
+    const char* c = [s UTF8String];
+    return c ? std::string(c) : std::string();
+}
+
+inline constexpr const char* kKeychainTagPrefix = "org.horeyeus.passkey.";
+inline constexpr const char* kKeychainLabel = "HOR EYE US Passkey";
+
+class MacCryptoBackend final : public CryptoBackend {
+public:
+    bool random_bytes(uint8_t* out, size_t n) override {
+        if (n == 0) return true;
+        return out && SecRandomCopyBytes(kSecRandomDefault, n, out) == errSecSuccess;
+    }
+
+    Bytes sha256(const uint8_t* data, size_t n) override {
+        if (n > 0xFFFFFFFFu) return {};
+        Bytes out(CC_SHA256_DIGEST_LENGTH);
+        static const uint8_t kEmpty = 0;
+        CC_SHA256(data ? static_cast<const void*>(data) : static_cast<const void*>(&kEmpty), static_cast<CC_LONG>(n), out.data());
+        return out;
+    }
+
+    bool pbkdf2_sha256(const std::string& password, const Bytes& salt, uint32_t iterations, size_t out_len,
+                       Bytes& out) override {
+        out.assign(out_len, 0);
+        if (out_len == 0 || iterations == 0) return false;
+        static const uint8_t kEmpty = 0;
+        const int rc = CCKeyDerivationPBKDF(kCCPBKDF2, password.data(), password.size(),
+                                            salt.empty() ? &kEmpty : salt.data(), salt.size(), kCCPRFHmacAlgSHA256,
+                                            iterations, out.data(), out.size());
+        if (rc != kCCSuccess) {
+            secure_wipe(out);
+            out.clear();
+            return false;
+        }
+        return true;
+    }
+
+    // Never reached on macOS: verifies_user() skips the PIN/KEK and wraps_private_keys() is false, so the core
+    // neither creates a PIN verifier nor wraps private keys. CommonCrypto has no public AES-GCM.
+    bool aes256gcm_encrypt(const Bytes&, const Bytes&, const Bytes&, const Bytes&, Bytes&) override { return false; }
+    bool aes256gcm_decrypt(const Bytes&, const Bytes&, const Bytes&, const Bytes&, Bytes&) override { return false; }
+
+    bool generate_p256(const std::string& cred_id_b64url, GeneratedKey& out) override {
+        @autoreleasepool {
+            if (cred_id_b64url.empty()) return false;
+            const std::string tag = std::string(kKeychainTagPrefix) + cred_id_b64url;
+            bool enclave = true;
+            SecKeyRef priv = create_key(tag, true);
+            if (!priv) {
+                enclave = false;  // no Secure Enclave, or the build lacks the data-protection keychain entitlement
+                priv = create_key(tag, false);
+            }
+            if (!priv) return false;
+            const std::string blob_str = std::string(enclave ? "se:" : "kc:") + tag;
+            const Bytes blob(blob_str.begin(), blob_str.end());
+            SecKeyRef pub = SecKeyCopyPublicKey(priv);
+            CFRelease(priv);
+            if (!pub) {
+                delete_private_key(blob);
+                return false;
+            }
+            CFErrorRef err = NULL;
+            CFDataRef raw = SecKeyCopyExternalRepresentation(pub, &err);
+            CFRelease(pub);
+            if (err) CFRelease(err);
+            if (!raw) {
+                delete_private_key(blob);
+                return false;
+            }
+            const UInt8* p = CFDataGetBytePtr(raw);
+            const CFIndex len = CFDataGetLength(raw);
+            if (!p || len != 65 || p[0] != 0x04) {
+                CFRelease(raw);
+                delete_private_key(blob);
+                return false;
+            }
+            // SubjectPublicKeyInfo DER for id-ecPublicKey / prime256v1, followed by the 65-byte point 04||x||y.
+            static const uint8_t kSpkiPrefix[] = {0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce,
+                                                  0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+                                                  0x03, 0x01, 0x07, 0x03, 0x42, 0x00};
+            out.spki_der.assign(kSpkiPrefix, kSpkiPrefix + sizeof(kSpkiPrefix));
+            out.spki_der.insert(out.spki_der.end(), p, p + 65);
+            out.x.assign(p + 1, p + 33);
+            out.y.assign(p + 33, p + 65);
+            CFRelease(raw);
+            out.private_blob = blob;  // a keychain reference, not key material
+            return true;
+        }
+    }
+
+    bool sign_es256(const Bytes& private_blob, const Bytes& message, Bytes& der_signature) override {
+        @autoreleasepool {
+            der_signature.clear();
+            SecKeyRef key = copy_private_key(private_blob, auth_context_);
+            if (!key) return false;
+            NSData* data = [NSData dataWithBytes:message.data() length:message.size()];
+            CFErrorRef err = NULL;
+            // The backend hashes (SHA-256) and returns an X9.62 DER ECDSA signature.
+            CFDataRef sig = SecKeyCreateSignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+                                                  (__bridge CFDataRef)data, &err);
+            CFRelease(key);
+            if (err) CFRelease(err);
+            if (!sig) return false;
+            const UInt8* p = CFDataGetBytePtr(sig);
+            const CFIndex len = CFDataGetLength(sig);
+            if (p && len > 0) der_signature.assign(p, p + len);
+            CFRelease(sig);
+            return !der_signature.empty();
+        }
+    }
+
+    bool wraps_private_keys() const override { return false; }
+    bool verifies_user() const override { return true; }
+
+    void delete_private_key(const Bytes& private_blob) override {
+        @autoreleasepool {
+            bool enclave = false;
+            std::string tag;
+            if (!parse_blob(private_blob, enclave, tag)) return;
+            NSMutableDictionary* q = base_query(tag, enclave);
+            (void)SecItemDelete((__bridge CFDictionaryRef)q);
+        }
+    }
+
+    // Worker thread only (ceremonies are serialized): the LAContext evaluated by the prompt for this ceremony.
+    void set_auth_context(LAContext* ctx) { auth_context_ = ctx; }
+    LAContext* auth_context() const { return auth_context_; }
+
+private:
+    LAContext* auth_context_ = nil;
+
+    static NSData* tag_data(const std::string& tag) { return [NSData dataWithBytes:tag.data() length:tag.size()]; }
+
+    // Only references created by this backend are accepted (a tampered passkeys.json cannot point at other keys).
+    static bool parse_blob(const Bytes& blob, bool& enclave, std::string& tag) {
+        const std::string s(blob.begin(), blob.end());
+        if (s.size() < 4 || s.size() > 256) return false;
+        if (s.compare(0, 3, "se:") == 0) enclave = true;
+        else if (s.compare(0, 3, "kc:") == 0) enclave = false;
+        else return false;
+        tag = s.substr(3);
+        const std::string prefix = kKeychainTagPrefix;
+        if (tag.size() <= prefix.size() || tag.compare(0, prefix.size(), prefix) != 0) return false;
+        for (size_t i = prefix.size(); i < tag.size(); ++i)
+            if (!is_b64url_char(tag[i])) return false;
+        return true;
+    }
+
+    static NSMutableDictionary* base_query(const std::string& tag, bool enclave) {
+        NSMutableDictionary* q = [NSMutableDictionary dictionary];
+        q[(__bridge id)kSecClass] = (__bridge id)kSecClassKey;
+        q[(__bridge id)kSecAttrKeyClass] = (__bridge id)kSecAttrKeyClassPrivate;
+        q[(__bridge id)kSecAttrApplicationTag] = tag_data(tag);
+        if (enclave) {
+            if (@available(macOS 10.15, *)) q[(__bridge id)kSecUseDataProtectionKeychain] = @YES;
+        }
+        return q;
+    }
+
+    static SecKeyRef create_key(const std::string& tag, bool enclave) {
+        NSMutableDictionary* priv_attrs = [NSMutableDictionary dictionary];
+        priv_attrs[(__bridge id)kSecAttrIsPermanent] = @YES;
+        priv_attrs[(__bridge id)kSecAttrApplicationTag] = tag_data(tag);
+        priv_attrs[(__bridge id)kSecAttrLabel] = [NSString stringWithUTF8String:kKeychainLabel];
+        SecAccessControlRef access = NULL;
+        if (enclave) {
+            CFErrorRef ac_err = NULL;
+            access = SecAccessControlCreateWithFlags(kCFAllocatorDefault, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                                                     kSecAccessControlPrivateKeyUsage | kSecAccessControlUserPresence,
+                                                     &ac_err);
+            if (ac_err) CFRelease(ac_err);
+            if (!access) return NULL;
+            priv_attrs[(__bridge id)kSecAttrAccessControl] = (__bridge id)access;
+        }
+        NSMutableDictionary* attrs = [NSMutableDictionary dictionary];
+        attrs[(__bridge id)kSecAttrKeyType] = (__bridge id)kSecAttrKeyTypeECSECPrimeRandom;
+        attrs[(__bridge id)kSecAttrKeySizeInBits] = @256;
+        attrs[(__bridge id)kSecPrivateKeyAttrs] = priv_attrs;
+        if (enclave) attrs[(__bridge id)kSecAttrTokenID] = (__bridge id)kSecAttrTokenIDSecureEnclave;
+        CFErrorRef err = NULL;
+        SecKeyRef key = SecKeyCreateRandomKey((__bridge CFDictionaryRef)attrs, &err);
+        if (err) CFRelease(err);
+        if (access) CFRelease(access);
+        return key;
+    }
+
+    static SecKeyRef copy_private_key(const Bytes& blob, LAContext* ctx) {
+        bool enclave = false;
+        std::string tag;
+        if (!parse_blob(blob, enclave, tag)) return NULL;
+        NSMutableDictionary* q = base_query(tag, enclave);
+        q[(__bridge id)kSecReturnRef] = @YES;
+        q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+        if (ctx) q[(__bridge id)kSecUseAuthenticationContext] = ctx;
+        CFTypeRef result = NULL;
+        const OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &result);
+        if (st != errSecSuccess || !result) {
+            if (result) CFRelease(result);
+            return NULL;
+        }
+        if (CFGetTypeID(result) != SecKeyGetTypeID()) {
+            CFRelease(result);
+            return NULL;
+        }
+        return (SecKeyRef)result;
+    }
+};
+
+struct MacPasskeyCore {
+    MacCryptoBackend crypto;
+    Authenticator auth{crypto};
+    std::mutex mutex;  // held around Authenticator::handle(); horeyeus://passkeys deletes use try_lock
+};
+
+class MacPasskeyBridge;
+
+struct MacBridgeShared {
+    std::atomic<bool> alive{true};
+    MacPasskeyBridge* bridge = nullptr;  // only dereferenced on the main thread while alive
+    bool ok() const { return alive.load(); }
+};
+
+struct MacCeremony {
+    uint64_t serial = 0;
+    std::string request_id;
+    std::string request_json;
+    CeremonyContext ctx;
+    DocTicket ticket;  // committed origin + navigation generation at request time
+    // Main thread only:
+    const void* view_key = nullptr;
+    WKWebView* view = nil;
+    HoreyeusPasskeyReplyBlock reply = nil;  // macOS 11+ reply handler; must be called exactly once
+    NSAlert* alert = nil;
+    uint64_t alert_seq = 0;
+    long long alert_shown_ms = 0;  // first sheet of this ceremony became visible (steady clock)
+    bool cancel_deferred = false;  // a page cancel is waiting for kMinPromptVisibleMs
+    // Guarded by m:
+    std::mutex m;
+    std::condition_variable cv;
+    bool cancelled = false;
+    bool dismissed = false;  // the user closed a sheet without confirming
+    uint64_t prompt_seq = 0;
+    bool prompt_done = false;
+    bool prompt_ok = false;
+    size_t account_index = 0;
+    LAContext* la = nil;
+};
+
+// Main thread: dismiss the consent sheet of a ceremony (its completion handler then reports "cancel").
+inline void close_alert(const std::shared_ptr<MacCeremony>& c) {
+    NSAlert* a = c->alert;
+    c->alert = nil;
+    if (!a) return;
+    NSWindow* sheet = a.window;
+    NSWindow* parent = sheet.sheetParent;
+    if (parent) [parent endSheet:sheet returnCode:NSModalResponseCancel];
+}
+
+class MacPromptUi final : public PromptUi {
+public:
+    MacPromptUi(std::shared_ptr<MacCeremony> c, std::shared_ptr<MacBridgeShared> sh, std::shared_ptr<MacPasskeyCore> core)
+        : c_(std::move(c)), sh_(std::move(sh)), core_(std::move(core)) {}
+    bool prompt(const PromptRequest& request, PromptResult& result) override;
+
+private:
+    std::shared_ptr<MacCeremony> c_;
+    std::shared_ptr<MacBridgeShared> sh_;
+    std::shared_ptr<MacPasskeyCore> core_;
+    bool verify_user(const PromptRequest& request);
+};
+
+class MacPasskeyBridge {
+public:
+    struct Sender {
+        bool known = false;
+        bool private_mode = false;  // Isolation / Tor tab
+        bool foreground = false;    // visible tab of the main window, app active
+    };
+    using SenderLookup = std::function<Sender(WKWebView*)>;
+    using ParentWindow = std::function<NSWindow*()>;
+
+    MacPasskeyBridge(SenderLookup lookup, ParentWindow parent)
+        : lookup_(std::move(lookup)), parent_(std::move(parent)), core_(std::make_shared<MacPasskeyCore>()),
+          shared_(std::make_shared<MacBridgeShared>()) {
+        shared_->bridge = this;
+        queue_ = dispatch_queue_create("org.horeyeus.passkeys", DISPATCH_QUEUE_SERIAL);
+        Bytes t(32);
+        if (core_->crypto.random_bytes(t.data(), t.size())) token_ = b64url_encode(t);
+        shim_ = token_.empty() ? std::string() : build_passkey_shim_script(token_, /*force_install=*/true);
+    }
+
+    ~MacPasskeyBridge() {
+        shared_->alive.store(false);
+        std::map<const void*, std::shared_ptr<MacCeremony>> open;
+        open.swap(active_);
+        for (auto& kv : open) {
+            cancel(kv.second);
+            send_reply(kv.second, error_reply("NotAllowedError", "HOR EYE US Passkeys is shutting down."), false);
+            kv.second->view = nil;
+        }
+    }
+
+    MacPasskeyBridge(const MacPasskeyBridge&) = delete;
+    MacPasskeyBridge& operator=(const MacPasskeyBridge&) = delete;
+
+    const std::string& shim_script() const { return shim_; }
+    NSWindow* parent_window() const { return parent_ ? parent_() : nil; }
+
+    // reply == nil: pre-macOS 11 handler; results go back through evaluateJavaScript.
+    void on_message(WKScriptMessage* message, HoreyeusPasskeyReplyBlock reply) {
+        std::string msg;
+        if ([message.body isKindOfClass:[NSString class]]) msg = std_utf8((NSString*)message.body);
+        const ShimEnvelope env = parse_shim_envelope(msg, token_);
+        if (!env.ok) {
+            // No/wrong token (e.g. a cross-origin iframe calling the handler directly) or malformed.
+            if (reply) reply(ns_utf8(error_reply("NotAllowedError", "Passkey request rejected.")), nil);
+            return;
+        }
+        WKWebView* view = message.webView;
+        WKFrameInfo* frame = message.frameInfo;
+        const Sender s = (view && lookup_) ? lookup_(view) : Sender{};
+        if (!view || !frame || !frame.mainFrame || !s.known) {
+            if (reply) reply(ns_utf8(error_reply("NotAllowedError", "Passkeys are only available to the top-level page of a tab.")), nil);
+            return;
+        }
+        const void* key = (__bridge const void*)view;
+        auto it = active_.find(key);
+        if (env.op == "cancel") {
+            if (it != active_.end() && it->second->request_id == env.request_id) page_cancel(view, it->second);
+            if (reply) reply(@"{\"ok\":true}", nil);
+            return;
+        }
+        // Origin = the committed origin of this view (never WKWebView.URL, which is the provisional URL during
+        // a load). The shim's document-start origin and the main frame's security origin must both equal it.
+        const DocTicket ticket = docs_.begin(key, env.origin, steady_now_ms());
+        const Origin from_frame = parse_origin(origin_from_security_origin(frame.securityOrigin));
+        if (!ticket.doc_ok || !from_frame.valid || from_frame.serialized != ticket.origin) {
+            if (reply) reply(ns_utf8(error_reply("NotAllowedError", ticket.doc_ok ? "The page changed while the passkey request was being sent."
+                                                                                : ticket.error)),
+                             nil);
+            return;
+        }
+        if (!ticket.ok) {  // committed document, but the site is paused after a dismissed prompt
+            reply_now(reply, view, env.request_id, error_reply("NotAllowedError", ticket.error), &ticket);
+            return;
+        }
+        if (!s.foreground) {
+            reply_now(reply, view, env.request_id,
+                      error_reply("NotAllowedError", "Passkeys can only be used from the tab you are looking at."), &ticket);
+            return;
+        }
+        if (it != active_.end()) {
+            reply_now(reply, view, env.request_id,
+                      error_reply("NotAllowedError", "Another passkey request is already open in this tab."), &ticket);
+            return;
+        }
+
+        auto c = std::make_shared<MacCeremony>();
+        c->serial = next_serial_++;
+        c->request_id = env.request_id;
+        c->request_json = msg;
+        c->ticket = ticket;
+        c->ctx.origin_url = ticket.origin;
+        c->ctx.private_mode = s.private_mode;
+        c->view_key = key;
+        c->view = view;
+        c->reply = reply;  // ARC retains (copies) the block
+        active_[key] = c;
+
+        std::shared_ptr<MacPasskeyCore> core = core_;
+        std::shared_ptr<MacBridgeShared> sh = shared_;
+        dispatch_async(queue_, ^{
+            std::string out;
+            {
+                std::lock_guard<std::mutex> lk(core->mutex);
+                bool was_cancelled;
+                {
+                    std::lock_guard<std::mutex> clk(c->m);
+                    was_cancelled = c->cancelled;
+                }
+                if (was_cancelled) {
+                    out = error_reply("NotAllowedError", "The operation either timed out or was not allowed.");
+                } else {
+                    MacPromptUi ui(c, sh, core);
+                    out = core->auth.handle(c->request_json, c->ctx, ui);
+                }
+                LAContext* used = core->crypto.auth_context();
+                core->crypto.set_auth_context(nil);
+                if (used) [used invalidate];  // one evaluation per ceremony
+            }
+            const std::string json = out;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (sh->ok() && sh->bridge) sh->bridge->finish(c, json);
+            });
+        });
+    }
+
+    // Navigation start / server redirect / commit in a tab (main thread): bumps the view's generation,
+    // records the committed origin, and drops any open ceremony of that view.
+    void on_navigation(WKWebView* view, NavEvent ev) {
+        if (!view) return;
+        docs_.navigation((__bridge const void*)view, ev,
+                         ev == NavEvent::Committed ? std_utf8(view.URL.absoluteString) : std::string());
+        cancel_for_view(view);
+    }
+
+    // Drop the open ceremony of a view (the page gets NotAllowedError).
+    void cancel_for_view(WKWebView* view) {
+        auto it = active_.find((__bridge const void*)view);
+        if (it == active_.end()) return;
+        std::shared_ptr<MacCeremony> c = it->second;
+        active_.erase(it);
+        cancel(c);
+        send_reply(c, error_reply("NotAllowedError", "The operation either timed out or was not allowed."),
+                   docs_.still_current(c->view_key, c->ticket));
+        c->view = nil;  // the worker's later result is not delivered a second time
+    }
+
+    // horeyeus://passkeys helpers (main thread).
+    std::vector<PasskeyEntry> list(std::string* err = nullptr) const {
+        PasskeyStoreData d;
+        if (!core_->auth.store().load(d, err)) return {};
+        return d.entries;
+    }
+    bool remove(const std::string& cred_id, std::string* err = nullptr) {
+        std::unique_lock<std::mutex> lk(core_->mutex, std::try_to_lock);
+        if (!lk.owns_lock()) {
+            if (err) *err = "a passkey request is in progress";
+            return false;
+        }
+        return core_->auth.delete_credential(cred_id, err);
+    }
+
+    void finish(const std::shared_ptr<MacCeremony>& c, const std::string& json) {
+        auto it = active_.find(c->view_key);
+        if (it != active_.end() && it->second == c) active_.erase(it);
+        close_alert(c);
+        bool cancelled, dismissed;
+        {
+            std::lock_guard<std::mutex> lk(c->m);
+            cancelled = c->cancelled;
+            dismissed = c->dismissed;
+        }
+        // Only the document that asked, still committed and not navigating, receives a credential.
+        const bool current = docs_.still_current(c->view_key, c->ticket);
+        const bool success = reply_is_success(json);
+        std::string out = json;
+        if (success && (!current || cancelled))
+            out = error_reply("NotAllowedError", "The page changed or the request was cancelled before it finished.");
+        if (success && current && !cancelled) docs_.record_success(c->view_key);
+        else if (!success && dismissed) docs_.record_dismissal(c->view_key, c->ticket.origin, steady_now_ms());
+        send_reply(c, out, current);
+        c->view = nil;
+    }
+
+private:
+    SenderLookup lookup_;
+    ParentWindow parent_;
+    std::shared_ptr<MacPasskeyCore> core_;
+    std::shared_ptr<MacBridgeShared> shared_;
+    dispatch_queue_t queue_ = nil;
+    std::string token_;
+    std::string shim_;
+    std::map<const void*, std::shared_ptr<MacCeremony>> active_;
+    DocumentTracker docs_;
+    uint64_t next_serial_ = 1;
+
+    // Page cancel (abort / shim timeout): a sheet visible for less than kMinPromptVisibleMs stays up until
+    // then, so an immediate abort cannot be used to probe silently.
+    void page_cancel(WKWebView* view, const std::shared_ptr<MacCeremony>& c) {
+        const long long now = steady_now_ms();
+        const long long shown = c->alert_shown_ms;
+        if (shown == 0 || now - shown >= kMinPromptVisibleMs) {
+            cancel_for_view(view);
+            return;
+        }
+        if (c->cancel_deferred) return;
+        c->cancel_deferred = true;
+        std::shared_ptr<MacBridgeShared> sh = shared_;
+        const void* key = c->view_key;
+        const uint64_t serial = c->serial;
+        const long long wait_ms = kMinPromptVisibleMs - (now - shown);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait_ms * static_cast<long long>(NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            if (!sh->ok() || !sh->bridge) return;
+            MacPasskeyBridge* b = sh->bridge;
+            auto found = b->active_.find(key);
+            if (found != b->active_.end() && found->second->serial == serial && found->second->view)
+                b->cancel_for_view(found->second->view);
+        });
+    }
+
+    static std::string origin_from_security_origin(WKSecurityOrigin* so) {
+        if (!so) return {};
+        std::string scheme = to_lower_ascii(std_utf8(so.protocol));
+        std::string host = to_lower_ascii(std_utf8(so.host));
+        if (scheme.empty() || host.empty()) return {};
+        if (host.find(':') != std::string::npos && host.front() != '[') host = "[" + host + "]";
+        std::string u = scheme + "://" + host;
+        if (so.port > 0 && so.port <= 65535) u += ":" + std::to_string(static_cast<long>(so.port));
+        return u + "/";
+    }
+
+    // Main thread. Delivers once: the reply handler (macOS 11+, bound to the sender's JS context) or, for
+    // the fallback, an evaluateJavaScript call into the shim's closure-captured resolver, only while the
+    // sender's document is still the committed one (doc_current).
+    static void send_reply(const std::shared_ptr<MacCeremony>& c, const std::string& json, bool doc_current) {
+        if (c->reply) {
+            HoreyeusPasskeyReplyBlock r = c->reply;
+            c->reply = nil;
+            r(ns_utf8(json), nil);
+            return;
+        }
+        WKWebView* view = c->view;
+        if (!view || !doc_current) return;
+        [view evaluateJavaScript:ns_utf8(build_shim_delivery_script(c->request_id, json)) completionHandler:nil];
+    }
+
+    void reply_now(HoreyeusPasskeyReplyBlock reply, WKWebView* view, const std::string& request_id,
+                   const std::string& json, const DocTicket* ticket = nullptr) {
+        if (reply) reply(ns_utf8(json), nil);
+        else if (view && !request_id.empty() && ticket && docs_.still_current((__bridge const void*)view, *ticket))
+            [view evaluateJavaScript:ns_utf8(build_shim_delivery_script(request_id, json)) completionHandler:nil];
+    }
+
+    static void cancel(const std::shared_ptr<MacCeremony>& c) {
+        LAContext* la = nil;
+        {
+            std::lock_guard<std::mutex> lk(c->m);
+            c->cancelled = true;
+            la = c->la;
+        }
+        c->cv.notify_all();
+        if (la) [la invalidate];  // ends a pending Touch ID / password sheet
+        close_alert(c);
+    }
+};
+
+// Main thread: consent (+ account chooser) sheet on the browser window.
+inline void show_consent_sheet(const std::shared_ptr<MacCeremony>& c, const std::shared_ptr<MacBridgeShared>& sh,
+                               const PromptRequest& req, uint64_t seq) {
+    const bool notice = req.notice_only;
+    const bool consent = req.consent_only;
+    auto report = [notice](const std::shared_ptr<MacCeremony>& cer, uint64_t s, bool ok, size_t idx, bool user_action) {
+        {
+            std::lock_guard<std::mutex> lk(cer->m);
+            if (cer->prompt_seq == s && !cer->prompt_done) {
+                cer->prompt_done = true;
+                cer->prompt_ok = ok && !cer->cancelled;
+                cer->account_index = idx;
+                if (user_action && !cer->cancelled && (!ok || notice)) cer->dismissed = true;
+            }
+        }
+        cer->cv.notify_all();
+    };
+    NSWindow* parent = (sh->ok() && sh->bridge) ? sh->bridge->parent_window() : nil;
+    if (!parent) {
+        report(c, seq, false, 0, false);
+        return;
+    }
+    const bool create = (req.kind == CeremonyKind::Create);
+    // Trusted lines first (committed origin + validated rpId); page-claimed names are one-line sanitized.
+    std::string info = "Site: " + req.origin + "\nPasskey for: " + req.rp_id + "\n";
+    if (create && !notice) {
+        if (!req.rp_name.empty()) info += "\nThe page calls itself: \u201c" + req.rp_name + "\u201d\n";
+        std::string acct = account_label(req.user_name, req.user_display_name);
+        info += "Account (named by the page): " + acct + "\n";
+    } else if (!notice && req.accounts.size() == 1) {
+        info += "Account: " + req.accounts[0] + "\n";
+    } else if (!notice && req.accounts.size() > 1) {
+        info += "Choose the account to sign in with:\n";
+    }
+    if (!req.notice.empty()) info += "\n" + req.notice;
+    if (!notice && !consent) info += "\nYou will confirm with Touch ID or your Mac login password.";
+    if (req.private_mode && !notice)
+        info += "\n\nThis tab is in Isolation/Tor mode. HOR EYE US Passkeys still works here, and the site will "
+                "recognise the passkey's account.";
+    if (!req.error.empty()) info += "\n\n" + req.error;
+
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = create ? @"HOR EYE US Passkeys: create a passkey?" : @"HOR EYE US Passkeys: sign in with a passkey?";
+    alert.informativeText = ns_utf8(info);
+    if (notice) {
+        [alert addButtonWithTitle:@"Close"];
+    } else {
+        [alert addButtonWithTitle:(consent ? @"Continue" : create ? @"Create Passkey" : @"Continue")];
+        [alert addButtonWithTitle:@"Cancel"];
+    }
+    NSPopUpButton* chooser = nil;
+    if (!create && !notice && req.accounts.size() > 1) {
+        chooser = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 320, 26) pullsDown:NO];
+        // NSMenu keeps duplicate titles (NSPopUpButton -addItemWithTitle: would drop them).
+        for (const std::string& label : req.accounts)
+            [[chooser menu] addItemWithTitle:ns_utf8(label) action:nil keyEquivalent:@""];
+        [chooser selectItemAtIndex:0];
+        alert.accessoryView = chooser;
+    }
+    c->alert = alert;
+    c->alert_seq = seq;
+    if (c->alert_shown_ms == 0) c->alert_shown_ms = steady_now_ms();
+    std::shared_ptr<MacCeremony> cer = c;
+    [alert beginSheetModalForWindow:parent
+                  completionHandler:^(NSModalResponse response) {
+                      // NSModalResponseCancel comes from close_alert() (bridge-initiated); buttons give 1000+.
+                      const bool user_action = (response != NSModalResponseCancel);
+                      const bool ok = !notice && (response == NSAlertFirstButtonReturn);
+                      size_t idx = 0;
+                      if (chooser) {
+                          const NSInteger sel = chooser.indexOfSelectedItem;
+                          idx = sel > 0 ? static_cast<size_t>(sel) : 0;
+                      }
+                      if (cer->alert_seq == seq) cer->alert = nil;
+                      report(cer, seq, ok, idx, user_action);
+                  }];
+}
+
+inline bool MacPromptUi::verify_user(const PromptRequest& request) {
+    LAContext* la = [[LAContext alloc] init];
+    {
+        std::lock_guard<std::mutex> lk(c_->m);
+        if (c_->cancelled) return false;
+        c_->la = la;
+    }
+    bool ok = false;
+    NSError* err = nil;
+    if ([la canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&err]) {
+        const std::string reason = (request.kind == CeremonyKind::Create ? "create a passkey for " : "sign in to ") +
+                                   request.rp_id + (request.kind == CeremonyKind::Create ? "" : " with a passkey");
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block BOOL success = NO;
+        [la evaluatePolicy:LAPolicyDeviceOwnerAuthentication
+            localizedReason:ns_utf8(reason)
+                      reply:^(BOOL result, NSError* error) {
+                          (void)error;
+                          success = result;
+                          dispatch_semaphore_signal(done);
+                      }];
+        const long long wait_ms = std::max(request.timeout_ms, 1000);
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, wait_ms * static_cast<long long>(NSEC_PER_MSEC))) != 0) {
+            [la invalidate];
+            (void)dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * static_cast<long long>(NSEC_PER_SEC)));
+            ok = false;
+        } else {
+            ok = (success == YES);
+        }
+    }
+    bool cancelled;
+    {
+        std::lock_guard<std::mutex> lk(c_->m);
+        c_->la = nil;
+        cancelled = c_->cancelled;
+    }
+    if (!ok || cancelled) {
+        [la invalidate];
+        return false;
+    }
+    core_->crypto.set_auth_context(la);  // used by sign_es256 (kSecUseAuthenticationContext), invalidated after
+    return true;
+}
+
+inline bool MacPromptUi::prompt(const PromptRequest& request, PromptResult& result) {
+    uint64_t seq;
+    {
+        std::lock_guard<std::mutex> lk(c_->m);
+        if (c_->cancelled) return false;
+        seq = ++c_->prompt_seq;
+        c_->prompt_done = false;
+        c_->prompt_ok = false;
+    }
+    std::shared_ptr<MacCeremony> c = c_;
+    std::shared_ptr<MacBridgeShared> sh = sh_;
+    const PromptRequest req = request;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        bool show = sh->ok();
+        {
+            std::lock_guard<std::mutex> lk(c->m);
+            if (c->cancelled || c->prompt_seq != seq) show = false;
+            if (!show && c->prompt_seq == seq) {
+                c->prompt_done = true;
+                c->prompt_ok = false;
+            }
+        }
+        if (!show) {
+            c->cv.notify_all();
+            return;
+        }
+        show_consent_sheet(c, sh, req, seq);
+    });
+
+    std::unique_lock<std::mutex> lk(c_->m);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(request.timeout_ms, 1000)) +
+                       std::chrono::seconds(5);
+    const bool woke = c_->cv.wait_until(lk, until, [&] { return c_->prompt_done || c_->cancelled; });
+    if (!woke || c_->cancelled || !c_->prompt_ok) {
+        const bool need_close = !c_->prompt_done;
+        c_->prompt_done = true;  // a late sheet answer for this seq is ignored
+        lk.unlock();
+        if (need_close) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (sh->ok() && c->alert && c->alert_seq == seq) close_alert(c);
+            });
+        }
+        return false;
+    }
+    result.account_index = c_->account_index;
+    lk.unlock();
+    // Consent-only (excludeCredentials match) needs no user verification; notices never get here (ok=false).
+    if (request.consent_only || request.notice_only) return !request.notice_only;
+    // Consent given: now the platform user verification (Touch ID / login password).
+    return verify_user(request);
+}
+
+}  // namespace mac
+}  // namespace passkeys
+
 struct BrowserApp::Impl {
     PrivacyManager& privacy;
     BookmarkManager& bookmarks;
@@ -118,13 +883,32 @@ struct BrowserApp::Impl {
     std::vector<bool> tab_tor;
     std::vector<std::string> pending_tor_urls;
     bool in_media_fs = false;
+    bool vote_in_flight = false;  // one anonymous reskin vote request at a time
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
+    std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // HOR EYE US Passkeys
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
         config.bridge_token=UserConfig::new_bridge_token();
+        // Installer hand-off (reskins picked in the installer): consumed once, then deleted.
+        if (reskin::consume_seed_file(config, UserConfig::data_root_dir())) config.save();
         account = load_account_session(UserConfig::data_root_dir());
         shared_store = [WKWebsiteDataStore nonPersistentDataStore];
         extensions.init(config.extensions_dir());
+        passkey_bridge = std::make_unique<passkeys::mac::MacPasskeyBridge>(
+            [this](WKWebView* view) {
+                passkeys::mac::MacPasskeyBridge::Sender s;
+                auto it = std::find(tabs.begin(), tabs.end(), view);
+                if (it == tabs.end()) return s;
+                const size_t i = static_cast<size_t>(it - tabs.begin());
+                s.known = true;
+                s.private_mode = (i < tab_isolated.size() && tab_isolated[i]) || (i < tab_tor.size() && tab_tor[i]) ||
+                                 config.tor_whole_browser;
+                // Only the visible tab of the main window (app active) may open a passkey sheet.
+                s.foreground = (view == active_view()) && window && [window isMainWindow] && [NSApp isActive];
+                return s;
+            },
+            [this]() -> NSWindow* { return window; });
     }
 
     std::string build_user_agent() const {
@@ -153,7 +937,8 @@ struct BrowserApp::Impl {
                "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config.smooth_media_playback ? "true" : "false") + ";"
                "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
                "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__,bridge:true};"
-               "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));}catch(_){}})();";
+               "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));}catch(_){}})();" +
+               reskin::build_skin_broadcast_js(config);
     }
 
     void copy_to_clipboard(const std::string& text) {
@@ -214,6 +999,71 @@ struct BrowserApp::Impl {
     }
 
     std::function<void(const std::string&,bool,bool)> create_tab;
+
+    void reload_reskin_pages() {
+        for (WKWebView* wv : tabs) {
+            if (![wv.URL.scheme isEqualToString:@"horeyeus"]) continue;
+            const std::string host = wv.URL.host ? std::string([wv.URL.host UTF8String]) : "";
+            if (host == "home" || host == "settings" || host == "reskins" || host == "extensions" || host == "bookmarks" ||
+                host == "downloads" || host == "history" || host == "account")
+                [wv reload];
+        }
+    }
+
+    // Activates an installed reskin live ("classic" = Original).
+    void switch_reskin(const std::string& id) {
+        if (!beta::find_preset(id)) return;
+        if (!config.beta.is_installed(id) && !beta::dev_enabled()) {
+            show_toast("Reskin not installed: " + reskin::display_name(id) + " (choose it in Reskins first)");
+            return;
+        }
+        const std::string code = config.beta.apply_preset(id);
+        if (!code.empty()) config.import_shared_theme(code, true);
+        if (id == "classic" && reskin::theme_is_reskin_theme(config)) config.set_theme_by_name("obsidian");
+        config.save();
+        sync_theme_to_tabs();
+        reload_reskin_pages();
+        show_toast("RESKIN -> " + reskin::display_name(id));
+    }
+
+    // "<fav>:<csv>:1" from the reskins page (explicit consent click). Sent off the UI thread.
+    void send_reskin_vote(const std::string& payload) {
+        const reskin::VoteRequest req = reskin::parse_vote_payload(payload);
+        if (!req.ok) { show_toast("Vote not sent: " + req.error); return; }
+        if (vote_in_flight) { show_toast("Vote not sent: the previous vote is still being sent"); return; }
+        if (config.tor_whole_browser) { show_toast("Vote not sent: Tor mode is on and this build cannot route it through Tor"); return; }
+        if (!beta::valid_vote_id(config.beta.vote_id)) config.beta.vote_id = reskin::new_vote_id();
+        const std::string json = reskin::build_vote_json(config.beta.vote_id, req.favourite, req.picks, updater::kHorEyeUsVersion);
+        if (json.empty()) { show_toast("Vote not sent: invalid vote"); return; }
+        const std::string previous = config.beta.voted;
+        config.beta.vote_consent = true;
+        config.beta.voted = req.voted_text();
+        config.save();
+        vote_in_flight = true;
+        show_toast("Sending anonymous vote...");
+        const std::string url = reskin::vote_url();
+        auto guard = alive;
+        Impl* owner = this;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            std::string err;
+            const bool ok = updater::post_json(url, json, err);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!guard || !guard->load()) return;
+                owner->vote_in_flight = false;
+                if (ok) {
+                    owner->show_toast("Vote counted, thank you");
+                } else {
+                    owner->config.beta.voted = previous;  // nothing was counted; keep the old state
+                    owner->config.save();
+                    owner->show_toast("Vote not sent: " + err);
+                }
+                for (WKWebView* wv : owner->tabs) {
+                    const std::string host = wv.URL.host ? std::string([wv.URL.host UTF8String]) : "";
+                    if ([wv.URL.scheme isEqualToString:@"horeyeus"] && (host == "reskins" || host == "settings")) [wv reload];
+                }
+            });
+        });
+    }
     void execute_command(const std::string& raw) {
         std::string cmd = raw;
         while (!cmd.empty() && (cmd.front() == ':' || std::isspace(static_cast<unsigned char>(cmd.front())))) cmd.erase(cmd.begin());
@@ -299,6 +1149,13 @@ struct BrowserApp::Impl {
     else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
     else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
     else if (host == "notes") { body = horeyeus::build_notes_page_html(self.impl->config); }
+    else if (host == "reskins") { body = horeyeus::build_reskins_page_html(self.impl->config, !self.impl->config.beta.prompted); }
+    else if (host == "passkeys") {
+        std::string err;
+        std::vector<horeyeus::passkeys::PasskeyEntry> entries;
+        if (self.impl->passkey_bridge) entries = self.impl->passkey_bridge->list(&err);
+        body = horeyeus::build_passkeys_page_html(entries, self.impl->config, err);
+    }
     else if (host == "settings" || host == "extensions") {
         std::string tab = (host == "extensions") ? "extensions" : "general";
         std::string full = urlSchemeTask.request.URL.absoluteString ? std::string([urlSchemeTask.request.URL.absoluteString UTF8String]) : "";
@@ -307,6 +1164,8 @@ struct BrowserApp::Impl {
         else if (full.find("tab=themes") != std::string::npos) tab = "themes";
         else if (full.find("tab=extensions") != std::string::npos) tab = "extensions";
         else if (full.find("tab=advanced") != std::string::npos) tab = "advanced";
+        else if (full.find("tab=reskins") != std::string::npos) tab = "reskins";
+        else if (full.find("tab=beta") != std::string::npos) tab = "beta";
         body = horeyeus::build_settings_page_html(self.impl->config, self.impl->extensions, tab, &self.impl->privacy, self.impl->account);
     }
     else { body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account); }
@@ -322,9 +1181,32 @@ struct BrowserApp::Impl {
 - (void)webView:(WKWebView*)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {}
 @end
 
+// Unprivileged "horeyeusPasskey" handler (never the privileged "horeyeus" bridge or its @internal token).
+@interface HoreyeusPasskeyHandler : NSObject <WKScriptMessageHandler, WKScriptMessageHandlerWithReply>
+@property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
+@end
+
+@implementation HoreyeusPasskeyHandler
+// Pre-macOS 11 path: results come back through evaluateJavaScript.
+- (void)userContentController:(WKUserContentController*)ucc didReceiveScriptMessage:(WKScriptMessage*)message {
+    if (self.impl && self.impl->passkey_bridge) self.impl->passkey_bridge->on_message(message, nil);
+}
+// macOS 11+: the reply resolves the page's postMessage() promise; it is always called exactly once.
+- (void)userContentController:(WKUserContentController*)ucc
+      didReceiveScriptMessage:(WKScriptMessage*)message
+                 replyHandler:(void (^)(id reply, NSString* errorMessage))replyHandler {
+    if (self.impl && self.impl->passkey_bridge) {
+        self.impl->passkey_bridge->on_message(message, replyHandler);
+    } else {
+        replyHandler(@"{\"ok\":false,\"name\":\"NotAllowedError\",\"message\":\"HOR EYE US Passkeys is unavailable.\"}", nil);
+    }
+}
+@end
+
 @interface HoreyeusBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate>
 @property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
 @property (nonatomic, strong) HoreyeusBaseSchemeHandler* schemeHandler;
+@property (nonatomic, strong) HoreyeusPasskeyHandler* passkeyHandler;
 @end
 
 @implementation HoreyeusBaseMacController
@@ -350,6 +1232,19 @@ struct BrowserApp::Impl {
                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                               forMainFrameOnly:NO];
     [ucc addUserScript:flags];
+    // HOR EYE US Passkeys: forced shim (native WebAuthn needs Apple's browser entitlement), top frame only.
+    if (self.passkeyHandler && self.impl->passkey_bridge && !self.impl->passkey_bridge->shim_script().empty()) {
+        WKUserScript* pk = [[WKUserScript alloc] initWithSource:horeyeus::passkeys::mac::ns_utf8(self.impl->passkey_bridge->shim_script())
+                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                               forMainFrameOnly:YES];
+        [ucc addUserScript:pk];
+        NSString* pkName = [NSString stringWithUTF8String:horeyeus::passkeys::kMessageHandlerName];
+        if (@available(macOS 11.0, *)) {
+            [ucc addScriptMessageHandlerWithReply:self.passkeyHandler contentWorld:[WKContentWorld pageWorld] name:pkName];
+        } else {
+            [ucc addScriptMessageHandler:self.passkeyHandler name:pkName];
+        }
+    }
     cfg.userContentController = ucc;
 
     WKWebView* wv = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
@@ -389,6 +1284,19 @@ struct BrowserApp::Impl {
     decisionHandler(WKNavigationActionPolicyAllow, preferences);
 }
 
+// Passkeys: track committed origin + navigation generation; any start / redirect / commit closes an open prompt.
+- (void)webView:(WKWebView*)webView didStartProvisionalNavigation:(WKNavigation*)navigation {
+    if (self.impl->passkey_bridge) self.impl->passkey_bridge->on_navigation(webView, horeyeus::passkeys::NavEvent::Started);
+}
+
+- (void)webView:(WKWebView*)webView didReceiveServerRedirectForProvisionalNavigation:(WKNavigation*)navigation {
+    if (self.impl->passkey_bridge) self.impl->passkey_bridge->on_navigation(webView, horeyeus::passkeys::NavEvent::Redirected);
+}
+
+- (void)webView:(WKWebView*)webView didCommitNavigation:(WKNavigation*)navigation {
+    if (self.impl->passkey_bridge) self.impl->passkey_bridge->on_navigation(webView, horeyeus::passkeys::NavEvent::Committed);
+}
+
 - (void)onBack:(id)sender { [self.impl->active_view() goBack]; }
 - (void)onFwd:(id)sender { [self.impl->active_view() goForward]; }
 - (void)onReload:(id)sender { [self.impl->active_view() reload]; }
@@ -399,6 +1307,7 @@ struct BrowserApp::Impl {
 - (void)onBookmarks:(id)sender { self.impl->navigate("horeyeus://bookmarks/"); }
 - (void)onNotes:(id)sender { self.impl->navigate("horeyeus://notes/"); }
 - (void)onAccount:(id)sender { self.impl->navigate("horeyeus://account/"); }
+- (void)onPasskeys:(id)sender { self.impl->navigate("horeyeus://passkeys/"); }
 - (void)onSaveSite:(id)sender {
     WKWebView* wv = self.impl->active_view();
     std::string u = (wv && wv.URL.absoluteString) ? std::string([wv.URL.absoluteString UTF8String]) : "";
@@ -424,6 +1333,11 @@ struct BrowserApp::Impl {
 - (void)onSettings:(id)sender { self.impl->navigate("horeyeus://settings/"); }
 - (void)onThemes:(id)sender { self.impl->navigate("horeyeus://settings/?tab=themes"); }
 - (void)onExtensions:(id)sender { self.impl->navigate("horeyeus://extensions/"); }
+- (void)onReskin:(NSMenuItem*)sender {
+    const auto& list = horeyeus::beta::presets();
+    if (sender.tag >= 0 && static_cast<size_t>(sender.tag) < list.size()) self.impl->switch_reskin(list[static_cast<size_t>(sender.tag)].id);
+}
+- (void)onChooseReskins:(id)sender { self.impl->navigate("horeyeus://reskins/"); }
 - (void)onMenu:(NSButton*)sender {
     NSMenu* m = [[NSMenu alloc] initWithTitle:@"Options"];
     auto addItem = [&](NSString* title, SEL act) {
@@ -439,6 +1353,7 @@ struct BrowserApp::Impl {
     addItem(@"Bookmarks", @selector(onBookmarks:));
     addItem(@"Detective Notes", @selector(onNotes:));
     addItem(@"Project Account", @selector(onAccount:));
+    addItem(@"HOR EYE US Passkeys", @selector(onPasskeys:));
     [m addItem:[NSMenuItem separatorItem]];
     addItem(@"Save / Forget Current Site Data", @selector(onSaveSite:));
     addItem(@"Print / Save PDF", @selector(onPrint:));
@@ -450,6 +1365,23 @@ struct BrowserApp::Impl {
     addItem(@"Themes & Custom Studio", @selector(onThemes:));
     addItem(@"Extensions Manager", @selector(onExtensions:));
     addItem(@"All Settings", @selector(onSettings:));
+    [m addItem:[NSMenuItem separatorItem]];
+    NSMenuItem* rh = [[NSMenuItem alloc] initWithTitle:@"Reskin" action:nil keyEquivalent:@""];
+    rh.enabled = NO;
+    [m addItem:rh];
+    const auto& list = horeyeus::beta::presets();
+    for (size_t i = 0; i < list.size(); ++i) {
+        const std::string id = list[i].id;
+        if (!self.impl->config.beta.is_installed(id)) continue;
+        const bool on = self.impl->config.beta.preset == id || (id == "classic" && !self.impl->config.beta.active());
+        NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:horeyeus::reskin::display_name(id).c_str()]
+                                                    action:@selector(onReskin:) keyEquivalent:@""];
+        it.target = self;
+        it.tag = static_cast<NSInteger>(i);
+        it.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+        [m addItem:it];
+    }
+    addItem(@"Choose reskins...", @selector(onChooseReskins:));
     [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, sender.bounds.size.height + 2) inView:sender];
 }
 - (void)onUrlEnter:(NSTextField*)sender { self.impl->navigate(std::string([[sender stringValue] UTF8String])); }
@@ -463,6 +1395,8 @@ struct BrowserApp::Impl {
     NSString* nsUrl = webView.URL.absoluteString;
     if (!nsUrl) return;
     std::string u([nsUrl UTF8String]);
+    [webView evaluateJavaScript:[NSString stringWithUTF8String:horeyeus::reskin::build_skin_broadcast_js(self.impl->config).c_str()]
+              completionHandler:nil];
     if (self.impl->privacy.is_site_saved(u)) {
         std::string restore = self.impl->privacy.build_site_storage_restore_script(u);
         if (!restore.empty()) {
@@ -645,6 +1579,32 @@ struct BrowserApp::Impl {
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
         self.impl->config.search_engine = msg.substr(11);
         self.impl->config.save();
+    } else if (trusted && msg.rfind("reskins_install:", 0) == 0) {
+        std::vector<std::string> ids;
+        if (!horeyeus::reskin::parse_ids_csv(msg.substr(16), ids)) { self.impl->show_toast("Unknown reskin selection."); return; }
+        const std::string before = self.impl->config.beta.preset;
+        self.impl->config.beta.set_installed(ids);
+        self.impl->config.beta.prompted = true;
+        self.impl->config.save();
+        if (self.impl->config.beta.preset != before) self.impl->switch_reskin("classic");
+        self.impl->show_toast("RESKINS INSTALLED -> " + std::to_string(self.impl->config.beta.installed.size()) + " (Original always included)");
+    } else if (trusted && msg.rfind("reskin_switch:", 0) == 0) {
+        self.impl->switch_reskin(msg.substr(14));
+    } else if (trusted && msg.rfind("reskin_vote:", 0) == 0) {
+        self.impl->send_reskin_vote(msg.substr(12));
+    } else if (trusted && msg == "reskins_done") {
+        self.impl->config.beta.prompted = true;
+        self.impl->config.save();
+        if ([message.webView.URL.host isEqualToString:@"reskins"]) {
+            NSURL* home = [NSURL URLWithString:[NSString stringWithUTF8String:horeyeus::normalize_input_url(self.impl->config.homepage, self.impl->config).c_str()]];
+            if (home) [message.webView loadRequest:[NSURLRequest requestWithURL:home]];
+        }
+    } else if (trusted && msg.rfind("passkey_delete:", 0) == 0 && [source hasPrefix:@"horeyeus://passkeys"]) {
+        const std::string credId = msg.substr(15);
+        std::string err;
+        bool ok = !credId.empty() && credId.size() <= 200 && self.impl->passkey_bridge && self.impl->passkey_bridge->remove(credId, &err);
+        self.impl->show_toast(ok ? "PASSKEY DELETED" : ("PASSKEY NOT DELETED: " + (err.empty() ? std::string("unknown error") : err)));
+        self.impl->navigate("horeyeus://passkeys/");
     } else if (msg.rfind("bm_del_page:", 0) == 0) {
         self.impl->bookmarks.remove_page(msg.substr(12));
         self.impl->navigate("horeyeus://bookmarks/");
@@ -659,7 +1619,11 @@ namespace horeyeus {
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
     : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
 
-BrowserApp::~BrowserApp() { impl_->privacy.shutdown_and_delete_cache(); }
+BrowserApp::~BrowserApp() {
+    if (impl_->alive) impl_->alive->store(false);
+    impl_->passkey_bridge.reset();  // answers any open passkey request, closes its sheet
+    impl_->privacy.shutdown_and_delete_cache();
+}
 
 void BrowserApp::init_ui(const std::string& initial_url) {
     @autoreleasepool {
@@ -669,6 +1633,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         ctrl.impl = impl_.get();
         ctrl.schemeHandler = [[HoreyeusBaseSchemeHandler alloc] init];
         ctrl.schemeHandler.impl = impl_.get();
+        ctrl.passkeyHandler = [[HoreyeusPasskeyHandler alloc] init];
+        ctrl.passkeyHandler.impl = impl_.get();
         [NSApp setDelegate:ctrl];
 
         NSWindow* win = [[NSWindow alloc]
@@ -748,6 +1714,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
             [controller createTabWithUrl:[NSString stringWithUTF8String:u.c_str()] isolated:iso tor:tor];
         };
         [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
+        // First run (fresh install, or first launch after updating from a build without reskins).
+        if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
         [win makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
     }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "platform.hpp"
+#include "beta_layouts.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -129,6 +130,9 @@ struct UserConfig {
     bool tor_whole_browser = false;
     bool js_blocker_enabled = false;
     int tor_socks_port = 9050;
+
+    // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
+    beta::Layout beta;
 
     void reset_session_privacy_controls() {
         isolate_tabs = false;
@@ -529,6 +533,7 @@ struct UserConfig {
             if (eq == std::string::npos) continue;
             std::string k = line.substr(0, eq);
             std::string v = line.substr(eq + 1);
+            if (k.rfind("beta_", 0) == 0) { beta.import_kv(k, v); continue; }
             if (k == "custom_theme_code" && !v.empty()) import_shared_theme(v, false);
             else if (k == "theme") set_theme_by_name(v);
             else if (k == "search_engine" && !v.empty()) search_engine = v;
@@ -596,7 +601,8 @@ struct UserConfig {
             << "extensions_store_url=" << extensions_store_url << "\n"
             << "forum_url=" << forum_url << "\n"
             << "ui_scale=" << ui_scale << "\n"
-            << "tor_socks_port=" << tor_socks_port << "\n";
+            << "tor_socks_port=" << tor_socks_port << "\n"
+            << beta.export_text();
         return out.str();
     }
 
@@ -643,7 +649,8 @@ struct UserConfig {
             << "extensions_store_url=" << extensions_store_url << "\n"
             << "forum_url=" << forum_url << "\n"
             << "ui_scale=" << ui_scale << "\n"
-            << "tor_socks_port=" << tor_socks_port << "\n";
+            << "tor_socks_port=" << tor_socks_port << "\n"
+            << beta.export_text();
     }
 };
 

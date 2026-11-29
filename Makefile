@@ -11,7 +11,8 @@ CORE_OBJS := \
 ifeq ($(UNAME_S),Darwin)
   CXX       := clang++
   UI_OBJ    := build/browser_ui_macos.o
-  LIBS      := -framework Cocoa -framework WebKit
+  # HOR EYE US Passkeys: Security (keychain / Secure Enclave) + LocalAuthentication (Touch ID / password).
+  LIBS      := -framework Cocoa -framework WebKit -framework Security -framework LocalAuthentication
   TEST_LIBS :=
   PLATFORM  := macos-$(shell uname -m)
 else
@@ -31,6 +32,15 @@ else
       /usr/lib64/libgobject-2.0.so.0 \
       /usr/lib64/libglib-2.0.so.0
   endif
+  # HOR EYE US Passkeys: OpenSSL 3 libcrypto (EVP) + dlsym for the WebKitGTK >= 2.40 reply API.
+  HAVE_CRYPTO_PKG := $(shell pkg-config --exists libcrypto 2>/dev/null && echo yes || echo no)
+  ifeq ($(HAVE_CRYPTO_PKG),yes)
+    CXXFLAGS += $(shell pkg-config --cflags libcrypto)
+    LIBS     += $(shell pkg-config --libs libcrypto)
+  else
+    LIBS     += -lcrypto
+  endif
+  LIBS      += -ldl
   TEST_LIBS := $(LIBS)
   PLATFORM  := linux-$(shell uname -m)
 endif

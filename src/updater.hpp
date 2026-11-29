@@ -473,6 +473,52 @@ inline bool fetch_url_text(const std::string& url, std::string& out_body, std::s
     return true;
 }
 
+// POSTs a small JSON body (no shell: argv runner + curl). proxy_uri is optional (e.g. socks5h://...
+// so a request follows whole-browser Tor). err_out gets a short human-readable reason on failure.
+inline bool post_json(const std::string& url, const std::string& json, std::string& err_out,
+                      const std::string& proxy_uri = std::string()) {
+    if (!is_safe_update_url(url)) {
+        err_out = "unsafe address";
+        return false;
+    }
+    if (json.empty() || json.size() > 8192) {
+        err_out = "invalid request";
+        return false;
+    }
+    std::string curl_bin =
+#if defined(_WIN32)
+        "curl.exe";
+#else
+        "curl";
+#endif
+    std::vector<std::string> args = {curl_bin, "--silent", "--show-error", "--fail", "--max-time", "10",
+                                     "-H", "Content-Type: application/json", "--data-raw", json};
+    if (!proxy_uri.empty()) {
+        if (proxy_uri.size() > 200 ||
+            (proxy_uri.rfind("socks5h://127.0.0.1:", 0) != 0 && proxy_uri.rfind("socks5://127.0.0.1:", 0) != 0)) {
+            err_out = "invalid proxy";
+            return false;
+        }
+        args.push_back("--proxy");
+        args.push_back(proxy_uri);
+    }
+    args.push_back(url);
+    int code = -1;
+    std::string sink;
+    if (detail::run_argv(args, &sink, &code)) return true;
+    switch (code) {
+        case -1: case 127: err_out = "curl is not available"; break;
+        case 5: case 6: err_out = "could not resolve the server (offline?)"; break;
+        case 7: err_out = "could not connect to the server"; break;
+        case 22: err_out = "the server refused the request"; break;
+        case 28: err_out = "the request timed out"; break;
+        case 35: case 51: case 58: case 60: err_out = "secure connection failed"; break;
+        case 97: err_out = "the Tor proxy refused the request"; break;
+        default: err_out = "request failed (curl exit " + std::to_string(code) + ")"; break;
+    }
+    return false;
+}
+
 inline bool download_url_to_file(const std::string& url, const std::filesystem::path& dest, std::string& err_out) {
     if (!is_safe_update_url(url)) {
         err_out = "Unsafe package download URL";

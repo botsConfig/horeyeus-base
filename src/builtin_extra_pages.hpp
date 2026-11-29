@@ -3,10 +3,12 @@
 #include "config.hpp"
 #include "extensions_manager.hpp"
 #include "navigation.hpp"
+#include "passkeys.hpp"
 #include "privacy_manager.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -308,6 +310,78 @@ inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) 
         << "<input id=\"save-host-in\" type=\"text\" placeholder=\"example.com (save site data preference)\"></div>"
         << "<button type=\"button\" class=\"btn btn-accent\" onclick=\"const v=document.getElementById('save-host-in').value.trim();if(v)post('save_site:'+v);\">Save Site Host</button></div>"
         << "</div>";
+    return out.str();
+}
+
+// horeyeus://passkeys — list / delete HOR EYE US Passkeys (deletes go through the privileged bridge).
+inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyEntry>& entries,
+                                            const UserConfig& cfg,
+                                            const std::string& load_error = "") {
+    const auto pal = cfg.palette();
+#if defined(__APPLE__)
+    const char* tagline = "Built-in passkey authenticator &middot; private keys stay in your Mac keychain";
+    const char* empty_hint = "after you confirm with Touch ID or your Mac login password";
+    const char* about =
+        "Each use is confirmed with Touch ID or your Mac login password. The private keys live in your Mac keychain "
+        "(the Secure Enclave when the system allows it); passkeys.json only lists them.";
+#else
+    const char* tagline = "Built-in passkey authenticator &middot; keys stay on this computer, locked by your passkey PIN";
+    const char* empty_hint = "after you confirm with your passkey PIN";
+    const char* about =
+        "The private keys in passkeys.json are encrypted with a key derived from your passkey PIN and, when your desktop "
+        "has a system keyring (GNOME Keyring, KWallet), a secret kept in that keyring. That is only as strong as the PIN: "
+        "someone who copies passkeys.json (and, if one is used, your unlocked keyring) can try to guess the PIN offline, so "
+        "use a long one. Without a keyring the PIN must be at least 8 characters and not only digits. "
+        "Forgetting the passkey PIN means these passkeys cannot be used again; delete them and create new ones. "
+        "Five wrong PINs lock HOR EYE US Passkeys for 60 seconds.";
+#endif
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>HOR EYE US // Passkeys</title><style>"
+        << build_extra_page_css(pal)
+        << "</style><script>"
+        << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
+        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        << "function delPasskey(btn){const id=btn.dataset.id,site=btn.dataset.site;"
+        << "if(!/^[A-Za-z0-9_-]{1,200}$/.test(id))return;"
+        << "if(confirm('Delete this passkey for '+site+'? You will not be able to sign in with it again.'))post('passkey_delete:'+id);}"
+        << "</script></head><body><main class=\"wrap\">"
+        << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
+        << "<div><span class=\"eyebrow\">HOR EYE US // PASSKEYS</span><h1>HOR EYE US Passkeys</h1>"
+        << "<div class=\"muted\">" << tagline << "</div></div></div>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>"
+        << "<section class=\"card\"><h2>Saved passkeys (" << entries.size() << ")</h2>";
+    if (!load_error.empty()) {
+        out << "<p class=\"muted\">Could not read the passkey store: " << extra_html_escape(load_error) << "</p>";
+    } else if (entries.empty()) {
+        out << "<p class=\"muted\">No passkeys yet. When a site offers &ldquo;Sign in with a passkey&rdquo;, HOR EYE US Passkeys creates one here " << empty_hint << ".</p>";
+    } else {
+        for (const auto& e : entries) {
+            char when[32] = "unknown";
+            const std::time_t t = static_cast<std::time_t>(e.created_at);
+            std::tm tmv{};
+#if defined(_WIN32)
+            if (e.created_at > 0 && gmtime_s(&tmv, &t) == 0) std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M UTC", &tmv);
+#else
+            if (e.created_at > 0 && gmtime_r(&t, &tmv)) std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M UTC", &tmv);
+#endif
+            out << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\">"
+                << "<strong>" << extra_html_escape(e.rp_id) << "</strong> "
+                << "<span class=\"badge\">" << extra_html_escape(passkeys::account_label(e.user_name, e.display_name)) << "</span>"
+                << "<div class=\"muted\" style=\"margin-top:4px;\">Created " << when << " &middot; used " << e.sign_count << " time(s)</div>"
+                << "</div><div class=\"actions\">"
+                << "<button type=\"button\" class=\"btn btn-del\" data-id=\"" << extra_html_escape(e.cred_id)
+                << "\" data-site=\"" << extra_html_escape(e.rp_id) << "\" onclick=\"delPasskey(this)\">Delete</button>"
+                << "</div></div>";
+        }
+    }
+    out << "</section><section class=\"card\"><h2>About</h2><p class=\"muted\">"
+        << "Passkeys are bound to the site they were made for and work in normal, Isolation and Tor tabs. "
+        << about << "</p></section>"
+        << "<footer><span>HOR EYE US &middot; Passkeys</span><span>by roman a. s. arco</span></footer>"
+        << "</main></body></html>";
     return out.str();
 }
 

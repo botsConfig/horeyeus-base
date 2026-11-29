@@ -38,6 +38,7 @@ h1 { font-size: 20px; margin-bottom: 6px; }
     <li>Built-in Auto-Updating Launcher (SHA-256 verified updates)</li>
     <li>7+ Shareable Themes, Auto-Delete Cache on Close &amp; Opt-In Privacy Shield</li>
   </ul>
+  <p>On first launch a <strong>reskin chooser</strong> lets you pick which looks to install (Original is always included), choose the one to use now, and optionally cast an anonymous vote. Nothing is sent unless you tick the vote box and press the button. You can switch reskins any time in Settings.</p>
   <p>Click <strong>Continue</strong> to review the license and complete installation.</p>
 </body>
 </html>

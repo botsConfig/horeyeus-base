@@ -15,6 +15,8 @@
 
 namespace horeyeus {
 
+namespace passkeys { class GtkPasskeyBridge; }
+
 struct BrowserTab {
     WebKitWebView* web_view = nullptr;
     // Dedicated isolated / Tor per-tab WebKit context & data manager (nullptr when using shared context)
@@ -133,7 +135,20 @@ public:
     void close_privacy_panel();
     void update_privacy_badge();
 
+    // Developer beta layouts (HOREYEUS_DEV=1; see beta_layouts.hpp). Applies tab placement,
+    // new-tab button, toolbar arrangement and tab label sizing live; CSS comes from apply_theme_css().
+    void apply_beta_layout();
+    void run_extension_action(const std::string& ext_id, const std::string& action_id);
+
+    // Reskins (beta_layouts.hpp / reskin_runtime.hpp): user-installed whole looks.
+    void switch_reskin(const std::string& id);   // activate an installed reskin live ("classic" = Original)
+    void send_reskin_vote(const std::string& payload);  // "<fav>:<csv>:1" (explicit consent click)
+
 private:
+    void arrange_toolbar(const std::string& toolbar, const std::string& tab_position, const std::string& newtab_button);
+    void reload_beta_pages(bool theme_changed);
+    void reload_reskin_pages();
+    int tab_label_chars() const;
     void build_window();
     void update_tab_styles();
     void update_tab_label(BrowserTab* tab);
@@ -229,6 +244,12 @@ private:
     GtkWidget* privacy_btn_ = nullptr;
     GtkWidget* cmd_toggle_btn_ = nullptr;
     GtkWidget* load_bar_ = nullptr;
+    // Beta layout plumbing: content_row_ wraps paned_ so a vertical tab sidebar can sit beside it.
+    GtkWidget* content_row_ = nullptr;
+    GtkWidget* tab_scroll_ = nullptr;
+    GtkWidget* tab_row_ = nullptr;
+    GtkWidget* tb_spacer_l_ = nullptr;
+    GtkWidget* tb_spacer_r_ = nullptr;
 
     struct ActiveDownload { uint64_t id = 0; WebKitDownload* handle = nullptr; };
     AccountSession account_;
@@ -264,6 +285,10 @@ private:
     std::vector<std::string> closed_tabs_stack_;
     BrowserTab* current_tab_ = nullptr;
     BrowserTab* split_tab_ = nullptr;
+    BrowserTab* last_web_tab_ = nullptr;  // most recently focused http(s) tab (extension actions)
+    bool ui_ready_ = false;               // false while init_ui restores the session
+    bool vote_in_flight_ = false;         // one anonymous reskin vote request at a time
+    bool beta_layout_touched_ = false;    // apply_beta_layout() rearranged the widget tree at least once
     WebKitWebView* fullscreen_view_ = nullptr;
     bool page_is_loading_ = false;
     bool is_html_fullscreen_ = false;
@@ -272,6 +297,9 @@ private:
     bool fs_restore_panel_ = false;
     bool fs_restore_split_ = false;
     bool fs_restore_notebook_ = false;
+
+    // HOR EYE US Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
+    std::unique_ptr<passkeys::GtkPasskeyBridge> passkeys_;
 };
 
 #else

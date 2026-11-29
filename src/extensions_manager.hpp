@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace horeyeus {
@@ -27,6 +28,10 @@ struct HoreyeusExtension {
     bool global = true;
     bool enabled = true;
     std::string installed_at;
+    // Optional start-page dock metadata (dev beta layouts).
+    std::string dock_icon;      // eye|lock|book|palette|shield|star|bolt|grid, else empty
+    std::string dock_subtitle;  // plain text, <= 40 chars
+    std::vector<std::pair<std::string, std::string>> dock_actions;  // id -> label, max 4
 };
 
 class ExtensionsManager {
@@ -340,7 +345,10 @@ public:
                 << "\"css_code\":" << js_string_literal(e.css_code) << ","
                 << "\"global\":" << (e.global ? "true" : "false") << ","
                 << "\"enabled\":" << (e.enabled ? "true" : "false") << ","
-                << "\"installed_at\":" << js_string_literal(e.installed_at)
+                << "\"installed_at\":" << js_string_literal(e.installed_at) << ","
+                << "\"dock_icon\":" << js_string_literal(e.dock_icon) << ","
+                << "\"dock_subtitle\":" << js_string_literal(e.dock_subtitle) << ","
+                << "\"dock_actions\":" << js_string_literal(format_dock_actions(e.dock_actions))
                 << "}";
         }
         out << "]";
@@ -365,9 +373,69 @@ public:
         bool has_enabled = false;
         bool eval = extract_json_bool(json, "enabled", has_enabled);
         if (has_enabled) ext.enabled = eval;
+        ext.dock_icon = clean_dock_icon(extract_json_string(json, "dock_icon"));
+        ext.dock_subtitle = clean_dock_subtitle(extract_json_string(json, "dock_subtitle"));
+        ext.dock_actions = parse_dock_actions(extract_json_string(json, "dock_actions"));
         if (ext.version.empty()) ext.version = "1.0.0";
         if (ext.author.empty()) ext.author = "local";
         return ext;
+    }
+
+    // --- dock metadata helpers (validated; safe to render) ---
+    static std::string clean_dock_icon(const std::string& v) {
+        static const char* kIcons[] = {"eye", "lock", "book", "palette", "shield", "star", "bolt", "grid"};
+        for (const char* i : kIcons) if (v == i) return v;
+        return {};
+    }
+    static std::string printable_ascii_or_utf8(const std::string& s, size_t max_chars) {
+        std::string out;
+        size_t chars = 0;
+        for (unsigned char c : s) {
+            if (c < 0x20 || c == 0x7f) continue;       // strip control chars
+            if ((c & 0xC0) != 0x80) {                  // start of a code point
+                if (chars >= max_chars) break;
+                ++chars;
+            }
+            out.push_back(static_cast<char>(c));
+        }
+        size_t b = out.find_first_not_of(' ');
+        size_t e = out.find_last_not_of(' ');
+        return b == std::string::npos ? std::string() : out.substr(b, e - b + 1);
+    }
+    static std::string clean_dock_subtitle(const std::string& v) { return printable_ascii_or_utf8(v, 40); }
+    static bool valid_dock_action_id(const std::string& id) {
+        if (id.empty() || id.size() > 24) return false;
+        for (char c : id) {
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+        }
+        return true;
+    }
+    static std::vector<std::pair<std::string, std::string>> parse_dock_actions(const std::string& raw) {
+        std::vector<std::pair<std::string, std::string>> out;
+        size_t pos = 0;
+        while (pos <= raw.size() && out.size() < 4) {
+            size_t bar = raw.find('|', pos);
+            std::string item = raw.substr(pos, bar == std::string::npos ? std::string::npos : bar - pos);
+            size_t colon = item.find(':');
+            if (colon != std::string::npos) {
+                std::string id = item.substr(0, colon);
+                std::string label = printable_ascii_or_utf8(item.substr(colon + 1), 18);
+                if (valid_dock_action_id(id) && !label.empty()) out.emplace_back(id, label);
+            }
+            if (bar == std::string::npos) break;
+            pos = bar + 1;
+        }
+        return out;
+    }
+    static std::string format_dock_actions(const std::vector<std::pair<std::string, std::string>>& acts) {
+        std::string out;
+        for (const auto& a : acts) {
+            if (!out.empty()) out += "|";
+            std::string label;
+            for (char c : a.second) if (c != '|') label.push_back(c);
+            out += a.first + ":" + label;
+        }
+        return out;
     }
 
 private:
@@ -409,8 +477,11 @@ private:
                 << "site_pattern=" << strip_newlines(ext.site_pattern) << "\n"
                 << "global=" << (ext.global ? "1" : "0") << "\n"
                 << "enabled=" << (ext.enabled ? "1" : "0") << "\n"
-                << "installed_at=" << strip_newlines(ext.installed_at) << "\n"
-                << "---CODE---\n"
+                << "installed_at=" << strip_newlines(ext.installed_at) << "\n";
+            if (!ext.dock_icon.empty()) out << "dock_icon=" << strip_newlines(ext.dock_icon) << "\n";
+            if (!ext.dock_subtitle.empty()) out << "dock_subtitle=" << strip_newlines(ext.dock_subtitle) << "\n";
+            if (!ext.dock_actions.empty()) out << "dock_actions=" << strip_newlines(format_dock_actions(ext.dock_actions)) << "\n";
+            out << "---CODE---\n"
                 << ext.js_code << "\n"
                 << "---CSS---\n"
                 << ext.css_code;
@@ -467,6 +538,9 @@ private:
             else if (k == "global") ext.global = (v == "1" || v == "true");
             else if (k == "enabled") ext.enabled = (v == "1" || v == "true");
             else if (k == "installed_at") ext.installed_at = v;
+            else if (k == "dock_icon") ext.dock_icon = clean_dock_icon(v);
+            else if (k == "dock_subtitle") ext.dock_subtitle = clean_dock_subtitle(v);
+            else if (k == "dock_actions") ext.dock_actions = parse_dock_actions(v);
         }
         if (ext.id.empty()) ext.id = path.stem().string();
         if (ext.id != sanitize_id(ext.id)) return false;

@@ -22,6 +22,8 @@
 #include "extensions_manager.hpp"
 #include "js_payloads.hpp"
 #include "platform.hpp"
+#include "reskin_runtime.hpp"
+#include "updater.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -30,6 +32,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _MSC_VER
@@ -80,7 +83,12 @@ constexpr int kIdMenuThemes = 2012;
 constexpr int kIdMenuExts = 2013;
 constexpr int kIdMenuSettings = 2014;
 constexpr int kIdMenuDevtools = 2015;
+constexpr int kIdMenuChooseReskins = 2099;
+constexpr int kIdMenuReskinBase = 2100;  // + index into beta::presets()
 constexpr UINT kMsgToast = WM_APP + 11;
+constexpr UINT kMsgVoteDone = WM_APP + 12;  // LPARAM: VoteDone* (heap, owned by the receiver)
+
+struct VoteDone { bool ok = false; std::string err; std::string previous; };
 
 std::wstring to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -183,6 +191,8 @@ struct BrowserApp::Impl {
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
         if (config.bridge_token.empty()) config.bridge_token = UserConfig::new_bridge_token();
+        // Installer hand-off (reskins picked in the installer): consumed once, then deleted.
+        if (reskin::consume_seed_file(config, UserConfig::data_root_dir())) config.save();
         account = load_account_session(UserConfig::data_root_dir());
         extensions.init(config.extensions_dir());
     }
@@ -198,7 +208,8 @@ struct BrowserApp::Impl {
                "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config.smooth_media_playback ? "true" : "false") + ";"
                "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
                "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__,bridge:true};"
-               "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));}catch(_){}})();";
+               "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));}catch(_){}})();" +
+               reskin::build_skin_broadcast_js(config);
     }
 
     void sync_theme_to_webview() {
@@ -321,6 +332,7 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
             else if (u.find("horeyeus://notes") == 0) html = build_notes_page_html(config);
+            else if (u.find("horeyeus://reskins") == 0) html = build_reskins_page_html(config, !config.beta.prompted);
             else if (u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0) {
                 std::string tab = "general";
                 if (u.find("horeyeus://extensions") == 0 || u.find("tab=extensions") != std::string::npos) tab = "extensions";
@@ -328,6 +340,8 @@ struct BrowserApp::Impl {
                 else if (u.find("tab=account") != std::string::npos) tab = "account";
                 else if (u.find("tab=themes") != std::string::npos) tab = "themes";
                 else if (u.find("tab=advanced") != std::string::npos) tab = "advanced";
+                else if (u.find("tab=reskins") != std::string::npos) tab = "reskins";
+                else if (u.find("tab=beta") != std::string::npos) tab = "beta";
                 html = build_settings_page_html(config, extensions, tab, &privacy, account);
             } else html = build_home_page_html(bookmarks, config, &privacy, account);
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
@@ -397,6 +411,69 @@ struct BrowserApp::Impl {
         else if (!cmd.empty()) navigate(cmd);
     }
 
+    bool vote_in_flight = false;  // one anonymous reskin vote request at a time
+
+    // Re-renders the visible internal page so it picks up the new look.
+    void reload_reskin_pages() {
+        for (const char* p : {"horeyeus://home", "horeyeus://settings", "horeyeus://reskins", "horeyeus://extensions",
+                              "horeyeus://bookmarks", "horeyeus://downloads", "horeyeus://history", "horeyeus://account"}) {
+            if (current_url.rfind(p, 0) == 0) { navigate(current_url); return; }
+        }
+    }
+
+    // Activates an installed reskin live ("classic" = Original).
+    void switch_reskin(const std::string& id) {
+        if (!beta::find_preset(id)) return;
+        if (!config.beta.is_installed(id) && !beta::dev_enabled()) {
+            set_toast("Reskin not installed: " + reskin::display_name(id) + " (choose it in Reskins first)");
+            return;
+        }
+        const std::string code = config.beta.apply_preset(id);
+        if (!code.empty()) config.import_shared_theme(code, true);
+        if (id == "classic" && reskin::theme_is_reskin_theme(config)) config.set_theme_by_name("obsidian");
+        config.save();
+        sync_theme_to_webview();
+        reload_reskin_pages();
+        set_toast("RESKIN -> " + reskin::display_name(id));
+    }
+
+    // "<fav>:<csv>:1" from the reskins page (explicit consent click). Sent off the UI thread.
+    void send_reskin_vote(const std::string& payload) {
+        const reskin::VoteRequest req = reskin::parse_vote_payload(payload);
+        if (!req.ok) { set_toast("Vote not sent: " + req.error); return; }
+        if (vote_in_flight) { set_toast("Vote not sent: the previous vote is still being sent"); return; }
+        if (config.tor_whole_browser) { set_toast("Vote not sent: Tor mode is on and this build cannot route it through Tor"); return; }
+        if (!beta::valid_vote_id(config.beta.vote_id)) config.beta.vote_id = reskin::new_vote_id();
+        const std::string json = reskin::build_vote_json(config.beta.vote_id, req.favourite, req.picks, updater::kHorEyeUsVersion);
+        if (json.empty()) { set_toast("Vote not sent: invalid vote"); return; }
+        const std::string previous = config.beta.voted;
+        config.beta.vote_consent = true;
+        config.beta.voted = req.voted_text();
+        config.save();
+        vote_in_flight = true;
+        set_toast("Sending anonymous vote...");
+        const std::string url = reskin::vote_url();
+        HWND target = hwnd;
+        std::thread([target, url, json, previous]() {
+            auto* done = new VoteDone{};
+            done->ok = updater::post_json(url, json, done->err);
+            done->previous = previous;
+            if (!PostMessageW(target, kMsgVoteDone, 0, reinterpret_cast<LPARAM>(done))) delete done;  // window already gone
+        }).detach();
+    }
+
+    void on_vote_done(VoteDone* done) {
+        vote_in_flight = false;
+        if (done->ok) {
+            set_toast("Vote counted, thank you");
+        } else {
+            config.beta.voted = done->previous;  // nothing was counted; keep the old state
+            config.save();
+            set_toast("Vote not sent: " + done->err);
+        }
+        if (current_url.rfind("horeyeus://reskins", 0) == 0 || current_url.rfind("horeyeus://settings", 0) == 0) navigate(current_url);
+    }
+
     void handle_message(std::string msg, const std::string& source) {
         if(msg.size()>24*1024*1024)return;
         const std::string prefix="@internal:"+config.bridge_token+":";
@@ -434,6 +511,22 @@ struct BrowserApp::Impl {
             return;
         }
         if(msg=="account_signout:") {account=AccountSession{};clear_account_session(UserConfig::data_root_dir());if(internal_doc)navigate("horeyeus://account/");set_toast("Signed out");return;}
+        if(trusted && msg.rfind("reskins_install:",0)==0) {
+            std::vector<std::string> ids;
+            if(!reskin::parse_ids_csv(msg.substr(16),ids)) {set_toast("Unknown reskin selection.");return;}
+            const std::string before=config.beta.preset;
+            config.beta.set_installed(ids);config.beta.prompted=true;config.save();
+            if(config.beta.preset!=before)switch_reskin("classic");
+            set_toast("RESKINS INSTALLED -> "+std::to_string(config.beta.installed.size())+" (Original always included)");
+            return;
+        }
+        if(trusted && msg.rfind("reskin_switch:",0)==0) {switch_reskin(msg.substr(14));return;}
+        if(trusted && msg.rfind("reskin_vote:",0)==0) {send_reskin_vote(msg.substr(12));return;}
+        if(trusted && msg=="reskins_done") {
+            config.beta.prompted=true;config.save();
+            if(current_url.rfind("horeyeus://reskins",0)==0)navigate(config.homepage);
+            return;
+        }
         if(msg.rfind("cfg_auto_update:",0)==0) {config.auto_update_enabled=msg.substr(16)=="1";config.save();navigate("horeyeus://settings/");return;}
         if(msg.rfind("cfg_strict_trk:",0)==0) {config.strict_tracker_block_on_start=msg.substr(15)=="1";config.save();navigate("horeyeus://settings/?tab=privacy");return;}
         if(msg=="priv_isolate_toggle" || msg=="priv_new_iso_tab")execute_command("isolate");
@@ -568,9 +661,12 @@ struct BrowserApp::Impl {
                                     [this](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT {
                                         BOOL ok=FALSE;args->get_IsSuccess(&ok);internal_doc=pending_internal_doc && ok;
                                         if(ok && !internal_doc)webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
+                                        if(ok)webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
                                         return S_OK;
                                     }).Get(),&token);
-                                navigate(initial_url.empty() ? config.homepage : initial_url);
+                                // First run (fresh install, or first launch after updating from a build without reskins).
+                                if(!config.beta.prompted) navigate("horeyeus://reskins/");
+                                else navigate(initial_url.empty() ? config.homepage : initial_url);
                                 return S_OK;
                             }).Get());
                     return S_OK;
@@ -619,6 +715,17 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 AppendMenuW(hmenu, MF_STRING, kIdMenuExts, L"Extensions Manager");
                 AppendMenuW(hmenu, MF_STRING, kIdMenuSettings, L"All Settings");
                 AppendMenuW(hmenu, MF_STRING, kIdMenuDevtools, L"DevTools Inspector");
+                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, L"Reskin");
+                const auto& reskins = beta::presets();
+                for (size_t i = 0; i < reskins.size(); ++i) {
+                    const std::string rid = reskins[i].id;
+                    if (!impl->config.beta.is_installed(rid)) continue;
+                    const bool on = impl->config.beta.preset == rid || (rid == "classic" && !impl->config.beta.active());
+                    AppendMenuW(hmenu, MF_STRING | (on ? MF_CHECKED : MF_UNCHECKED), kIdMenuReskinBase + static_cast<int>(i),
+                                to_wide(reskin::display_name(rid)).c_str());
+                }
+                AppendMenuW(hmenu, MF_STRING, kIdMenuChooseReskins, L"Choose reskins...");
                 RECT br{}; GetWindowRect(GetDlgItem(hwnd, kIdMenu), &br);
                 TrackPopupMenu(hmenu, TPM_RIGHTALIGN | TPM_TOPALIGN, br.right, br.bottom, 0, hwnd, nullptr);
                 DestroyMenu(hmenu);
@@ -643,7 +750,15 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuExts) impl->navigate("horeyeus://extensions/");
             else if (id == kIdMenuSettings) impl->navigate("horeyeus://settings/");
             else if (id == kIdMenuDevtools && impl->webview) impl->webview->OpenDevToolsWindow();
+            else if (id == kIdMenuChooseReskins) impl->navigate("horeyeus://reskins/");
+            else if (id >= kIdMenuReskinBase && id < kIdMenuReskinBase + static_cast<int>(beta::presets().size()))
+                impl->switch_reskin(beta::presets()[static_cast<size_t>(id - kIdMenuReskinBase)].id);
             else if (id == kIdRunCmd) { wchar_t b[512]={}; GetWindowTextW(impl->cmd_edit, b, 511); SetWindowTextW(impl->cmd_edit, L""); impl->execute_command(to_utf8(b)); }
+            return 0;
+        }
+        case kMsgVoteDone: {
+            std::unique_ptr<VoteDone> done(reinterpret_cast<VoteDone*>(lp));
+            if (done) impl->on_vote_done(done.get());
             return 0;
         }
         case kMsgToast: {
