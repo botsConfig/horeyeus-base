@@ -119,6 +119,7 @@ struct UserConfig {
     bool auto_fullscreen_videos = false;
     bool smooth_media_playback = true;
     bool auto_update_enabled = true;
+    std::string ui_language = "en"; // en | fr | de | ru | es | zh (built-in pages only)
     std::string homepage = "horeyeus://home/";
     std::string extensions_store_url = std::string(kDefaultOrigin) + "/extensions";
     std::string forum_url = std::string(kDefaultOrigin) + "/forum";
@@ -549,6 +550,8 @@ struct UserConfig {
                 strict_tracker_block_on_start = (v == "1" || v == "true");
             } else if (k == "allow_popups") {
                 allow_popups = (v == "1" || v == "true");
+            } else if (k == "ui_language") {
+                ui_language = (v == "fr" || v == "de" || v == "ru" || v == "es" || v == "zh") ? v : "en";
             } else if (k == "vim_mode_enabled") {
                 vim_mode_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "hardware_acceleration") {
@@ -591,6 +594,7 @@ struct UserConfig {
             << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n"
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
             << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
+            << "ui_language=" << ui_language << "\n"
             << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"
             << "strip_tracking_params=" << (strip_tracking_params ? "1" : "0") << "\n"
             << "auto_fullscreen_videos=" << (auto_fullscreen_videos ? "1" : "0") << "\n"
@@ -639,6 +643,7 @@ struct UserConfig {
             << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n"
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
             << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
+            << "ui_language=" << ui_language << "\n"
             << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"
             << "strip_tracking_params=" << (strip_tracking_params ? "1" : "0") << "\n"
             << "auto_fullscreen_videos=" << (auto_fullscreen_videos ? "1" : "0") << "\n"

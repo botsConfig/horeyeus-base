@@ -7,6 +7,7 @@
 #include "passkeys_gtk.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
+#include "ui_i18n.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -1712,6 +1713,7 @@ void BrowserApp::update_privacy_control_buttons() {
 void BrowserApp::init_ui(const std::string& initial_url) {
     // Installer hand-off (reskins picked in the installer): consumed once, then deleted.
     if (reskin::consume_seed_file(config_, UserConfig::data_root_dir())) config_.save();
+    if (ui_i18n::consume_language_seed(config_, UserConfig::data_root_dir())) config_.save();
 
     wdm_ = webkit_website_data_manager_new(
         "base-data-directory", privacy_.data_dir().c_str(),
@@ -3860,13 +3862,22 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     std::string rest = (clean.rfind("horeyeus://", 0) == 0) ? clean.substr(11) : clean;
     size_t slash = rest.find('/');
     std::string host = (slash == std::string::npos) ? rest : rest.substr(0, slash);
+    if (host == "settings") {
+        const std::string pick = ui_i18n::lang_from_uri(uri);
+        if (!pick.empty() && pick != app->config_.ui_language) { app->config_.ui_language = pick; app->config_.save(); }
+    }
+    const bool lang_picker = (host == "settings" || host == "extensions");
+    auto html_mime = "text/html; charset=utf-8";
+    auto send_html = [&](const std::string& html) {
+        finish_scheme_with_string(request, ui_i18n::localize(html, app->config_.ui_language, lang_picker), html_mime);
+    };
 
     if (host == "tor-blocked") {
-        finish_scheme_with_string(request, build_tor_blocked_page_html(app->config_), "text/html; charset=utf-8"); return;
+        send_html(build_tor_blocked_page_html(app->config_)); return;
     }
     if (host == "home" || host.empty()) {
         std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all());
-        finish_scheme_with_string(request, html, "text/html; charset=utf-8");
+        send_html(html);
         return;
     }
     if (host == "logo") {
@@ -3892,19 +3903,19 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         return;
     }
     if (host == "bookmarks") {
-        finish_scheme_with_string(request, build_bookmarks_page_html(app->bookmarks_, app->config_), "text/html; charset=utf-8");
+        send_html(build_bookmarks_page_html(app->bookmarks_, app->config_));
         return;
     }
     if (host == "downloads") {
-        finish_scheme_with_string(request, build_downloads_page_html(app->downloads_, app->config_), "text/html; charset=utf-8");
+        send_html(build_downloads_page_html(app->downloads_, app->config_));
         return;
     }
     if (host == "history") {
-        finish_scheme_with_string(request, build_history_page_html(app->privacy_.history(), app->config_), "text/html; charset=utf-8");
+        send_html(build_history_page_html(app->privacy_.history(), app->config_));
         return;
     }
     if (host == "account") {
-        finish_scheme_with_string(request, build_account_page_html(app->account_, app->config_), "text/html; charset=utf-8");
+        send_html(build_account_page_html(app->account_, app->config_));
         return;
     }
     if (host == "passkeys") {
@@ -3912,16 +3923,15 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         std::vector<passkeys::PasskeyEntry> entries;
         if (app->passkeys_) entries = app->passkeys_->list(&err);
         else err = "HOR EYE US Passkeys is not available.";
-        finish_scheme_with_string(request, build_passkeys_page_html(entries, app->config_, err), "text/html; charset=utf-8");
+        send_html(build_passkeys_page_html(entries, app->config_, err));
         return;
     }
     if (host == "notes") {
-        finish_scheme_with_string(request, build_notes_page_html(app->config_), "text/html; charset=utf-8");
+        send_html(build_notes_page_html(app->config_));
         return;
     }
     if (host == "reskins") {
-        finish_scheme_with_string(request, build_reskins_page_html(app->config_, !app->config_.beta.prompted),
-                                  "text/html; charset=utf-8");
+        send_html(build_reskins_page_html(app->config_, !app->config_.beta.prompted));
         return;
     }
     if (host == "settings" || host == "extensions") {
@@ -3933,13 +3943,10 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         else if (uri.find("tab=advanced") != std::string::npos) tab = "advanced";
         else if (uri.find("tab=reskins") != std::string::npos) tab = "reskins";
         else if (uri.find("tab=beta") != std::string::npos) tab = "beta";
-        finish_scheme_with_string(
-            request,
-            build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_),
-            "text/html; charset=utf-8");
+        send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_));
         return;
     }
-    finish_scheme_with_string(request, "<h1>Unknown horeyeus:// page</h1>", "text/html; charset=utf-8");
+    send_html("<h1>Unknown horeyeus:// page</h1>");
 }
 
 } // namespace horeyeus

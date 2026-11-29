@@ -11,6 +11,7 @@
 #include "passkeys.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
+#include "ui_i18n.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -892,6 +893,7 @@ struct BrowserApp::Impl {
         config.bridge_token=UserConfig::new_bridge_token();
         // Installer hand-off (reskins picked in the installer): consumed once, then deleted.
         if (reskin::consume_seed_file(config, UserConfig::data_root_dir())) config.save();
+        if (ui_i18n::consume_language_seed(config, UserConfig::data_root_dir())) config.save();
         account = load_account_session(UserConfig::data_root_dir());
         shared_store = [WKWebsiteDataStore nonPersistentDataStore];
         extensions.init(config.extensions_dir());
@@ -1141,6 +1143,10 @@ struct BrowserApp::Impl {
 - (void)webView:(WKWebView*)webView startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
     std::string host = urlSchemeTask.request.URL.host ? std::string([urlSchemeTask.request.URL.host UTF8String]) : "home";
     std::string body, mime = "text/html";
+    if (host == "settings" && urlSchemeTask.request.URL.absoluteString) {
+        const std::string pick = horeyeus::ui_i18n::lang_from_uri(std::string([urlSchemeTask.request.URL.absoluteString UTF8String]));
+        if (!pick.empty() && pick != self.impl->config.ui_language) { self.impl->config.ui_language = pick; self.impl->config.save(); }
+    }
     if (host == "logo") { body = horeyeus::load_logo_svg(); mime = "image/svg+xml"; }
     else if (host == "creator") { body = horeyeus::build_creator_arch_svg(self.impl->config.palette().fg); mime = "image/svg+xml"; }
     else if (host == "bookmarks") { body = horeyeus::build_bookmarks_page_html(self.impl->bookmarks, self.impl->config); }
@@ -1169,6 +1175,8 @@ struct BrowserApp::Impl {
         body = horeyeus::build_settings_page_html(self.impl->config, self.impl->extensions, tab, &self.impl->privacy, self.impl->account);
     }
     else { body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account); }
+    if (mime == "text/html")
+        body = horeyeus::ui_i18n::localize(body, self.impl->config.ui_language, host == "settings" || host == "extensions");
     NSData* data = [NSData dataWithBytes:body.data() length:body.size()];
     NSURLResponse* resp = [[NSURLResponse alloc] initWithURL:urlSchemeTask.request.URL
                                                     MIMEType:[NSString stringWithUTF8String:mime.c_str()]

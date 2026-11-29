@@ -70,7 +70,11 @@ Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait pos
 // ---- Reskin choice (hand-off file <data dir>\reskins.seed, read once by the browser) ----
 // Silent installs: /RESKINS=<csv> /RESKINACTIVE=<id> [/RESKINVOTE]. No params + silent = nothing written;
 // the browser's first-run chooser asks instead. Ids: classic terracotta ultraviolet sage avionics abyss.
+// ---- Interface language (first choice; hand-off file <data dir>\language.seed, read once by the browser) ----
+// Silent installs: /LANG=en|fr|de|ru|es|zh. English (US) is the default. Changeable later in Settings.
 var
+  LangPage: TInputOptionWizardPage;
+  CmdLang: String;
   ReskinPage, ReskinUsePage, ReskinVotePage: TInputOptionWizardPage;
   CmdReskins, CmdReskinActive: String;
   CmdReskinVote, CmdReskinGiven: Boolean;
@@ -84,6 +88,34 @@ begin
     3: Result := 'sage';
     4: Result := 'avionics';
     5: Result := 'abyss';
+  else
+    Result := '';
+  end;
+end;
+
+function LangId(I: Integer): String;
+begin
+  case I of
+    0: Result := 'en';
+    1: Result := 'fr';
+    2: Result := 'de';
+    3: Result := 'ru';
+    4: Result := 'es';
+    5: Result := 'zh';
+  else
+    Result := 'en';
+  end;
+end;
+
+function LangLabel(I: Integer): String;
+begin
+  case I of
+    0: Result := 'English (US) - default';
+    1: Result := 'Francais (French)';
+    2: Result := 'Deutsch (German)';
+    3: Result := 'Russkiy (Russian)';
+    4: Result := 'Espanol (Spanish)';
+    5: Result := 'Zhongwen (Simplified Chinese)';
   else
     Result := '';
   end;
@@ -137,6 +169,15 @@ procedure InitializeWizard;
 var
   I: Integer;
 begin
+  CmdLang := Lowercase(ReskinParam('LANG'));
+  LangPage := CreateInputOptionPage(wpWelcome, 'Language',
+    'Which language should HOR EYE US use for its own pages?',
+    'This sets the language of the start page, Settings and the other built-in pages. Websites are not translated. You can change it any time in Settings.',
+    True, False);
+  for I := 0 to 5 do
+    LangPage.Add(LangLabel(I));
+  LangPage.Values[0] := True;
+
   CmdReskins := ReskinParam('RESKINS');
   CmdReskinActive := Lowercase(ReskinParam('RESKINACTIVE'));
   CmdReskinVote := ReskinFlag('RESKINVOTE');
@@ -190,6 +231,8 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
+  if PageID = LangPage.ID then
+    Result := WizardSilent or (CmdLang <> '');
   if (PageID = ReskinPage.ID) or (PageID = ReskinUsePage.ID) or (PageID = ReskinVotePage.ID) then
     Result := WizardSilent or CmdReskinGiven;
 end;
@@ -242,8 +285,42 @@ begin
     SaveStringToFile(AddBackslash(Dir) + 'reskins.seed', 'installed=' + Installed + #10 + 'active=' + Active + #10 + 'vote=0' + #10, False);
 end;
 
+procedure WriteLanguageSeed;
+var
+  I: Integer;
+  Lang, Dir, Base: String;
+begin
+  Lang := '';
+  if CmdLang <> '' then
+  begin
+    for I := 0 to 5 do
+      if CmdLang = LangId(I) then Lang := CmdLang;
+  end
+  else if not WizardSilent then
+  begin
+    for I := 0 to 5 do
+      if LangPage.Values[I] then Lang := LangId(I);
+  end;
+  if Lang = '' then Exit;
+  // Same folder as horeyeus::platform::user_data_dir("horeyeus-base") on Windows.
+  Base := GetEnv('LOCALAPPDATA');
+  if Base <> '' then
+    Dir := AddBackslash(Base) + 'horeyeus-base'
+  else
+  begin
+    Base := GetEnv('USERPROFILE');
+    if Base = '' then Exit;
+    Dir := AddBackslash(Base) + '.horeyeus-base';
+  end;
+  if not ForceDirectories(Dir) then Exit;
+  SaveStringToFile(AddBackslash(Dir) + 'language.seed', Lang + #10, False);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
+    WriteLanguageSeed;
     WriteReskinSeed;
+  end;
 end;

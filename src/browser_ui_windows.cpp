@@ -23,6 +23,7 @@
 #include "js_payloads.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
+#include "ui_i18n.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -193,6 +194,7 @@ struct BrowserApp::Impl {
         if (config.bridge_token.empty()) config.bridge_token = UserConfig::new_bridge_token();
         // Installer hand-off (reskins picked in the installer): consumed once, then deleted.
         if (reskin::consume_seed_file(config, UserConfig::data_root_dir())) config.save();
+        if (ui_i18n::consume_language_seed(config, UserConfig::data_root_dir())) config.save();
         account = load_account_session(UserConfig::data_root_dir());
         extensions.init(config.extensions_dir());
     }
@@ -326,6 +328,11 @@ struct BrowserApp::Impl {
         apply_js_policy();
         if (u.rfind("horeyeus://", 0) == 0) {
             std::string html;
+            const bool lang_page = u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0;
+            if (u.find("horeyeus://settings") == 0) {
+                const std::string pick = ui_i18n::lang_from_uri(u);
+                if (!pick.empty() && pick != config.ui_language) { config.ui_language = pick; config.save(); }
+            }
             if(u=="horeyeus://tor-blocked/") html=build_tor_blocked_page_html(config);
             else if (u.find("horeyeus://bookmarks") == 0) html = build_bookmarks_page_html(bookmarks, config);
             else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config);
@@ -344,6 +351,7 @@ struct BrowserApp::Impl {
                 else if (u.find("tab=beta") != std::string::npos) tab = "beta";
                 html = build_settings_page_html(config, extensions, tab, &privacy, account);
             } else html = build_home_page_html(bookmarks, config, &privacy, account);
+            html = ui_i18n::localize(html, config.ui_language, lang_page);
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
             webview->NavigateToString(to_wide(html).c_str());
         } else {

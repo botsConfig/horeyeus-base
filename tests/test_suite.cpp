@@ -11,6 +11,7 @@
 #endif
 #include "../src/privacy_manager.hpp"
 #include "../src/reskin_runtime.hpp"
+#include "../src/ui_i18n.hpp"
 #include "../src/updater.hpp"
 
 #include <cmath>
@@ -198,6 +199,38 @@ int main(int argc, char** argv) {
               "Invalid beta values in config.ini are ignored");
         bc3.import_config_text("beta_preset=avionics\n");
         CHECK(bc3.beta.preset == "avionics", "Known preset ids load from config.ini");
+
+        // Built-in page languages (ui_i18n.hpp): English default, seed hand-off, URL switch, injection.
+        {
+            namespace ui_i18n = horeyeus::ui_i18n;
+            horeyeus::UserConfig lc;
+            CHECK(lc.ui_language == "en", "ui_language must default to English (US)");
+            lc.import_config_text("ui_language=fr\n");
+            CHECK(lc.ui_language == "fr", "ui_language=fr should load from config text");
+            lc.import_config_text("ui_language=xx\n");
+            CHECK(lc.ui_language == "en", "Unknown ui_language must fall back to English");
+            CHECK(ui_i18n::lang_from_uri("horeyeus://settings/?lang=de") == "de", "lang= parsed from settings URI");
+            CHECK(ui_i18n::lang_from_uri("horeyeus://settings/?tab=themes&lang=zh") == "zh", "lang= parsed after other params");
+            CHECK(ui_i18n::lang_from_uri("horeyeus://settings/?slang=fr").empty(), "slang= must not match lang=");
+            CHECK(ui_i18n::lang_from_uri("horeyeus://settings/?lang=xx").empty(), "Unsupported lang ignored");
+            const std::string page = "<!doctype html><html><head><title>T</title></head><body>Hi</body></html>";
+            CHECK(ui_i18n::localize(page, "en", false) == page, "English pages must be served unchanged");
+            const std::string fr = ui_i18n::localize(page, "fr", false);
+            CHECK(fr.find("__HOREYEUS_FORCE_LANG__=\"fr\"") != std::string::npos && fr.find("__HOREYEUS_I18N__") != std::string::npos,
+                  "French pages get the forced language and dictionary");
+            const std::string en_settings = ui_i18n::localize(page, "en", true);
+            CHECK(en_settings.find("__HOREYEUS_LANG_URL__") != std::string::npos && en_settings.find("__HOREYEUS_I18N__=") == std::string::npos,
+                  "English settings page gets the language picker but no dictionary");
+            const fs::path lang_dir = tmp_root / "horeyeus-language-seed-test";
+            fs::remove_all(lang_dir, ec);
+            fs::create_directories(lang_dir, ec);
+            { std::ofstream lf(lang_dir / "language.seed", std::ios::binary); lf << "RU\n"; }
+            horeyeus::UserConfig sc;
+            CHECK(ui_i18n::consume_language_seed(sc, lang_dir.string()) && sc.ui_language == "ru",
+                  "language.seed should set ui_language");
+            CHECK(!fs::exists(lang_dir / "language.seed"), "language.seed must be deleted after consumption");
+            fs::remove_all(lang_dir, ec);
+        }
 
         // Reskin seed consumption, vote validation, and JSON payload builder (reskin_runtime.hpp).
         {
