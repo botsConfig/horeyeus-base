@@ -232,6 +232,35 @@ int main(int argc, char** argv) {
                   "Toolbar controls become pills when round and rectangles when square");
         }
 
+        // Rebindable shortcuts (keybinds.hpp): canonical form, display, several per action, conflicts, taps.
+        {
+            namespace kb = horeyeus::keybinds;
+            CHECK(kb::canonical("Shift+Ctrl+T") == "ctrl+shift+t" && kb::canonical("ctrl+,") == "ctrl+comma" &&
+                      kb::canonical("Ctrl++") == "ctrl+plus" && kb::canonical("Right Shift") == "shift_r" &&
+                      kb::canonical("ctrl+shift_r").empty() && kb::canonical("ctrl+").empty(),
+                  "canonical() normalizes combos and refuses modifier-only combos with other modifiers");
+            CHECK(kb::display("ctrl+shift+t") == "Ctrl+Shift+T" && kb::display("shift_r") == "Right Shift" &&
+                      kb::display("ctrl+comma") == "Ctrl+,", "display() renders readable combos");
+            CHECK(!kb::is_safe("t") && !kb::is_safe("shift+a") && !kb::is_safe("space") && kb::is_safe("f5") &&
+                      kb::is_safe("ctrl+k") && kb::is_safe("shift_r"), "is_safe() refuses combos that break typing");
+            kb::Keymap km;
+            CHECK(km.match(true, false, false, false, "t") == "new_tab" && km.match(true, false, true, false, "T") == "reopen_tab" &&
+                      km.match(true, false, true, false, "ISO_Left_Tab") == "prev_tab" && km.match(true, false, true, false, "plus") == "zoom_in",
+                  "Default shortcuts match, incl. Shift fallback for Ctrl++");
+            CHECK(km.action_for("shift_r") == "tab_switcher", "Right Shift tap opens the tab switcher by default");
+            CHECK(km.add("new_tab", "Ctrl+K") && km.add("new_tab", "ctrl+n") && km.combos("new_tab").size() == 3,
+                  "An action can have several shortcuts");
+            CHECK(km.add("find", "ctrl+t") && km.match(true, false, false, false, "t") == "find" &&
+                      km.combos("new_tab").size() == 2, "A reused combo moves to the new action");
+            CHECK(!km.add("find", "x") && !km.add("nope", "ctrl+y"), "Unsafe combos and unknown actions are refused");
+            CHECK(km.remove("new_tab", "Ctrl+K") && km.combos("new_tab").size() == 1, "Shortcuts can be removed");
+            kb::Keymap km2; km2.parse(km.serialize());
+            CHECK(km2.combos("new_tab") == km.combos("new_tab") && km2.match(true, false, false, false, "t") == "find",
+                  "Keymap round-trips through keybinds.ini");
+            km2.reset_all();
+            CHECK(km2.match(true, false, false, false, "t") == "new_tab", "reset_all restores defaults");
+        }
+
         // Site modes (site_modes.hpp): parent-domain rules, no TLD match, ini round-trip, base domain.
         {
             namespace sm = horeyeus::site_modes;

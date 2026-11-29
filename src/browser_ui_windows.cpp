@@ -352,6 +352,7 @@ struct BrowserApp::Impl {
                 else if (u.find("tab=advanced") != std::string::npos) tab = "advanced";
                 else if (u.find("tab=reskins") != std::string::npos) tab = "reskins";
                 else if (u.find("tab=beta") != std::string::npos) tab = "beta";
+                else if (u.find("tab=shortcuts") != std::string::npos) tab = "shortcuts";
                 html = build_settings_page_html(config, extensions, tab, &privacy, account);
             } else html = build_home_page_html(bookmarks, config, &privacy, account);
             html = ui_i18n::localize(corners::apply_to_page(html, config.corner_style), config.ui_language, lang_page);

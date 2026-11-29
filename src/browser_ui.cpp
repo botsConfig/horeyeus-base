@@ -241,6 +241,10 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".theme-pill:hover, .theme-pill.theme-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "#find-bar { background-color: " << bar << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#find-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(3) << "px " << px(8) << "px; }\n"
+        << "#tab-switcher { background-color: " << panel << "; border: 2px solid " << accent << "; padding: " << px(14) << "px; }\n"
+        << "#switch-title { color: " << accent << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
+        << ".switch-card { background-color: " << card << "; background-image: none; color: " << fg << "; border: 2px solid " << border << "; padding: " << px(6) << "px; }\n"
+        << ".switch-card.switch-sel, .switch-card:hover { border-color: " << accent << "; }\n"
         << "#site-bar { background-color: " << card << "; border-bottom: 2px solid " << accent << "; padding: " << px(5) << "px " << px(8) << "px; }\n"
         << "#site-bar-lbl { color: " << fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "#site-bar-noask { color: " << muted << "; font-size: " << px(11) << "px; }\n"
@@ -1808,6 +1812,7 @@ void BrowserApp::build_window() {
     }
     horeyeus_signal_connect(window_, "destroy", reinterpret_cast<GCallback>(on_window_destroy), this);
     horeyeus_signal_connect(window_, "key-press-event", reinterpret_cast<GCallback>(on_window_key_press), this);
+    horeyeus_signal_connect(window_, "key-release-event", reinterpret_cast<GCallback>(on_window_key_release), this);
 
     root_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(window_), root_box_);
@@ -2347,6 +2352,7 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     if (!tab) return;
     if (is_html_fullscreen_ && tab->web_view != fullscreen_view_) leave_media_fullscreen(true);
     if (tab == split_tab_) { swap_split_tabs(); return; }
+    if (current_tab_ && current_tab_ != tab) capture_tab_thumb(current_tab_);  // preview for the tab switcher
     current_tab_ = tab;
     if (is_web_uri(tab->uri)) last_web_tab_ = tab;
     if (passkeys_) passkeys_->on_tab_selected(tab->web_view);
@@ -2980,6 +2986,41 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
     bool ctrl = (state & GDK_CONTROL_MASK) != 0;
     bool shift = (state & GDK_SHIFT_MASK) != 0;
     bool alt = (state & GDK_MOD1_MASK) != 0;
+    bool super = (state & GDK_SUPER_MASK) != 0;
+    const gchar* raw_name = gdk_keyval_name(keyval);
+    const std::string key_name = keybinds::key_from_display(raw_name ? raw_name : "");
+
+    // Lone-modifier taps (e.g. Right Shift) fire on release only if nothing else was pressed meanwhile.
+    if (keybinds::is_modifier_key(key_name)) { app->tap_pending_ = key_name; app->tap_time_ = gdk_event_get_time(event); }
+    else app->tap_pending_.clear();
+
+    // Settings > Shortcuts: the next key combo becomes the new shortcut (Esc cancels).
+    if (!app->kb_recording_.empty()) {
+        if (keyval == GDK_KEY_Escape && !ctrl && !alt && !shift) {
+            app->kb_recording_.clear();
+            app->show_status_toast("Shortcut recording cancelled.");
+            return 1;
+        }
+        if (keybinds::is_modifier_key(key_name)) return 1;  // wait: a combo key or a tap on release
+        std::string combo;
+        if (ctrl) combo += "ctrl+";
+        if (alt) combo += "alt+";
+        if (shift) combo += "shift+";
+        if (super) combo += "super+";
+        app->finish_shortcut_recording(combo + key_name);
+        return 1;
+    }
+
+    if (app->switcher_win_) {
+        if (keyval == GDK_KEY_Escape) { app->close_tab_switcher(false); return 1; }
+        if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) { app->close_tab_switcher(true); return 1; }
+        if (keyval == GDK_KEY_Right || keyval == GDK_KEY_Down || keyval == GDK_KEY_Tab) {
+            app->switcher_move(keyval == GDK_KEY_Down ? 4 : 1); return 1;
+        }
+        if (keyval == GDK_KEY_Left || keyval == GDK_KEY_Up || keyval == GDK_KEY_ISO_Left_Tab) {
+            app->switcher_move(keyval == GDK_KEY_Up ? -4 : -1); return 1;
+        }
+    }
 
     if (app->site_bar_ && gtk_widget_is_visible(app->site_bar_) && !ctrl && !alt) {
         if (keyval == GDK_KEY_1 || keyval == 0xffb1) { app->answer_site_mode_bar("iso"); return 1; }
@@ -2988,8 +3029,6 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
         if (keyval == GDK_KEY_Escape) { app->answer_site_mode_bar("cancel"); return 1; }
     }
 
-    if (keyval == GDK_KEY_F11) { app->toggle_browser_fullscreen(); return 1; }
-    if (keyval == GDK_KEY_F12 || (ctrl && shift && (keyval == GDK_KEY_i || keyval == 'I'))) { app->execute_command("devtools"); return 1; }
     if (ctrl && app->config_.vim_mode_enabled && keyval == GDK_KEY_semicolon) { app->open_command_prompt(); return 1; }
     if (app->config_.vim_mode_enabled && keyval == GDK_KEY_colon && !ctrl && !alt) {
         GtkWidget* focused = gtk_window_get_focus(reinterpret_cast<GtkWindow*>(app->window_));
@@ -2997,7 +3036,7 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
         bool in_wv = (app->current_tab_ && focused == reinterpret_cast<GtkWidget*>(app->current_tab_->web_view));
         if (!in_entry && !in_wv) { app->open_command_prompt(); return 1; }
     }
-    if (keyval == GDK_KEY_Escape) {
+    if (keyval == GDK_KEY_Escape && !ctrl && !alt) {
         if (app->menu_popover_ && gtk_widget_is_visible(app->menu_popover_)) {
             gtk_popover_popdown(reinterpret_cast<GtkPopover*>(app->menu_popover_));
             return 1;
@@ -3010,44 +3049,230 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
         if (app->current_tab_ && app->current_tab_->web_view) webkit_web_view_stop_loading(app->current_tab_->web_view);
         return 0;
     }
-    if (ctrl && shift && (keyval == GDK_KEY_t || keyval == 'T')) { app->reopen_closed_tab(); return 1; }
-    if (ctrl && (keyval == GDK_KEY_t || keyval == 'T')) { app->open_tab("horeyeus://home/", true); return 1; }
-    if (ctrl && (keyval == GDK_KEY_w || keyval == 'W')) { app->close_tab(app->current_tab_); return 1; }
-    if (ctrl && (keyval == GDK_KEY_l || keyval == 'L')) {
-        gtk_widget_grab_focus(app->url_entry_);
-        gtk_editable_select_region(reinterpret_cast<GtkEditable*>(app->url_entry_), 0, -1);
-        return 1;
-    }
-    if (ctrl && (keyval == GDK_KEY_f || keyval == 'F')) { app->open_find_bar(); return 1; }
-    if (ctrl && (keyval == GDK_KEY_d || keyval == 'D')) { app->toggle_bookmark_current_page(); return 1; }
-    if (ctrl && (keyval == GDK_KEY_j || keyval == 'J')) { app->open_downloads_page(); return 1; }
-    if (ctrl && (keyval == GDK_KEY_h || keyval == 'H')) { app->open_history_page(); return 1; }
-    if (ctrl && (keyval == GDK_KEY_m || keyval == 'M')) { app->toggle_mute_current_tab(); return 1; }
-    if (ctrl && (keyval == GDK_KEY_p || keyval == 'P')) { app->print_current_page(); return 1; }
-    if (ctrl && keyval == GDK_KEY_comma) { app->open_settings("general"); return 1; }
-    if (ctrl && keyval == GDK_KEY_backslash) { app->toggle_split_screen(); return 1; }
-    if (ctrl && (keyval == GDK_KEY_plus || keyval == GDK_KEY_equal)) { app->adjust_zoom(0.1, false); return 1; }
-    if (ctrl && keyval == GDK_KEY_minus) { app->adjust_zoom(-0.1, false); return 1; }
-    if (ctrl && keyval == GDK_KEY_0) { app->adjust_zoom(0.0, true); return 1; }
-    if (ctrl && keyval == GDK_KEY_Tab) { app->cycle_tab(1); return 1; }
-    if (ctrl && keyval == GDK_KEY_ISO_Left_Tab) { app->cycle_tab(-1); return 1; }
-    if (ctrl && keyval >= GDK_KEY_1 && keyval <= GDK_KEY_9) {
+
+    // Rebindable shortcuts (Settings > Shortcuts).
+    const std::string action = app->keymap_.match(ctrl, alt, shift, super, key_name);
+    if (!action.empty()) { app->run_action(action); return 1; }
+
+    // Fixed: Ctrl+1..9 jump to a tab.
+    if (ctrl && !alt && keyval >= GDK_KEY_1 && keyval <= GDK_KEY_9) {
         app->select_tab_index(static_cast<size_t>(keyval - GDK_KEY_1));
         return 1;
     }
-    if ((ctrl && (keyval == GDK_KEY_r || keyval == 'R')) || keyval == GDK_KEY_F5) {
-        if (app->current_tab_ && app->current_tab_->web_view) webkit_web_view_reload(app->current_tab_->web_view);
-        return 1;
-    }
-    if (alt && keyval == GDK_KEY_Left) {
-        if (app->current_tab_ && app->current_tab_->web_view) webkit_web_view_go_back(app->current_tab_->web_view);
-        return 1;
-    }
-    if (alt && keyval == GDK_KEY_Right) {
-        if (app->current_tab_ && app->current_tab_->web_view) webkit_web_view_go_forward(app->current_tab_->web_view);
-        return 1;
-    }
     return 0;
+}
+
+gboolean BrowserApp::on_window_key_release(GtkWidget*, GdkEvent* event, gpointer data) {
+    auto* app = static_cast<BrowserApp*>(data);
+    guint keyval = 0;
+    gdk_event_get_keyval(event, &keyval);
+    const gchar* raw_name = gdk_keyval_name(keyval);
+    const std::string key_name = keybinds::key_from_display(raw_name ? raw_name : "");
+    if (app->tap_pending_.empty() || key_name != app->tap_pending_) { app->tap_pending_.clear(); return 0; }
+    const guint held_ms = gdk_event_get_time(event) - app->tap_time_;
+    app->tap_pending_.clear();
+    if (held_ms > 400) return 0;  // a held modifier is not a tap
+    if (!app->kb_recording_.empty()) { app->finish_shortcut_recording(key_name); return 1; }
+    const std::string action = app->keymap_.action_for(key_name);
+    if (action.empty()) return 0;
+    app->run_action(action);
+    return 1;
+}
+
+void BrowserApp::run_action(const std::string& id) {
+    WebKitWebView* wv = (current_tab_ && current_tab_->web_view) ? current_tab_->web_view : nullptr;
+    if (id == "tab_switcher") { if (switcher_win_) close_tab_switcher(true); else open_tab_switcher(); }
+    else if (id == "new_tab") open_tab("horeyeus://home/", true);
+    else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true, false);
+    else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
+    else if (id == "reopen_tab") reopen_closed_tab();
+    else if (id == "close_tab") close_tab(current_tab_);
+    else if (id == "next_tab") cycle_tab(1);
+    else if (id == "prev_tab") cycle_tab(-1);
+    else if (id == "focus_url") {
+        gtk_widget_grab_focus(url_entry_);
+        gtk_editable_select_region(reinterpret_cast<GtkEditable*>(url_entry_), 0, -1);
+    }
+    else if (id == "reload") { if (wv) webkit_web_view_reload(wv); }
+    else if (id == "back") { if (wv) webkit_web_view_go_back(wv); }
+    else if (id == "forward") { if (wv) webkit_web_view_go_forward(wv); }
+    else if (id == "find") open_find_bar();
+    else if (id == "bookmark") toggle_bookmark_current_page();
+    else if (id == "downloads") open_downloads_page();
+    else if (id == "history") open_history_page();
+    else if (id == "mute") toggle_mute_current_tab();
+    else if (id == "print") print_current_page();
+    else if (id == "settings") open_settings("general");
+    else if (id == "menu") open_three_dots_menu();
+    else if (id == "split") toggle_split_screen();
+    else if (id == "zoom_in") adjust_zoom(0.1, false);
+    else if (id == "zoom_out") adjust_zoom(-0.1, false);
+    else if (id == "zoom_reset") adjust_zoom(0.0, true);
+    else if (id == "fullscreen") toggle_browser_fullscreen();
+    else if (id == "devtools") execute_command("devtools");
+}
+
+void BrowserApp::start_shortcut_recording(const std::string& action) {
+    const keybinds::Action* a = keybinds::find_action(action);
+    if (!a) return;
+    kb_recording_ = action;
+    tap_pending_.clear();
+    show_status_toast(std::string("Press the new shortcut for \"") + a->label + "\" (Esc cancels). A quick tap on a single modifier such as Right Shift also works.", 10000);
+}
+
+void BrowserApp::finish_shortcut_recording(const std::string& combo) {
+    const std::string action = kb_recording_;
+    kb_recording_.clear();
+    const keybinds::Action* a = keybinds::find_action(action);
+    if (!a) return;
+    const std::string canon = keybinds::canonical(combo);
+    if (!keybinds::is_safe(canon)) {
+        show_status_toast("Not saved: " + keybinds::display(canon.empty() ? combo : canon) +
+                          " would get in the way of typing. Add Ctrl, Alt or Super, or use an F-key.", 8000);
+        return;
+    }
+    const std::string previous = keymap_.action_for(canon);
+    if (!keymap_.add(action, canon)) { show_status_toast("Not saved: that key can't be used as a shortcut."); return; }
+    keymap_.save(UserConfig::data_root_dir());
+    std::string note = keybinds::display(canon) + " -> " + a->label;
+    if (!previous.empty() && previous != action) {
+        const keybinds::Action* p = keybinds::find_action(previous);
+        if (p) note += std::string(" (removed from \"") + p->label + "\")";
+    }
+    show_status_toast("Shortcut saved: " + note, 6000);
+    reload_shortcuts_pages();
+}
+
+void BrowserApp::reload_shortcuts_pages() {
+    for (const auto& t : tabs_) {
+        if (t->uri.rfind("horeyeus://settings", 0) == 0 && t->uri.find("tab=shortcuts") != std::string::npos)
+            load_uri_in_tab(t.get(), "horeyeus://settings/?tab=shortcuts");
+    }
+}
+
+// ==================== TAB SWITCHER WITH PREVIEWS (Right Shift by default) ====================
+
+void BrowserApp::capture_tab_thumb(BrowserTab* tab) {
+    if (!tab || !tab->web_view) return;
+    struct Snap { BrowserApp* app; BrowserTab* tab; };
+    webkit_web_view_get_snapshot(
+        tab->web_view, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE, nullptr,
+        +[](GObject* src, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Snap> snap(static_cast<Snap*>(d));
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            GError* err = nullptr;
+            cairo_surface_t* surf = webkit_web_view_get_snapshot_finish(reinterpret_cast<WebKitWebView*>(src), res, &err);
+            if (err) { g_error_free(err); return; }
+            if (!surf) return;
+            BrowserTab* tab = nullptr;
+            for (auto& t : snap->app->tabs_) if (t.get() == snap->tab) tab = t.get();
+            const int w = cairo_image_surface_get_width(surf), h = cairo_image_surface_get_height(surf);
+            if (tab && w > 0 && h > 0) {
+                GdkPixbuf* full = gdk_pixbuf_get_from_surface(surf, 0, 0, w, h);
+                if (full) {
+                    const int tw = 260, th = std::max(1, h * tw / w);
+                    GdkPixbuf* small = gdk_pixbuf_scale_simple(full, tw, std::min(th, 170), GDK_INTERP_BILINEAR);
+                    g_object_unref(full);
+                    if (small) {
+                        if (tab->thumb) g_object_unref(tab->thumb);
+                        tab->thumb = small;
+                        snap->app->switcher_refresh_card(tab);
+                    }
+                }
+            }
+            cairo_surface_destroy(surf);
+        },
+        new Snap{this, tab});
+}
+
+void BrowserApp::switcher_refresh_card(BrowserTab* tab) {
+    if (!switcher_win_) return;
+    for (size_t i = 0; i < switcher_cards_.size() && i < switcher_images_.size(); ++i) {
+        if (switcher_cards_[i].first == tab && tab->thumb)
+            gtk_image_set_from_pixbuf(switcher_images_[i], tab->thumb);
+    }
+}
+
+void BrowserApp::switcher_move(int delta) {
+    if (switcher_cards_.empty()) return;
+    const long n = static_cast<long>(switcher_cards_.size());
+    long i = static_cast<long>(switcher_index_) + delta;
+    i = ((i % n) + n) % n;
+    gtk_style_context_remove_class(gtk_widget_get_style_context(switcher_cards_[switcher_index_].second), "switch-sel");
+    switcher_index_ = static_cast<size_t>(i);
+    gtk_style_context_add_class(gtk_widget_get_style_context(switcher_cards_[switcher_index_].second), "switch-sel");
+    gtk_widget_grab_focus(switcher_cards_[switcher_index_].second);
+}
+
+void BrowserApp::close_tab_switcher(bool activate) {
+    if (!switcher_win_) return;
+    BrowserTab* pick = (activate && switcher_index_ < switcher_cards_.size()) ? switcher_cards_[switcher_index_].first : nullptr;
+    GtkWidget* w = switcher_win_;
+    switcher_win_ = nullptr;
+    switcher_cards_.clear();
+    switcher_images_.clear();
+    gtk_widget_destroy(w);
+    if (pick) { for (auto& t : tabs_) if (t.get() == pick) { select_tab(pick); break; } }
+}
+
+void BrowserApp::open_tab_switcher() {
+    if (switcher_win_ || tabs_.empty()) return;
+    capture_tab_thumb(current_tab_);
+    switcher_win_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_widget_set_name(switcher_win_, "tab-switcher");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(switcher_win_), "Tabs");
+    gtk_window_set_decorated(reinterpret_cast<GtkWindow*>(switcher_win_), 0);
+    gtk_window_set_skip_taskbar_hint(reinterpret_cast<GtkWindow*>(switcher_win_), 1);
+    gtk_window_set_type_hint(reinterpret_cast<GtkWindow*>(switcher_win_), GDK_WINDOW_TYPE_HINT_DIALOG);
+    gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(switcher_win_), reinterpret_cast<GtkWindow*>(window_));
+    gtk_window_set_modal(reinterpret_cast<GtkWindow*>(switcher_win_), 1);
+    gtk_window_set_position(reinterpret_cast<GtkWindow*>(switcher_win_), 4);
+    horeyeus_signal_connect(switcher_win_, "key-press-event", reinterpret_cast<GCallback>(on_window_key_press), this);
+    horeyeus_signal_connect(switcher_win_, "key-release-event", reinterpret_cast<GCallback>(on_window_key_release), this);
+
+    GtkWidget* outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(switcher_win_), outer);
+    GtkWidget* title = gtk_label_new(("TABS (" + std::to_string(tabs_.size()) + ")   Arrows/Tab move · Enter opens · Esc closes").c_str());
+    gtk_widget_set_name(title, "switch-title");
+    gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(title), 0.0f);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), title, 0, 0, 0);
+    GtkWidget* grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(reinterpret_cast<GtkGrid*>(grid), 10);
+    gtk_grid_set_column_spacing(reinterpret_cast<GtkGrid*>(grid), 10);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), grid, 1, 1, 0);
+
+    struct Pick { BrowserApp* app; size_t index; };
+    size_t i = 0;
+    for (const auto& t : tabs_) {
+        GtkWidget* card = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(card), "switch-card");
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        GtkWidget* img = t->thumb ? gtk_image_new_from_pixbuf(t->thumb) : gtk_image_new();
+        gtk_widget_set_size_request(img, 260, 146);
+        std::string label = t->custom_title.empty() ? t->title : t->custom_title;
+        if (t->tor_enabled) label = "[TOR] " + label;
+        else if (t->isolated) label = "[ISO] " + label;
+        GtkWidget* lbl = gtk_label_new(label.c_str());
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 30);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), img, 0, 0, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), lbl, 0, 0, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(card), box);
+        g_signal_connect_data(card, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            auto* p = static_cast<Pick*>(d);
+            p->app->switcher_index_ = p->index;
+            p->app->close_tab_switcher(true);
+        }), new Pick{this, i}, +[](gpointer d, void*) { delete static_cast<Pick*>(d); }, 0);
+        gtk_grid_attach(reinterpret_cast<GtkGrid*>(grid), card, static_cast<gint>(i % 4), static_cast<gint>(i / 4), 1, 1);
+        switcher_cards_.push_back({t.get(), card});
+        switcher_images_.push_back(img);
+        if (t.get() == current_tab_) switcher_index_ = i;
+        ++i;
+    }
+    gtk_widget_show_all(switcher_win_);
+    if (switcher_index_ >= switcher_cards_.size()) switcher_index_ = 0;
+    // Start on the next tab so a tap + Enter flips between the two most recent tabs.
+    switcher_move(switcher_cards_.size() > 1 ? 1 : 0);
 }
 
 void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
@@ -3605,6 +3830,19 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         } else {
             app->show_status_toast("Invalid shared theme code or .ptheme format.");
         }
+    } else if (msg.rfind("kb_record:", 0) == 0) {
+        app->start_shortcut_recording(msg.substr(10));
+    } else if (msg.rfind("kb_del:", 0) == 0) {
+        const std::string v = msg.substr(7);
+        const size_t bar = v.find('|');
+        if (bar != std::string::npos && app->keymap_.remove(v.substr(0, bar), v.substr(bar + 1)))
+            app->keymap_.save(UserConfig::data_root_dir());
+    } else if (msg.rfind("kb_reset:", 0) == 0) {
+        app->keymap_.reset(msg.substr(9));
+        app->keymap_.save(UserConfig::data_root_dir());
+    } else if (msg == "kb_reset_all") {
+        app->keymap_.reset_all();
+        app->keymap_.save(UserConfig::data_root_dir());
     } else if (msg.rfind("site_mode_set:", 0) == 0) {
         const std::string v = msg.substr(14);
         const size_t eq = v.find('=');
@@ -4130,6 +4368,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         else if (uri.find("tab=advanced") != std::string::npos) tab = "advanced";
         else if (uri.find("tab=reskins") != std::string::npos) tab = "reskins";
         else if (uri.find("tab=beta") != std::string::npos) tab = "beta";
+        else if (uri.find("tab=shortcuts") != std::string::npos) tab = "shortcuts";
         send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_));
         return;
     }

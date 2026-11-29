@@ -116,6 +116,8 @@ inline std::string canonical(const std::string& text) {
         else return "";
     }
     if (key.empty() || key.size() > 24) return "";
+    static const char* kModWords[] = {"ctrl", "control", "primary", "alt", "option", "shift", "super", "win", "meta", "cmd"};
+    for (const char* m : kModWords) if (key == m) return "";  // "Ctrl+" has no key
     for (char c : key) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return "";
     if (is_modifier_key(key)) return (ctrl || alt || shift || super) ? "" : key;  // taps stand alone
     std::string out;
@@ -124,6 +126,21 @@ inline std::string canonical(const std::string& text) {
     if (shift) out += "shift+";
     if (super) out += "super+";
     return out + key;
+}
+
+// False for combos that would break normal typing: a printable key (letter, digit, punctuation,
+// space, Enter, Backspace, Tab...) with no Ctrl/Alt/Super. F-keys, navigation keys and taps are fine.
+inline bool is_safe(const std::string& combo) {
+    const std::string c = canonical(combo);
+    if (c.empty()) return false;
+    if (is_modifier_key(c)) return true;
+    if (c.find("ctrl+") != std::string::npos || c.find("alt+") != std::string::npos || c.find("super+") != std::string::npos)
+        return true;
+    const std::string key = c.substr(c.rfind('+') == std::string::npos ? 0 : c.rfind('+') + 1);
+    if (key.size() >= 2 && key[0] == 'f' && std::isdigit(static_cast<unsigned char>(key[1]))) return true;
+    static const char* kNav[] = {"escape", "insert", "home", "end", "page_up", "page_down", "pause", "print", "menu"};
+    for (const char* k : kNav) if (key == k) return true;
+    return false;
 }
 
 // "ctrl+shift+t" -> "Ctrl+Shift+T", "shift_r" -> "Right Shift".
@@ -166,7 +183,7 @@ public:
     // Adds a shortcut to an action; the combo is taken away from any other action first.
     bool add(const std::string& action, const std::string& combo_text) {
         const std::string c = canonical(combo_text);
-        if (c.empty() || !find_action(action)) return false;
+        if (c.empty() || !find_action(action) || !is_safe(c)) return false;
         for (const auto& a : actions()) {
             if (a.id == action) continue;
             auto list = combos(a.id);

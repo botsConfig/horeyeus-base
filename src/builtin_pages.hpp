@@ -4,6 +4,7 @@
 #include "builtin_extra_pages.hpp"
 #include "config.hpp"
 #include "corner_style.hpp"
+#include "keybinds.hpp"
 #include "site_modes.hpp"
 #include "extensions_manager.hpp"
 #include "notes_page.hpp"
@@ -1240,6 +1241,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<button class=\"tab-btn" << (active_tab == "themes" ? " active" : "") << "\" data-tab=\"themes\" onclick=\"showTab('themes')\">THEMES (7)</button>"
         << "<button class=\"tab-btn" << (active_tab == "extensions" ? " active" : "") << "\" data-tab=\"extensions\" onclick=\"showTab('extensions')\">EXTENSIONS (" << exts.all().size() << ")</button>"
         << "<button class=\"tab-btn" << (active_tab == "reskins" ? " active" : "") << "\" data-tab=\"reskins\" onclick=\"showTab('reskins')\">RESKINS</button>"
+        << "<button class=\"tab-btn" << (active_tab == "shortcuts" ? " active" : "") << "\" data-tab=\"shortcuts\" onclick=\"showTab('shortcuts')\">SHORTCUTS</button>"
         << "<button class=\"tab-btn" << (active_tab == "advanced" ? " active" : "") << "\" data-tab=\"advanced\" onclick=\"showTab('advanced')\">ADVANCED</button>"
         << (beta::dev_enabled() ? std::string("<button class=\"tab-btn") + (active_tab == "beta" ? " active" : "") + "\" data-tab=\"beta\" onclick=\"showTab('beta')\">DEVELOPER BETA</button>" : std::string())
         << "</div>";
@@ -1387,6 +1389,34 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
 
     out << build_reskins_settings_pane_html(cfg, active_tab == "reskins");
     if (beta::dev_enabled()) out << build_beta_settings_pane_html(cfg, active_tab == "beta");
+
+    // === PANE: SHORTCUTS (rebindable, several per action; recorded natively, no bridge payloads) ===
+    {
+        keybinds::Keymap km;
+        km.load(UserConfig::data_root_dir());
+        out << "<div id=\"pane-shortcuts\" class=\"pane" << (active_tab == "shortcuts" ? " active" : "") << "\">"
+            << "<div class=\"card\"><h2>Keyboard shortcuts</h2>"
+            << "<div class=\"muted\" style=\"margin-bottom:12px;\">Every action can have several shortcuts. Press <strong>+ Add</strong>, then press the keys "
+            << "(Esc cancels). A quick tap on a single modifier, such as Right Shift, also works. A shortcut already used elsewhere moves to the new action. "
+            << "Ctrl+1&hellip;9 always jump to a tab.</div>"
+            << "<button class=\"btn btn-del\" onclick=\"post('kb_reset_all')\">RESET ALL TO DEFAULTS</button></div>"
+            << "<div class=\"card\">";
+        for (const auto& a : keybinds::actions()) {
+            const auto list = km.combos(a.id);
+            out << "<div class=\"row\"><div><strong>" << html_escape(a.label) << "</strong>";
+            if (km.overrides.count(a.id)) out << "<div class=\"muted\">Changed</div>";
+            out << "</div><div style=\"display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end\">";
+            if (list.empty()) out << "<span class=\"muted\">No shortcut</span>";
+            for (const auto& c : list) {
+                out << "<span class=\"badge\" translate=\"no\" style=\"display:inline-flex;gap:6px;align-items:center\"><kbd>" << html_escape(keybinds::display(c)) << "</kbd>"
+                    << "<button type=\"button\" class=\"btn\" style=\"padding:0 6px;font-size:10px\" title=\"Remove\" onclick=\"post('kb_del:" << a.id << "|" << html_escape(c) << "')\">&times;</button></span>";
+            }
+            out << "<button class=\"btn\" onclick=\"post('kb_record:" << a.id << "')\">+ Add</button>";
+            if (km.overrides.count(a.id)) out << "<button class=\"btn\" onclick=\"post('kb_reset:" << a.id << "')\">Reset</button>";
+            out << "</div></div>";
+        }
+        out << "</div></div>";
+    }
 
     // === PANE 4: ADVANCED (CONFIG + COLLAPSED OPTIONAL VIM MODE) ===
     out << "<div id=\"pane-advanced\" class=\"pane" << (active_tab == "advanced" ? " active" : "") << "\">"

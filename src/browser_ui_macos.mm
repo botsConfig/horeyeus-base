@@ -1175,6 +1175,7 @@ struct BrowserApp::Impl {
         else if (full.find("tab=advanced") != std::string::npos) tab = "advanced";
         else if (full.find("tab=reskins") != std::string::npos) tab = "reskins";
         else if (full.find("tab=beta") != std::string::npos) tab = "beta";
+        else if (full.find("tab=shortcuts") != std::string::npos) tab = "shortcuts";
         body = horeyeus::build_settings_page_html(self.impl->config, self.impl->extensions, tab, &self.impl->privacy, self.impl->account);
     }
     else { body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account); }

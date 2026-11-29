@@ -41,6 +41,9 @@ struct BrowserTab {
     bool tor_enabled = false;
     bool muted = false;
     bool reader_mode = false;
+    std::string custom_title;       // set from the tab's right-click menu ("" = page title)
+    GdkPixbuf* thumb = nullptr;     // last preview for the tab switcher
+    ~BrowserTab() { if (thumb) g_object_unref(thumb); }
 };
 
 class BrowserApp {
@@ -168,6 +171,24 @@ private:
 
     // GTK / WebKit static signal trampolines
     static gboolean on_window_key_press(GtkWidget* widget, GdkEvent* event, gpointer data);
+    static gboolean on_window_key_release(GtkWidget* widget, GdkEvent* event, gpointer data);
+    // Rebindable shortcuts (keybinds.hpp) and the tab switcher with previews.
+    void run_action(const std::string& id);
+    void start_shortcut_recording(const std::string& action);
+    void finish_shortcut_recording(const std::string& combo);
+    void reload_shortcuts_pages();
+    std::string kb_recording_;
+    std::string tap_pending_;
+    guint tap_time_ = 0;
+    void capture_tab_thumb(BrowserTab* tab);
+    void open_tab_switcher();
+    void close_tab_switcher(bool activate);
+    void switcher_move(int delta);
+    void switcher_refresh_card(BrowserTab* tab);
+    GtkWidget* switcher_win_ = nullptr;
+    std::vector<std::pair<BrowserTab*, GtkWidget*>> switcher_cards_;  // tab -> card button
+    std::vector<GtkWidget*> switcher_images_;
+    size_t switcher_index_ = 0;
     static void on_window_destroy(GtkWidget* widget, gpointer data);
     static void on_back_clicked(GtkButton* btn, gpointer data);
     static void on_forward_clicked(GtkButton* btn, gpointer data);
