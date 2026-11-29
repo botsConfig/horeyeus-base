@@ -9,6 +9,7 @@
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
+#include "page_actions.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -673,7 +674,8 @@ void BrowserApp::switch_reskin(const std::string& id) {
         return;
     }
     const std::string code = config_.beta.apply_preset(id);
-    if (!code.empty()) config_.import_shared_theme(code, true);
+    // The reskin brings its own colours only while the user has not picked colours separately.
+    if (!code.empty() && config_.theme_follows_reskin) config_.import_shared_theme(code, true);
     // Back to Original: drop the reskin's theme too (a theme the user picked themselves stays).
     if (id == "classic" && reskin::theme_is_reskin_theme(config_)) config_.set_theme_by_name("obsidian");
     config_.save();
@@ -3266,7 +3268,12 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
     for (auto& tab : app->tabs_) if(tab->content_manager == manager) {sender=tab.get();break;}
     if (!sender || !sender->web_view) return;
     const char* source = webkit_web_view_get_uri(sender->web_view);
-    std::string source_uri = source ? source : "";
+    handle_page_message(app, sender, source ? source : "", std::move(msg));
+}
+
+// Shared by the WebKit message bridge and the token-checked horeyeus://act/ route (route_page_action).
+void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::string source_uri, std::string msg) {
+    if (!app || !sender || !sender->web_view) return;
     const std::string prefix = "@internal:" + app->config_.bridge_token + ":";
     const std::string src_origin = origin_of_url(source_uri);
     const std::string allowed_proj_origin = origin_of_url(
@@ -3449,7 +3456,17 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
     } else if (msg == "cfg_theme:cycle") {
         app->cycle_theme();
     } else if (msg.rfind("cfg_theme:", 0) == 0) {
-        app->set_theme(msg.substr(10));
+        const std::string want = msg.substr(10);
+        if (want == "reskin") {
+            // Back to the active reskin's own colours (Original falls back to Obsidian).
+            app->config_.theme_follows_reskin = true;
+            const std::string code = beta::preset_theme_code(app->config_.beta.preset);
+            if (!code.empty() && app->config_.import_shared_theme(code, true)) app->set_theme("custom");
+            else app->set_theme("obsidian");
+        } else {
+            app->config_.theme_follows_reskin = false;
+            app->set_theme(want);
+        }
     } else if (msg.rfind("theme_import:", 0) == 0 || msg.rfind("theme_install:", 0) == 0) {
         const size_t off = (msg.rfind("theme_install:", 0) == 0) ? 14 : 13;
         if (app->config_.import_shared_theme(msg.substr(off), true)) {
@@ -3877,9 +3894,31 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     const bool lang_picker = (host == "settings" || host == "extensions");
     auto html_mime = "text/html; charset=utf-8";
     auto send_html = [&](const std::string& html) {
-        finish_scheme_with_string(request, ui_i18n::localize(corners::apply_to_page(html, app->config_.corner_style), app->config_.ui_language, lang_picker), html_mime);
+        finish_scheme_with_string(request,
+            ui_i18n::localize(corners::apply_to_page(html, app->config_.corner_style), app->config_.ui_language, lang_picker) +
+                page_actions::route_script(app->config_.bridge_token),
+            html_mime);
     };
 
+    if (host == "act") {
+        // Page actions routed around the message bridge (page_actions.hpp); token-checked like the bridge.
+        const page_actions::ActRequest act = page_actions::parse_act(uri, app->config_.bridge_token);
+        BrowserTab* sender = nullptr;
+        WebKitWebView* req_view = webkit_uri_scheme_request_get_web_view(request);
+        for (auto& t : app->tabs_) if (t->web_view == req_view) { sender = t.get(); break; }
+        bool replay = false;
+        for (const auto& n : app->recent_act_nonces_) if (!act.nonce.empty() && n == act.nonce) replay = true;
+        if (act.ok && sender && !replay) {
+            if (!act.nonce.empty()) {
+                app->recent_act_nonces_.push_back(act.nonce);
+                if (app->recent_act_nonces_.size() > 64) app->recent_act_nonces_.pop_front();
+            }
+            const std::string prefix = "@internal:" + app->config_.bridge_token + ":";
+            for (const auto& m : act.messages) handle_page_message(app, sender, act.back, prefix + m);
+        }
+        finish_scheme_with_string(request, page_actions::return_page(act.back), html_mime);
+        return;
+    }
     if (host == "tor-blocked") {
         send_html(build_tor_blocked_page_html(app->config_)); return;
     }

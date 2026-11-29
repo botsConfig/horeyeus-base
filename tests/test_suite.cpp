@@ -13,6 +13,9 @@
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
 #include "../src/corner_style.hpp"
+#include "../src/page_actions.hpp"
+#include "../src/keybinds.hpp"
+#include "../src/site_modes.hpp"
 #include "../src/updater.hpp"
 
 #include <cmath>
@@ -200,6 +203,34 @@ int main(int argc, char** argv) {
               "Invalid beta values in config.ini are ignored");
         bc3.import_config_text("beta_preset=avionics\n");
         CHECK(bc3.beta.preset == "avionics", "Known preset ids load from config.ini");
+
+        // Page actions routed around the bridge (page_actions.hpp): token required, batched, back stays internal.
+        {
+            namespace pa = horeyeus::page_actions;
+            const std::string tok = "abc123";
+            auto a = pa::parse_act("horeyeus://act/?t=abc123&m=reskins_install%3Aclassic%2Cabyss&m=reskin_switch%3Aabyss&n=x1&back=horeyeus%3A%2F%2Freskins%2F", tok);
+            CHECK(a.ok && a.messages.size() == 2 && a.messages[0] == "reskins_install:classic,abyss" &&
+                      a.messages[1] == "reskin_switch:abyss" && a.back == "horeyeus://reskins/" && a.nonce == "x1",
+                  "parse_act decodes batched messages, nonce and back page");
+            CHECK(!pa::parse_act("horeyeus://act/?t=wrong&m=priv_js_toggle", tok).ok, "Wrong token must be rejected");
+            CHECK(!pa::parse_act("horeyeus://act/?m=priv_js_toggle", tok).ok, "Missing token must be rejected");
+            CHECK(!pa::parse_act("horeyeus://act/?t=abc123&m=x", "").ok, "Empty bridge token never authorizes");
+            CHECK(pa::parse_act("horeyeus://act/?t=abc123&m=x&back=https%3A%2F%2Fevil.example%2F", tok).back == "horeyeus://home/",
+                  "back must stay on a horeyeus:// page");
+            CHECK(pa::return_page("horeyeus://settings/?tab=themes').alert(1)//").find("').alert") == std::string::npos,
+                  "return_page strips quote characters from back");
+            CHECK(pa::route_script("tok<>\"1").find("<>") == std::string::npos, "route_script keeps only token characters");
+            horeyeus::UserConfig rc;
+            CHECK(rc.theme_follows_reskin, "Reskins bring their colours by default");
+            rc.import_config_text("theme_follows_reskin=0\n");
+            CHECK(!rc.theme_follows_reskin, "theme_follows_reskin=0 loads from config");
+            CHECK(!horeyeus::beta::preset_theme_code("abyss").empty() && horeyeus::beta::preset_theme_code("classic").empty(),
+                  "preset_theme_code returns reskin colours, none for Original");
+            CHECK(horeyeus::corners::gtk_css("round", 1.0).find("#url-entry") != std::string::npos &&
+                      horeyeus::corners::gtk_css("round", 1.0).find("999px") != std::string::npos &&
+                      horeyeus::corners::gtk_css("square", 1.0).find("#menu-btn") != std::string::npos,
+                  "Toolbar controls become pills when round and rectangles when square");
+        }
 
         // Themes -> Corners (corner_style.hpp): theme default changes nothing; square/round/angled apply.
         {

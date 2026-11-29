@@ -54,7 +54,8 @@ inline std::string page_css(const std::string& style) {
     if (style == "round") {
         return std::string(kBoxes) + ",[class*=\"panel\"],[class*=\"box\"],section,fieldset,pre,img,"
                "[class*=\"tab-\"],.tab{border-radius:10px!important}"
-               "code,kbd,[class*=\"badge\"],[class*=\"chip\"],.swatch{border-radius:6px!important}";
+               "code,kbd,[class*=\"badge\"],[class*=\"chip\"],.swatch{border-radius:6px!important}"
+               "button,.btn,[class*=\"btn\"],input[type=\"text\"],input[type=\"search\"],input[type=\"url\"]{border-radius:999px!important}";
     }
     if (style == "angle-s" || style == "angle-l") {
         const char* cut = (style == "angle-s") ? "4px" : "9px";
@@ -98,9 +99,15 @@ inline std::string gtk_css(const std::string& style, double ui_scale) {
     if (style == "round") r = px(8);
     else if (style == "angle-s") r = px(2);
     else if (style == "angle-l") r = px(4);
-    return "button, entry, popover, popover.menu-popover, scrollbar slider, .panel-summary, .theme-pill, #sec-badge, "
-           ".tab-item, .tab-item.tab-active, .tab-item.tab-split, .tab-item.tab-iso, .tab-item.tab-tor, .tab-close "
-           "{ border-radius: " + std::to_string(r) + "px; }\n";
+    std::string css = "button, entry, popover, popover.menu-popover, scrollbar slider, .panel-summary, .theme-pill, #sec-badge, "
+                      ".tab-item, .tab-item.tab-active, .tab-item.tab-split, .tab-item.tab-iso, .tab-item.tab-tor, .tab-close "
+                      "{ border-radius: " + std::to_string(r) + "px; }\n";
+    // Toolbar controls next to the address bar: rectangles (square), ellipses/pills (round), tight corners
+    // (angled). Named explicitly so reskin rules cannot override them; their sizes are left untouched.
+    const std::string bar_r = (style == "round") ? "999px" : (std::to_string(r) + "px");
+    css += ".plain-btn, #downloads-btn, #share-btn, #menu-btn, #privacy-btn, #sec-badge, #url-entry, "
+           "#downloads-btn.dl-active, #privacy-btn.panel-active { border-radius: " + bar_r + "; }\n";
+    return css;
 }
 
 } // namespace horeyeus::corners

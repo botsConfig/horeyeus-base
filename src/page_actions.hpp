@@ -1,0 +1,108 @@
+#pragma once
+// HOR EYE US page actions without the WebKit message bridge (by roman a. s. arco).
+// Built-in horeyeus:// pages call post('<message>'). On builds where the script-message bridge does not
+// deliver, the page's post() is replaced after load by one that batches messages and navigates to
+//   horeyeus://act/?t=<bridge token>&m=<msg>[&m=<msg>...]&back=<horeyeus:// page>
+// The scheme handler checks the token (same secret as the bridge's "@internal:<token>:" prefix, so web
+// pages cannot forge it), runs each message through the same handler the bridge uses, then returns to
+// the page it came from. The bridge itself is unchanged.
+
+#include <cctype>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace horeyeus::page_actions {
+
+inline std::string url_decode(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c == '+') out.push_back(' ');
+        else if (c == '%' && i + 2 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1])) &&
+                 std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
+            out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16)));
+            i += 2;
+        } else out.push_back(c);
+    }
+    return out;
+}
+
+// All key/value pairs of a URL's query, in order (repeated keys kept), percent-decoded.
+inline std::vector<std::pair<std::string, std::string>> parse_query(const std::string& uri) {
+    std::vector<std::pair<std::string, std::string>> out;
+    size_t q = uri.find('?');
+    if (q == std::string::npos) return out;
+    size_t end = uri.find('#', q);
+    const std::string qs = uri.substr(q + 1, end == std::string::npos ? std::string::npos : end - q - 1);
+    size_t start = 0;
+    while (start <= qs.size()) {
+        size_t amp = qs.find('&', start);
+        const std::string part = qs.substr(start, amp == std::string::npos ? std::string::npos : amp - start);
+        start = (amp == std::string::npos) ? qs.size() + 1 : amp + 1;
+        if (part.empty()) continue;
+        size_t eq = part.find('=');
+        if (eq == std::string::npos) out.emplace_back(url_decode(part), "");
+        else out.emplace_back(url_decode(part.substr(0, eq)), url_decode(part.substr(eq + 1)));
+    }
+    return out;
+}
+
+inline std::string first(const std::vector<std::pair<std::string, std::string>>& q, const std::string& key) {
+    for (const auto& kv : q) if (kv.first == key) return kv.second;
+    return "";
+}
+
+struct ActRequest {
+    bool ok = false;
+    std::vector<std::string> messages;
+    std::string back = "horeyeus://home/";
+    std::string nonce;
+};
+
+// Validates a horeyeus://act/ URI against the bridge token. back must be a horeyeus:// page.
+inline ActRequest parse_act(const std::string& uri, const std::string& token) {
+    ActRequest r;
+    if (token.empty() || uri.size() > 256 * 1024) return r;
+    const auto q = parse_query(uri);
+    if (first(q, "t") != token) return r;
+    for (const auto& kv : q) {
+        if (kv.first == "m" && !kv.second.empty() && r.messages.size() < 16) r.messages.push_back(kv.second);
+    }
+    r.nonce = first(q, "n").substr(0, 64);
+    const std::string back = first(q, "back");
+    if (back.rfind("horeyeus://", 0) == 0 && back.rfind("horeyeus://act", 0) != 0 && back.find('"') == std::string::npos &&
+        back.find('<') == std::string::npos)
+        r.back = back;
+    r.ok = !r.messages.empty();
+    return r;
+}
+
+// Page that sends the user straight back without adding a history entry.
+inline std::string return_page(const std::string& back) {
+    std::string safe;
+    for (char c : back) {
+        if (c == '\\' || c == '\'' || c == '"' || c == '<' || c == '>') continue;
+        safe.push_back(c);
+    }
+    return "<!doctype html><meta charset=utf-8><title>HOR EYE US</title><body style=\"background:#090B10\">"
+           "<script>location.replace('" + safe + "')</script></body>";
+}
+
+// Script injected into built-in pages (GTK): reroutes post() through horeyeus://act/ after load.
+inline std::string route_script(const std::string& token) {
+    std::string tok;
+    for (char c : token) if (std::isalnum(static_cast<unsigned char>(c))) tok.push_back(c);
+    return "<script>(function(){var T='" + tok + "',Q=[],timer=0;"
+           "function flush(){timer=0;if(!Q.length)return;var u='horeyeus://act/?t='+T;"
+           "Q.forEach(function(m){u+='&m='+encodeURIComponent(m);});Q=[];"
+           "u+='&n='+Date.now().toString(36)+Math.random().toString(36).slice(2);"
+           "u+='&back='+encodeURIComponent(location.href);location.replace(u);}"
+           "function routed(m){m=String(m);if(m.length>60000)return;Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
+           "function install(){window.post=routed;}"
+           "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install);else install();"
+           "window.addEventListener('load',install);})();</script>";
+}
+
+} // namespace horeyeus::page_actions

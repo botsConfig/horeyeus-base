@@ -7,6 +7,7 @@
 #include "tor_proxy.hpp"
 
 #include <memory>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -192,6 +193,7 @@ private:
     static void on_find_changed(GtkEntry* entry, gpointer data);
     static gboolean on_find_key_press(GtkWidget* widget, GdkEvent* event, gpointer data);
     static void on_script_message(WebKitUserContentManager* ucm, WebKitJavascriptResult* res, gpointer data);
+    static void handle_page_message(BrowserApp* app, BrowserTab* sender, std::string source_uri, std::string msg);
     static void on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpointer data);
     static gboolean on_load_failed(WebKitWebView* view, WebKitLoadEvent ev,
                                    const gchar* failing_uri, GError* error, gpointer data);
@@ -202,6 +204,7 @@ private:
     static gboolean on_enter_fullscreen(WebKitWebView* view, gpointer data);
     static gboolean on_leave_fullscreen(WebKitWebView* view, gpointer data);
     static void on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer data);
+    std::deque<std::string> recent_act_nonces_;  // horeyeus://act/ replay guard
 
     PrivacyManager& privacy_;
     BookmarkManager& bookmarks_;

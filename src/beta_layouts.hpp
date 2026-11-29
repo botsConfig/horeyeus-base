@@ -121,6 +121,12 @@ inline const Preset* find_preset(const std::string& id) {
     return nullptr;
 }
 
+// PTHEME1 colours a reskin ships with ("" for Original / unknown ids).
+inline std::string preset_theme_code(const std::string& id) {
+    const Preset* p = find_preset(id);
+    return (p && p->theme_code) ? std::string(p->theme_code) : std::string();
+}
+
 inline bool valid_value(const std::string& key, const std::string& value) {
     const Option* o = find_option(key);
     if (!o) return false;

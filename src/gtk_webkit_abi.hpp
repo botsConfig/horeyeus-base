@@ -474,6 +474,7 @@ void webkit_web_context_register_uri_scheme(WebKitWebContext* context,
                                             gpointer user_data,
                                             GDestroyNotify user_data_destroy_func);
 const gchar* webkit_uri_scheme_request_get_uri(WebKitURISchemeRequest* request);
+WebKitWebView* webkit_uri_scheme_request_get_web_view(WebKitURISchemeRequest* request);
 void webkit_uri_scheme_request_finish(WebKitURISchemeRequest* request,
                                       GInputStream* stream,
                                       gint64 stream_length,

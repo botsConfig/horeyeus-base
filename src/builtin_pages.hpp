@@ -341,7 +341,24 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
           << "<label><input type=\"radio\" name=\"use\" value=\"" << id << "\" data-use=\"" << id << "\"" << (is_use ? " checked" : "") << (inst ? "" : " disabled")
           << "> Use now<span class=\"sr-only\"> " << name << "</span></label></div></article>";
     }
-    o << "</div></fieldset>"
+    o << "</div></fieldset>";
+    // Step 2: colours are chosen separately from the layout.
+    o << "<section class=\"vote\" id=\"colors\" aria-labelledby=\"colors-h\"><h2 id=\"colors-h\">Colours</h2>"
+      << "<p>Use the reskin's own colours, or pick any theme. You can change this any time in Settings &rarr; Themes.</p><div class=\"favs\">"
+      << "<label><input type=\"radio\" name=\"colors\" value=\"reskin\"" << (cfg.theme_follows_reskin ? " checked" : "") << "> Reskin's own colours</label>";
+    for (const auto& [tk, tl] : UserConfig::all_themes()) {
+        UserConfig tmp = cfg;
+        tmp.set_theme_by_name(tk);
+        const ThemePalette tp = tmp.palette();
+        const bool on = !cfg.theme_follows_reskin && cfg.theme_name() == tk;
+        o << "<label><input type=\"radio\" name=\"colors\" value=\"" << tk << "\"" << (on ? " checked" : "")
+          << " data-pal='{\"bg\":\"" << tp.bg << "\",\"bar\":\"" << tp.bar << "\",\"card\":\"" << tp.card << "\",\"fg\":\"" << tp.fg
+          << "\",\"muted\":\"" << tp.muted << "\",\"border\":\"" << tp.border << "\",\"strong\":\"" << tp.strong << "\",\"accent\":\""
+          << tp.accent << "\",\"afg\":\"" << tp.accent_fg << "\",\"ok\":\"" << tp.ok << "\"}'> "
+          << "<span class=\"rk-sw\" style=\"width:46px;height:12px;display:inline-flex\"><i style=\"background:" << tp.bg << "\"></i><i style=\"background:"
+          << tp.fg << "\"></i><i style=\"background:" << tp.accent << "\"></i></span> " << html_escape(tl) << "</label>";
+    }
+    o << "</div></section>"
       << "<section class=\"vote\" id=\"vote\" aria-labelledby=\"vote-h\"><h2 id=\"vote-h\">Help choose the favourite (optional)</h2>";
     if (voted) {
         o << "<p>Your last vote: <strong>" << html_escape(reskin_display_name(last_fav)) << "</strong>. "
@@ -381,7 +398,11 @@ function refresh(){
  $$('[data-card]').forEach(c=>c.classList.toggle('on',c.dataset.card===use));
  if(!favTouched){const f=$('[data-fav="'+use+'"]');if(f)f.checked=true;}
 }
+const ORIG=getComputedStyle(document.documentElement);const BASE={};['bg','bar','card','fg','muted','border','strong','accent','afg','ok'].forEach(k=>BASE[k]=ORIG.getPropertyValue('--'+k));
+function previewColors(){const c=$('input[name=colors]:checked');let pal=BASE;if(c&&c.dataset.pal){try{pal=JSON.parse(c.dataset.pal);}catch(_){}}
+ Object.keys(pal).forEach(k=>document.documentElement.style.setProperty('--'+k,pal[k]));}
 document.addEventListener('change',e=>{const t=e.target;if(!t||!t.dataset)return;
+ if(t.name==='colors')previewColors();
  if(t.dataset.fav)favTouched=true;
  if(t.dataset.install||t.dataset.use)refresh();});
 function done(m){const s=$('#status');if(s)s.textContent=m;}
@@ -390,6 +411,7 @@ function save(){
  if(!ok(use)||!inst.every(ok)||inst.indexOf(use)<0)return;
  const csv=inst.join(',');
  post('reskins_install:'+csv);post('reskin_switch:'+use);
+ const col=$('input[name=colors]:checked');if(col)post('cfg_theme:'+col.value);
  const v=$('#vote-ok');
  if(v&&v.checked&&ok(fav))post('reskin_vote:'+fav+':'+csv+':1');
  if(FIRST)post('reskins_done');else done(v&&v.checked?'Saved. Vote sent.':'Saved.');
@@ -1370,6 +1392,13 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<div class=\"card\"><h2>Horeyeus High-Contrast &amp; Shareable Themes</h2>"
         << "<div class=\"muted\" style=\"margin-bottom:14px;\">Click any theme to apply live, or copy its 1-line <code>PTHEME1:</code> code to share with anyone. Syncs to the Extensions &amp; Themes Market and Forum.</div>"
         << "<div class=\"theme-grid\">";
+    if (cfg.beta.active() && !beta::preset_theme_code(cfg.beta.preset).empty()) {
+        out << "<div class=\"theme-card" << (cfg.theme_follows_reskin ? " active" : "") << "\" onclick=\"post('cfg_theme:reskin')\">"
+            << "<div style=\"display:flex;justify-content:space-between;align-items:center;\"><strong>Reskin's own colours</strong>"
+            << (cfg.theme_follows_reskin ? "<span class=\"badge badge-acc\">ACTIVE</span>" : "<span class=\"muted\">CLICK TO USE</span>")
+            << "</div><div class=\"muted\" style=\"margin-top:6px\">Colours that come with " << html_escape(reskin_display_name(cfg.beta.preset))
+            << ". Picking any other theme keeps it when you switch reskins.</div></div>";
+    }
     for (const auto& [tk, tl] : UserConfig::all_themes()) {
         UserConfig tmp = cfg;
         tmp.set_theme_by_name(tk);
