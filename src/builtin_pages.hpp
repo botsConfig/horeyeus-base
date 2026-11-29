@@ -3,6 +3,7 @@
 #include "bookmarks.hpp"
 #include "builtin_extra_pages.hpp"
 #include "config.hpp"
+#include "corner_style.hpp"
 #include "extensions_manager.hpp"
 #include "notes_page.hpp"
 #include "navigation.hpp"
@@ -1357,6 +1358,15 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
 
     // === PANE 5: THEMES ===
     out << "<div id=\"pane-themes\" class=\"pane" << (active_tab == "themes" ? " active" : "") << "\">"
+        << "<div class=\"card\" id=\"corners\"><h2>Corners</h2>"
+        << "<div class=\"muted\" style=\"margin-bottom:10px;\">Shape of every corner in the browser: tabs, buttons, the address bar, menus and these pages. Theme default keeps each theme's own corners.</div>"
+        << "<div style=\"display:flex;flex-wrap:wrap;gap:8px;\">";
+    for (const auto& [ck, cl] : corners::styles()) {
+        const bool on = (cfg.corner_style == ck);
+        out << "<a class=\"btn" << (on ? " btn-accent" : "") << "\" style=\"text-decoration:none;display:inline-block\" href=\"horeyeus://settings/?tab=themes&amp;corners=" << ck << "#corners\""
+            << (on ? " aria-current=\"true\"" : "") << ">" << html_escape(cl) << (on ? "<span translate=\"no\"> ✓</span>" : "") << "</a>";
+    }
+    out << "</div></div>"
         << "<div class=\"card\"><h2>Horeyeus High-Contrast &amp; Shareable Themes</h2>"
         << "<div class=\"muted\" style=\"margin-bottom:14px;\">Click any theme to apply live, or copy its 1-line <code>PTHEME1:</code> code to share with anyone. Syncs to the Extensions &amp; Themes Market and Forum.</div>"
         << "<div class=\"theme-grid\">";

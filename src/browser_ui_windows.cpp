@@ -24,6 +24,7 @@
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
+#include "corner_style.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -332,6 +333,8 @@ struct BrowserApp::Impl {
             if (u.find("horeyeus://settings") == 0) {
                 const std::string pick = ui_i18n::lang_from_uri(u);
                 if (!pick.empty() && pick != config.ui_language) { config.ui_language = pick; config.save(); }
+                const std::string corner = corners::style_from_uri(u);
+                if (!corner.empty() && corner != config.corner_style) { config.corner_style = corner; config.save(); }
             }
             if(u=="horeyeus://tor-blocked/") html=build_tor_blocked_page_html(config);
             else if (u.find("horeyeus://bookmarks") == 0) html = build_bookmarks_page_html(bookmarks, config);
@@ -351,7 +354,7 @@ struct BrowserApp::Impl {
                 else if (u.find("tab=beta") != std::string::npos) tab = "beta";
                 html = build_settings_page_html(config, extensions, tab, &privacy, account);
             } else html = build_home_page_html(bookmarks, config, &privacy, account);
-            html = ui_i18n::localize(html, config.ui_language, lang_page);
+            html = ui_i18n::localize(corners::apply_to_page(html, config.corner_style), config.ui_language, lang_page);
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
             webview->NavigateToString(to_wide(html).c_str());
         } else {

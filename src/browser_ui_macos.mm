@@ -12,6 +12,7 @@
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
+#include "corner_style.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -1146,6 +1147,8 @@ struct BrowserApp::Impl {
     if (host == "settings" && urlSchemeTask.request.URL.absoluteString) {
         const std::string pick = horeyeus::ui_i18n::lang_from_uri(std::string([urlSchemeTask.request.URL.absoluteString UTF8String]));
         if (!pick.empty() && pick != self.impl->config.ui_language) { self.impl->config.ui_language = pick; self.impl->config.save(); }
+        const std::string corner = horeyeus::corners::style_from_uri(std::string([urlSchemeTask.request.URL.absoluteString UTF8String]));
+        if (!corner.empty() && corner != self.impl->config.corner_style) { self.impl->config.corner_style = corner; self.impl->config.save(); }
     }
     if (host == "logo") { body = horeyeus::load_logo_svg(); mime = "image/svg+xml"; }
     else if (host == "creator") { body = horeyeus::build_creator_arch_svg(self.impl->config.palette().fg); mime = "image/svg+xml"; }
@@ -1176,7 +1179,7 @@ struct BrowserApp::Impl {
     }
     else { body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account); }
     if (mime == "text/html")
-        body = horeyeus::ui_i18n::localize(body, self.impl->config.ui_language, host == "settings" || host == "extensions");
+        body = horeyeus::ui_i18n::localize(horeyeus::corners::apply_to_page(body, self.impl->config.corner_style), self.impl->config.ui_language, host == "settings" || host == "extensions");
     NSData* data = [NSData dataWithBytes:body.data() length:body.size()];
     NSURLResponse* resp = [[NSURLResponse alloc] initWithURL:urlSchemeTask.request.URL
                                                     MIMEType:[NSString stringWithUTF8String:mime.c_str()]

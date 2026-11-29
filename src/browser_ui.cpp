@@ -8,6 +8,7 @@
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
+#include "corner_style.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -246,6 +247,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#toast-lbl { color: " << accent_fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "scrollbar slider { background-color: " << border << "; min-width: 8px; min-height: 8px; }\n";
     if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
+    css << corners::gtk_css(cfg.corner_style, cfg.ui_scale);
     return css.str();
 }
 
@@ -3865,11 +3867,17 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     if (host == "settings") {
         const std::string pick = ui_i18n::lang_from_uri(uri);
         if (!pick.empty() && pick != app->config_.ui_language) { app->config_.ui_language = pick; app->config_.save(); }
+        const std::string corner = corners::style_from_uri(uri);
+        if (!corner.empty() && corner != app->config_.corner_style) {
+            app->config_.corner_style = corner;
+            app->config_.save();
+            app->apply_theme_css();
+        }
     }
     const bool lang_picker = (host == "settings" || host == "extensions");
     auto html_mime = "text/html; charset=utf-8";
     auto send_html = [&](const std::string& html) {
-        finish_scheme_with_string(request, ui_i18n::localize(html, app->config_.ui_language, lang_picker), html_mime);
+        finish_scheme_with_string(request, ui_i18n::localize(corners::apply_to_page(html, app->config_.corner_style), app->config_.ui_language, lang_picker), html_mime);
     };
 
     if (host == "tor-blocked") {

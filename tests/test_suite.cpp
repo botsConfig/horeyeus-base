@@ -12,6 +12,7 @@
 #include "../src/privacy_manager.hpp"
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
+#include "../src/corner_style.hpp"
 #include "../src/updater.hpp"
 
 #include <cmath>
@@ -199,6 +200,41 @@ int main(int argc, char** argv) {
               "Invalid beta values in config.ini are ignored");
         bc3.import_config_text("beta_preset=avionics\n");
         CHECK(bc3.beta.preset == "avionics", "Known preset ids load from config.ini");
+
+        // Themes -> Corners (corner_style.hpp): theme default changes nothing; square/round/angled apply.
+        {
+            namespace corners = horeyeus::corners;
+            horeyeus::UserConfig cc;
+            CHECK(cc.corner_style == "theme", "corner_style must default to theme (each theme keeps its corners)");
+            cc.import_config_text("corner_style=angle-l\n");
+            CHECK(cc.corner_style == "angle-l", "corner_style=angle-l should load from config text");
+            cc.import_config_text("corner_style=wobbly\n");
+            CHECK(cc.corner_style == "theme", "Unknown corner_style falls back to theme");
+            CHECK(corners::style_from_uri("horeyeus://settings/?tab=themes&corners=round#corners") == "round",
+                  "corners= parsed from settings URI");
+            CHECK(corners::style_from_uri("horeyeus://settings/?xcorners=round").empty(), "xcorners= must not match");
+            CHECK(corners::style_from_uri("horeyeus://settings/?corners=blob").empty(), "Unknown corner style ignored");
+            const std::string pg = "<html><head><style>.a{}</style></head><body></body></html>";
+            CHECK(corners::apply_to_page(pg, "theme") == pg, "Theme default leaves built-in pages unchanged");
+            const std::string sq = corners::apply_to_page(pg, "square");
+            CHECK(sq.find("horeyeus-corners") != std::string::npos && sq.find("horeyeus-corners") < sq.find("</head>") &&
+                      sq.find("border-radius:0!important") != std::string::npos,
+                  "Square injects a radius reset before </head>");
+            CHECK(corners::page_css("round").find("border-radius:10px") != std::string::npos, "Round rounds elements");
+            CHECK(corners::page_css("angle-s").find("--hx-cut:4px") != std::string::npos &&
+                      corners::page_css("angle-l").find("--hx-cut:9px") != std::string::npos &&
+                      corners::page_css("angle-l").find("clip-path:polygon(") != std::string::npos,
+                  "Angled styles cut corners with small/large clip-path polygons");
+            CHECK(corners::gtk_css("theme", 1.0).empty(), "Theme default adds no GTK frame CSS");
+            CHECK(corners::gtk_css("square", 1.0).find("border-radius: 0px") != std::string::npos &&
+                      corners::gtk_css("round", 1.0).find("border-radius: 8px") != std::string::npos,
+                  "GTK frame CSS follows the chosen corner style");
+            horeyeus::UserConfig sc2; sc2.corner_style = "round";
+            const std::string settings_html = horeyeus::build_settings_page_html(sc2, horeyeus::ExtensionsManager(), "themes");
+            CHECK(settings_html.find("corners=angle-s") != std::string::npos &&
+                      settings_html.find("corners=square") != std::string::npos,
+                  "Themes tab lists the corner options");
+        }
 
         // Built-in page languages (ui_i18n.hpp): English default, seed hand-off, URL switch, injection.
         {
