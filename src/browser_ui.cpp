@@ -10,6 +10,8 @@
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
 #include "page_actions.hpp"
+#include "community_api.hpp"
+#include "community_pages.hpp"
 #include <tuple>
 #include "updater.hpp"
 
@@ -1329,6 +1331,8 @@ void BrowserApp::rebuild_three_dots_menu() {
     add("Downloads" + key("downloads"), false, [this]() { open_downloads_page(); });
     add("History" + key("history"), false, [this]() { open_history_page(); });
     add("Bookmarks", false, [this]() { open_tab("horeyeus://bookmarks/", true); });
+    add("Extensions & themes market", false, [this]() { open_tab("horeyeus://market/", true); });
+    add("Forum", false, [this]() { open_tab("horeyeus://forum/", true); });
     add("Detective notes & mindmap", false, [this]() { open_tab("horeyeus://notes/", true); });
     add("Passkeys", false, [this]() { open_tab("horeyeus://passkeys/", true); });
     add(account_.is_signed_in() ? ("Account (@" + account_.username + ")") : "Account (sign in)", account_.is_signed_in(),
@@ -2667,6 +2671,16 @@ void BrowserApp::load_uri_in_tab(BrowserTab* tab, const std::string& raw_url) {
     if (!tab || !tab->web_view) return;
     if (is_html_fullscreen_ && tab->web_view == fullscreen_view_) leave_media_fullscreen(false);
     std::string uri = raw_url == "horeyeus://tor-blocked/" ? raw_url : normalize_user_input(raw_url, config_);
+    {
+        // The store and forum are built in: their old web addresses open the built-in pages.
+        const std::string origin = account_.api_origin.empty() ? "https://horeyeus.com" : account_.api_origin;
+        for (const auto& [web, local] : {std::pair<std::string, std::string>{origin + "/extensions", "horeyeus://market/"},
+                                          {origin + "/forum", "horeyeus://forum/"}}) {
+            if (uri == web || uri.rfind(web + "/", 0) == 0 || uri.rfind(web + "?", 0) == 0 || uri.rfind(web + "#", 0) == 0 ||
+                uri.rfind(web + ".html", 0) == 0)
+                uri = local;
+        }
+    }
     if ((tab->tor_enabled || config_.tor_whole_browser) && uri.rfind("horeyeus://", 0) != 0 && !tab->pending_tor_url.empty()) {
         tab->pending_tor_url = uri; uri = "horeyeus://tor-blocked/";
     }
@@ -2943,9 +2957,9 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
     } else if (verb == "notes" || verb == "mindmap") {
         open_tab("horeyeus://notes/", true);
     } else if (verb == "store" || verb == "extstore") {
-        open_tab(config_.extensions_store_url, true);
+        open_tab("horeyeus://market/", true);
     } else if (verb == "forum") {
-        open_tab(config_.forum_url, true);
+        open_tab("horeyeus://forum/", true);
     } else if (verb == "split") {
         toggle_split_screen(arg);
     } else if (verb == "unsplit") {
@@ -4497,6 +4511,49 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
             html_mime);
     };
 
+    const std::string path = (slash == std::string::npos) ? "/" : rest.substr(slash);
+    if (path.rfind("/__api/", 0) == 0) {
+        // Built-in market/forum data: the browser makes the request natively (community_api.hpp).
+        const auto q = page_actions::parse_query(uri);
+        const std::string endpoint = path.substr(7);
+        if (page_actions::first(q, "t") != app->config_.bridge_token || app->config_.bridge_token.empty() ||
+            !community::allowed_endpoint(endpoint)) {
+            finish_scheme_with_string(request, community::error_json("Not allowed."), "application/json; charset=utf-8");
+            return;
+        }
+        std::string fwd, body = page_actions::first(q, "post") == "1" ? page_actions::first(q, "body") : std::string();
+        static const char* kHex = "0123456789ABCDEF";
+        for (const auto& [k, v] : q) {
+            if (k == "t" || k == "post" || k == "body" || k.empty()) continue;
+            std::string enc;
+            for (unsigned char c : v) {
+                if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') enc.push_back(static_cast<char>(c));
+                else { enc.push_back('%'); enc.push_back(kHex[c >> 4]); enc.push_back(kHex[c & 15]); }
+            }
+            bool key_ok = true;
+            for (unsigned char c : k) if (!(std::isalnum(c) || c == '_')) key_ok = false;
+            if (key_ok) fwd += (fwd.empty() ? "" : "&") + k + "=" + enc;
+        }
+        const std::string origin = app->account_.api_origin.empty() ? "https://horeyeus.com" : app->account_.api_origin;
+        const std::string token = app->account_.token, theme = app->config_.theme_name();
+        const std::string proxy = app->config_.tor_whole_browser ? app->active_tor_proxy_uri_ : std::string();
+        const std::string tmp = (fs::path(UserConfig::data_root_dir()) / "tmp").string();
+        g_object_ref(request);
+        std::thread([request, origin, endpoint, fwd, body, token, theme, proxy, tmp]() {
+            community::Response r = community::request(origin, endpoint, fwd, body, token, theme, proxy, tmp);
+            struct Done { WebKitURISchemeRequest* req; std::string body; };
+            auto* done = new Done{request, r.body.empty() ? community::error_json(r.error.empty() ? "Empty reply." : r.error) : r.body};
+            g_idle_add(+[](gpointer d) -> gboolean {
+                std::unique_ptr<Done> dn(static_cast<Done*>(d));
+                finish_scheme_with_string(dn->req, dn->body, "application/json; charset=utf-8");
+                g_object_unref(dn->req);
+                return 0;
+            }, done);
+        }).detach();
+        return;
+    }
+    if (host == "market") { send_html(build_market_page_html(app->config_)); return; }
+    if (host == "forum") { send_html(build_forum_page_html(app->config_, app->account_)); return; }
     if (host == "act") {
         // Page actions routed around the message bridge (page_actions.hpp); token-checked like the bridge.
         const page_actions::ActRequest act = page_actions::parse_act(uri, app->config_.bridge_token);

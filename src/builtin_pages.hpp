@@ -1377,7 +1377,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
             << "<div class=\"muted\" style=\"margin-top:6px;\">Your account stays signed in across this Browser, the Website, Extensions Market, and Community Forum.</div></div>"
             << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
             << "<a class=\"btn btn-accent\" href=\"horeyeus://account/\">MANAGE ACCOUNT</a>"
-            << "<a class=\"btn btn-ok\" href=\"" << html_escape(cfg.forum_url) << "\">OPEN FORUM</a>"
+            << "<a class=\"btn btn-ok\" href=\"horeyeus://forum/\">OPEN FORUM</a>"
             << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('account_signout:')\">SIGN OUT</button>"
             << "</div></div>";
     } else {
@@ -1545,8 +1545,8 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<div class=\"muted\" style=\"margin-bottom:12px;\">Extensions append live JS/CSS directly into websites without restarting. "
         << "Installing prompts whether to run <strong>Globally</strong> or on a <strong>Specific Website</strong>, and auto-imports into every future browser session.</div>"
         << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
-        << "<a class=\"btn btn-ok\" href=\"" << html_escape(cfg.extensions_store_url) << "\">OPEN HOREYEUS EXTENSIONS STORE</a>"
-        << "<a class=\"btn btn-accent\" href=\"" << html_escape(cfg.extensions_store_url) << "#docs\">DIRECT EXTENSION DOCS &amp; AI SCAFFOLD</a>"
+        << "<a class=\"btn btn-ok\" href=\"horeyeus://market/\">OPEN EXTENSIONS &amp; THEMES MARKET</a>"
+        << "<a class=\"btn btn-accent\" href=\"https://horeyeus.com/#docs\">DIRECT EXTENSION DOCS &amp; AI SCAFFOLD</a>"
         << "<a class=\"btn\" href=\"" << html_escape(cfg.forum_url) << "\">OPEN HOREYEUS FORUM</a>"
         << "<span class=\"muted\" style=\"align-self:center;\">Auto-import folder: " << html_escape(exts.storage_dir()) << "</span>"
         << "</div></div>"

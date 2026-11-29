@@ -64,7 +64,7 @@ struct ActRequest {
 // Validates a horeyeus://act/ URI against the bridge token. back must be a horeyeus:// page.
 inline ActRequest parse_act(const std::string& uri, const std::string& token) {
     ActRequest r;
-    if (token.empty() || uri.size() > 256 * 1024) return r;
+    if (token.empty() || uri.size() > 2 * 1024 * 1024) return r;
     const auto q = parse_query(uri);
     if (first(q, "t") != token) return r;
     for (const auto& kv : q) {
@@ -99,7 +99,7 @@ inline std::string route_script(const std::string& token) {
            "Q.forEach(function(m){u+='&m='+encodeURIComponent(m);});Q=[];"
            "u+='&n='+Date.now().toString(36)+Math.random().toString(36).slice(2);"
            "u+='&back='+encodeURIComponent(location.href);location.replace(u);}"
-           "function routed(m){m=String(m);if(m.length>60000)return;Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
+           "function routed(m){m=String(m);if(m.length>1000000)return;Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
            "function install(){window.post=routed;}"
            "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install);else install();"
            "window.addEventListener('load',install);})();</script>";
