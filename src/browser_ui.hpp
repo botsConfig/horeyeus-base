@@ -10,6 +10,7 @@
 #include "keybinds.hpp"
 #include "site_modes.hpp"
 #include <deque>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -279,6 +280,19 @@ private:
     GtkWidget* menu_btn_ = nullptr;
     GtkWidget* menu_popover_ = nullptr;
     GtkWidget* menu_box_ = nullptr;
+    // Categorized menu: category column + items of the selected category.
+    struct MenuEntry { std::string label; bool active = false; std::function<void()> fn; };
+    std::vector<std::pair<std::string, std::vector<MenuEntry>>> menu_cats_;
+    size_t menu_cat_index_ = 0;
+    GtkWidget* menu_items_box_ = nullptr;
+    std::vector<GtkWidget*> menu_cat_btns_;
+    void render_menu_items();
+    void select_menu_category(size_t index);
+    // Tab right-click menu.
+    void show_tab_menu(BrowserTab* tab, GdkEvent* event);
+    void rename_tab(BrowserTab* tab);
+    void delete_site_data_for_tab(BrowserTab* tab);
+    bool tab_alive(BrowserTab* tab) const;
     GtkWidget* privacy_btn_ = nullptr;
     GtkWidget* cmd_toggle_btn_ = nullptr;
     GtkWidget* load_bar_ = nullptr;

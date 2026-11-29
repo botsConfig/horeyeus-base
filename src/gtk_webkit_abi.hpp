@@ -48,6 +48,8 @@ void g_free(gpointer mem);
 gpointer g_malloc(gsize n_bytes);
 void g_error_free(GError* error);
 void g_list_free(GList* list);
+GList* g_list_prepend(GList* list, gpointer data);
+void g_list_free_full(GList* list, void (*free_func)(gpointer));
 GList* g_list_append(GList* list, gpointer data);
 guint g_list_length(GList* list);
 void g_strfreev(gchar** str_array);
