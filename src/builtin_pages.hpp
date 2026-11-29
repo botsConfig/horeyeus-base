@@ -4,6 +4,7 @@
 #include "builtin_extra_pages.hpp"
 #include "config.hpp"
 #include "corner_style.hpp"
+#include "site_modes.hpp"
 #include "extensions_manager.hpp"
 #include "notes_page.hpp"
 #include "navigation.hpp"
@@ -1335,7 +1336,34 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
     for (int spct : {75, 85, 100, 125, 150, 175, 200}) {
         out << "<button class=\"btn" << (static_cast<int>(std::round(cfg.ui_scale * 100.0)) == spct ? " btn-accent" : "") << "\" onclick=\"post('priv_scale:" << spct << "')\">" << spct << "%</button>";
     }
-    out << "</div></div></div></div>";
+    out << "</div></div></div>";
+    {
+        // Site modes: how typed links to each site open (isolated / Tor / standard).
+        site_modes::Rules rules;
+        rules.load(UserConfig::data_root_dir());
+        out << "<div class=\"card\" id=\"site-modes\"><h2>Site modes</h2>"
+            << "<div class=\"muted\" style=\"margin-bottom:10px;\">When you type a link, a site with a mode opens that way automatically. "
+            << "Sites you have never visited can ask first (isolated, Tor or standard).</div>"
+            << "<div class=\"row\"><div><strong>Ask for new sites</strong><div class=\"muted\">Only for typed links to sites you have never visited</div></div>"
+            << "<button class=\"btn" << (rules.ask ? " btn-accent" : "") << "\" onclick=\"post('site_ask:" << (rules.ask ? "0" : "1") << "')\">"
+            << (rules.ask ? "ON" : "OFF") << "</button></div>";
+        if (rules.sites.empty()) out << "<div class=\"muted\" style=\"margin:8px 0\">No site modes yet.</div>";
+        for (const auto& [host, mode] : rules.sites) {
+            out << "<div class=\"row\"><div><strong>" << html_escape(host) << "</strong><div class=\"muted\">"
+                << html_escape(site_modes::mode_label(mode)) << " (also covers its subdomains)</div></div><div>";
+            for (const auto& [m, lbl] : {std::pair<const char*, const char*>{"iso", "Isolated"}, {"tor", "Tor"}, {"std", "Standard"}}) {
+                out << "<button class=\"btn" << (mode == m ? " btn-accent" : "") << "\" onclick=\"post('site_mode_set:" << html_escape(host) << "=" << m << "')\">"
+                    << lbl << "</button> ";
+            }
+            out << "<button class=\"btn btn-del\" onclick=\"post('site_mode_del:" << html_escape(host) << "')\">Remove</button></div></div>";
+        }
+        out << "<div class=\"row\"><div><strong>Add a site</strong><div class=\"muted\">e.g. example.com</div></div><div>"
+            << "<input id=\"sm-host\" type=\"text\" placeholder=\"example.com\" style=\"max-width:220px\"> "
+            << "<select id=\"sm-mode\"><option value=\"iso\">Isolated</option><option value=\"tor\">Tor</option><option value=\"std\">Standard</option></select> "
+            << "<button class=\"btn\" onclick=\"var h=document.getElementById('sm-host').value.trim().replace(/^https?:\\/\\//,'').split('/')[0];"
+            << "if(h)post('site_mode_set:'+h+'='+document.getElementById('sm-mode').value)\">Add</button></div></div></div>";
+    }
+    out << "</div>";
 
     // === PANE 3: ACCOUNT (UNIFIED FORUM & PROJECT ACCOUNT) ===
     out << "<div id=\"pane-account\" class=\"pane" << (active_tab == "account" ? " active" : "") << "\">"

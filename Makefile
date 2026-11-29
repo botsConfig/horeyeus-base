@@ -27,6 +27,7 @@ else
       /usr/lib64/libgtk-3.so.0 \
       /usr/lib64/libgdk-3.so.0 \
       /usr/lib64/libgdk_pixbuf-2.0.so.0 \
+      /usr/lib64/libcairo.so.2 \
       /usr/lib64/libsoup-3.0.so.0 \
       /usr/lib64/libgio-2.0.so.0 \
       /usr/lib64/libgobject-2.0.so.0 \

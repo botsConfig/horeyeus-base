@@ -132,8 +132,9 @@ bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
         std::string line;
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            std::string h = extract_site_host(line);
-            if (!h.empty()) saved_sites_.insert(h);
+            const bool whole_domain = line.rfind("*.", 0) == 0;
+            std::string h = extract_site_host(whole_domain ? line.substr(2) : line);
+            if (!h.empty()) saved_sites_.insert(whole_domain ? "*." + h : h);
         }
     }
 
@@ -312,7 +313,38 @@ bool PrivacyManager::persist_saved_sites_index() const {
 
 bool PrivacyManager::is_site_saved(const std::string& host_or_url) const {
     const std::string host = extract_site_host(host_or_url);
-    return !host.empty() && saved_sites_.count(host) > 0;
+    if (host.empty()) return false;
+    if (saved_sites_.count(host) > 0) return true;
+    // "*.example.com" entries cover example.com and all of its subdomains.
+    std::string h = host;
+    while (true) {
+        if (saved_sites_.count("*." + h) > 0) return true;
+        const size_t dot = h.find('.');
+        if (dot == std::string::npos) break;
+        h = h.substr(dot + 1);
+    }
+    return false;
+}
+
+bool PrivacyManager::save_site_domain(const std::string& domain_in) {
+    const std::string domain = extract_site_host(domain_in);
+    if (domain.empty() || domain.find('.') == std::string::npos || saved_dir_.empty()) return false;
+    std::error_code ec;
+    fs::create_directories(saved_dir_, ec);
+    saved_sites_.insert("*." + domain);
+    if (!persist_saved_sites_index()) return false;
+    if (!data_dir_.empty() && fs::exists(data_dir_, ec)) {
+        copy_dir_recursive_safe(data_dir_, fs::path(saved_dir_) / "webkit_data");
+    }
+    return true;
+}
+
+bool PrivacyManager::remove_saved_domain(const std::string& domain_in) {
+    const std::string domain = extract_site_host(domain_in);
+    if (domain.empty()) return false;
+    const size_t erased = saved_sites_.erase("*." + domain);
+    persist_saved_sites_index();
+    return erased > 0;
 }
 
 std::vector<std::string> PrivacyManager::saved_sites() const {

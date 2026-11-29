@@ -10,6 +10,7 @@
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
 #include "page_actions.hpp"
+#include <tuple>
 #include "updater.hpp"
 
 #include <algorithm>
@@ -240,6 +241,9 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".theme-pill:hover, .theme-pill.theme-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "#find-bar { background-color: " << bar << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#find-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(3) << "px " << px(8) << "px; }\n"
+        << "#site-bar { background-color: " << card << "; border-bottom: 2px solid " << accent << "; padding: " << px(5) << "px " << px(8) << "px; }\n"
+        << "#site-bar-lbl { color: " << fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
+        << "#site-bar-noask { color: " << muted << "; font-size: " << px(11) << "px; }\n"
         << "#cmd-bar { background-color: " << bg << "; border-top: 2px solid " << accent << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#cmd-prefix { color: " << accent << "; font-weight: bold; font-size: " << px(15) << "px; padding-right: 4px; }\n"
         << "#cmd-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: none; padding: 2px 4px; font-weight: bold; }\n"
@@ -828,6 +832,7 @@ void BrowserApp::enter_media_fullscreen(WebKitWebView* view, bool from_auto_medi
     if (home_bar_) gtk_widget_hide(home_bar_);
     if (load_bar_) gtk_widget_hide(load_bar_);
     if (find_bar_) gtk_widget_hide(find_bar_);
+    if (site_bar_) gtk_widget_hide(site_bar_);
     if (cmd_bar_) gtk_widget_hide(cmd_bar_);
     if (toast_bar_) gtk_widget_hide(toast_bar_);
     if (privacy_panel_) gtk_widget_hide(privacy_panel_);
@@ -1718,6 +1723,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     // Installer hand-off (reskins picked in the installer): consumed once, then deleted.
     if (reskin::consume_seed_file(config_, UserConfig::data_root_dir())) config_.save();
     if (ui_i18n::consume_language_seed(config_, UserConfig::data_root_dir())) config_.save();
+    site_rules_.load(UserConfig::data_root_dir());
+    keymap_.load(UserConfig::data_root_dir());
 
     wdm_ = webkit_website_data_manager_new(
         "base-data-directory", privacy_.data_dir().c_str(),
@@ -1919,6 +1926,39 @@ void BrowserApp::build_window() {
     gtk_widget_set_size_request(load_bar_, -1, 3);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), load_bar_, 0, 1, 0);
 
+    // Site-mode bar: asks how a never-visited site should open (typed links only).
+    site_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_name(site_bar_, "site-bar");
+    site_bar_lbl_ = gtk_label_new("");
+    gtk_widget_set_name(site_bar_lbl_, "site-bar-lbl");
+    gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(site_bar_lbl_), 0.0f);
+    gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(site_bar_lbl_), 3);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(site_bar_), site_bar_lbl_, 1, 1, 0);
+    struct SiteBtn { BrowserApp* app; const char* mode; };
+    for (auto [label, mode, tip] : {std::tuple<const char*, const char*, const char*>{"Always isolated", "iso", "Open this site in its own isolated container, now and every time (1)"},
+                                    {"Always Tor", "tor", "Open this site over Tor, now and every time (2)"},
+                                    {"Neither (standard)", "std", "Open normally and remember it as a standard site (Enter)"}}) {
+        GtkWidget* b = gtk_button_new_with_label(label);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "plain-btn");
+        gtk_widget_set_tooltip_text(b, tip);
+        g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            auto* sb = static_cast<SiteBtn*>(d);
+            sb->app->answer_site_mode_bar(sb->mode);
+        }), new SiteBtn{this, mode}, +[](gpointer d, void*) { delete static_cast<SiteBtn*>(d); }, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(site_bar_), b, 0, 0, 0);
+    }
+    site_bar_noask_ = gtk_check_button_new_with_label("Don't ask again");
+    gtk_widget_set_name(site_bar_noask_, "site-bar-noask");
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(site_bar_), site_bar_noask_, 0, 0, 0);
+    GtkWidget* site_x = gtk_button_new_with_label("x");
+    gtk_style_context_add_class(gtk_widget_get_style_context(site_x), "plain-btn");
+    gtk_widget_set_tooltip_text(site_x, "Cancel (Esc)");
+    horeyeus_signal_connect(site_x, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+        static_cast<BrowserApp*>(d)->answer_site_mode_bar("cancel");
+    }), this);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(site_bar_), site_x, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), site_bar_, 0, 1, 0);
+
     // ==================== 3. SPLIT WORKSPACE ====================
     // content_row_ is a plain horizontal wrapper; the beta "left" tab placement packs the tab bar
     // in front of paned_ here. With the classic layout it only ever holds paned_.
@@ -2070,6 +2110,7 @@ void BrowserApp::build_window() {
     gtk_widget_hide(privacy_panel_);
     gtk_widget_hide(find_bar_);
     gtk_widget_hide(cmd_bar_);
+    gtk_widget_hide(site_bar_);
     gtk_widget_hide(toast_bar_);
     gtk_widget_hide(tb_spacer_l_);
     gtk_widget_hide(tb_spacer_r_);
@@ -2418,6 +2459,88 @@ void BrowserApp::navigate_active(const std::string& raw_input) {
     if (!current_tab_) { open_tab(raw_input, true); return; }
     load_uri_in_tab(current_tab_, raw_input);
     if (current_tab_->web_view) gtk_widget_grab_focus(reinterpret_cast<GtkWidget*>(current_tab_->web_view));
+}
+
+// ==================== PER-SITE TAB MODES (typed links only) ====================
+
+bool BrowserApp::host_in_history(const std::string& host) {
+    for (const auto& u : privacy_.history()) {
+        const std::string h = site_modes::host_of_url(u);
+        if (h == host) return true;
+    }
+    return false;
+}
+
+// Address-bar entry: a site's saved mode (isolated / Tor / standard) decides how it opens. Sites never
+// visited before and without a rule show the site-mode bar first, so a Tor choice never leaks a
+// clearnet request. The + button, Ctrl+T, links, history and bookmarks never ask.
+void BrowserApp::navigate_typed(const std::string& raw_input) {
+    const std::string url = normalize_user_input(raw_input, config_);
+    const std::string host = site_modes::host_of_url(url);
+    if (!host.empty() && current_tab_ && !config_.tor_whole_browser) {
+        const std::string mode = site_rules_.mode_for(host);
+        if (mode.empty() && site_rules_.ask && !host_in_history(host)) { show_site_mode_bar(url, host); return; }
+        if (!mode.empty() && !apply_site_mode_to_tab(current_tab_, mode, url)) return;
+        if (mode == "iso" || mode == "tor") return;  // the rebuilt tab already loads the URL
+    }
+    navigate_active(url);
+}
+
+bool BrowserApp::apply_site_mode_to_tab(BrowserTab* tab, const std::string& mode, const std::string& url) {
+    if (!tab) return false;
+    if (mode == "iso") {
+        tab->uri = url;
+        rebuild_tab_webview(tab, true, tab->tor_enabled);
+    } else if (mode == "tor") {
+        TorStatus st = tor_.ensure_tor_ready(config_.tor_socks_port);
+        if (!st.running) {
+            tab->pending_tor_url = url;
+            tab->uri = "horeyeus://tor-blocked/";
+            rebuild_tab_webview(tab, true, true);
+            show_status_toast(st.message, 9000);
+            return false;
+        }
+        active_tor_proxy_uri_ = st.proxy_uri;
+        tab->uri = url;
+        rebuild_tab_webview(tab, true, true);
+    } else {
+        return true;  // standard: keep the tab as it is
+    }
+    update_tab_styles();
+    update_tab_label(tab);
+    update_privacy_control_buttons();
+    return true;
+}
+
+void BrowserApp::show_site_mode_bar(const std::string& url, const std::string& host) {
+    if (!site_bar_) { navigate_active(url); return; }
+    site_bar_url_ = url;
+    site_bar_host_ = host;
+    gtk_label_set_text(reinterpret_cast<GtkLabel*>(site_bar_lbl_),
+                       ("How should " + host + " open?  1 Isolated   2 Tor   Enter Standard   Esc Cancel").c_str());
+    gtk_toggle_button_set_active(reinterpret_cast<GtkToggleButton*>(site_bar_noask_), 0);
+    gtk_widget_show_all(site_bar_);
+}
+
+void BrowserApp::answer_site_mode_bar(const std::string& mode) {
+    if (!site_bar_ || !gtk_widget_is_visible(site_bar_)) return;
+    gtk_widget_hide(site_bar_);
+    const std::string url = site_bar_url_, host = site_bar_host_;
+    site_bar_url_.clear();
+    site_bar_host_.clear();
+    if (mode == "cancel" || url.empty()) return;
+    if (gtk_toggle_button_get_active(reinterpret_cast<GtkToggleButton*>(site_bar_noask_))) site_rules_.ask = false;
+    site_rules_.set(host, mode);
+    site_rules_.save(UserConfig::data_root_dir());
+    if (mode == "std") {
+        show_status_toast(host + " saved as a standard site. Change site modes any time in Settings > Privacy & Site Data.", 7000);
+    } else {
+        show_status_toast(host + (mode == "tor" ? " will always open over Tor [TOR]." : " will always open isolated [ISO]."), 5000);
+    }
+    if (!site_rules_.ask) show_status_toast("Site-mode questions turned off. Turn them back on in Settings > Privacy & Site Data.", 7000);
+    if (!current_tab_) { open_tab(url, true); return; }
+    if (mode == "iso" || mode == "tor") { apply_site_mode_to_tab(current_tab_, mode, url); return; }
+    navigate_active(url);
 }
 
 // ==================== FIND IN PAGE BAR (Ctrl+F) ====================
@@ -2858,6 +2981,13 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
     bool shift = (state & GDK_SHIFT_MASK) != 0;
     bool alt = (state & GDK_MOD1_MASK) != 0;
 
+    if (app->site_bar_ && gtk_widget_is_visible(app->site_bar_) && !ctrl && !alt) {
+        if (keyval == GDK_KEY_1 || keyval == 0xffb1) { app->answer_site_mode_bar("iso"); return 1; }
+        if (keyval == GDK_KEY_1 + 1 || keyval == 0xffb2) { app->answer_site_mode_bar("tor"); return 1; }
+        if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) { app->answer_site_mode_bar("std"); return 1; }
+        if (keyval == GDK_KEY_Escape) { app->answer_site_mode_bar("cancel"); return 1; }
+    }
+
     if (keyval == GDK_KEY_F11) { app->toggle_browser_fullscreen(); return 1; }
     if (keyval == GDK_KEY_F12 || (ctrl && shift && (keyval == GDK_KEY_i || keyval == 'I'))) { app->execute_command("devtools"); return 1; }
     if (ctrl && app->config_.vim_mode_enabled && keyval == GDK_KEY_semicolon) { app->open_command_prompt(); return 1; }
@@ -3218,7 +3348,7 @@ void BrowserApp::on_cmd_btn_clicked(GtkButton*, gpointer data) {
 
 void BrowserApp::on_url_activate(GtkEntry* entry, gpointer data) {
     const gchar* txt = gtk_entry_get_text(entry);
-    static_cast<BrowserApp*>(data)->navigate_active(txt ? txt : "");
+    static_cast<BrowserApp*>(data)->navigate_typed(txt ? txt : "");
 }
 
 void BrowserApp::on_cmd_activate(GtkEntry* entry, gpointer data) {
@@ -3475,6 +3605,16 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         } else {
             app->show_status_toast("Invalid shared theme code or .ptheme format.");
         }
+    } else if (msg.rfind("site_mode_set:", 0) == 0) {
+        const std::string v = msg.substr(14);
+        const size_t eq = v.find('=');
+        if (eq != std::string::npos && app->site_rules_.set(v.substr(0, eq), v.substr(eq + 1)))
+            app->site_rules_.save(UserConfig::data_root_dir());
+    } else if (msg.rfind("site_mode_del:", 0) == 0) {
+        if (app->site_rules_.remove(msg.substr(14))) app->site_rules_.save(UserConfig::data_root_dir());
+    } else if (msg.rfind("site_ask:", 0) == 0) {
+        app->site_rules_.ask = (msg.substr(9) != "0");
+        app->site_rules_.save(UserConfig::data_root_dir());
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
         app->config_.search_engine = msg.substr(11);
         app->config_.save();

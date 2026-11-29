@@ -232,6 +232,37 @@ int main(int argc, char** argv) {
                   "Toolbar controls become pills when round and rectangles when square");
         }
 
+        // Site modes (site_modes.hpp): parent-domain rules, no TLD match, ini round-trip, base domain.
+        {
+            namespace sm = horeyeus::site_modes;
+            sm::Rules r;
+            CHECK(r.ask && r.should_ask("example.com"), "New sites ask by default");
+            CHECK(r.set("Example.COM", "tor") && r.mode_for("www.example.com") == "tor" && r.mode_for("a.b.example.com") == "tor",
+                  "A rule for example.com covers its subdomains");
+            r.set("mail.example.com", "iso");
+            CHECK(r.mode_for("mail.example.com") == "iso" && r.mode_for("x.mail.example.com") == "iso",
+                  "The closest rule wins");
+            CHECK(r.mode_for("other.com").empty() && r.mode_for("com").empty(), "Unrelated hosts and bare TLDs never match");
+            CHECK(!r.should_ask("example.com"), "Sites with a rule are not asked about");
+            CHECK(!r.set("example.com", "weird") && !r.set("bad host!", "iso"), "Invalid modes and hosts are refused");
+            r.ask = false;
+            sm::Rules r2; r2.parse(r.serialize());
+            CHECK(!r2.ask && r2.mode_for("example.com") == "tor" && r2.mode_for("mail.example.com") == "iso",
+                  "Site modes round-trip through site_modes.ini");
+            CHECK(sm::host_of_url("https://user@Sub.Example.com:8443/x?y") == "sub.example.com" &&
+                      sm::host_of_url("horeyeus://settings/").empty() && sm::host_of_url("ftp://x.com").empty(),
+                  "host_of_url keeps only http(s) hosts");
+            CHECK(sm::base_domain("a.b.example.com") == "example.com" && sm::base_domain("shop.x.co.uk") == "x.co.uk" &&
+                      sm::base_domain("example.com") == "example.com" && sm::base_domain("192.168.1.5") == "192.168.1.5",
+                  "base_domain finds the registrable domain");
+            const fs::path sd = tmp_root / "horeyeus-site-modes-test";
+            fs::remove_all(sd, ec);
+            r.save(sd.string());
+            sm::Rules r3; r3.load(sd.string());
+            CHECK(r3.mode_for("example.com") == "tor", "site_modes.ini save/load");
+            fs::remove_all(sd, ec);
+        }
+
         // Themes -> Corners (corner_style.hpp): theme default changes nothing; square/round/angled apply.
         {
             namespace corners = horeyeus::corners;
@@ -667,6 +698,11 @@ int main(int argc, char** argv) {
         pm2.save_site_data("two.example");
         CHECK(pm2.clear_all_saved_sites() == 2 && pm2.saved_sites().empty(),
               "clear_all_saved_sites should remove all whitelisted hosts");
+        CHECK(pm2.save_site_domain("example.net") && pm2.is_site_saved("https://a.b.example.net/x") &&
+                  pm2.is_site_saved("example.net") && !pm2.is_site_saved("notexample.net") && !pm2.is_site_saved("example.org"),
+              "Whole-domain saving covers the domain and its subdomains only");
+        CHECK(pm2.remove_saved_domain("example.net") && !pm2.is_site_saved("a.example.net"),
+              "remove_saved_domain forgets the whole-domain entry");
         pm2.record_history("https://horeyeus.com/");
         CHECK(pm2.history().size() == 1, "record_history should log standard session URLs");
         pm2.clear_history();

@@ -49,6 +49,9 @@ public:
     std::vector<std::string> saved_sites() const;
     bool save_site_data(const std::string& host_or_url, const std::string& local_storage_json = "");
     bool remove_saved_site(const std::string& host_or_url);
+    // "Whole domain + subdomains": stores "*.<domain>", which covers the domain and every subdomain.
+    bool save_site_domain(const std::string& domain);
+    bool remove_saved_domain(const std::string& domain);
     size_t clear_all_saved_sites();
     bool save_site_storage_snapshot(const std::string& host_or_url, const std::string& local_storage_json);
     std::string load_site_storage_snapshot(const std::string& host_or_url) const;

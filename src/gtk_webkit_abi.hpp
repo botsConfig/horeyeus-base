@@ -605,4 +605,53 @@ guint64 webkit_download_get_received_data_length(WebKitDownload* download);
 void webkit_download_cancel(WebKitDownload* download);
 WebKitDownload* webkit_web_context_download_uri(WebKitWebContext* context, const gchar* uri);
 
+// ==================== Site-mode bar, shortcuts, tab menu, tab switcher (by roman a. s. arco) ====================
+struct GtkToggleButton;
+struct GtkMenu;
+struct GtkMenuShell;
+struct GtkMenuItem;
+struct GtkGrid;
+struct cairo_surface_t;
+GtkWidget* gtk_check_button_new_with_label(const gchar* label);
+gboolean gtk_toggle_button_get_active(GtkToggleButton* toggle_button);
+void gtk_toggle_button_set_active(GtkToggleButton* toggle_button, gboolean is_active);
+const gchar* gdk_keyval_name(guint keyval);
+guint gdk_keyval_to_lower(guint keyval);
+guint gdk_event_get_time(const GdkEvent* event);
+gboolean gdk_event_get_button(const GdkEvent* event, guint* button);
+GtkWidget* gtk_menu_new(void);
+GtkWidget* gtk_menu_item_new_with_label(const gchar* label);
+GtkWidget* gtk_separator_menu_item_new(void);
+void gtk_menu_item_set_submenu(GtkMenuItem* menu_item, GtkWidget* submenu);
+void gtk_menu_shell_append(GtkMenuShell* menu_shell, GtkWidget* child);
+void gtk_menu_popup_at_pointer(GtkMenu* menu, const GdkEvent* trigger_event);
+void gtk_menu_attach_to_widget(GtkMenu* menu, GtkWidget* attach_widget, void* detacher);
+GtkWidget* gtk_grid_new(void);
+void gtk_grid_attach(GtkGrid* grid, GtkWidget* child, gint left, gint top, gint width, gint height);
+void gtk_grid_set_row_spacing(GtkGrid* grid, guint spacing);
+void gtk_grid_set_column_spacing(GtkGrid* grid, guint spacing);
+void gtk_window_set_decorated(GtkWindow* window, gboolean setting);
+void gtk_window_set_skip_taskbar_hint(GtkWindow* window, gboolean setting);
+void gtk_window_set_type_hint(GtkWindow* window, gint hint);
+void gtk_window_close(GtkWindow* window);
+GtkWidget* gtk_image_new(void);
+void webkit_web_view_get_snapshot(WebKitWebView* web_view, gint region, gint options, GCancellable* cancellable,
+                                  GAsyncReadyCallback callback, gpointer user_data);
+cairo_surface_t* webkit_web_view_get_snapshot_finish(WebKitWebView* web_view, GAsyncResult* result, GError** error);
+GdkPixbuf* gdk_pixbuf_get_from_surface(cairo_surface_t* surface, gint src_x, gint src_y, gint width, gint height);
+GdkPixbuf* gdk_pixbuf_scale_simple(const GdkPixbuf* src, gint dest_width, gint dest_height, gint interp_type);
+gint gdk_pixbuf_get_width(const GdkPixbuf* pixbuf);
+gint gdk_pixbuf_get_height(const GdkPixbuf* pixbuf);
+gint cairo_image_surface_get_width(cairo_surface_t* surface);
+gint cairo_image_surface_get_height(cairo_surface_t* surface);
+void cairo_surface_destroy(cairo_surface_t* surface);
+constexpr gint GDK_INTERP_BILINEAR = 2;
+constexpr gint WEBKIT_SNAPSHOT_REGION_VISIBLE = 0;
+constexpr gint WEBKIT_SNAPSHOT_OPTIONS_NONE = 0;
+constexpr gint GDK_WINDOW_TYPE_HINT_DIALOG = 1;
+constexpr guint GDK_KEY_Shift_R = 0xffe2;
+constexpr guint GDK_KEY_Up = 0xff52;
+constexpr guint GDK_KEY_Down = 0xff54;
+constexpr guint GDK_KEY_KP_Enter = 0xff8d;
+
 } // extern "C"

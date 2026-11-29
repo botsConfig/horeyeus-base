@@ -7,6 +7,8 @@
 #include "tor_proxy.hpp"
 
 #include <memory>
+#include "keybinds.hpp"
+#include "site_modes.hpp"
 #include <deque>
 #include <string>
 #include <vector>
@@ -205,6 +207,18 @@ private:
     static gboolean on_leave_fullscreen(WebKitWebView* view, gpointer data);
     static void on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer data);
     std::deque<std::string> recent_act_nonces_;  // horeyeus://act/ replay guard
+    // Per-site tab modes (site_modes.hpp) and the bar that asks for unknown sites.
+    site_modes::Rules site_rules_;
+    keybinds::Keymap keymap_;
+    GtkWidget* site_bar_ = nullptr;
+    GtkWidget* site_bar_lbl_ = nullptr;
+    GtkWidget* site_bar_noask_ = nullptr;
+    std::string site_bar_url_, site_bar_host_;
+    void navigate_typed(const std::string& raw_input);
+    void show_site_mode_bar(const std::string& url, const std::string& host);
+    void answer_site_mode_bar(const std::string& mode);
+    bool apply_site_mode_to_tab(BrowserTab* tab, const std::string& mode, const std::string& url);
+    bool host_in_history(const std::string& host);
 
     PrivacyManager& privacy_;
     BookmarkManager& bookmarks_;
