@@ -912,8 +912,8 @@ struct BrowserApp::Impl {
     }
 
     std::string build_user_agent() const {
-        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Horeyeus/2.0.0 (Theme/" +
-               config.theme_name() + ")";
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Horeyeus/" +
+               std::string(updater::kHorEyeUsVersion) + " (Theme/" + config.theme_name() + ")";
     }
 
     void set_media_fullscreen(bool enter) {
@@ -936,7 +936,7 @@ struct BrowserApp::Impl {
                "window.__HOREYEUS_AUTO_FS_VIDEO__=" + std::string(config.auto_fullscreen_videos ? "true" : "false") + ";"
                "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config.smooth_media_playback ? "true" : "false") + ";"
                "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
-               "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__,bridge:true};"
+               "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};"
                "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));}catch(_){}})();" +
                reskin::build_skin_broadcast_js(config);
     }

@@ -26,7 +26,7 @@
 
 namespace horeyeus::updater {
 
-constexpr const char* kHorEyeUsVersion = "2.0.0";
+constexpr const char* kHorEyeUsVersion = "2.1.0";
 
 inline std::string current_platform_key() {
 #if defined(_WIN32)
@@ -430,10 +430,38 @@ inline std::string read_installed_version(const std::string& data_dir) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.rfind("version=", 0) == 0) {
             std::string v = trim_copy(line.substr(8));
-            if (!v.empty()) return v;
+            if (!v.empty()) {
+                return (compare_semver(v, kHorEyeUsVersion) >= 0) ? v : std::string(kHorEyeUsVersion);
+            }
         }
     }
     return kHorEyeUsVersion;
+}
+
+inline std::string read_installed_sha256(const std::string& data_dir) {
+    std::ifstream in(installed_version_path(data_dir));
+    if (!in) return {};
+    std::string line, ver, sha;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("version=", 0) == 0) ver = trim_copy(line.substr(8));
+        else if (line.rfind("sha256=", 0) == 0) sha = to_lower_copy(trim_copy(line.substr(7)));
+    }
+    if (ver.empty() || compare_semver(ver, kHorEyeUsVersion) < 0) return {};
+    return sha;
+}
+
+inline bool should_apply_update(const ReleaseManifest& manifest,
+                                const std::string& installed_ver,
+                                const std::string& installed_sha = {}) {
+    if (!manifest.valid()) return false;
+    const int cmp = compare_semver(manifest.version, installed_ver);
+    if (cmp > 0) return true;
+    if (cmp == 0 && !installed_sha.empty() && !manifest.sha256.empty() &&
+        to_lower_copy(installed_sha) != to_lower_copy(manifest.sha256)) {
+        return true;
+    }
+    return false;
 }
 
 inline bool write_installed_version(const std::string& data_dir, const std::string& version, const std::string& sha256) {
@@ -627,11 +655,17 @@ inline bool apply_update_package(const std::filesystem::path& package_path,
     }
 
 #if !defined(_WIN32)
-    std::filesystem::permissions(payload_root / bin_name,
-                                 std::filesystem::perms::owner_all |
-                                 std::filesystem::perms::group_read | std::filesystem::perms::group_exec |
-                                 std::filesystem::perms::others_read | std::filesystem::perms::others_exec,
-                                 std::filesystem::perm_options::replace, ec);
+    auto set_exec_perms = [&](const std::filesystem::path& p) {
+        std::filesystem::permissions(p,
+                                     std::filesystem::perms::owner_all |
+                                     std::filesystem::perms::group_read | std::filesystem::perms::group_exec |
+                                     std::filesystem::perms::others_read | std::filesystem::perms::others_exec,
+                                     std::filesystem::perm_options::replace, ec);
+    };
+    set_exec_perms(payload_root / bin_name);
+    if (std::filesystem::is_regular_file(payload_root / "horeyeus-launcher", ec)) {
+        set_exec_perms(payload_root / "horeyeus-launcher");
+    }
 #endif
 
     if (std::filesystem::exists(app_dir, ec)) {

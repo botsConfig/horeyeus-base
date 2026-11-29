@@ -118,6 +118,7 @@ int main(int argc, char* argv[]) {
     const std::string data_dir = horeyeus::UserConfig::data_root_dir();
     const fs::path exe_dir = horeyeus::platform::executable_dir();
     const std::string installed_ver = horeyeus::updater::read_installed_version(data_dir);
+    const std::string installed_sha = horeyeus::updater::read_installed_sha256(data_dir);
     const std::string manifest_url = manifest_override.empty() ? cfg.update_manifest_url : manifest_override;
 
     const bool should_check = !no_update && (check_only || update_only || cfg.auto_update_enabled);
@@ -136,9 +137,13 @@ int main(int argc, char* argv[]) {
                     std::cout << "HOR EYE US v" << installed_ver << " (no remote package in manifest)\n";
                     return update_only ? 1 : 0;
                 }
-            } else if (horeyeus::updater::compare_semver(man.version, installed_ver) > 0) {
+            } else if (horeyeus::updater::should_apply_update(man, installed_ver, installed_sha)) {
                 if (check_only) {
-                    std::cout << "Update available: v" << installed_ver << " -> v" << man.version << " (" << man.file << ")\n";
+                    if (horeyeus::updater::compare_semver(man.version, installed_ver) > 0) {
+                        std::cout << "Update available: v" << installed_ver << " -> v" << man.version << " (" << man.file << ")\n";
+                    } else {
+                        std::cout << "Update available: v" << man.version << " rebuild (" << man.file << ")\n";
+                    }
                     return 0;
                 }
                 std::string pkg_name = man.file.empty() ? "horeyeus-update.pkg" : horeyeus::platform::sanitize_filename(man.file, "horeyeus-update.pkg");
@@ -147,13 +152,19 @@ int main(int argc, char* argv[]) {
                     horeyeus::updater::apply_update_package(tmp_pkg, man, exe_dir, data_dir, err)) {
                     std::error_code ec;
                     fs::remove(tmp_pkg, ec);
+                    if (update_only) {
+                        std::cout << "Updated HOR EYE US to v" << man.version << " — restart browser to apply\n";
+                        return 0;
+                    }
                     std::cout << "Updated HOR EYE US to v" << man.version << "\n";
-                    if (update_only) return 0;
                 } else {
                     std::error_code ec;
                     fs::remove(tmp_pkg, ec);
+                    if (update_only) {
+                        std::cerr << "Update failed (" << err << ")\n";
+                        return 1;
+                    }
                     std::cerr << "[launcher] Update skipped (" << err << ")\n";
-                    if (update_only) return 1;
                 }
             } else if (check_only || update_only) {
                 std::cout << "HOR EYE US is up to date (v" << installed_ver << ")\n";

@@ -673,6 +673,40 @@ int main(int argc, char** argv) {
                   (upd_data / "app" / expected_bin_name),
               "resolve_browser_binary should launch staged app binary when newer version is recorded");
 
+        {
+            const std::string cur_ver = horeyeus::updater::kHorEyeUsVersion;
+            const std::string old_sha(64, 'a');
+            const std::string new_sha(64, 'b');
+            horeyeus::updater::ReleaseManifest eq_man{"2.1.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
+            horeyeus::updater::ReleaseManifest newer_man{"2.2.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
+            horeyeus::updater::ReleaseManifest older_man{"2.0.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
+            CHECK(horeyeus::updater::should_apply_update(newer_man, cur_ver, new_sha),
+                  "should_apply_update must return true for newer semver");
+            CHECK(!horeyeus::updater::should_apply_update(eq_man, cur_ver, ""),
+                  "should_apply_update must not trigger on fresh install with equal version and empty installed_sha");
+            CHECK(!horeyeus::updater::should_apply_update(eq_man, cur_ver, new_sha),
+                  "should_apply_update must return false when equal version matches installed_sha");
+            CHECK(horeyeus::updater::should_apply_update(eq_man, cur_ver, old_sha),
+                  "should_apply_update must detect same-version rebuilds when installed_sha differs");
+            CHECK(!horeyeus::updater::should_apply_update(older_man, cur_ver, old_sha),
+                  "should_apply_update must return false for older semver");
+
+            const fs::path stale_dir = tmp_hyu / "stale_ver_data";
+            CHECK(horeyeus::updater::write_installed_version(stale_dir.string(), "2.0.0", old_sha),
+                  "write_installed_version should persist stale version fixture");
+            CHECK(horeyeus::updater::read_installed_version(stale_dir.string()) == cur_ver,
+                  "read_installed_version must not downgrade below built-in kHorEyeUsVersion");
+            CHECK(horeyeus::updater::read_installed_sha256(stale_dir.string()).empty(),
+                  "read_installed_sha256 must ignore sha256 recorded for versions older than kHorEyeUsVersion");
+
+            const fs::path rec_dir = tmp_hyu / "rec_ver_data";
+            CHECK(horeyeus::updater::write_installed_version(rec_dir.string(), "2.4.0", new_sha),
+                  "write_installed_version should persist newer version fixture");
+            CHECK(horeyeus::updater::read_installed_version(rec_dir.string()) == "2.4.0" &&
+                      horeyeus::updater::read_installed_sha256(rec_dir.string()) == new_sha,
+                  "read_installed_version and read_installed_sha256 must return recorded newer metadata");
+        }
+
         fs::remove_all(tmp_hyu, ec);
     }
 

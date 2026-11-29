@@ -55,12 +55,12 @@ jobs:
             <key>CFBundleIdentifier</key><string>org.horeyeus.base</string>
             <key>CFBundleExecutable</key><string>horeyeus-launcher</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>2.0.0</string>
+            <key>CFBundleShortVersionString</key><string>2.1.0</string>
             <key>NSHumanReadableCopyright</key><string>Copyright 2026 Roman A. S. Arco (by roman a. s. arco)</string>
           </dict></plist>
           PLIST
           ./scripts/installers/build_macos_pkg.sh \
-            "HOR EYE US" "$APP" "org.horeyeus.base" "2.0.0" \
+            "HOR EYE US" "$APP" "org.horeyeus.base" "2.1.0" \
             "LICENSE" \
             "release-assets/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg"
       - uses: actions/upload-artifact@v4
@@ -92,7 +92,7 @@ jobs:
           Copy-Item build-win\Release\horeyeus-launcher.exe "$stage\"
           Copy-Item assets\* "$stage\assets\" -Recurse
           Copy-Item LICENSE, README.md "$stage\"
-          & $iscc /O"$PWD\dist\installers" /DAppName="HOR EYE US" /DAppVersion="2.0.0" /DAppExe="horeyeus-launcher.exe" `
+          & $iscc /O"$PWD\dist\installers" /DAppName="HOR EYE US" /DAppVersion="2.1.0" /DAppExe="horeyeus-launcher.exe" `
                '/DAppId={{A1B2C3D4-1001-4B5C-8D9E-000000000001}}' `
                "/DSourceDir=$stage" /DOutputName="Horeyeus-Base-Setup-x64" `
                scripts\installers\horeyeus.iss

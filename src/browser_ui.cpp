@@ -732,8 +732,8 @@ void BrowserApp::send_reskin_vote(const std::string& payload) {
 }
 
 std::string BrowserApp::build_user_agent() const {
-    return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Horeyeus/2.0.0 (Theme/" +
-           config_.theme_name() + ")";
+    return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Horeyeus/" +
+           std::string(updater::kHorEyeUsVersion) + " (Theme/" + config_.theme_name() + ")";
 }
 
 void BrowserApp::sync_theme_to_webviews() {
@@ -750,7 +750,7 @@ void BrowserApp::sync_theme_to_webviews() {
         "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
         "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(tname) + ";"
         "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
-        "window.__HOREYEUS_BROWSER__=Object.assign(window.__HOREYEUS_BROWSER__||{},{product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__});"
+        "window.__HOREYEUS_BROWSER__=Object.assign(window.__HOREYEUS_BROWSER__||{},{product:'HOR EYE US',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__});"
         "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));"
         "}catch(_){}})();" + reskin::build_skin_broadcast_js(config_);
     for (const auto& t : tabs_) {
@@ -935,7 +935,7 @@ void BrowserApp::rebuild_user_scripts() {
         "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
         "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config_.theme_name()) + ";"
         "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
-        "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'2.0.0',theme:window.__HOREYEUS_THEME__,bridge:true};})();" +
+        "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};})();" +
         reskin::build_skin_broadcast_js(config_);
     WebKitUserScript* tscript = webkit_user_script_new(
         theme_boot.c_str(), WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
@@ -1173,7 +1173,7 @@ void BrowserApp::check_for_updates_now() {
         show_status_toast("Check for updates on https://horeyeus.com (launcher binary not colocated).", 6000);
         return;
     }
-    show_status_toast("Checking for HOR EYE US updates...", 3000);
+    show_status_toast("Checking & downloading HOR EYE US updates...", 3000);
 #if !defined(_WIN32)
     auto alive = app_alive_flag();
     std::string lpath = launcher.string();
@@ -1190,7 +1190,7 @@ void BrowserApp::check_for_updates_now() {
                 ::close(pipefd[1]);
                 char* argv[] = {
                     const_cast<char*>(lpath.c_str()),
-                    const_cast<char*>("--check-only"),
+                    const_cast<char*>("--update-only"),
                     const_cast<char*>("--manifest-url"),
                     const_cast<char*>(murl.c_str()),
                     nullptr
