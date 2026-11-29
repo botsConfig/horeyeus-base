@@ -1,5 +1,5 @@
 #pragma once
-// HOR EYE US built-in Extensions & Themes market (horeyeus://market/) and Forum (horeyeus://forum/)
+// HoreYeuS built-in Extensions & Themes market (horeyeus://market/) and Forum (horeyeus://forum/)
 // (by roman a. s. arco). Rendered locally in the browser's own theme; all data goes through the
 // browser's native connection (community_api.hpp) via same-origin /__api/ requests. Server data is
 // only ever inserted as text (textContent), never as HTML.

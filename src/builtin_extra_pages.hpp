@@ -123,7 +123,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HOR EYE US // Downloads Manager</title><style>"
+        << "<title>HoreYeuS // Downloads Manager</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -131,7 +131,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         << "function copyPath(p,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(p);if(btn){const o=btn.textContent;btn.textContent='COPIED';setTimeout(()=>{btn.textContent=o;},1200);}}catch(_){}}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">HOR EYE US // TRANSFERS</span><h1>Downloads Manager</h1>"
+        << "<div><span class=\"eyebrow\">HoreYeuS // TRANSFERS</span><h1>Downloads Manager</h1>"
         << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; Auto-refresh or inspect paths below</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a>"
@@ -168,7 +168,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         }
     }
 
-    out << "</section><footer><span>HOR EYE US &middot; Downloads Manager</span><span>by roman a. s. arco</span></footer>"
+    out << "</section><footer><span>HoreYeuS &middot; Downloads Manager</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -179,7 +179,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HOR EYE US // Session History</title><style>"
+        << "<title>HoreYeuS // Session History</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -187,7 +187,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         << "function filterHist(){const q=(document.getElementById('hist-q').value||'').toLowerCase().trim();let n=0;document.querySelectorAll('[data-hist]').forEach(el=>{const ok=!q||el.textContent.toLowerCase().includes(q);el.style.display=ok?'flex':'none';if(ok)n++;});document.getElementById('hist-cnt').textContent=n+' entries';}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">HOR EYE US // LOG</span><h1>Browsing History</h1>"
+        << "<div><span class=\"eyebrow\">HoreYeuS // LOG</span><h1>Browsing History</h1>"
         << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; Cache always auto-deletes on close</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved Sites</a>"
@@ -209,7 +209,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         }
     }
 
-    out << "</section><footer><span>HOR EYE US &middot; History</span><span>by roman a. s. arco</span></footer>"
+    out << "</section><footer><span>HoreYeuS &middot; History</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -224,7 +224,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HOR EYE US // Unified Project Account</title><style>"
+        << "<title>HoreYeuS // Unified Project Account</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -237,7 +237,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "const u=(document.getElementById('acc-user').value||'').trim();"
         << "const p=(document.getElementById('acc-pass').value||'');"
         << "if(!u||!p){setStatus('Enter username and password.',false);return;}"
-        << "setStatus('Connecting to HOR EYE US server...',true);"
+        << "setStatus('Connecting to HoreYeuS server...',true);"
         << "try{const res=await fetch(AUTH_API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,username:u,password:p})});"
         << "const data=await res.json();if(!res.ok||!data.token){setStatus((data&&data.error)||'Authentication failed.',false);return;}"
         << "post('account_save:'+JSON.stringify({username:data.user.username,token:data.token,karma:Number(data.user.karma||0),api_origin:" << ExtensionsManager::js_string_literal(origin) << "}));"
@@ -246,7 +246,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "function signOutAccount(){post('account_signout:');setStatus('Signed out across browser.',true);setTimeout(()=>location.reload(),200);}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(64)
-        << "<div><span class=\"eyebrow\">HOR EYE US // UNIFIED IDENTITY</span><h1>Forum &amp; Project Account</h1>"
+        << "<div><span class=\"eyebrow\">HoreYeuS // UNIFIED IDENTITY</span><h1>Forum &amp; Project Account</h1>"
         << "<div class=\"muted\">One account signs you into this Browser, the Website, Extensions Market &amp; Community Forum (no email or phone required)</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>";
@@ -266,7 +266,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
             << "<div id=\"acc-msg\" class=\"muted\" style=\"margin-top:8px;\"></div></section>";
     } else {
         out << "<section class=\"card\"><h2>Sign In or Create Account</h2>"
-            << "<div class=\"muted\" style=\"margin-bottom:12px;\">Uses the official HOR EYE US Community / Forum account (username + password only). Never exported to config.ini.</div>"
+            << "<div class=\"muted\" style=\"margin-bottom:12px;\">Uses the official HoreYeuS Community / Forum account (username + password only). Never exported to config.ini.</div>"
             << "<div class=\"grid-2\" style=\"margin-bottom:12px;\">"
             << "<div><div class=\"muted\" style=\"margin-bottom:4px;\">Username (3&ndash;24 chars: letters, numbers, _ -)</div><input id=\"acc-user\" type=\"text\" autocomplete=\"username\" placeholder=\"your_handle\"></div>"
             << "<div><div class=\"muted\" style=\"margin-bottom:4px;\">Password (6+ characters)</div><input id=\"acc-pass\" type=\"password\" autocomplete=\"current-password\" placeholder=\"********\"></div></div>"
@@ -278,7 +278,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
 
     out << "<section class=\"card\"><h2>Why One Unified Account?</h2>"
         << "<div class=\"muted\">Publish custom AI-scaffolded <code>.pext</code> extensions and <code>PTHEME1:</code> themes, vote and comment on the Community Forum, and keep your identity synced seamlessly inside the native browser.</div></section>"
-        << "<footer><span>HOR EYE US &middot; Unified Account</span><span>by roman a. s. arco</span></footer>"
+        << "<footer><span>HoreYeuS &middot; Unified Account</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -313,7 +313,7 @@ inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) 
     return out.str();
 }
 
-// horeyeus://passkeys — list / delete HOR EYE US Passkeys (deletes go through the privileged bridge).
+// horeyeus://passkeys — list / delete HoreYeuS Passkeys (deletes go through the privileged bridge).
 inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyEntry>& entries,
                                             const UserConfig& cfg,
                                             const std::string& load_error = "") {
@@ -333,12 +333,12 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
         "someone who copies passkeys.json (and, if one is used, your unlocked keyring) can try to guess the PIN offline, so "
         "use a long one. Without a keyring the PIN must be at least 8 characters and not only digits. "
         "Forgetting the passkey PIN means these passkeys cannot be used again; delete them and create new ones. "
-        "Five wrong PINs lock HOR EYE US Passkeys for 60 seconds.";
+        "Five wrong PINs lock HoreYeuS Passkeys for 60 seconds.";
 #endif
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HOR EYE US // Passkeys</title><style>"
+        << "<title>HoreYeuS // Passkeys</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -348,7 +348,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
         << "if(confirm('Delete this passkey for '+site+'? You will not be able to sign in with it again.'))post('passkey_delete:'+id);}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">HOR EYE US // PASSKEYS</span><h1>HOR EYE US Passkeys</h1>"
+        << "<div><span class=\"eyebrow\">HoreYeuS // PASSKEYS</span><h1>HoreYeuS Passkeys</h1>"
         << "<div class=\"muted\">" << tagline << "</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>"
@@ -356,7 +356,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
     if (!load_error.empty()) {
         out << "<p class=\"muted\">Could not read the passkey store: " << extra_html_escape(load_error) << "</p>";
     } else if (entries.empty()) {
-        out << "<p class=\"muted\">No passkeys yet. When a site offers &ldquo;Sign in with a passkey&rdquo;, HOR EYE US Passkeys creates one here " << empty_hint << ".</p>";
+        out << "<p class=\"muted\">No passkeys yet. When a site offers &ldquo;Sign in with a passkey&rdquo;, HoreYeuS Passkeys creates one here " << empty_hint << ".</p>";
     } else {
         for (const auto& e : entries) {
             char when[32] = "unknown";
@@ -380,7 +380,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
     out << "</section><section class=\"card\"><h2>About</h2><p class=\"muted\">"
         << "Passkeys are bound to the site they were made for and work in normal, Isolation and Tor tabs. "
         << about << "</p></section>"
-        << "<footer><span>HOR EYE US &middot; Passkeys</span><span>by roman a. s. arco</span></footer>"
+        << "<footer><span>HoreYeuS &middot; Passkeys</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }

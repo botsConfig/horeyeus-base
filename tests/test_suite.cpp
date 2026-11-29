@@ -492,7 +492,7 @@ int main(int argc, char** argv) {
         bm.init(tmp_bm);
         CHECK(bm.add_or_update_page("https://duckduckgo.com", "DuckDuckGo"), "Should add bookmark");
         CHECK(bm.is_bookmarked("https://duckduckgo.com"), "Should report page bookmarked");
-        CHECK(bm.export_all_text().find("HOREYEUS BASE") != std::string::npos, "Export should include HOREYEUS BASE header");
+        CHECK(bm.export_all_text().find("HoreYeuS BASE") != std::string::npos, "Export should include HoreYeuS BASE header");
 
         horeyeus::BookmarkManager bm2;
         bm2.init(tmp_bm);
@@ -511,7 +511,7 @@ int main(int argc, char** argv) {
         horeyeus::UserConfig cfg;
         std::string home = horeyeus::build_home_page_html(bm, cfg);
         std::string bms = horeyeus::build_bookmarks_page_html(bm, cfg);
-        CHECK(home.find("HOR EYE US") != std::string::npos, "Home page should display HOR EYE US");
+        CHECK(home.find("HoreYeuS") != std::string::npos, "Home page should display HoreYeuS");
         CHECK(home.find("by roman a. s. arco") != std::string::npos, "Home page should preserve author arch mark");
         CHECK(home.find("Clearview Atlas") == std::string::npos &&
               home.find("horeyeus://test/") == std::string::npos &&

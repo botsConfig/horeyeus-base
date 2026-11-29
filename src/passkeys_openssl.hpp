@@ -1,6 +1,6 @@
 #pragma once
 
-// HOR EYE US Passkeys — Linux crypto backend on OpenSSL 3 libcrypto (EVP APIs).
+// HoreYeuS Passkeys — Linux crypto backend on OpenSSL 3 libcrypto (EVP APIs).
 // Private keys leave this backend only as PKCS#8 DER, which the Authenticator wraps with
 // AES-256-GCM under the PIN-derived KEK before anything touches disk.
 

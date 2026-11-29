@@ -1,5 +1,5 @@
 #pragma once
-// HOR EYE US rebindable keyboard shortcuts (by roman a. s. arco).
+// HoreYeuS rebindable keyboard shortcuts (by roman a. s. arco).
 // Every browser action has default shortcuts; the user can add more (several per action) or remove
 // them in Settings -> Shortcuts. Overrides live in <data_root>/keybinds.ini as "action=combo|combo".
 // A combo is canonical "ctrl+alt+shift+super+<key>" with GDK key names in lower case ("ctrl+t",
@@ -236,7 +236,7 @@ public:
     }
 
     std::string serialize() const {
-        std::string out = "# HOR EYE US keyboard shortcuts (by roman a. s. arco). action=combo|combo\n";
+        std::string out = "# HoreYeuS keyboard shortcuts (by roman a. s. arco). action=combo|combo\n";
         for (const auto& [id, list] : overrides) {
             out += id + "=";
             for (size_t i = 0; i < list.size(); ++i) out += (i ? "|" : "") + list[i];

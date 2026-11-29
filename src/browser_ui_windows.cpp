@@ -210,7 +210,7 @@ struct BrowserApp::Impl {
                "window.__HOREYEUS_AUTO_FS_VIDEO__=" + std::string(config.auto_fullscreen_videos ? "true" : "false") + ";"
                "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config.smooth_media_playback ? "true" : "false") + ";"
                "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
-               "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};"
+               "window.__HOREYEUS_BROWSER__={product:'HoreYeuS',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};"
                "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));}catch(_){}})();" +
                reskin::build_skin_broadcast_js(config);
     }
@@ -577,7 +577,7 @@ struct BrowserApp::Impl {
         else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
             bool install=msg.rfind("ext_install:",0)==0;
             auto ext=ExtensionsManager::parse_json_payload(msg.substr(install?12:9));
-            if(install && MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?").c_str(),L"Horeyeus Extension Consent",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+            if(install && MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?").c_str(),L"HoreYeuS Extension Consent",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
             auto saved=extensions.install_or_update(ext);
             if(saved.id.empty()) {set_toast("Extension save failed");return;}
             if(webview)webview->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(),nullptr);
@@ -807,7 +807,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     wc.lpszClassName = L"HoreyeusBaseWindowClass";
     wc.hbrBackground = impl_->bg_brush;
     RegisterClassW(&wc);
-    impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"HOR EYE US // by roman a. s. arco",
+    impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"HoreYeuS // by roman a. s. arco",
                                   WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1340, 860,
                                   nullptr, nullptr, wc.hInstance, impl_.get());
     auto mkBtn = [&](int id, const wchar_t* lbl) {
@@ -822,7 +822,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                                       0, 0, 400, 28, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdUrl)), wc.hInstance, nullptr);
     impl_->cmd_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
                                       0, 0, 400, 24, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdCmd)), wc.hInstance, nullptr);
-    impl_->toast_lbl = CreateWindowW(L"STATIC", L"HOR EYE US // 100% Free Native Browser (Privacy Controls Opt-In)",
+    impl_->toast_lbl = CreateWindowW(L"STATIC", L"HoreYeuS // 100% Free Native Browser (Privacy Controls Opt-In)",
                                      WS_CHILD | WS_VISIBLE, 0, 0, 600, 18, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdToast)), wc.hInstance, nullptr);
     impl_->layout();
     impl_->init_webview();

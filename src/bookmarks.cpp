@@ -127,7 +127,7 @@ bool BookmarkManager::is_bookmarked(const std::string& url) const {
 std::string BookmarkManager::export_all_text() const {
     std::ostringstream out;
     out << "================================================================\n";
-    out << "HOREYEUS BASE — BOOKMARKS (by roman a. s. arco)\n";
+    out << "HoreYeuS BASE — BOOKMARKS (by roman a. s. arco)\n";
     out << "================================================================\n\n";
     out << "--- SAVED BOOKMARKS (" << pages_.size() << ") ---\n";
     for (const auto& p : pages_) {

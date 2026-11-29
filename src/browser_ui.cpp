@@ -770,7 +770,7 @@ void BrowserApp::sync_theme_to_webviews() {
         "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
         "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(tname) + ";"
         "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
-        "window.__HOREYEUS_BROWSER__=Object.assign(window.__HOREYEUS_BROWSER__||{},{product:'HOR EYE US',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__});"
+        "window.__HOREYEUS_BROWSER__=Object.assign(window.__HOREYEUS_BROWSER__||{},{product:'HoreYeuS',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__});"
         "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));"
         "}catch(_){}})();" + reskin::build_skin_broadcast_js(config_);
     for (const auto& t : tabs_) {
@@ -937,7 +937,7 @@ void BrowserApp::rebuild_user_scripts() {
     webkit_user_content_manager_add_script(manager, boot);
     webkit_user_script_unref(boot);
 
-    // HOR EYE US Passkeys shim: top frame only, document start, carries the per-session token.
+    // HoreYeuS Passkeys shim: top frame only, document start, carries the per-session token.
     if (passkeys_ && !passkeys_->shim_script().empty()) {
         WebKitUserScript* pk = webkit_user_script_new(
             passkeys_->shim_script().c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
@@ -956,7 +956,7 @@ void BrowserApp::rebuild_user_scripts() {
         "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
         "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config_.theme_name()) + ";"
         "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
-        "window.__HOREYEUS_BROWSER__={product:'HOR EYE US',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};})();" +
+        "window.__HOREYEUS_BROWSER__={product:'HoreYeuS',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};})();" +
         reskin::build_skin_broadcast_js(config_);
     WebKitUserScript* tscript = webkit_user_script_new(
         theme_boot.c_str(), WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
@@ -1194,13 +1194,13 @@ void BrowserApp::check_for_updates_now() {
         show_status_toast("Check for updates on https://horeyeus.com (launcher binary not colocated).", 6000);
         return;
     }
-    show_status_toast("Checking & downloading HOR EYE US updates...", 3000);
+    show_status_toast("Checking & downloading HoreYeuS updates...", 3000);
 #if !defined(_WIN32)
     auto alive = app_alive_flag();
     std::string lpath = launcher.string();
     std::string murl = config_.update_manifest_url;
     std::thread([this, alive, lpath, murl]() {
-        std::string out_msg = "HOR EYE US is up to date.";
+        std::string out_msg = "HoreYeuS is up to date.";
         int pipefd[2]{-1, -1};
         if (::pipe(pipefd) == 0) {
             pid_t pid = ::fork();
@@ -1361,8 +1361,8 @@ void BrowserApp::rebuild_three_dots_menu() {
     add("Documentation", false, [this]() { open_tab("https://horeyeus.com/#docs", true); });
     add("Contact & support", false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
     add("Developer tools" + key("devtools"), false, [this]() { execute_command("devtools"); });
-    add(std::string("About HOR EYE US ") + updater::kHorEyeUsVersion, false, [this]() {
-        show_status_toast(std::string("HOR EYE US ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com", 7000);
+    add(std::string("About HoreYeuS ") + updater::kHorEyeUsVersion, false, [this]() {
+        show_status_toast(std::string("HoreYeuS ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com", 7000);
     });
 
     if (menu_cat_index_ >= menu_cats_.size()) menu_cat_index_ = 0;
@@ -1590,7 +1590,7 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
 void BrowserApp::prompt_install_extension(const HoreyeusExtension& incoming) {
     GtkWidget* dlg = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(dlg, "ext-dialog");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "INSTALL HOREYEUS EXTENSION");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "INSTALL HoreYeuS EXTENSION");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(dlg), 520, 260);
     gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(window_));
     gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
@@ -1604,7 +1604,7 @@ void BrowserApp::prompt_install_extension(const HoreyeusExtension& incoming) {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), make_wrapped_lbl(hdr, "panel-title", 58), 0, 1, 0);
 
     std::string desc = incoming.description.empty()
-        ? "Use this extension GLOBALLY across all websites, or only on specific website(s)?\n(Auto-imported into Horeyeus next session.)"
+        ? "Use this extension GLOBALLY across all websites, or only on specific website(s)?\n(Auto-imported into HoreYeuS next session.)"
         : incoming.description + "\n\nUse GLOBALLY across all websites, or only on specific website(s)? (Auto-imported next session.)";
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), make_wrapped_lbl(desc, "panel-summary", 60), 0, 1, 0);
 
@@ -2006,7 +2006,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 void BrowserApp::build_window() {
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(window_, "horeyeus-window");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "HOR EYE US");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "HoreYeuS");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window_), 1360, 860);
     gtk_window_set_icon_name(reinterpret_cast<GtkWindow*>(window_), "horeyeus-base");
 
@@ -2068,7 +2068,7 @@ void BrowserApp::build_window() {
     back_btn_ = make_plain("\xE2\x86\x90", "Back (Alt+Left)", reinterpret_cast<GCallback>(on_back_clicked), this);
     forward_btn_ = make_plain("\xE2\x86\x92", "Forward (Alt+Right)", reinterpret_cast<GCallback>(on_forward_clicked), this);
     reload_btn_ = make_plain("\xE2\x86\xBB", "Reload / Stop (Ctrl+R)", reinterpret_cast<GCallback>(on_reload_clicked), this);
-    home_btn_ = make_plain("\xE2\x8C\x82", "Home (HOR EYE US Sanctuary)", reinterpret_cast<GCallback>(on_home_clicked), this);
+    home_btn_ = make_plain("\xE2\x8C\x82", "Home (HoreYeuS Sanctuary)", reinterpret_cast<GCallback>(on_home_clicked), this);
 
     sec_badge_ = gtk_label_new("LOCAL");
     gtk_widget_set_name(sec_badge_, "sec-badge");
@@ -2237,7 +2237,7 @@ void BrowserApp::build_window() {
 
     GtkWidget* hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_set_name(hdr, "privacy-header");
-    GtkWidget* title = gtk_label_new("HOR EYE US // SHIELD");
+    GtkWidget* title = gtk_label_new("HoreYeuS // SHIELD");
     gtk_style_context_add_class(gtk_widget_get_style_context(title), "panel-title");
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(title), 0.0f);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(hdr), title, 1, 1, 0);
@@ -2258,7 +2258,7 @@ void BrowserApp::build_window() {
     gtk_container_add(reinterpret_cast<GtkContainer*>(sc), privacy_body_box_);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_panel_), sc, 1, 1, 0);
 
-    GtkWidget* creator_lbl = gtk_label_new("HOR EYE US // by roman a. s. arco");
+    GtkWidget* creator_lbl = gtk_label_new("HoreYeuS // by roman a. s. arco");
     gtk_style_context_add_class(gtk_widget_get_style_context(creator_lbl), "panel-meta");
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(creator_lbl), 1.0f);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(privacy_panel_), creator_lbl, 0, 1, 0);
@@ -2586,7 +2586,7 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     }
     gtk_entry_set_text(reinterpret_cast<GtkEntry*>(url_entry_), tab->uri.c_str());
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_),
-                         (tab->title.empty() ? "HOR EYE US" : tab->title + " \xE2\x80\x94 HOR EYE US").c_str());
+                         (tab->title.empty() ? "HoreYeuS" : tab->title + " \xE2\x80\x94 HoreYeuS").c_str());
     update_tab_styles();
     update_nav_buttons();
     update_security_badge();
@@ -3094,7 +3094,7 @@ void BrowserApp::render_privacy_panel() {
     bool cur_saved = !cur_host.empty() && privacy_.is_site_saved(cur_host);
 
     std::ostringstream info;
-    info << "HOR EYE US // PRIVACY SHIELD\n"
+    info << "HoreYeuS // PRIVACY SHIELD\n"
          << "Tab Isolation : " << (config_.isolate_tabs ? "ON (All New Tabs)" : (cur_iso ? "ACTIVE TAB [ISO]" : "OFF (default)")) << "\n"
          << "Tor Routing   : " << (config_.tor_whole_browser ? ("WHOLE BROWSER (" + active_tor_proxy_uri_ + ")")
                                                              : (cur_tor ? ("ACTIVE TAB (" + active_tor_proxy_uri_ + ")") : "OFF (default)")) << "\n"
@@ -3733,7 +3733,7 @@ GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationActi
     }
     GtkWidget* pwin = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(pwin, "horeyeus-window");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(pwin), "HOR EYE US POP-UP");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(pwin), "HoreYeuS POP-UP");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(pwin), 860, 620);
 
     GtkWidget* pbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -3784,7 +3784,7 @@ GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationActi
     horeyeus_signal_connect(popup_wv, "notify::title", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
         auto* p = static_cast<PopupData*>(d);
         const gchar* t = webkit_web_view_get_title(reinterpret_cast<WebKitWebView*>(obj));
-        if (t && *t) gtk_window_set_title(reinterpret_cast<GtkWindow*>(p->win), (std::string(t) + " — HOREYEUS POP-UP").c_str());
+        if (t && *t) gtk_window_set_title(reinterpret_cast<GtkWindow*>(p->win), (std::string(t) + " — HoreYeuS POP-UP").c_str());
         const gchar* u = webkit_web_view_get_uri(reinterpret_cast<WebKitWebView*>(obj));
         if (u && *u) gtk_label_set_text(reinterpret_cast<GtkLabel*>(p->url_lbl), u);
     }), pd);
@@ -4375,7 +4375,7 @@ void BrowserApp::on_title_notify(GObject* obj, void*, gpointer data) {
             app->update_tab_label(t.get());
             if (t.get() == app->current_tab_) {
                 gtk_window_set_title(reinterpret_cast<GtkWindow*>(app->window_),
-                                     (t->title + " \xE2\x80\x94 HOR EYE US").c_str());
+                                     (t->title + " \xE2\x80\x94 HoreYeuS").c_str());
             }
             if (t.get() == app->split_tab_ && app->split_title_lbl_) {
                 gtk_label_set_text(reinterpret_cast<GtkLabel*>(app->split_title_lbl_), ("SPLIT: " + t->title).c_str());
@@ -4623,7 +4623,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         std::string err;
         std::vector<passkeys::PasskeyEntry> entries;
         if (app->passkeys_) entries = app->passkeys_->list(&err);
-        else err = "HOR EYE US Passkeys is not available.";
+        else err = "HoreYeuS Passkeys is not available.";
         send_html(build_passkeys_page_html(entries, app->config_, err));
         return;
     }

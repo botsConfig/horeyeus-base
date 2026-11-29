@@ -1,6 +1,6 @@
 #pragma once
 
-// HOR EYE US Passkeys — Linux glue (GTK 3 / WebKitGTK 4.1).
+// HoreYeuS Passkeys — Linux glue (GTK 3 / WebKitGTK 4.1).
 //
 //  * Registers the unprivileged "horeyeusPasskey" script message handler on each tab's
 //    WebKitUserContentManager. With WebKitGTK >= 2.40 it uses the reply-capable handler
@@ -238,7 +238,7 @@ inline void show_prompt_dialog(GtkWindow* parent, const std::shared_ptr<GtkCerem
     GtkWidget* dlg = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(dlg, "ext-dialog");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg),
-                         create ? "HOR EYE US Passkeys — Create a passkey" : "HOR EYE US Passkeys — Sign in");
+                         create ? "HoreYeuS Passkeys — Create a passkey" : "HoreYeuS Passkeys — Sign in");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(dlg), 520, notice ? 200 : 300);
     gtk_window_set_resizable(reinterpret_cast<GtkWindow*>(dlg), 0);
     if (parent) {
@@ -265,7 +265,7 @@ inline void show_prompt_dialog(GtkWindow* parent, const std::shared_ptr<GtkCerem
     if (create && !notice) {
         if (!req.rp_name.empty()) add(label("The page calls itself: “" + req.rp_name + "”", "panel-meta"));
         add(label("Account (named by the page): " + account_label(req.user_name, req.user_display_name), "panel-meta", true));
-        if (!consent) add(label("The passkey is saved in HOR EYE US Passkeys on this computer.", "panel-summary"));
+        if (!consent) add(label("The passkey is saved in HoreYeuS Passkeys on this computer.", "panel-summary"));
     }
 
     auto* st = new DialogState{c, sh, seq, dlg, nullptr, nullptr, nullptr, 0, false, notice};
@@ -283,13 +283,13 @@ inline void show_prompt_dialog(GtkWindow* parent, const std::shared_ptr<GtkCerem
     }
     if (!req.notice.empty()) add(label(req.notice, "panel-summary"));
     if (req.private_mode && !notice)
-        add(label("This tab is in Isolation / Tor mode. HOR EYE US Passkeys still work here, and using one "
+        add(label("This tab is in Isolation / Tor mode. HoreYeuS Passkeys still work here, and using one "
                   "lets this site recognise your account.",
                   "panel-summary"));
     if (!notice && !consent) {
         if (req.setup_pin) {
             add(label("Set a passkey PIN (" + (req.pin_rule.empty() ? std::string("at least 6 characters") : req.pin_rule) +
-                          "). It protects every HOR EYE US passkey and is asked each time a passkey is used. A long PIN "
+                          "). It protects every HoreYeuS passkey and is asked each time a passkey is used. A long PIN "
                           "matters: anyone who copies your passkey file can try to guess it.",
                       "panel-summary"));
             st->pin1 = pin_entry("New passkey PIN");
@@ -585,7 +585,7 @@ private:
         auto* sh = static_cast<std::shared_ptr<BridgeShared>*>(data);
         JSCContext* ctx = value ? jsc_value_get_context(value) : nullptr;
         if (!sh || !(*sh)->ok()) {
-            reply_with_json(reply, ctx, error_reply("NotAllowedError", "HOR EYE US Passkeys is shutting down."));
+            reply_with_json(reply, ctx, error_reply("NotAllowedError", "HoreYeuS Passkeys is shutting down."));
             return 1;
         }
         (*sh)->bridge->on_message(ucm, jsc_string(value), reply, ctx);

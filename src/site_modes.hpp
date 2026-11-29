@@ -1,5 +1,5 @@
 #pragma once
-// HOR EYE US per-site tab modes (by roman a. s. arco).
+// HoreYeuS per-site tab modes (by roman a. s. arco).
 // When a link is entered, the site's saved mode decides how its tab opens:
 //   iso - always in an isolated container    tor - always over Tor (isolated)    std - standard site
 // Sites without a rule trigger a one-time question (unless "don't ask again" turned asking off).
@@ -106,7 +106,7 @@ public:
     bool should_ask(const std::string& host) const { return ask && !normalize_host(host).empty() && mode_for(host).empty(); }
 
     std::string serialize() const {
-        std::string out = "# HOR EYE US site modes (by roman a. s. arco)\nask=" + std::string(ask ? "1" : "0") + "\n";
+        std::string out = "# HoreYeuS site modes (by roman a. s. arco)\nask=" + std::string(ask ? "1" : "0") + "\n";
         for (const auto& [h, m] : sites) out += "site." + h + "=" + m + "\n";
         return out;
     }

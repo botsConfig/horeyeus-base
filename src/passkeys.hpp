@@ -1,9 +1,9 @@
 #pragma once
 
-// HOR EYE US Passkeys — built-in WebAuthn platform authenticator (portable core).
+// HoreYeuS Passkeys — built-in WebAuthn platform authenticator (portable core).
 //
 // Linux WebKitGTK distro builds ship without ENABLE_WEB_AUTHN and macOS WKWebView only does WebAuthn
-// for apps holding Apple's restricted browser entitlement, so HOR EYE US provides its own authenticator:
+// for apps holding Apple's restricted browser entitlement, so HoreYeuS provides its own authenticator:
 //   page JS  --(top-frame shim, kPasskeyShimTemplate)-->  "horeyeusPasskey" script message handler
 //            --> Authenticator::handle(request, native origin, PromptUi)  --> reply JSON --> shim
 // Platform code supplies a CryptoBackend (OpenSSL on Linux: passkeys_openssl.hpp) and a PromptUi
@@ -55,7 +55,7 @@ inline constexpr const char* kStoreFileName = "passkeys.json";
 inline constexpr const char* kKdfName = "PBKDF2-HMAC-SHA256";
 inline constexpr const char* kPinVerifierPlaintext = "HOR EYE US Passkeys PIN verifier v1";
 inline constexpr const char* kPinVerifierAad = "horeyeus-passkey-pin-verifier-v1";
-// AAGUID 7b3e91c4-520d-4f8a-b619-e247c05d3a9f (random, fixed for HOR EYE US Passkeys).
+// AAGUID 7b3e91c4-520d-4f8a-b619-e247c05d3a9f (random, fixed for HoreYeuS Passkeys).
 inline constexpr std::array<uint8_t, 16> kAaguid = {0x7b, 0x3e, 0x91, 0xc4, 0x52, 0x0d, 0x4f, 0x8a,
                                                     0xb6, 0x19, 0xe2, 0x47, 0xc0, 0x5d, 0x3a, 0x9f};
 inline constexpr const char* kAaguidString = "7b3e91c4-520d-4f8a-b619-e247c05d3a9f";
@@ -1409,9 +1409,9 @@ private:
             if (!os_ || os_->provider() != data.os_secret_provider || !os_->load(data.os_secret_id, os_secret) ||
                 os_secret.size() != 32) {
                 secure_wipe(os_secret);
-                err_msg = "The system keyring secret that protects HOR EYE US Passkeys is unavailable.";
+                err_msg = "The system keyring secret that protects HoreYeuS Passkeys is unavailable.";
                 show_notice(req, ui, deadline,
-                            "HOR EYE US Passkeys cannot unlock your passkeys: the secret kept in your system keyring "
+                            "HoreYeuS Passkeys cannot unlock your passkeys: the secret kept in your system keyring "
                             "is unavailable. Unlock your keyring (for example GNOME Keyring or KWallet) and try again.");
                 return false;
             }
@@ -1422,7 +1422,7 @@ private:
             if (is_locked_out(&remaining)) {
                 const std::string secs = std::to_string((remaining + 999) / 1000);
                 err_msg = "Too many wrong passkey PINs. Try again in " + secs + " s.";
-                show_notice(req, ui, deadline, "Too many wrong passkey PINs. HOR EYE US Passkeys is locked; try again in " +
+                show_notice(req, ui, deadline, "Too many wrong passkey PINs. HoreYeuS Passkeys is locked; try again in " +
                                                    secs + " seconds.");
                 return false;
             }
@@ -1456,7 +1456,7 @@ private:
             if (failures_ >= kMaxPinAttempts) {
                 failures_ = 0;
                 lockout_until_ms_ = now_ms() + kLockoutMs;
-                err_msg = "Too many wrong passkey PINs. HOR EYE US Passkeys is locked for 60 seconds.";
+                err_msg = "Too many wrong passkey PINs. HoreYeuS Passkeys is locked for 60 seconds.";
                 return false;
             }
             req.error = "Wrong PIN. " + std::to_string(kMaxPinAttempts - failures_) + " attempt(s) left.";
@@ -1492,9 +1492,9 @@ private:
                 if (p.get_number("alg", 0) == kAlgES256) es256 = true;
             }
         }
-        if (!es256) return error_reply("NotSupportedError", "HOR EYE US Passkeys only supports ES256 (alg -7).");
+        if (!es256) return error_reply("NotSupportedError", "HoreYeuS Passkeys only supports ES256 (alg -7).");
         if (const Json* sel = pk.find("authenticatorSelection"); sel && sel->get_string("authenticatorAttachment") == "cross-platform")
-            return error_reply("NotAllowedError", "This site asked for a security key; HOR EYE US Passkeys is a platform authenticator.");
+            return error_reply("NotAllowedError", "This site asked for a security key; HoreYeuS Passkeys is a platform authenticator.");
 
         PasskeyStoreData data;
         std::string err;
@@ -1526,12 +1526,12 @@ private:
             if (now >= deadline) return error_reply("NotAllowedError", "The operation timed out.");
             req.consent_only = true;
             req.pin_required = false;
-            req.notice = "HOR EYE US Passkeys already has a passkey for this account on " + rr.rp_id +
+            req.notice = "HoreYeuS Passkeys already has a passkey for this account on " + rr.rp_id +
                          ". Continue to tell the site so; no new passkey is created.";
             req.timeout_ms = static_cast<int>(std::min<long long>(deadline - now, INT_MAX));
             PromptResult res;
             if (!ui.prompt(req, res)) return error_reply("NotAllowedError", "The operation either timed out or was not allowed.");
-            return error_reply("InvalidStateError", "A passkey for this account already exists in HOR EYE US Passkeys.");
+            return error_reply("InvalidStateError", "A passkey for this account already exists in HoreYeuS Passkeys.");
         }
         Bytes kek;
         WipeGuard kg{kek};
@@ -1640,7 +1640,7 @@ private:
             // Same reply as a cancelled prompt, and only after the user closed the notice: a page cannot
             // silently probe which passkeys exist (e.g. to link an Isolation/Tor tab to a known account).
             show_notice(req, ui, deadline,
-                        "HOR EYE US Passkeys has no passkey for " + rr.rp_id +
+                        "HoreYeuS Passkeys has no passkey for " + rr.rp_id +
                             (allow.empty() ? std::string(".") : std::string(" that this site accepts.")));
             return error_reply("NotAllowedError", "The operation either timed out or was not allowed.");
         }
@@ -2034,7 +2034,7 @@ inline constexpr const char* kPasskeyShimTemplate = R"HPKJS(
         if (done) return;
         var r = null;
         try { r = (typeof text === 'string') ? jsonParse(text) : null; } catch (e) { r = null; }
-        if (!r || typeof r !== 'object') { finish(domError('NotAllowedError', 'Invalid reply from HOR EYE US Passkeys.')); return; }
+        if (!r || typeof r !== 'object') { finish(domError('NotAllowedError', 'Invalid reply from HoreYeuS Passkeys.')); return; }
         if (!r.ok) { finish(domError(str(r.name), str(r.message))); return; }
         var cred;
         try { cred = build(r.credential); } catch (e) { finish(domError('NotAllowedError', 'Malformed passkey response.')); return; }
@@ -2047,13 +2047,13 @@ inline constexpr const char* kPasskeyShimTemplate = R"HPKJS(
         finish(domError('NotAllowedError', 'The operation either timed out or was not allowed.'));
       }, timeout]);
       var ret;
-      try { ret = send(op, id, timeout, payload); } catch (e) { finish(domError('NotAllowedError', 'HOR EYE US Passkeys is unavailable.')); return; }
+      try { ret = send(op, id, timeout, payload); } catch (e) { finish(domError('NotAllowedError', 'HoreYeuS Passkeys is unavailable.')); return; }
       // Reply-capable handlers resolve with the JSON string. Newer WebKit also returns a promise
       // (resolving undefined) for plain handlers; then the reply arrives via __horeyeusPasskeyDeliver.
       if (ret && typeof ret.then === 'function') {
         try {
           apply(promiseThen, ret, [function (v) { if (typeof v === 'string') onReply(v); },
-                                   function () { finish(domError('NotAllowedError', 'HOR EYE US Passkeys request failed.')); }]);
+                                   function () { finish(domError('NotAllowedError', 'HoreYeuS Passkeys request failed.')); }]);
         } catch (e) {}
       }
     });
@@ -2193,7 +2193,7 @@ inline constexpr const char* kPasskeyShimTemplate = R"HPKJS(
   }
   function pkGet(options) {
     if (options.mediation === 'conditional')
-      return promiseReject(domError('NotSupportedError', 'Conditional mediation is not supported by HOR EYE US Passkeys.'));
+      return promiseReject(domError('NotSupportedError', 'Conditional mediation is not supported by HoreYeuS Passkeys.'));
     var pk = options.publicKey;
     var body;
     try { body = encodeGet(pk); } catch (e) { return promiseReject(e); }

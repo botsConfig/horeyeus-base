@@ -350,7 +350,7 @@ private:
     bool fs_restore_split_ = false;
     bool fs_restore_notebook_ = false;
 
-    // HOR EYE US Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
+    // HoreYeuS Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
     std::unique_ptr<passkeys::GtkPasskeyBridge> passkeys_;
 };
 
