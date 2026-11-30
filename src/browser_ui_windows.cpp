@@ -515,7 +515,7 @@ struct BrowserApp::Impl {
         if(msg.size()>24*1024*1024)return;
         const std::string prefix="@internal:"+config.bridge_token+":";
         std::string allowedProj=origin_of_win(account.api_origin.empty()?"https://horeyeus.com":account.api_origin);
-        bool trusted=internal_doc && is_string_doc_uri(source) && msg.rfind(prefix,0)==0;
+        bool trusted=internal_doc && source=="about:blank" && msg.rfind(prefix,0)==0;
         if(trusted)msg.erase(0,prefix.size());
         else if(msg=="open_cmd") {if(config.vim_mode_enabled)SetFocus(cmd_edit);return;}
         else if(msg=="media_fs:enter") {
@@ -665,7 +665,7 @@ struct BrowserApp::Impl {
                                         LPWSTR raw=nullptr;args->get_Uri(&raw);std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
                                         if(is_auto_media_fs)set_fullscreen(false,false);
                                         internal_doc=false;
-                                        if(pending_internal_doc && is_string_doc_uri(u))return S_OK;
+                                        if(u=="about:blank" && pending_internal_doc)return S_OK;
                                         pending_internal_doc=false;
                                         if(u.rfind("horeyeus://",0)==0) {args->put_Cancel(TRUE);navigate(u);return S_OK;}
                                         if(!parse_web_address(u).valid || config.tor_whole_browser) {wv2_log("blocked navigation, scheme: "+u.substr(0,std::min<size_t>(u.find(':'),16)));args->put_Cancel(TRUE);return S_OK;}
