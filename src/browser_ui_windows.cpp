@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -138,6 +139,29 @@ std::string origin_of_win(const std::string& raw) {
     for (char& c : sch) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return host.empty() ? std::string{} : (sch + "://" + host);
+}
+
+// NavigateToString documents: WebView2 reports them as a data:text/html URI in NavigationStarting
+// (and as the WebMessage source), and as about:blank on some runtimes. Both mean "our built-in page".
+bool is_string_doc_uri(const std::string& u) {
+    return u == "about:blank" || u.rfind("data:text/html", 0) == 0;
+}
+
+// Startup/failure log for WebView2 (no page URLs — privacy): %LOCALAPPDATA%\horeyeus-base\webview2.log
+void wv2_log(const std::string& line) {
+    static bool first = true;
+    std::error_code ec;
+    const fs::path dir = platform::user_data_dir("horeyeus-base");
+    fs::create_directories(dir, ec);
+    std::ofstream f(dir / "webview2.log", first ? std::ios::trunc : std::ios::app);
+    first = false;
+    if (f) f << GetTickCount64() << "ms " << line << "\n";
+}
+
+std::string hr_hex(HRESULT hr) {
+    char b[16];
+    std::snprintf(b, sizeof(b), "0x%08lX", static_cast<unsigned long>(hr));
+    return b;
 }
 
 std::string extract_json_str_win(const std::string& json, const std::string& key) {
@@ -357,7 +381,8 @@ struct BrowserApp::Impl {
             } else html = build_home_page_html(bookmarks, config, &privacy, account);
             html = ui_i18n::localize(corners::apply_to_page(html, config.corner_style), config.ui_language, lang_page);
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
-            webview->NavigateToString(to_wide(html).c_str());
+            const HRESULT nav_hr = webview->NavigateToString(to_wide(html).c_str());
+            if (FAILED(nav_hr)) wv2_log("NavigateToString " + hr_hex(nav_hr) + " bytes=" + std::to_string(html.size()));
         } else {
             webview->Navigate(to_wide(u).c_str());
         }
@@ -490,7 +515,7 @@ struct BrowserApp::Impl {
         if(msg.size()>24*1024*1024)return;
         const std::string prefix="@internal:"+config.bridge_token+":";
         std::string allowedProj=origin_of_win(account.api_origin.empty()?"https://horeyeus.com":account.api_origin);
-        bool trusted=internal_doc && source=="about:blank" && msg.rfind(prefix,0)==0;
+        bool trusted=internal_doc && is_string_doc_uri(source) && msg.rfind(prefix,0)==0;
         if(trusted)msg.erase(0,prefix.size());
         else if(msg=="open_cmd") {if(config.vim_mode_enabled)SetFocus(cmd_edit);return;}
         else if(msg=="media_fs:enter") {
@@ -588,17 +613,20 @@ struct BrowserApp::Impl {
 
     void init_webview() {
         std::wstring user_data = to_wide(privacy.data_dir());
-        CreateCoreWebView2EnvironmentWithOptions(
+        wv2_log("init_webview: HoreYeuS " + std::string(updater::kHorEyeUsVersion));
+        const HRESULT start_hr = CreateCoreWebView2EnvironmentWithOptions(
             nullptr, user_data.c_str(), nullptr,
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                 [this](HRESULT hr, ICoreWebView2Environment* created_env) -> HRESULT {
-                    if (FAILED(hr) || !created_env) return S_OK;
+                    wv2_log("environment: " + hr_hex(hr));
+                    if (FAILED(hr) || !created_env) { webview2_failed("create the WebView2 environment", hr); return S_OK; }
                     env = created_env;
-                    env->CreateCoreWebView2Controller(
+                    const HRESULT ctrl_hr = env->CreateCoreWebView2Controller(
                         hwnd,
                         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                             [this](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
-                                if (FAILED(chr) || !ctrl) return S_OK;
+                                wv2_log("controller: " + hr_hex(chr));
+                                if (FAILED(chr) || !ctrl) { webview2_failed("create the WebView2 view", chr); return S_OK; }
                                 controller = ctrl;
                                 controller->get_CoreWebView2(&webview);
                                 layout();
@@ -637,10 +665,10 @@ struct BrowserApp::Impl {
                                         LPWSTR raw=nullptr;args->get_Uri(&raw);std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
                                         if(is_auto_media_fs)set_fullscreen(false,false);
                                         internal_doc=false;
-                                        if(u=="about:blank" && pending_internal_doc)return S_OK;
+                                        if(pending_internal_doc && is_string_doc_uri(u))return S_OK;
                                         pending_internal_doc=false;
                                         if(u.rfind("horeyeus://",0)==0) {args->put_Cancel(TRUE);navigate(u);return S_OK;}
-                                        if(!parse_web_address(u).valid || config.tor_whole_browser) {args->put_Cancel(TRUE);return S_OK;}
+                                        if(!parse_web_address(u).valid || config.tor_whole_browser) {wv2_log("blocked navigation, scheme: "+u.substr(0,std::min<size_t>(u.find(':'),16)));args->put_Cancel(TRUE);return S_OK;}
                                         current_url=u;apply_js_policy();return S_OK;
                                     }).Get(),&token);
                                 webview->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
@@ -672,6 +700,8 @@ struct BrowserApp::Impl {
                                 webview->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
                                     [this](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT {
                                         BOOL ok=FALSE;args->get_IsSuccess(&ok);internal_doc=pending_internal_doc && ok;
+                                        if(!ok){COREWEBVIEW2_WEB_ERROR_STATUS st{};args->get_WebErrorStatus(&st);wv2_log(std::string("navigation failed, internal=")+(pending_internal_doc?"1":"0")+" status="+std::to_string(static_cast<int>(st)));}
+                                        else if(internal_doc)wv2_log("built-in page shown");
                                         if(ok && !internal_doc)webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
                                         if(ok)webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
                                         return S_OK;
@@ -681,8 +711,19 @@ struct BrowserApp::Impl {
                                 else navigate(initial_url.empty() ? config.homepage : initial_url);
                                 return S_OK;
                             }).Get());
+                    if (FAILED(ctrl_hr)) webview2_failed("create the WebView2 view", ctrl_hr);
                     return S_OK;
                 }).Get());
+        if (FAILED(start_hr)) webview2_failed("start Microsoft Edge WebView2", start_hr);
+    }
+
+    // Without this, a missing/broken WebView2 Runtime just leaves an empty window.
+    void webview2_failed(const char* step, HRESULT hr) {
+        wv2_log(std::string("FAILED to ") + step + ": " + hr_hex(hr));
+        std::wstring text = L"HoreYeuS could not " + to_wide(step) + L" (error " + to_wide(hr_hex(hr)) + L").\n\n"
+                            L"Install or repair the Microsoft Edge WebView2 Runtime from\n"
+                            L"https://go.microsoft.com/fwlink/p/?LinkId=2124703\nand start HoreYeuS again.";
+        MessageBoxW(hwnd, text.c_str(), L"HoreYeuS", MB_ICONERROR);
     }
 };
 

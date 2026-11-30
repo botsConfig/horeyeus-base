@@ -96,6 +96,34 @@ jobs:
                '/DAppId={{A1B2C3D4-1001-4B5C-8D9E-000000000001}}' `
                "/DSourceDir=$stage" /DOutputName="Horeyeus-Base-Setup-x64" `
                scripts\installers\horeyeus.iss
+      - name: Smoke test on Windows (launch, wait for page, screenshot)
+        shell: pwsh
+        run: |
+          $exe = "$PWD\dist\horeyeus-base-windows-x64\horeyeus-base.exe"
+          $log = "$env:LOCALAPPDATA\horeyeus-base\webview2.log"
+          Remove-Item $log -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 45 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 1
+            if ((Test-Path $log) -and (Select-String -Path $log -Pattern 'built-in page shown' -Quiet)) { $ok = $true }
+          }
+          Start-Sleep -Seconds 4
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          New-Item -ItemType Directory -Force -Path "$PWD\smoke" | Out-Null
+          $bmp.Save("$PWD\smoke\smoke-windows.png")
+          if (Test-Path $log) { Copy-Item $log "$PWD\smoke\webview2.log"; Get-Content $log } else { "no webview2.log written" }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          if (-not $ok) { throw "Windows smoke test: no page rendered (see webview2.log / smoke-windows.png)" }
+      - name: Upload smoke-test screenshot and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke
+          path: smoke/
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installers
