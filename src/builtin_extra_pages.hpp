@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "horeyeus_logo_data.hpp"
 #include "extensions_manager.hpp"
 #include "navigation.hpp"
 #include "passkeys.hpp"
@@ -33,44 +34,12 @@ inline std::string extra_html_escape(const std::string& s) {
 }
 
 inline std::string build_horeyeus_mark_svg(int size_px = 72) {
+    // New eye-and-key emblem on a transparent background (no frame/border).
     std::ostringstream s;
-    s << "<svg class=\"hyu-mark\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 180 180\" "
+    s << "<svg class=\"hyu-mark\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" "
       << "width=\"" << size_px << "\" height=\"" << size_px << "\" "
       << "role=\"img\" aria-label=\"HOR EYE US 3x3 Sacred Emblem\">"
-      << "<rect x=\"3\" y=\"3\" width=\"174\" height=\"174\" rx=\"14\" fill=\"#090B10\" stroke=\"#D4AF37\" stroke-width=\"2.6\"/>"
-      << "<rect x=\"8\" y=\"8\" width=\"164\" height=\"164\" rx=\"10\" fill=\"none\" stroke=\"#D4AF37\" stroke-opacity=\"0.24\" stroke-width=\"1\"/>"
-      << "<g stroke=\"#D4AF37\" stroke-opacity=\"0.22\" stroke-width=\"1\">"
-      << "<line x1=\"60\" y1=\"10\" x2=\"60\" y2=\"170\"/><line x1=\"120\" y1=\"10\" x2=\"120\" y2=\"170\"/>"
-      << "<line x1=\"10\" y1=\"60\" x2=\"170\" y2=\"60\"/><line x1=\"10\" y1=\"120\" x2=\"170\" y2=\"120\"/></g>"
-      // Row 1: H | O (triangle centered) | R
-      << "<g stroke=\"#F4EFE2\" stroke-width=\"4.4\" stroke-linecap=\"square\" stroke-linejoin=\"miter\" fill=\"none\">"
-      << "<path d=\"M18 14 V46 M42 14 V46 M18 30 H42\"/>"
-      << "<circle cx=\"90\" cy=\"30\" r=\"16\"/>"
-      << "<path d=\"M139 46 V14 H153 C161.5 14 162.5 29 153 30 H139 M151 30 L162 46\"/></g>"
-      << "<polygon points=\"90,20 81.3,35 98.7,35\" fill=\"none\" stroke=\"#D4AF37\" stroke-width=\"2.4\"/>"
-      // Row 2: X-axis flipped capital E | Flipped Masonic compass Y + subtle dotted ruler | X-axis flipped capital E
-      << "<g transform=\"translate(60, 0) scale(-1, 1)\" stroke=\"#F4EFE2\" stroke-width=\"4.4\" stroke-linecap=\"square\" stroke-linejoin=\"miter\" fill=\"none\">"
-      << "<path d=\"M40 74 H20 V106 H40 M20 90 H36\"/></g>"
-      << "<g fill=\"none\">"
-      << "<path d=\"M72 80 L90 102 L108 80\" stroke=\"#D4AF37\" stroke-opacity=\"0.46\" stroke-width=\"1.4\" stroke-dasharray=\"2.2 2.8\" stroke-linecap=\"round\"/>"
-      << "<path d=\"M76 76 L90 95 L104 76\" stroke=\"#2DD4BF\" stroke-opacity=\"0.35\" stroke-width=\"1.2\" stroke-dasharray=\"1.8 3\" stroke-linecap=\"round\"/>"
-      << "<path d=\"M74 73 L90 92 L106 73 M90 92 V108\" stroke=\"#F4EFE2\" stroke-width=\"4.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
-      << "<circle cx=\"90\" cy=\"92\" r=\"3.8\" fill=\"#090B10\" stroke=\"#D4AF37\" stroke-width=\"2.2\"/></g>"
-      << "<g transform=\"translate(300, 0) scale(-1, 1)\" stroke=\"#F4EFE2\" stroke-width=\"4.4\" stroke-linecap=\"square\" stroke-linejoin=\"miter\" fill=\"none\">"
-      << "<path d=\"M160 74 H140 V106 H160 M140 90 H156\"/></g>"
-      // Row 3: U | S | Custom Eye of Horus
-      << "<g stroke=\"#F4EFE2\" stroke-width=\"4.4\" stroke-linecap=\"square\" fill=\"none\">"
-      << "<path d=\"M18 133 V152 C18 164 42 164 42 152 V133\"/>"
-      << "<path d=\"M101 138 C101 132 79 132 79 140 C79 148 102 147 102 156 C102 164 78 164 78 158\" stroke-linecap=\"round\"/></g>"
-      << "<g fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
-      << "<path d=\"M129 138 C139 130 159 130 171 138\" stroke=\"#D4AF37\" stroke-width=\"2.5\"/>"
-      << "<path d=\"M129 147 C139 138 159 138 170 147 C159 156 139 156 129 147 Z\" stroke=\"#F4EFE2\" stroke-width=\"2.4\"/>"
-      << "<circle cx=\"149.5\" cy=\"147\" r=\"4.8\" fill=\"#D4AF37\"/>"
-      << "<circle cx=\"149.5\" cy=\"147\" r=\"2.1\" fill=\"#090B10\"/>"
-      << "<circle cx=\"151.1\" cy=\"145.6\" r=\"0.9\" fill=\"#2DD4BF\"/>"
-      << "<path d=\"M129 147 L124 146\" stroke=\"#F4EFE2\" stroke-width=\"2.1\"/>"
-      << "<path d=\"M144 155 L141 169\" stroke=\"#D4AF37\" stroke-width=\"2.5\"/>"
-      << "<path d=\"M153 155 C158 162 167 167 171 163 C173 160 169.5 156.5 166.5 159.5\" stroke=\"#F4EFE2\" stroke-width=\"2.3\"/></g>"
+      << "<image width=\"128\" height=\"128\" href=\"data:image/png;base64," << kHoreyeusLogoPng128Base64 << "\"/>"
       << "</svg>";
     return s.str();
 }
