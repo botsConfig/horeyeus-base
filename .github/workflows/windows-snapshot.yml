@@ -1,0 +1,43 @@
+name: Windows snapshot build
+on:
+  push:
+    branches: [codex/windows-build-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore source snapshot
+        shell: pwsh
+        run: |
+          $parts = Get-ChildItem .windows-build/chunk-* | Sort-Object Name
+          $encoded = ($parts | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join ''
+          [IO.File]::WriteAllBytes("$PWD/source.tar.gz", [Convert]::FromBase64String($encoded))
+          if ((Get-FileHash source.tar.gz -Algorithm SHA256).Hash -ne 'FFDD8F66B42D342ED8835512C1539B208624575481B9175BFCB163B882DF82D7') { throw 'Snapshot checksum mismatch' }
+          New-Item -ItemType Directory source | Out-Null
+          tar -xzf source.tar.gz -C source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Download WebView2 SDK
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile webview2.zip
+          Expand-Archive webview2.zip webview2-sdk -Force
+      - name: Build and test Windows browser
+        shell: pwsh
+        run: |
+          cmake -S source -B build-win -A x64 "-DWEBVIEW2_DIR=$PWD/webview2-sdk"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-win --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build-win/Release/horeyeus_base_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item build-win/Release/horeyeus-base.exe, build-win/Release/horeyeus-launcher.exe, source/LICENSE, source/README.md package/
+          Copy-Item source/assets package/assets -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horeyeus-windows-x64-snapshot
+          path: package/
