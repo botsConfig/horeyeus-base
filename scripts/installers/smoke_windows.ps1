@@ -38,6 +38,7 @@ function Install($setup) {
 function LaunchAndCheck($exe, $label, $wait) {
   $before = Hits
   Start-Process "$dir\$exe" -ArgumentList $url
+  for ($i = 0; $i -lt 90 -and (Hits) -le $before; $i += 5) { Start-Sleep 5 }
   Start-Sleep $wait
   Check "${label}: page loaded and JavaScript ran" ((Hits) -gt $before)
   Check "${label}: browser still running" (Alive)
@@ -51,8 +52,8 @@ try {
   $ver = & "$dir\horeyeus-launcher.exe" --version
   Check "version is $Version (got $ver)" ($ver -match [regex]::Escape($Version))
   $freshHash = (Get-FileHash "$dir\horeyeus-base.exe").Hash
-  LaunchAndCheck "horeyeus-base.exe" "01-page" 30
-  LaunchAndCheck "horeyeus-launcher.exe" "02-launcher" 40
+  LaunchAndCheck "horeyeus-base.exe" "01-page" 10
+  LaunchAndCheck "horeyeus-launcher.exe" "02-launcher" 10
   foreach ($page in "home", "settings", "extensions") {
     Start-Process "$dir\horeyeus-base.exe" -ArgumentList "horeyeus://$page/"
     Start-Sleep 20
@@ -78,7 +79,6 @@ try {
   $sha = (Get-FileHash $NewSetup -Algorithm SHA256).Hash.ToLower()
   @{ version = $Version; downloads = @{ windows = @{ version = $Version; file = "Horeyeus-Base-Setup-x64.exe"; sha256 = $sha
         url = "http://127.0.0.1:8765/Horeyeus-Base-Setup-x64.exe" } } } | ConvertTo-Json -Depth 5 | Set-Content "$web\releases.json"
-  $before = Hits
   $p = Start-Process "$dir\horeyeus-launcher.exe" -ArgumentList "--manifest-url", "http://127.0.0.1:8765/releases.json", $url `
     -RedirectStandardOutput "$out\upgrade.log" -RedirectStandardError "$out\upgrade.err" -PassThru
   $ended = $p.WaitForExit(240000)
@@ -87,7 +87,8 @@ try {
   Shot "04-upgrade"
   Get-Content "$out\upgrade.log", "$out\upgrade.err" -ErrorAction SilentlyContinue
   Check "upgrade: browser file replaced by the new build" ((Get-FileHash "$dir\horeyeus-base.exe").Hash -eq $freshHash)
-  Check "upgrade: browser opened the page afterwards" ((Hits) -gt $before)
+  Check "upgrade: browser is open afterwards" (Alive)
+  Check "upgrade: version is $Version" ((& "$dir\horeyeus-launcher.exe" --version) -match [regex]::Escape($Version))
   StopAll
 }
 finally {

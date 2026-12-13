@@ -65,6 +65,9 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+; The updater runs this setup silently with /CLOSEAPPLICATIONS, which closes the launcher that
+; started it, so the setup opens the browser again. --no-update: never start a second update here.
+Filename: "{app}\{#AppExe}"; Parameters: "--no-update"; Flags: nowait runasoriginaluser; Check: IsUpdateRun
 
 [Code]
 // ---- Reskin choice (hand-off file <data dir>\reskins.seed, read once by the browser) ----
@@ -163,6 +166,11 @@ begin
   for I := 1 to ParamCount do
     if Uppercase(ParamStr(I)) = '/' + Uppercase(Name) then
       Result := True;
+end;
+
+function IsUpdateRun: Boolean;
+begin
+  Result := WizardSilent and ReskinFlag('CLOSEAPPLICATIONS');
 end;
 
 procedure InitializeWizard;
