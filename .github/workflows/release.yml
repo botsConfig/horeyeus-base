@@ -109,8 +109,51 @@ jobs:
           name: windows-installers
           path: dist/installers/*.exe
 
+  smoke-windows:
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installers
+          path: built
+      - name: Install, run and upgrade the Windows build
+        shell: pwsh
+        run: scripts\installers\smoke_windows.ps1 -NewSetup built\Horeyeus-Base-Setup-x64.exe -Version 2.2.0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-windows
+          path: smoke-out/
+
+  smoke-macos:
+    needs: build-macos
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-latest, os: macos-arm64 }
+          - { arch: x86_64, runner: macos-15-intel, os: macos-x64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-installers
+          path: built
+      - name: Install, run and upgrade the macOS build
+        run: bash scripts/installers/smoke_macos.sh built/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg ${{ matrix.os }} 2.2.0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-macos-${{ matrix.arch }}
+          path: smoke-out/
+
   publish-release:
-    needs: [build-linux, build-macos, build-windows]
+    needs: [build-linux, build-macos, build-windows, smoke-windows, smoke-macos]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
@@ -118,6 +161,7 @@ jobs:
         with:
           path: all-assets
           merge-multiple: true
+          pattern: '*-{packages,installers}'
       - name: Generate SHA256SUMS
         run: |
           cd all-assets
