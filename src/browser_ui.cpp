@@ -582,9 +582,9 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     if (toolbar == "centered") {
         for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
         address(true);
-        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, menu_btn_}) add(w);
+        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, menu_btn_}) add(w);
     } else if (toolbar == "split") {
-        for (GtkWidget* w : {settings_btn_, menu_btn_, privacy_btn_, downloads_btn_, share_btn_, cmd_toggle_btn_}) add(w);
+        for (GtkWidget* w : {settings_btn_, menu_btn_, privacy_btn_, downloads_btn_, share_btn_, passwords_btn_, cmd_toggle_btn_}) add(w);
         address(true);
         for (GtkWidget* w : {bookmark_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
     } else if (toolbar == "minimal") {
@@ -592,17 +592,17 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
         address(false);
         add(menu_btn_);
         // Everything hidden here stays reachable from the three-dots menu (see rebuild_three_dots_menu).
-        hidden = {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, privacy_btn_,
+        hidden = {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_,
                   cmd_toggle_btn_, settings_btn_};
     } else if (toolbar == "cockpit") {
         for (GtkWidget* w : {privacy_btn_, downloads_btn_, sec_badge_}) add(w);
         address(false);
-        for (GtkWidget* w : {bookmark_btn_, share_btn_, cmd_toggle_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_,
+        for (GtkWidget* w : {bookmark_btn_, share_btn_, passwords_btn_, cmd_toggle_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_,
                              settings_btn_, menu_btn_}) add(w);
     } else {  // classic
         for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
         address(true);
-        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, menu_btn_}) add(w);
+        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, menu_btn_}) add(w);
     }
 
     for (size_t i = 0; i < order.size(); ++i) {
@@ -614,7 +614,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : -1);
     gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
 
-    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, privacy_btn_, settings_btn_}) {
+    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, settings_btn_}) {
         if (w) gtk_widget_show(w);
     }
     if (cmd_toggle_btn_) {
@@ -622,6 +622,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
         else gtk_widget_hide(cmd_toggle_btn_);
     }
     for (GtkWidget* w : hidden) if (w) gtk_widget_hide(w);
+    if (!config_.password_manager_enabled && passwords_btn_) gtk_widget_hide(passwords_btn_);
     if (centered) { gtk_widget_show(tb_spacer_l_); gtk_widget_show(tb_spacer_r_); }
     else { gtk_widget_hide(tb_spacer_l_); gtk_widget_hide(tb_spacer_r_); }
 }
@@ -1326,19 +1327,21 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(is_reader ? "Exit reader mode" : "Reader mode", is_reader, [this]() { toggle_reader_mode(); });
     add("Find in page" + key("find"), false, [this]() { open_find_bar(); });
     add("Print / save PDF" + key("print"), false, [this]() { print_current_page(); });
-    // Password fill is user-initiated only; several accounts for this host get one item each.
-    std::vector<VaultEntry> fills;
-    if (current_tab_ && vault_ && vault_->unlocked() && current_tab_->uri.rfind("https://", 0) == 0)
-        fills = vault_->for_host(Vault::normalize_host(current_tab_->uri));
-    if (fills.size() < 2) {
-        add("Fill password on this page", false, [this]() { fill_password(""); });
-    } else {
-        for (const auto& e : fills) {
-            add("Fill password: " + (e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40)),
-                false, [this, id = e.id]() { fill_password(id); });
+    if (config_.password_manager_enabled) {
+        // Password fill is user-initiated only; several accounts for this host get one item each.
+        std::vector<VaultEntry> fills;
+        if (current_tab_ && vault_ && vault_->unlocked() && current_tab_->uri.rfind("https://", 0) == 0)
+            fills = vault_->for_host(Vault::normalize_host(current_tab_->uri));
+        if (fills.size() < 2) {
+            add("Fill password on this page", false, [this]() { fill_password(""); });
+        } else {
+            for (const auto& e : fills) {
+                add("Fill password: " + (e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40)),
+                    false, [this, id = e.id]() { fill_password(id); });
+            }
         }
+        Vault::wipe(fills);
     }
-    Vault::wipe(fills);
     add("Zoom in" + key("zoom_in"), false, [this]() { adjust_zoom(0.1, false); });
     add("Zoom out" + key("zoom_out"), false, [this]() { adjust_zoom(-0.1, false); });
     add("Reset zoom" + key("zoom_reset"), false, [this]() { adjust_zoom(0.0, true); });
@@ -1361,7 +1364,8 @@ void BrowserApp::rebuild_three_dots_menu() {
     add("Forum", false, [this]() { open_tab("horeyeus://forum/", true); });
     add("Detective notes & mindmap", false, [this]() { open_tab("horeyeus://notes/", true); });
     add("Passkeys", false, [this]() { open_tab("horeyeus://passkeys/", true); });
-    add("Passwords", false, [this]() { open_tab("horeyeus://passwords/", true); });
+    if (config_.password_manager_enabled)
+        add("Passwords", false, [this]() { open_tab("horeyeus://passwords/", true); });
     add("Open PDF\xE2\x80\xA6", false, [this]() { open_pdf_dialog(); });
     add(account_.is_signed_in() ? ("Account (@" + account_.username + ")") : "Account (sign in)", account_.is_signed_in(),
         [this]() { open_settings("account"); });
@@ -1994,6 +1998,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
     vault_crypto_ = std::make_unique<passkeys::OpenSslCryptoBackend>();
     vault_ = std::make_unique<Vault>(*vault_crypto_);
+    vault_->set_enabled(config_.password_manager_enabled);
 
     passkeys_ = std::make_unique<passkeys::GtkPasskeyBridge>(
         [this](WebKitUserContentManager* manager) {
@@ -2130,6 +2135,9 @@ void BrowserApp::build_window() {
     gtk_widget_set_tooltip_text(share_btn_, "Share / Copy Link");
     horeyeus_signal_connect(share_btn_, "clicked", reinterpret_cast<GCallback>(on_share_btn_clicked), this);
 
+    passwords_btn_ = make_plain("\xF0\x9F\x94\x91\xEF\xB8\x8E", "Password Manager",
+                                reinterpret_cast<GCallback>(on_passwords_btn_clicked), this);
+
     privacy_btn_ = gtk_button_new_with_label("\xE2\x98\xA5 T:0 C:0");
     gtk_widget_set_name(privacy_btn_, "privacy-btn");
     gtk_widget_set_tooltip_text(privacy_btn_, "Privacy Shield, Per-Site Saved Data & Opt-In Controls");
@@ -2165,6 +2173,7 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), bookmark_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), downloads_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), share_btn_, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), passwords_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), privacy_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), cmd_toggle_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), settings_btn_, 0, 0, 0);
@@ -2362,6 +2371,7 @@ void BrowserApp::build_window() {
 
     gtk_widget_show_all(window_);
     if (!config_.vim_mode_enabled && cmd_toggle_btn_) gtk_widget_hide(cmd_toggle_btn_);
+    if (!config_.password_manager_enabled && passwords_btn_) gtk_widget_hide(passwords_btn_);
     gtk_widget_hide(load_bar_);
     gtk_widget_hide(split_container_);
     gtk_widget_hide(privacy_panel_);
@@ -2739,6 +2749,10 @@ void BrowserApp::update_nav_buttons() {
 // https only, vault unlocked, exact host. Runs in its own script world: the page sees only the filled
 // fields, never a bridge or the vault.
 void BrowserApp::fill_password(const std::string& entry_id) {
+    if (!config_.password_manager_enabled) {
+        show_status_toast("Password Manager is turned off.", 4000);
+        return;
+    }
     if (!current_tab_ || !current_tab_->web_view) return;
     const char* raw = webkit_web_view_get_uri(current_tab_->web_view);
     const std::string uri = raw ? raw : "";
@@ -2803,9 +2817,67 @@ void BrowserApp::open_pdf_dialog() {
     if (!path.empty()) open_tab(path_to_file_uri(path), true);
 }
 
+void BrowserApp::on_passwords_btn_clicked(GtkButton*, gpointer data) {
+    static_cast<BrowserApp*>(data)->open_password_menu();
+}
+
+// The toolbar key button of the built-in "Password Manager" extension.
+void BrowserApp::open_password_menu() {
+    if (!config_.password_manager_enabled || !vault_) return;
+    struct PwAct { BrowserApp* app; std::function<void(BrowserApp*)> fn; };
+    GtkWidget* menu = gtk_menu_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(menu), "tab-menu");
+    auto item = [&](const std::string& label, bool enabled, std::function<void(BrowserApp*)> fn) {
+        GtkWidget* mi = gtk_menu_item_new_with_label(label.c_str());
+        g_signal_connect_data(mi, "activate", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer d) {
+            auto* a = static_cast<PwAct*>(d);
+            a->fn(a->app);
+        }), new PwAct{this, std::move(fn)}, +[](gpointer d, void*) { delete static_cast<PwAct*>(d); }, 0);
+        gtk_widget_set_sensitive(mi, enabled ? 1 : 0);
+        gtk_menu_shell_append(reinterpret_cast<GtkMenuShell*>(menu), mi);
+    };
+    std::vector<VaultEntry> fills;
+    if (current_tab_ && vault_->unlocked() && current_tab_->uri.rfind("https://", 0) == 0)
+        fills = vault_->for_host(Vault::normalize_host(current_tab_->uri));
+    if (fills.size() < 2) {
+        item("Fill password on this page", true, [](BrowserApp* app) { app->fill_password(""); });
+    } else {
+        for (const auto& e : fills)
+            item("Fill password: " + (e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40)),
+                 true, [id = e.id](BrowserApp* app) { app->fill_password(id); });
+    }
+    Vault::wipe(fills);
+    item("Open passwords", true, [](BrowserApp* app) { app->open_tab("horeyeus://passwords/", true); });
+    item("Lock", vault_->unlocked(), [](BrowserApp* app) { app->handle_vault_message("vault_lock:"); });
+    gtk_widget_show_all(menu);
+    gtk_menu_attach_to_widget(reinterpret_cast<GtkMenu*>(menu), passwords_btn_, nullptr);
+    gtk_menu_popup_at_pointer(reinterpret_cast<GtkMenu*>(menu), nullptr);
+}
+
+void BrowserApp::toggle_password_manager() {
+    config_.password_manager_enabled = !config_.password_manager_enabled;
+    config_.save();
+    if (vault_) vault_->set_enabled(config_.password_manager_enabled);  // off also locks
+    if (passwords_btn_) {
+        if (config_.password_manager_enabled) gtk_widget_show(passwords_btn_);
+        else gtk_widget_hide(passwords_btn_);
+        apply_beta_layout();
+    }
+    show_status_toast(config_.password_manager_enabled ? "PASSWORD MANAGER ON" : "PASSWORD MANAGER OFF", 4000);
+    for (const auto& t : tabs_) {
+        if (t->uri.rfind("horeyeus://passwords", 0) == 0) load_uri_in_tab(t.get(), "horeyeus://passwords/");
+        else if (t->uri.rfind("horeyeus://extensions", 0) == 0 || t->uri.rfind("horeyeus://settings", 0) == 0)
+            load_uri_in_tab(t.get(), "horeyeus://extensions/");
+    }
+}
+
 // Actions of horeyeus://passwords. The caller has already checked the bridge token and source page.
 void BrowserApp::handle_vault_message(const std::string& msg) {
     if (!vault_ || msg.size() > 16 * 1024) return;
+    if (!config_.password_manager_enabled) {
+        show_status_toast("Password Manager is turned off.", 4000);
+        return;
+    }
     const size_t colon = msg.find(':');
     if (colon == std::string::npos) return;
     const std::string action = msg.substr(0, colon);
@@ -2876,6 +2948,7 @@ void BrowserApp::load_uri_in_tab(BrowserTab* tab, const std::string& raw_url) {
         go_udp_stop(tab->udp, tab->tor_enabled || config_.tor_whole_browser);
         tab->udp.reset();
         webkit_user_content_manager_unregister_script_message_handler(tab->content_manager, "horeyeusgoudp");
+        set_link_hints(tab->web_view, true);
         rebuild_user_scripts();
     }
     if (is_goudp_url(uri)) {
@@ -2884,6 +2957,7 @@ void BrowserApp::load_uri_in_tab(BrowserTab* tab, const std::string& raw_url) {
             tab->udp = std::make_shared<GoUdpSession>();
             tab->udp->view = tab->web_view;
             webkit_user_content_manager_remove_all_scripts(tab->content_manager);
+            set_link_hints(tab->web_view, false);
             webkit_user_content_manager_register_script_message_handler(tab->content_manager, "horeyeusgoudp");
         }
         webkit_web_view_load_alternate_html(tab->web_view, (tor ? go_udp_blocked_html() : go_udp_shell_html()).c_str(),
@@ -4182,6 +4256,9 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (trusted && msg.rfind("vault_", 0) == 0 && source_uri.rfind("horeyeus://passwords", 0) == 0) {
         app->handle_vault_message(msg);
         Vault::wipe(msg);
+    } else if (trusted && msg == "pwm_toggle" && (source_uri.rfind("horeyeus://extensions", 0) == 0 ||
+                                                  source_uri.rfind("horeyeus://settings", 0) == 0)) {
+        app->toggle_password_manager();
     } else if (msg.rfind("account_sync:", 0) == 0) {
         std::string payload = msg.substr(13);
         std::string u = strip_ctrl_chars(trim_ws(extract_json_string_field(payload, "username")));
@@ -4546,6 +4623,7 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
         go_udp_stop(tab->udp, tab->tor_enabled || app->config_.tor_whole_browser);
         tab->udp.reset();
         webkit_user_content_manager_unregister_script_message_handler(tab->content_manager, "horeyeusgoudp");
+        set_link_hints(view, true);
         app->rebuild_user_scripts();
     }
     // Passkeys: track the committed origin + navigation generation; any navigation start, redirect or
@@ -4664,6 +4742,7 @@ gboolean BrowserApp::on_decide_policy(WebKitWebView* view,
             go_udp_stop(t->udp, t->tor_enabled || app->config_.tor_whole_browser);
             t->udp.reset();
             webkit_user_content_manager_unregister_script_message_handler(t->content_manager, "horeyeusgoudp");
+            set_link_hints(view, true);
             app->rebuild_user_scripts();
         }
     }
@@ -4944,7 +5023,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         else if (uri.find("tab=reskins") != std::string::npos) tab = "reskins";
         else if (uri.find("tab=beta") != std::string::npos) tab = "beta";
         else if (uri.find("tab=shortcuts") != std::string::npos) tab = "shortcuts";
-        send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_));
+        send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_, true));
         return;
     }
     send_html("<h1>Unknown horeyeus:// page</h1>");

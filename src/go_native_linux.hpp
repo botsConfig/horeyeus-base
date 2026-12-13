@@ -9,6 +9,7 @@
 
 #include <csignal>
 #include <cstdlib>
+#include <dlfcn.h>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -70,6 +71,30 @@ inline void register_go_runtime_scheme(WebKitWebContext* context) {
     WebKitSecurityManager* security = webkit_web_context_get_security_manager(context);
     webkit_security_manager_register_uri_scheme_as_secure(security, "horeyeus-go");
     webkit_security_manager_register_uri_scheme_as_cors_enabled(security, "horeyeus-go");
+}
+
+// The page policy does not cover <link rel=preconnect|preload|prefetch>: each can resolve a name of
+// the app's choosing and so carry data out. They are WebKit features (2.42+, looked up at run time),
+// switched off while a view shows a goudp:// page and back to their defaults afterwards.
+inline void set_link_hints(WebKitWebView* view, bool enabled) {
+    using List = void*;
+    static const auto all = reinterpret_cast<List (*)()>(dlsym(RTLD_DEFAULT, "webkit_settings_get_all_features"));
+    static const auto length = reinterpret_cast<size_t (*)(List)>(dlsym(RTLD_DEFAULT, "webkit_feature_list_get_length"));
+    static const auto at = reinterpret_cast<void* (*)(List, size_t)>(dlsym(RTLD_DEFAULT, "webkit_feature_list_get"));
+    static const auto name = reinterpret_cast<const char* (*)(void*)>(dlsym(RTLD_DEFAULT, "webkit_feature_get_identifier"));
+    static const auto initial = reinterpret_cast<gboolean (*)(void*)>(dlsym(RTLD_DEFAULT, "webkit_feature_get_default_value"));
+    static const auto set = reinterpret_cast<void (*)(WebKitSettings*, void*, gboolean)>(
+        dlsym(RTLD_DEFAULT, "webkit_settings_set_feature_enabled"));
+    WebKitSettings* settings = view ? webkit_web_view_get_settings(view) : nullptr;
+    if (!settings || !all || !length || !at || !name || !initial || !set) return;
+    static const List features = all();
+    for (size_t i = 0; i < length(features); ++i) {
+        void* feature = at(features, i);
+        const std::string id = name(feature);
+        if (id == "LinkPreconnect" || id == "LinkPreconnectEarlyHints" || id == "LinkPreload" || id == "LinkPrefetch" ||
+            id == "SpeculationRulesPrefetch")
+            set(settings, feature, enabled && initial(feature));
+    }
 }
 
 struct GoUdpSession {

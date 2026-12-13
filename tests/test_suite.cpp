@@ -1155,6 +1155,54 @@ static int run_vault_tests() {
             CHECK(!v.unlock(master).empty() && !v.unlocked() && slurp() == bad, "vault: tampered file rejected");
         }
     }
+    {
+        // Built-in "Password Manager" extension: off refuses everything and leaves the file alone.
+        hy::Vault v(crypto, file);
+        fs::remove(file, ec);
+        CHECK(v.enabled() && v.create(master).empty() && v.add("other.org", "bob", "b-secret").empty(),
+              "password manager is on by default");
+        const std::string before = slurp();
+        v.set_enabled(false);
+        CHECK(!v.unlocked() && v.list().empty() && v.for_host("other.org").empty(), "password manager off: locked");
+        CHECK(!v.unlock(master).empty() && !v.unlocked() && !v.add("example.com", "x", "y").empty() &&
+                  !v.update("x", "example.com", "x", "y").empty() && !v.remove("x").empty(),
+              "password manager off: unlock and changes refused");
+        hy::Vault fresh(crypto, dir / "none.bin");
+        fresh.set_enabled(false);
+        CHECK(!fresh.create(master).empty() && !fresh.exists(), "password manager off: no new vault");
+        CHECK(slurp() == before, "password manager off: vault file untouched");
+        v.set_enabled(true);
+        CHECK(v.unlock(master).empty() && v.list().size() == 1, "password manager back on: entries still there");
+
+        hy::UserConfig off;
+        CHECK(off.password_manager_enabled, "password_manager_enabled defaults to on");
+        off.password_manager_enabled = false;
+        const fs::path ini = dir / "config.ini";
+        std::ofstream(ini) << off.export_config_text();
+        hy::UserConfig back;
+        std::ifstream in(ini);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("password_manager_enabled=0") != std::string::npos, "password manager setting is saved");
+
+        hy::ExtensionsManager none;
+        const std::string on_page = hy::build_settings_page_html(hy::UserConfig(), none, "extensions", nullptr,
+                                                                 hy::AccountSession(), true);
+        const std::string off_page = hy::build_settings_page_html(off, none, "extensions", nullptr, hy::AccountSession(), true);
+        CHECK(on_page.find("id=\"builtin-passwords\"") != std::string::npos && on_page.find(">DISABLE</button>") != std::string::npos,
+              "extensions page lists the built-in password manager");
+        CHECK(off_page.find(">ENABLE</button>") != std::string::npos &&
+                  off_page.find("href=\"horeyeus://passwords/\"") == std::string::npos,
+              "extensions page shows the password manager switched off");
+        CHECK(on_page.find("ext_delete:builtin") == std::string::npos && !none.remove("builtin-passwords"),
+              "built-in password manager cannot be uninstalled");
+        CHECK(hy::build_settings_page_html(off, none, "extensions").find("builtin-passwords") == std::string::npos,
+              "platforms without a vault do not list it");
+        const std::string page_off =
+            hy::build_passwords_page_html(true, true, {{"id1", "example.com", "alice", "s"}}, off);
+        CHECK(page_off.find("turned off") != std::string::npos && page_off.find("alice") == std::string::npos &&
+                  page_off.find("onsubmit") == std::string::npos,
+              "passwords page is inert when off");
+    }
     fs::remove_all(dir, ec);
 
     const std::string js = hy::build_vault_fill_script("example.com", "a\"b", "</script>\n'");
