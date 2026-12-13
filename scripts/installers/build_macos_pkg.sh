@@ -50,7 +50,29 @@ COMP_PKG="$WORK/component.pkg"
 # /Applications. Pin the install location.
 pkgbuild --analyze --root "$WORK/root" "$WORK/component.plist"
 /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$WORK/component.plist"
+# A reinstall starts clean: drop every installed copy of the program, including the one the
+# auto-updater downloaded (it would otherwise keep running instead of the new install).
+# Bookmarks, passwords and settings stay.
+mkdir -p "$WORK/scripts"
+cat > "$WORK/scripts/preinstall" <<'SH'
+#!/bin/bash
+pkill -x horeyeus-launcher
+pkill -x horeyeus-base
+rm -rf "/Applications/HOR EYE US.app"
+user="$(stat -f %Su /dev/console)"
+if [ -n "$user" ] && [ "$user" != root ]; then
+  home="$(dscl . -read "/Users/$user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
+  if [ -n "$home" ]; then
+    data="$home/Library/Application Support/horeyeus-base"
+    rm -rf "$home/Applications/HOR EYE US.app" \
+      "$data/app" "$data/app.staging" "$data/app.backup" "$data/updates" "$data/installed_version.ini"
+  fi
+fi
+exit 0
+SH
+chmod 755 "$WORK/scripts/preinstall"
 pkgbuild \
+  --scripts "$WORK/scripts" \
   --root "$WORK/root" \
   --component-plist "$WORK/component.plist" \
   --identifier "$BUNDLE_ID" \
