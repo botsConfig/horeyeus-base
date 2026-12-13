@@ -11,7 +11,7 @@
   #define AppName "HOR EYE US"
 #endif
 #ifndef AppVersion
-  #define AppVersion "2.2.2"
+  #define AppVersion "2.2.3"
 #endif
 #ifndef AppExe
   #define AppExe "horeyeus-launcher.exe"

@@ -88,4 +88,15 @@ open "$APP"; sleep 40   # the next double-click after an upgrade
 pgrep -f 'Application Support/horeyeus-base/app/' >/dev/null; check "after upgrade: app icon starts the updated app" $?
 shot 05-reopen; stop_all
 
+# Reinstall over an existing, auto-updated install: old program files go, user data stays
+sudo touch "$APP/Contents/stale"; echo keep > "$DATA/user-data-marker"
+[ -d "$DATA/app" ]; check "reinstall: an updater copy exists beforehand" $?
+sudo installer -pkg "$NEW" -target /; check "reinstall: installer exit 0" $?
+[ ! -e "$APP/Contents/stale" ] && [ -x "$BIN/horeyeus-launcher" ]; check "reinstall: app replaced" $?
+[ ! -e "$DATA/app" ] && [ ! -e "$DATA/installed_version.ini" ]; check "reinstall: updater copy removed" $?
+[ -f "$DATA/user-data-marker" ]; check "reinstall: user data kept" $?
+open "$APP"; sleep 40
+alive; check "reinstall: browser starts" $?
+stop_all
+
 [ $FAILED = 0 ] && echo "all checks passed" || { echo "$FAILED check(s) failed"; exit 1; }
