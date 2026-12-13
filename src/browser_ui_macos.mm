@@ -879,6 +879,7 @@ struct BrowserApp::Impl {
     NSTextField* cmd_field = nil;
     NSTextField* toast_label = nil;
     NSTabView* tab_view = nil;
+    std::vector<NSButton*> bar_buttons;  // native chrome buttons, recoloured by apply_native_theme()
     WKWebsiteDataStore* shared_store = nil;
     std::vector<WKWebView*> tabs;
     std::vector<bool> tab_isolated;
@@ -968,6 +969,95 @@ struct BrowserApp::Impl {
             wv.customUserAgent = ua;
             [wv evaluateJavaScript:njs completionHandler:nil];
         }
+        apply_native_theme();
+    }
+
+    // "#rrggbb" / "#rgb" -> NSColor (sRGB); fallback if malformed.
+    static NSColor* hex_color(const std::string& raw, NSColor* fallback) {
+        std::string h = raw;
+        if (!h.empty() && h[0] == '#') h.erase(0, 1);
+        if (h.size() == 3) h = {h[0], h[0], h[1], h[1], h[2], h[2]};
+        if (h.size() != 6) return fallback;
+        for (char c : h) if (!std::isxdigit(static_cast<unsigned char>(c))) return fallback;
+        unsigned v = static_cast<unsigned>(std::stoul(h, nullptr, 16));
+        return [NSColor colorWithSRGBRed:((v >> 16) & 0xFF) / 255.0
+                                   green:((v >> 8) & 0xFF) / 255.0
+                                    blue:(v & 0xFF) / 255.0
+                                   alpha:1.0];
+    }
+
+    // Paint the native AppKit chrome (title bar, toolbar, URL field, status line,
+    // vim command line) with the active HorEYEuS palette. Called at startup and
+    // on every theme change (sync_theme_to_tabs). Main thread only.
+    void apply_native_theme() {
+        if (!window) return;
+        const ThemePalette p = config.palette();
+        NSColor* bg     = hex_color(p.bg,     [NSColor windowBackgroundColor]);
+        NSColor* bar    = hex_color(p.bar,    bg);
+        NSColor* card   = hex_color(p.card,   bar);
+        NSColor* fg     = hex_color(p.fg,     [NSColor labelColor]);
+        NSColor* muted  = hex_color(p.muted,  [NSColor secondaryLabelColor]);
+        NSColor* border = hex_color(p.border, [NSColor separatorColor]);
+        NSColor* accent = hex_color(p.accent, [NSColor controlAccentColor]);
+
+        // Window + title bar: blend the title bar into the toolbar colour.
+        window.appearance = [NSAppearance appearanceNamed:(p.is_light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua)];
+        window.titlebarAppearsTransparent = YES;
+        window.backgroundColor = bar;
+        NSView* root = window.contentView;
+        root.wantsLayer = YES;
+        root.layer.backgroundColor = bg.CGColor;
+
+        if (top_bar) {
+            top_bar.wantsLayer = YES;
+            top_bar.layer.backgroundColor = bar.CGColor;
+            if ([top_bar isKindOfClass:[NSStackView class]]) {
+                NSStackView* sv = (NSStackView*)top_bar;
+                sv.edgeInsets = NSEdgeInsetsMake(4, 8, 4, 8);
+                sv.spacing = 6;
+                sv.alignment = NSLayoutAttributeCenterY;
+            }
+        }
+        NSFont* iconFont = [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
+        for (NSButton* b : bar_buttons) {
+            b.bordered = NO;
+            b.wantsLayer = YES;
+            b.layer.cornerRadius = 7;
+            b.layer.backgroundColor = card.CGColor;
+            b.layer.borderWidth = 1;
+            b.layer.borderColor = border.CGColor;
+            b.contentTintColor = fg;
+            b.attributedTitle = [[NSAttributedString alloc] initWithString:(b.title ?: @"")
+                attributes:@{NSForegroundColorAttributeName: fg, NSFontAttributeName: iconFont}];
+        }
+        auto style_field = [&](NSTextField* f, CGFloat radius, NSFont* font) {
+            if (!f) return;
+            f.bezeled = NO;
+            f.bordered = NO;
+            f.focusRingType = NSFocusRingTypeNone;
+            f.drawsBackground = YES;
+            f.backgroundColor = card;
+            f.textColor = fg;
+            f.font = font;
+            f.wantsLayer = YES;
+            f.layer.cornerRadius = radius;
+            f.layer.masksToBounds = YES;
+            f.layer.borderWidth = 1;
+            f.layer.borderColor = accent.CGColor;
+            if (f.placeholderString.length) {
+                f.placeholderAttributedString = [[NSAttributedString alloc] initWithString:f.placeholderString
+                    attributes:@{NSForegroundColorAttributeName: muted, NSFontAttributeName: font}];
+            }
+        };
+        style_field(url_field, 8, [NSFont systemFontOfSize:13]);
+        style_field(cmd_field, 6, [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular]);
+        if (url_field) url_field.layer.borderColor = border.CGColor;
+        if (toast_label) {
+            toast_label.textColor = muted;
+            toast_label.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+            toast_label.lineBreakMode = NSLineBreakByTruncatingTail;
+        }
+        if (tab_view) tab_view.drawsBackground = NO;
     }
 
     size_t active_index() const {
@@ -1110,6 +1200,7 @@ struct BrowserApp::Impl {
         } else if (cmd == "theme") {
             config.cycle_theme();
             config.save();
+            apply_native_theme();
             show_toast("Theme: " + config.theme_name());
             navigate("horeyeus://home/");
         } else if (cmd == "b") {
@@ -1668,7 +1759,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         auto addBtn = [&](NSString* title, SEL sel) {
             NSButton* b = [NSButton buttonWithTitle:title target:ctrl action:sel];
             b.bezelStyle = NSBezelStyleSmallSquare;
+            [b.widthAnchor constraintGreaterThanOrEqualToConstant:30].active = YES;
+            [b.heightAnchor constraintEqualToConstant:28].active = YES;
             [bar addArrangedSubview:b];
+            impl_->bar_buttons.push_back(b);
         };
         addBtn(@"\xE2\x86\x90", @selector(onBack:));
         addBtn(@"\xE2\x86\x92", @selector(onFwd:));
@@ -1677,6 +1771,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         NSTextField* urlField = [[NSTextField alloc] initWithFrame:NSZeroRect];
         urlField.target = ctrl; urlField.action = @selector(onUrlEnter:);
         impl_->url_field = urlField;
+        [urlField.heightAnchor constraintEqualToConstant:28].active = YES;
+        [urlField setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         [bar addArrangedSubview:urlField];
         addBtn(@"\xE2\x86\x93", @selector(onDownloads:));
         addBtn(@"\xE2\x86\x97", @selector(onShare:));
@@ -1719,6 +1815,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
             [cmd.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-4],
             impl_->cmd_h,
         ]];
+
+        impl_->apply_native_theme();
 
         std::string start_url = initial_url.empty() ? impl_->config.homepage : normalize_input_url(initial_url, impl_->config);
         HoreyeusBaseMacController* controller = ctrl;
