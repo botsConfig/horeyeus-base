@@ -70,6 +70,7 @@ jobs:
           cmake -S . -B b -DCMAKE_BUILD_TYPE=Release && cmake --build b -j4 || exit 1
           ./b/horeyeus_base_tests || echo TESTS_FAILED
           cp b/horeyeus-base b/horeyeus-launcher .
+          D="$HOME/Library/Application Support/horeyeus-base"; mkdir -p "$D"; echo beta_reskins_prompted=1 > "$D/config.ini"
           ./horeyeus-base horeyeus://settings/ > ../shots/run.log 2>&1 &
           APP=$!
           sleep 25
