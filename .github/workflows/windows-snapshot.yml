@@ -58,3 +58,27 @@ jobs:
         with:
           name: ui-screenshots
           path: shots/
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore, build and screenshot
+        timeout-minutes: 12
+        run: |
+          cat .windows-build/chunk-* | base64 -d > source.tar.gz
+          mkdir source shots && tar xzf source.tar.gz -C source && cd source
+          make -j4 || { echo build failed; exit 1; }
+          ./horeyeus-base horeyeus://settings/ > ../shots/run.log 2>&1 &
+          APP=$!
+          sleep 25
+          screencapture -x ../shots/mac.png
+          kill $APP || true
+          mkdir -p ../package && cp -R horeyeus-base horeyeus-launcher assets LICENSE README.md ../package/
+          cd ../package && zip -qr ../horeyeus-macos-arm64.zip .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-snapshot
+          path: |
+            shots/
+            horeyeus-macos-arm64.zip
