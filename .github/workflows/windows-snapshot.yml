@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   windows:
     runs-on: windows-latest
@@ -16,7 +17,7 @@ jobs:
           $parts = Get-ChildItem .windows-build/chunk-* | Sort-Object Name
           $encoded = ($parts | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join ''
           [IO.File]::WriteAllBytes("$PWD/source.tar.gz", [Convert]::FromBase64String($encoded))
-          if ((Get-FileHash source.tar.gz -Algorithm SHA256).Hash -ne '71D975AED732EAFBA74C51EAB0AD570DC581A5116713769D54B432405B6EB630') { throw 'Snapshot checksum mismatch' }
+          if ((Get-FileHash source.tar.gz -Algorithm SHA256).Hash -ne '339EDC60445274EC0318D7B22ED9A623C761BE37307670523316FCAB16563AFA') { throw 'Snapshot checksum mismatch' }
           New-Item -ItemType Directory source | Out-Null
           tar -xzf source.tar.gz -C source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -41,3 +42,19 @@ jobs:
         with:
           name: horeyeus-windows-x64-snapshot
           path: package/
+      - name: Fetch previous build for comparison
+        uses: actions/download-artifact@v4
+        with:
+          name: horeyeus-windows-x64-snapshot
+          run-id: 49041024844
+          github-token: ${{ github.token }}
+          path: old/
+      - name: UI smoke test
+        shell: pwsh
+        timeout-minutes: 8
+        run: ./.windows-build/smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-screenshots
+          path: shots/
