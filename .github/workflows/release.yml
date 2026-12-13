@@ -14,6 +14,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: The tag must match the version in the code
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: grep -qF "kHorEyeUsVersion = \"${GITHUB_REF_NAME#v}\";" src/updater.hpp
       - name: Install Linux GTK3 & WebKit2GTK dependencies
         run: |
           sudo apt-get update
@@ -179,3 +182,28 @@ jobs:
         with:
           files: all-assets/*
           generate_release_notes: true
+
+  # Every pushed version reaches installed browsers: this puts it where their auto-updater looks.
+  publish-update:
+    needs: publish-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+          pattern: '*-{packages,installers}'
+      - name: Deliver this version to the auto-updater
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::${GITHUB_REF_NAME} is NOT in the auto-updater: add the CLOUDFLARE_API_TOKEN secret, or run scripts/installers/publish_update.sh by hand"
+            exit 1
+          fi
+          bash scripts/installers/publish_update.sh all-assets "${GITHUB_REF_NAME#v}"
