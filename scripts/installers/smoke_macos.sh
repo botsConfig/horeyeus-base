@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Installs the built macOS .pkg on a clean machine and checks that it really works:
 # fresh install, page load with JavaScript, built-in pages, and the upgrade from the public release.
-# Usage: smoke_macos.sh <new.pkg> <macos-arm64|macos-x64> <version>
+# Usage: smoke_macos.sh <new.pkg> <new-update.tar.gz> <macos-arm64|macos-x64> <version>
 set -u
-NEW="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; OS_QUERY="$2"; VERSION="$3"
+NEW="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+UPDATE="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; OS_QUERY="$3"; VERSION="$4"
 OUT="$PWD/smoke-out"; WEB="$(mktemp -d)"; mkdir -p "$OUT"
 APP="/Applications/HOR EYE US.app"; BIN="$APP/Contents/MacOS"
 DATA="$HOME/Library/Application Support/horeyeus-base"
@@ -19,15 +20,19 @@ check() { if [ "$2" = 0 ]; then echo "PASS  $1"; else echo "FAIL  $1"; FAILED=$(
 hits() { grep -c 'GET /js-ok' "$OUT/server.log"; }
 alive() { pgrep -x horeyeus-base >/dev/null; }
 shot() { screencapture -x "$OUT/$1.png" || echo "no screenshot for $1"; }
+# Skips the first-run "Choose your look" screen, which would cover every page.
+seed() { mkdir -p "$DATA"; printf 'installed=classic\nactive=classic\nvote=0\n' > "$DATA/reskins.seed"; }
+wait_hit() { for _ in $(seq 1 45); do [ "$(hits)" -gt "$1" ] && return; sleep 2; done; }
 stop_all() { pkill -x horeyeus-base; pkill -x horeyeus-launcher; pkill -x Installer; sleep 3; }
 
 # Fresh install of the new build
+seed
 sudo installer -pkg "$NEW" -target /; check "installer exit 0" $?
 ver="$("$BIN/horeyeus-launcher" --version)"
 echo "$ver" | grep -qF "$VERSION"; check "version is $VERSION (got $ver)" $?
 
 before=$(hits); "$BIN/horeyeus-base" "$URL" > "$OUT/base.log" 2>&1 &
-sleep 30
+wait_hit "$before"; sleep 8
 [ "$(hits)" -gt "$before" ]; check "01-page: page loaded and JavaScript ran" $?
 alive; check "01-page: browser still running" $?
 shot 01-page; stop_all
@@ -53,24 +58,24 @@ sudo rm -rf "$APP"; sudo pkgutil --forget org.horeyeus.base >/dev/null 2>&1; rm 
 curl -fsSL --retry 3 -o "$WEB/old.pkg" "https://horeyeus.com/api/download?edition=base&os=$OS_QUERY"
 sudo installer -pkg "$WEB/old.pkg" -target /; check "public release installs" $?
 echo "public release installed: $("$BIN/horeyeus-launcher" --version)"
+seed
 key=macos_arm64; [ "$OS_QUERY" = macos-x64 ] && key=macos_x64
-cp "$NEW" "$WEB/$(basename "$NEW")"
-sha=$(shasum -a 256 "$NEW" | cut -d' ' -f1)
+name="$(basename "$UPDATE")"; cp "$UPDATE" "$WEB/$name"
+sha=$(shasum -a 256 "$UPDATE" | cut -d' ' -f1)
 printf '{"version":"%s","downloads":{"%s":{"version":"%s","file":"%s","sha256":"%s","url":"http://127.0.0.1:8765/%s"}}}' \
-  "$VERSION" "$key" "$VERSION" "$(basename "$NEW")" "$sha" "$(basename "$NEW")" > "$WEB/releases.json"
+  "$VERSION" "$key" "$VERSION" "$name" "$sha" "$name" > "$WEB/releases.json"
 before=$(hits)
 "$BIN/horeyeus-launcher" --manifest-url http://127.0.0.1:8765/releases.json "$URL" > "$OUT/upgrade.log" 2>&1 &
-sleep 45
-shot 04-upgrade
+wait_hit "$before"; sleep 8
 cat "$OUT/upgrade.log"
-[ "$(hits)" -gt "$before" ]; check "upgrade: browser opened the page afterwards" $?
-now="$("$BIN/horeyeus-launcher" --version)"; echo "version after update start: $now"
-pgrep -fl Installer
-pkgs=$(find "${TMPDIR:-/tmp}" /tmp "$DATA" -name 'horeyeus-upd-*' -o -name '*.pkg' -path '*horeyeus*' 2>/dev/null)
-echo "downloaded package left on disk: ${pkgs:-none}"
-new_installed=1; echo "$now" | grep -qF "$VERSION" && new_installed=0
-if [ $new_installed != 0 ]; then
-  [ -n "$pkgs" ]; check "upgrade: the opened installer still has its package file" $?
-fi
+[ "$(hits)" -gt "$before" ]; check "upgrade: browser opened the page" $?
+now="$("$BIN/horeyeus-launcher" --version)"; echo "$now" | grep -qF "$VERSION"; check "upgrade: version is $VERSION (got $now)" $?
+pgrep -fl horeyeus-base
+pgrep -f 'Application Support/horeyeus-base/app/' >/dev/null; check "upgrade: the updated app is what runs" $?
+shot 04-upgrade; stop_all
+
+open "$APP"; sleep 40   # the next double-click after an upgrade
+pgrep -f 'Application Support/horeyeus-base/app/' >/dev/null; check "after upgrade: app icon starts the updated app" $?
+shot 05-reopen; stop_all
 
 [ $FAILED = 0 ] && echo "all checks passed" || { echo "$FAILED check(s) failed"; exit 1; }
