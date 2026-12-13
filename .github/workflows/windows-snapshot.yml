@@ -17,7 +17,7 @@ jobs:
           $parts = Get-ChildItem .windows-build/chunk-* | Sort-Object Name
           $encoded = ($parts | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join ''
           [IO.File]::WriteAllBytes("$PWD/source.tar.gz", [Convert]::FromBase64String($encoded))
-          if ((Get-FileHash source.tar.gz -Algorithm SHA256).Hash -ne '7A4F3574C852E22735C7E688D8321C4F2F5C574EBA91146B7DD627043CCB46AA') { throw 'Snapshot checksum mismatch' }
+          if ((Get-FileHash source.tar.gz -Algorithm SHA256).Hash -ne 'DFA441AA11CFB21C16FCEE2E2E55C5BFAC24F82242F811314CD7233333089CA1') { throw 'Snapshot checksum mismatch' }
           New-Item -ItemType Directory source | Out-Null
           tar -xzf source.tar.gz -C source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
