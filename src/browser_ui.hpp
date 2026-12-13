@@ -6,6 +6,7 @@
 #include "privacy_manager.hpp"
 #include "tor_proxy.hpp"
 
+#include <chrono>
 #include <memory>
 #include "keybinds.hpp"
 #include "site_modes.hpp"
@@ -19,10 +20,15 @@
 
 namespace horeyeus {
 
-namespace passkeys { class GtkPasskeyBridge; }
+namespace passkeys { class GtkPasskeyBridge; class OpenSslCryptoBackend; }
+class Vault;
+
+struct GoUdpSession;
 
 struct BrowserTab {
+    std::shared_ptr<GoUdpSession> udp;  // goudp:// page of this tab and its helper (Linux)
     WebKitWebView* web_view = nullptr;
+    std::chrono::steady_clock::time_point last_crash{};
     // Dedicated isolated / Tor per-tab WebKit context & data manager (nullptr when using shared context)
     WebKitWebsiteDataManager* own_wdm = nullptr;
     WebKitWebContext* own_ctx = nullptr;
@@ -93,6 +99,9 @@ public:
     void duplicate_current_tab();
     void toggle_reader_mode();
     void print_current_page();
+    void fill_password(const std::string& entry_id);
+    void open_pdf_dialog();
+    void handle_vault_message(const std::string& msg);
     void open_three_dots_menu();
     void rebuild_three_dots_menu();
     void update_downloads_button();
@@ -182,6 +191,7 @@ private:
     std::string tap_pending_;
     guint tap_time_ = 0;
     void capture_tab_thumb(BrowserTab* tab);
+    static void on_web_process_terminated(WebKitWebView* view, gint reason, gpointer data);
     void open_tab_switcher();
     void close_tab_switcher(bool activate);
     void switcher_move(int delta);
@@ -342,6 +352,8 @@ private:
     bool vote_in_flight_ = false;         // one anonymous reskin vote request at a time
     bool beta_layout_touched_ = false;    // apply_beta_layout() rearranged the widget tree at least once
     WebKitWebView* fullscreen_view_ = nullptr;
+    WebKitWebView* go_step_view_ = nullptr;  // back/forward/reload asked by the browser itself (go:// pages)
+    WebKitWebView* go_step_load_ = nullptr;  // view whose go:// history step is about to fail and get its shell
     bool page_is_loading_ = false;
     bool is_html_fullscreen_ = false;
     bool is_auto_media_fullscreen_ = false;
@@ -350,8 +362,11 @@ private:
     bool fs_restore_split_ = false;
     bool fs_restore_notebook_ = false;
 
-    // HoreYeuS Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
+    // HorEYEuS Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
     std::unique_ptr<passkeys::GtkPasskeyBridge> passkeys_;
+    // Password vault (vault.hpp); vault_ refers to vault_crypto_, so keep this order.
+    std::unique_ptr<passkeys::OpenSslCryptoBackend> vault_crypto_;
+    std::unique_ptr<Vault> vault_;
 };
 
 #else

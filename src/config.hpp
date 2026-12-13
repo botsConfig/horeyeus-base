@@ -368,7 +368,7 @@ struct UserConfig {
     std::string export_ptheme_text() const {
         const ThemePalette p = palette();
         std::ostringstream out;
-        out << "# HoreYeuS Shared Theme (.ptheme) — by roman a. s. arco\n"
+        out << "# HorEYEuS Shared Theme (.ptheme) — by roman a. s. arco\n"
             << "name=" << sanitize_theme_label(theme_display_label()) << "\n"
             << "share_code=" << export_theme_share_code() << "\n"
             << "bg=" << p.bg << "\n"
@@ -592,7 +592,7 @@ struct UserConfig {
 
     std::string export_config_text() const {
         std::ostringstream out;
-        out << "# HoreYeuS BASE Config Export (by roman a. s. arco)\n";
+        out << "# HorEYEuS BASE Config Export (by roman a. s. arco)\n";
         if (has_custom_theme) out << "custom_theme_code=" << export_custom_theme_share_code() << "\n";
         out << "theme=" << theme_name() << "\n"
             << "search_engine=" << search_engine << "\n"
@@ -765,7 +765,7 @@ inline bool save_account_session(const AccountSession& acc, const std::string& d
     if (ec) return false;
     std::ofstream out(path, std::ios::trunc);
     if (!out) return false;
-    out << "# HoreYeuS Unified Project Account (strictly excluded from config exports)\n"
+    out << "# HorEYEuS Unified Project Account (strictly excluded from config exports)\n"
         << "username=" << acc.username << "\n"
         << "token=" << acc.token << "\n"
         << "karma=" << acc.karma << "\n"

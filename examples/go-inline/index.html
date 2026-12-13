@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Go inside HTML</title>
+<style>body{font-family:sans-serif;padding:24px}button{font-size:18px;padding:6px 16px}</style>
+</head>
+<body>
+<h1 id="title">Waiting for Go</h1>
+<p id="count"></p>
+<button id="more">Click me</button>
+
+<script type="text/go">
+dom.Get("#title").SetText(strings.ToUpper("rendered by go"))
+
+clicks := 0
+show := func() { dom.Get("#count").SetText("Clicks: " + strconv.Itoa(clicks)) }
+show()
+
+dom.Get("#more").On("click", func() {
+	clicks++
+	show()
+})
+</script>
+</body>
+</html>

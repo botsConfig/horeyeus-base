@@ -26,7 +26,9 @@
 
 namespace horeyeus::updater {
 
-constexpr const char* kHorEyeUsVersion = "2.1.0";
+constexpr const char* kHorEyeUsVersion = "2.2.0";
+// Set for the browser the launcher starts, so that the browser does not hand back to the launcher.
+constexpr const char* kLaunchedMarker = "HOREYEUS_LAUNCHED";
 
 inline std::string current_platform_key() {
 #if defined(_WIN32)
@@ -492,7 +494,7 @@ inline bool fetch_url_text(const std::string& url, std::string& out_body, std::s
     int code = 1;
     out_body.clear();
     bool ok = detail::run_argv({curl_bin, "--silent", "--show-error", "--fail", "--location",
-                                "--connect-timeout", "4", "--max-time", "8", url},
+                                "--connect-timeout", "3", "--max-time", "5", url},
                                &out_body, &code);
     if (!ok) {
         err_out = "Manifest request failed (exit " + std::to_string(code) + ")";
@@ -547,7 +549,8 @@ inline bool post_json(const std::string& url, const std::string& json, std::stri
     return false;
 }
 
-inline bool download_url_to_file(const std::string& url, const std::filesystem::path& dest, std::string& err_out) {
+inline bool download_url_to_file(const std::string& url, const std::filesystem::path& dest, std::string& err_out,
+                                 const char* max_seconds = "120") {
     if (!is_safe_update_url(url)) {
         err_out = "Unsafe package download URL";
         return false;
@@ -563,7 +566,7 @@ inline bool download_url_to_file(const std::string& url, const std::filesystem::
     int code = 1;
     std::string sink;
     bool ok = detail::run_argv({curl_bin, "--silent", "--show-error", "--fail", "--location",
-                                "--connect-timeout", "6", "--max-time", "120",
+                                "--connect-timeout", "6", "--max-time", max_seconds,
                                 "--output", dest.string(), url},
                                &sink, &code);
     if (!ok) {
@@ -693,8 +696,13 @@ inline std::filesystem::path resolve_browser_binary(const std::filesystem::path&
         "horeyeus-base";
 #endif
     const std::filesystem::path updated = std::filesystem::path(data_dir) / "app" / bin_name;
-    const std::string recorded = read_installed_version(data_dir);
-    if (compare_semver(recorded, kHorEyeUsVersion) >= 0 && std::filesystem::is_regular_file(updated, ec)) {
+    // The version on record, not read_installed_version(): that one never goes below this binary's own,
+    // which would start a stale download in app/ instead of a newer installed browser.
+    std::ifstream in(installed_version_path(data_dir));
+    std::string line, recorded;
+    while (std::getline(in, line))
+        if (line.rfind("version=", 0) == 0) recorded = trim_copy(line.substr(8));
+    if (!recorded.empty() && compare_semver(recorded, kHorEyeUsVersion) >= 0 && std::filesystem::is_regular_file(updated, ec)) {
         return updated;
     }
     return launcher_dir / bin_name;

@@ -2,6 +2,7 @@
 #include "platform.hpp"
 #include "updater.hpp"
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -14,6 +15,9 @@
   #endif
   #include <windows.h>
 #else
+  #include <fcntl.h>
+  #include <poll.h>
+  #include <sys/wait.h>
   #include <unistd.h>
 #endif
 
@@ -22,7 +26,7 @@ namespace fs = std::filesystem;
 namespace {
 
 void print_help() {
-    std::cout << "HoreYeuS Auto-Updating Launcher v" << horeyeus::updater::kHorEyeUsVersion << " (by roman a. s. arco)\n"
+    std::cout << "HorEYEuS Auto-Updating Launcher v" << horeyeus::updater::kHorEyeUsVersion << " (by roman a. s. arco)\n"
               << "Usage: horeyeus-launcher [options] [--] [url_or_browser_args...]\n\n"
               << "Options:\n"
               << "  --check-only         Check remote manifest and report whether an update exists\n"
@@ -33,8 +37,38 @@ void print_help() {
               << "  --help               Show this help text\n";
 }
 
+#if !defined(_WIN32)
+// Downloads in a detached process and waits for it up to budget_ms. A slower download goes on while
+// the browser starts, and the next start applies it: startup never hangs on a slow server.
+void download_within(const std::string& url, const fs::path& dest, int budget_ms) {
+    int done[2];
+    if (::pipe(done) != 0) return;
+    const pid_t child = ::fork();
+    if (child == 0) {
+        ::close(done[0]);
+        if (::fork() != 0) ::_exit(0);
+        ::setsid();
+        const int null = ::open("/dev/null", O_RDWR);
+        for (int fd : {0, 1, 2}) ::dup2(null, fd);
+        const fs::path part = dest.string() + ".part" + std::to_string(::getpid());
+        std::string err;
+        std::error_code ec;
+        if (horeyeus::updater::download_url_to_file(url, part, err, "1800")) fs::rename(part, dest, ec);
+        ::_exit(0);
+    }
+    ::close(done[1]);
+    if (child > 0) {
+        ::waitpid(child, nullptr, 0);
+        pollfd ended{done[0], POLLIN, 0};
+        ::poll(&ended, 1, budget_ms);  // the pipe closes when the download ends
+    }
+    ::close(done[0]);
+}
+#endif
+
 int launch_binary(const fs::path& bin_path, const std::vector<std::string>& pass_args) {
 #if defined(_WIN32)
+    ::_putenv_s(horeyeus::updater::kLaunchedMarker, "1");
     std::string cmd = "\"" + bin_path.string() + "\"";
     for (const auto& a : pass_args) {
         cmd += " \"";
@@ -63,6 +97,7 @@ int launch_binary(const fs::path& bin_path, const std::vector<std::string>& pass
     argv.push_back(const_cast<char*>(argv0.c_str()));
     for (const auto& a : pass_args) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
+    ::setenv(horeyeus::updater::kLaunchedMarker, "1", 1);
     ::execv(bin_path.c_str(), argv.data());
     std::perror("[launcher] execv failed");
     return 127;
@@ -91,7 +126,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (!pass_all && (a == "--version" || a == "-v")) {
-            std::cout << "HoreYeuS " << horeyeus::updater::read_installed_version(horeyeus::UserConfig::data_root_dir()) << "\n";
+            std::cout << "HorEYEuS " << horeyeus::updater::read_installed_version(horeyeus::UserConfig::data_root_dir()) << "\n";
             return 0;
         }
         if (!pass_all && a == "--check-only") {
@@ -123,6 +158,7 @@ int main(int argc, char* argv[]) {
 
     const bool should_check = !no_update && (check_only || update_only || cfg.auto_update_enabled);
     if (should_check) {
+        const auto began = std::chrono::steady_clock::now();
         std::string body, err;
         if (!horeyeus::updater::fetch_url_text(manifest_url, body, err)) {
             if (check_only || update_only) {
@@ -134,7 +170,7 @@ int main(int argc, char* argv[]) {
             auto man = horeyeus::updater::parse_release_manifest(body, horeyeus::updater::current_platform_key());
             if (!man.valid()) {
                 if (check_only || update_only) {
-                    std::cout << "HoreYeuS v" << installed_ver << " (no remote package in manifest)\n";
+                    std::cout << "HorEYEuS v" << installed_ver << " (no remote package in manifest)\n";
                     return update_only ? 1 : 0;
                 }
             } else if (horeyeus::updater::should_apply_update(man, installed_ver, installed_sha)) {
@@ -148,15 +184,36 @@ int main(int argc, char* argv[]) {
                 }
                 std::string pkg_name = man.file.empty() ? "horeyeus-update.pkg" : horeyeus::platform::sanitize_filename(man.file, "horeyeus-update.pkg");
                 fs::path tmp_pkg = horeyeus::platform::temp_root_dir() / ("horeyeus-upd-" + pkg_name);
-                if (horeyeus::updater::download_url_to_file(man.url, tmp_pkg, err) &&
-                    horeyeus::updater::apply_update_package(tmp_pkg, man, exe_dir, data_dir, err)) {
+                bool have_package = false;
+#if defined(_WIN32)
+                have_package = horeyeus::updater::download_url_to_file(man.url, tmp_pkg, err);
+#else
+                if (update_only) {  // asked for from the browser: nothing waits for the window
+                    have_package = horeyeus::updater::download_url_to_file(man.url, tmp_pkg, err);
+                } else {
+                    std::error_code dir_ec;
+                    tmp_pkg = fs::path(data_dir) / "updates" / pkg_name;
+                    fs::create_directories(tmp_pkg.parent_path(), dir_ec);
+                    have_package = !man.sha256.empty() && fs::is_regular_file(tmp_pkg, dir_ec) &&
+                        horeyeus::updater::sha256_file(tmp_pkg) == horeyeus::updater::to_lower_copy(man.sha256);
+                    if (!have_package) {
+                        fs::remove(tmp_pkg, dir_ec);
+                        const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - began).count();
+                        download_within(man.url, tmp_pkg, spent < 5000 ? static_cast<int>(5000 - spent) : 0);
+                        have_package = fs::is_regular_file(tmp_pkg, dir_ec);
+                        if (!have_package) err = "still downloading; applied at the next start";
+                    }
+                }
+#endif
+                if (have_package && horeyeus::updater::apply_update_package(tmp_pkg, man, exe_dir, data_dir, err)) {
                     std::error_code ec;
                     fs::remove(tmp_pkg, ec);
                     if (update_only) {
-                        std::cout << "Updated HoreYeuS to v" << man.version << " — restart browser to apply\n";
+                        std::cout << "Updated HorEYEuS to v" << man.version << " — restart browser to apply\n";
                         return 0;
                     }
-                    std::cout << "Updated HoreYeuS to v" << man.version << "\n";
+                    std::cout << "Updated HorEYEuS to v" << man.version << "\n";
                 } else {
                     std::error_code ec;
                     fs::remove(tmp_pkg, ec);
@@ -167,7 +224,7 @@ int main(int argc, char* argv[]) {
                     std::cerr << "[launcher] Update skipped (" << err << ")\n";
                 }
             } else if (check_only || update_only) {
-                std::cout << "HoreYeuS is up to date (v" << installed_ver << ")\n";
+                std::cout << "HorEYEuS is up to date (v" << installed_ver << ")\n";
                 return 0;
             }
         }

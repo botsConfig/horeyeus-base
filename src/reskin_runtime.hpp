@@ -1,5 +1,5 @@
 #pragma once
-// HoreYeuS — Reskin runtime helpers shared by the GTK, macOS and Windows front ends
+// HorEYEuS — Reskin runtime helpers shared by the GTK, macOS and Windows front ends
 // (by roman a. s. arco). Pure logic only: installer seed hand-off, bridge payload validation,
 // the opt-in anonymous vote body, and the skin broadcast that lets extensions follow a reskin.
 

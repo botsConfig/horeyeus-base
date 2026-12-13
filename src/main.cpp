@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "platform.hpp"
 #include "privacy_manager.hpp"
+#include "updater.hpp"
 #if defined(__linux__)
   #include "gtk_webkit_abi.hpp"
 #endif
@@ -12,6 +13,10 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <vector>
+#if !defined(_WIN32)
+  #include <unistd.h>
+#endif
 
 namespace horeyeus {
 volatile std::sig_atomic_t g_shutdown_requested = 0;
@@ -31,7 +36,7 @@ void signal_handler(int) {
 
 void print_help(const char* prog) {
     std::cout
-        << "HoreYeuS (Base) — Free Lightweight High-Contrast No-AI C++ Browser (by roman a. s. arco)\n"
+        << "HorEYEuS (Base) — Free Lightweight High-Contrast No-AI C++ Browser (by roman a. s. arco)\n"
         << "Copyright (c) 2026 Roman A. S. Arco. All Rights Reserved (Freeware License — see LICENSE file).\n"
         << "Platform: " << horeyeus::platform::os_name() << "\n\n"
         << "Usage:\n"
@@ -52,6 +57,26 @@ void print_help(const char* prog) {
         << "  Ctrl+M Mute tab | Ctrl+P Print/PDF | Ctrl+, Settings | F11 Fullscreen | F12 DevTools | Alt+Left/Right History\n";
 }
 
+// Started directly with horeyeus-launcher next to it: the launcher checks for an update and starts the
+// newest installed browser, with the same arguments. Windows shortcuts start the launcher themselves.
+void hand_over_to_launcher(int argc, char** argv) {
+#if !defined(_WIN32)
+    const char* marker = horeyeus::updater::kLaunchedMarker;
+    if (std::getenv(marker)) {
+        ::unsetenv(marker);  // one hop only: a browser started from this one checks again
+        return;
+    }
+    const std::string launcher = (horeyeus::platform::executable_dir() / "horeyeus-launcher").string();
+    if (::access(launcher.c_str(), X_OK) != 0) return;
+    std::vector<char*> args{const_cast<char*>(launcher.c_str()), const_cast<char*>("--")};
+    args.insert(args.end(), argv + 1, argv + argc);
+    args.push_back(nullptr);
+    ::setenv(marker, "1", 1);  // also for a launcher too old to set it
+    ::execv(launcher.c_str(), args.data());
+    ::unsetenv(marker);  // could not start it: run this browser
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -67,6 +92,8 @@ int main(int argc, char** argv) {
         }
     }
 
+    hand_over_to_launcher(argc, argv);
+
     horeyeus::migrate_legacy_data_dir();  // no-op unless a pre-rename data dir exists and the new one doesn't
     horeyeus::UserConfig config;
     config.load();
@@ -79,6 +106,9 @@ int main(int argc, char** argv) {
     if (!config.hardware_acceleration && (!config.smooth_media_playback || !has_gpu_render_node)) {
         horeyeus::platform::set_env_no_overwrite("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+    // Software AV1 decoding is costly. Without these, WebKit reports AV1 only when a
+    // hardware decoder (va*) exists, so sites send VP9 or H.264 instead.
+    horeyeus::platform::set_env_no_overwrite("GST_PLUGIN_FEATURE_RANK", "dav1ddec:NONE,avdec_av1:NONE,av1dec:NONE");
 #endif
 
     horeyeus::PrivacyManager privacy;
@@ -98,6 +128,10 @@ int main(int argc, char** argv) {
     bookmarks.init();
 
 #if defined(__linux__)
+    // On an X11 session GTK would still pick up a stray wayland-0 socket (e.g. a headless
+    // compositor) and open its window where nobody can see it.
+    if (std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY"))
+        horeyeus::platform::set_env_no_overwrite("GDK_BACKEND", "x11");
     gtk_init(&argc, &argv);
 #endif
 

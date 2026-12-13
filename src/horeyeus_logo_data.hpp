@@ -1,6 +1,6 @@
 #pragma once
-// HoreYeuS eye-and-key emblem, 128x128 transparent PNG (base64) for built-in pages.
-// Generated from assets/horeyeus-256.png artwork; chunked for MSVC string-literal limits.
+// HorEYEuS eye-and-key emblem, 128x128 transparent PNG (base64) for built-in pages.
+// Generated from assets/horeyeus-128.png; chunked for MSVC string-literal limits.
 // Creator: by roman a. s. arco
 
 namespace horeyeus {

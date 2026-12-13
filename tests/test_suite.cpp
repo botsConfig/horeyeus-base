@@ -17,6 +17,7 @@
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
 #include "../src/updater.hpp"
+#include "../src/vault.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -30,6 +31,7 @@
 namespace fs = std::filesystem;
 
 static int g_passed = 0;
+static int run_vault_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -430,6 +432,80 @@ int main(int argc, char** argv) {
               "Plain queries should use the configured search engine");
     }
 
+#if !defined(_WIN32)
+    // An installed 2.1.0 launcher applies the Linux tar.gz with apply_update_package. HOREYEUS_TEST_PACKAGE
+    // (make test-package) is the built one; otherwise a stand-in with the same layout.
+    {
+        namespace up = horeyeus::updater;
+        const fs::path root = horeyeus::platform::temp_root_dir() / ("horeyeus-pkg-test-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+        const fs::path data = root / "data";
+        fs::create_directories(data / "app");
+        std::ofstream(data / "app" / "horeyeus-base") << "old";
+        std::vector<std::string> files = {"horeyeus-base", "horeyeus-launcher"};
+        const char* built = std::getenv("HOREYEUS_TEST_PACKAGE");
+        fs::path package = built ? fs::path(built) : root / "stand-in.tar.gz";
+        if (built) {
+            files.push_back("goruntime.wasm");
+            files.push_back("horeyeus-udp");
+        } else {
+            fs::create_directories(root / "tree" / "horeyeus-base-linux" / "assets");
+            for (const auto& f : files) std::ofstream(root / "tree" / "horeyeus-base-linux" / f) << "updated";
+            CHECK(up::detail::run_argv({"tar", "-czf", package.string(), "-C", (root / "tree").string(), "horeyeus-base-linux"},
+                                       nullptr, nullptr), "build a stand-in package");
+        }
+        const fs::path downloaded = root / "download.tar.gz";  // apply may delete what it is given
+        fs::copy_file(package, downloaded);
+        const up::ReleaseManifest man{up::kHorEyeUsVersion, "https://horeyeus.com/p", up::sha256_file(downloaded), "p.tar.gz"};
+        std::string err;
+        CHECK(up::apply_update_package(downloaded, man, root / "launcher-dir", data.string(), err), "package applies: " + err);
+        for (const auto& f : files) CHECK(fs::is_regular_file(data / "app" / f), "updated app has " + f);
+        CHECK(fs::file_size(data / "app" / "horeyeus-base") != 3, "old binary replaced");
+        CHECK((fs::status(data / "app" / "horeyeus-base").permissions() & fs::perms::owner_exec) != fs::perms::none,
+              "updated browser is executable");
+        CHECK(up::resolve_browser_binary(root / "launcher-dir", data.string()) == data / "app" / "horeyeus-base",
+              "the updated binary is the one started");
+        CHECK(up::write_installed_version(data.string(), "2.1.0", man.sha256) &&
+              up::resolve_browser_binary(root / "launcher-dir", data.string()) == root / "launcher-dir" / "horeyeus-base",
+              "a download older than the installed browser is not started");
+        fs::remove_all(root);
+    }
+#endif
+
+    // go:// pages (Go compiled to WebAssembly).
+    {
+        horeyeus::UserConfig cfg;
+        CHECK(horeyeus::is_go_url("go://example.org") && horeyeus::is_go_url("GO://example.org") &&
+              !horeyeus::is_go_url("https://go.dev") && !horeyeus::is_go_url("go:example.org"), "go:// prefix detection");
+        for (const auto& [input, expected] : std::vector<std::pair<std::string, std::string>>{
+                 {"go://example.org/app.wasm?v=1#top", "https://example.org/app.wasm?v=1#top"},
+                 {"GO://example.org:8443", "https://example.org:8443"},
+                 {"go://localhost:8000/app.wasm", "http://localhost:8000/app.wasm"},
+                 {"go://127.0.0.1/app.wasm", "http://127.0.0.1/app.wasm"},
+                 {"go://[::1]:8000/app.wasm", "http://[::1]:8000/app.wasm"},
+                 {"go://localhost.example.org/a", "https://localhost.example.org/a"}}) {
+            CHECK(horeyeus::go_target_url(input) == expected, "go:// target of " + input);
+            CHECK(horeyeus::normalize_browser_input(input, cfg) == input, "go:// address passes through: " + input);
+        }
+        for (const std::string input : {"go://", "go:///app.wasm", "go://:80/", "go://localhost@evil.org/",
+                 "go://exa mple.org/", "go://example.org/<x>", "go://example.org/a\\b", "go://[::1]evil.org/"}) {
+            CHECK(horeyeus::go_target_url(input).empty(), "Invalid go:// address: " + input);
+            CHECK(horeyeus::normalize_browser_input(input, cfg) == cfg.search_url_for(horeyeus::url_encode(input)),
+                  "Invalid go:// address must become a search: " + input);
+        }
+        CHECK(horeyeus::go_target_url("https://example.org/").empty(), "Only go:// has a go target");
+        CHECK(horeyeus::go_origin("go://Example.org:443/a?b") == "https://example.org" &&
+              horeyeus::go_origin("go://localhost:8000/x") == "http://localhost:8000", "Origin of a go:// page");
+        const std::string print(43, 'A');
+        for (const std::string& input : {"goudp://127.0.0.1:4433/" + print, "goudp://[::1]:1/" + print}) {
+            CHECK(horeyeus::normalize_browser_input(input, cfg) == input, "goudp:// address passes through: " + input);
+        }
+        for (const std::string& input : {std::string("goudp://"), "goudp://host/" + print, std::string("goudp://host:1/"),
+                 "goudp://a@host:1/" + print, "goudp://host:1/" + print + "?x", "goudp://host:x/" + print}) {
+            CHECK(horeyeus::normalize_browser_input(input, cfg) == cfg.search_url_for(horeyeus::url_encode(input)),
+                  "Invalid goudp:// address must become a search: " + input);
+        }
+    }
+
     // 2. All 7 High-Contrast Themes round-trip & cycle
     {
         horeyeus::UserConfig ucfg;
@@ -492,7 +568,7 @@ int main(int argc, char** argv) {
         bm.init(tmp_bm);
         CHECK(bm.add_or_update_page("https://duckduckgo.com", "DuckDuckGo"), "Should add bookmark");
         CHECK(bm.is_bookmarked("https://duckduckgo.com"), "Should report page bookmarked");
-        CHECK(bm.export_all_text().find("HoreYeuS BASE") != std::string::npos, "Export should include HoreYeuS BASE header");
+        CHECK(bm.export_all_text().find("HorEYEuS BASE") != std::string::npos, "Export should include HorEYEuS BASE header");
 
         horeyeus::BookmarkManager bm2;
         bm2.init(tmp_bm);
@@ -511,7 +587,7 @@ int main(int argc, char** argv) {
         horeyeus::UserConfig cfg;
         std::string home = horeyeus::build_home_page_html(bm, cfg);
         std::string bms = horeyeus::build_bookmarks_page_html(bm, cfg);
-        CHECK(home.find("HoreYeuS") != std::string::npos, "Home page should display HoreYeuS");
+        CHECK(home.find("HorEYEuS") != std::string::npos, "Home page should display HorEYEuS");
         CHECK(home.find("by roman a. s. arco") != std::string::npos, "Home page should preserve author arch mark");
         CHECK(home.find("Clearview Atlas") == std::string::npos &&
               home.find("horeyeus://test/") == std::string::npos &&
@@ -842,9 +918,9 @@ int main(int argc, char** argv) {
             const std::string cur_ver = horeyeus::updater::kHorEyeUsVersion;
             const std::string old_sha(64, 'a');
             const std::string new_sha(64, 'b');
-            horeyeus::updater::ReleaseManifest eq_man{"2.1.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
-            horeyeus::updater::ReleaseManifest newer_man{"2.2.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
-            horeyeus::updater::ReleaseManifest older_man{"2.0.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
+            horeyeus::updater::ReleaseManifest eq_man{"2.2.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
+            horeyeus::updater::ReleaseManifest newer_man{"2.3.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
+            horeyeus::updater::ReleaseManifest older_man{"2.1.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
             CHECK(horeyeus::updater::should_apply_update(newer_man, cur_ver, new_sha),
                   "should_apply_update must return true for newer semver");
             CHECK(!horeyeus::updater::should_apply_update(eq_man, cur_ver, ""),
@@ -950,6 +1026,8 @@ int main(int argc, char** argv) {
               "Boot script should expose the legacy prowseirBridge alias");
     }
 
+    if (run_vault_tests() != 0) return 1;
+
     if (run_passkey_tests() != 0) return 1;
 
     std::cout << "[PASS] All " << g_passed << " Horeyeus Base (No-AI) tests passed!\n";
@@ -1011,6 +1089,89 @@ std::string get_request(const std::string& allow_json = "[]", const std::string&
 #endif
 
 }  // namespace
+
+// ==================== Password Vault ====================
+static int run_vault_tests() {
+#if defined(__linux__)
+    namespace hy = horeyeus;
+    std::error_code ec;
+    const fs::path dir = hy::platform::temp_root_dir() / ("horeyeus_vault_test_" + std::to_string(hy::platform::current_pid()));
+    fs::remove_all(dir, ec);
+    const fs::path file = dir / "vault.bin";
+    const auto slurp = [&] {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const std::string master = "correct horse battery";
+    const std::string tricky = "p\"a\nss\\}{ word<>&";
+    hy::passkeys::OpenSslCryptoBackend crypto;
+    {
+        hy::Vault v(crypto, file);
+        CHECK(!v.exists() && !v.unlocked(), "new vault does not exist");
+        CHECK(!v.create("short").empty() && !v.exists(), "vault: short master rejected");
+        CHECK(v.create(master).empty() && v.exists() && v.unlocked(), "vault create");
+        CHECK(!v.create(master).empty(), "vault: second create rejected");
+        CHECK((fs::status(file).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write),
+              "vault file is 0600");
+        const std::string first = slurp();
+        CHECK(v.add("https://Example.com/login", "alice", tricky).empty(), "vault add");
+        CHECK(slurp().substr(24, 12) != first.substr(24, 12), "vault: fresh IV per write");
+        CHECK(slurp().find("alice") == std::string::npos, "vault: nothing in clear text");
+        CHECK(!v.add("not a host", "x", "y").empty() && !v.add("example.com", "x", "").empty(), "vault: bad entry rejected");
+    }
+    {
+        hy::Vault v(crypto, file);
+        const std::string before = slurp();
+        CHECK(!v.unlock("wrong password").empty() && !v.unlocked(), "vault: wrong master rejected");
+        CHECK(slurp() == before, "vault: wrong master leaves the file unchanged");
+        CHECK(!v.add("example.com", "x", "y").empty() && v.list().empty() && slurp() == before, "vault: locked is read-only");
+        CHECK(v.unlock(master).empty(), "vault unlock");
+        auto all = v.list();
+        CHECK(all.size() == 1 && all[0].host == "example.com" && all[0].username == "alice" && all[0].password == tricky,
+              "vault round trip keeps newline, quote and braces");
+        // Adding after a fresh unlock must keep the existing entries.
+        CHECK(v.add("other.org", "bob", "b-secret").empty() && v.list().size() == 2, "vault keeps old entries");
+        CHECK(v.for_host("example.com").size() == 1, "for_host exact match");
+        CHECK(v.for_host("sub.example.com").empty() && v.for_host("example.co").empty() &&
+                  v.for_host("example.com.evil.org").empty() && v.for_host("").empty(),
+              "for_host: exact host only");
+        CHECK(v.update(all[0].id, "example.com", "alice2", "").empty() &&
+                  v.for_host("example.com")[0].password == tricky && v.for_host("example.com")[0].username == "alice2",
+              "vault update with empty password keeps it");
+        CHECK(v.update(all[0].id, "example.com", "alice2", "changed").empty() &&
+                  v.for_host("example.com")[0].password == "changed",
+              "vault update password");
+        CHECK(!v.remove("nope").empty() && v.remove(all[0].id).empty() && v.list().size() == 1, "vault remove");
+        v.lock();
+        CHECK(!v.unlocked() && v.list().empty(), "vault lock");
+    }
+    {
+        const std::string good = slurp();
+        for (const size_t at : {size_t(0), size_t(10), size_t(30), good.size() - 1}) {
+            std::string bad = good;
+            bad[at] = static_cast<char>(bad[at] ^ 1);
+            std::ofstream(file, std::ios::binary | std::ios::trunc) << bad;
+            hy::Vault v(crypto, file);
+            CHECK(!v.unlock(master).empty() && !v.unlocked() && slurp() == bad, "vault: tampered file rejected");
+        }
+    }
+    fs::remove_all(dir, ec);
+
+    const std::string js = hy::build_vault_fill_script("example.com", "a\"b", "</script>\n'");
+    CHECK(js.find("location.hostname!==h") != std::string::npos && js.find("</script>") == std::string::npos &&
+              js.find("\"a\\\"b\"") != std::string::npos,
+          "vault fill script: host re-checked, values JSON encoded");
+    CHECK(hy::Vault::normalize_host("HTTPS://WWW.Example.com:8443/a?b") == "www.example.com" &&
+              hy::Vault::normalize_host("https://example.com@evil.org/").empty(),
+          "vault host normalisation");
+    const hy::UserConfig cfg;
+    const std::string page = hy::build_passwords_page_html(true, true, {{"id1", "example.com", "<img src=x>\"", "TOPSECRET"}}, cfg);
+    CHECK(page.find("<img src=x>") == std::string::npos && page.find("&lt;img src=x&gt;&quot;") != std::string::npos &&
+              page.find("TOPSECRET") == std::string::npos,
+          "passwords page escapes values and never contains passwords");
+#endif
+    return 0;
+}
 
 static int run_passkey_tests() {
     std::error_code ec;

@@ -1,10 +1,13 @@
 #include <csignal>
+#include "go_native_linux.hpp"
 #include "navigation.hpp"
 #include "browser_ui.hpp"
 
 #include "builtin_pages.hpp"
 #include "js_payloads.hpp"
 #include "passkeys_gtk.hpp"
+#include "passkeys_openssl.hpp"
+#include "vault.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
@@ -185,18 +188,21 @@ std::string build_theme_css(const UserConfig& cfg) {
     const std::string& danger = pal.danger;
 
     std::ostringstream css;
-    css << "* { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: " << px(13)
-        << "px; border-radius: 0px; box-shadow: none; text-shadow: none; }\n"
+    css << "* { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(13)
+        << "px; border-radius: 0px; box-shadow: none; text-shadow: none; transition: none; }\n"
+        // Modern base: soft corners on controls (corner styles override below), no shadows/blur/animations.
+        << "button, entry, popover, .panel-summary, .switch-card, scrollbar slider { border-radius: " << px(6) << "px; }\n"
         << "window, #horeyeus-window { background-color: " << bg << "; color: " << fg << "; }\n"
         << "#horeyeus-window.horeyeus-fullscreen { background-color: #000000; }\n"
-        << "#tab-bar { background-color: " << bg << "; border-bottom: 1px solid " << border << "; padding: " << px(2) << "px " << px(4) << "px 0px " << px(4) << "px; }\n"
-        << ".tab-item { background-color: " << bar << "; border: 1px solid " << border << "; border-bottom: none; margin-right: 3px; }\n"
-        << ".tab-item.tab-active { background-color: " << bg << "; border: 1px solid " << strong << "; border-top: 3px solid " << accent << "; border-bottom: none; }\n"
+        << "#tab-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(6) << "px 0px " << px(6) << "px; }\n"
+        << ".tab-item { background-color: transparent; border: 1px solid transparent; border-bottom: none; margin-right: 2px; border-radius: " << px(8) << "px " << px(8) << "px 0 0; }\n"
+        << ".tab-item:hover { background-color: " << card << "; }\n"
+        << ".tab-item.tab-active { background-color: " << bg << "; border: 1px solid " << border << "; border-top: 2px solid " << accent << "; border-bottom: none; }\n"
         << ".tab-item.tab-split { background-color: " << card << "; border: 1px solid " << ok << "; border-top: 3px solid " << ok << "; border-bottom: none; }\n"
         << "#split-bar { background-color: " << bar << "; border-bottom: 1px solid " << ok << "; border-left: 2px solid " << accent << "; padding: 3px 6px; }\n"
         << "#split-title { color: " << ok << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "#split-container { border-left: 2px solid " << accent << "; background-color: " << bg << "; }\n"
-        << "#ext-dialog { background-color: " << panel << "; color: " << fg << "; padding: 14px; border: 2px solid " << accent << "; }\n"
+        << "#ext-dialog { background-color: " << panel << "; color: " << fg << "; padding: 14px; border: 1px solid " << border << "; }\n"
         << ".tab-item.tab-iso { border-top: 3px solid " << info << "; }\n"
         << ".tab-item.tab-tor { border-top: 3px solid #A855F7; }\n"
         << ".tab-btn { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: " << px(5) << "px " << px(8) << "px; min-height: " << px(24) << "px; }\n"
@@ -204,20 +210,20 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".tab-btn:hover { color: " << fg << "; }\n"
         << ".tab-close { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: " << px(2) << "px " << px(6) << "px; min-width: " << px(20) << "px; min-height: " << px(20) << "px; }\n"
         << ".tab-close:hover { background-color: " << danger << "; color: #FFFFFF; }\n"
-        << "#home-bar { background-color: " << bar << "; border-bottom: 2px solid " << strong << "; padding: " << px(5) << "px " << px(6) << "px; }\n"
-        << ".plain-btn { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; min-height: " << px(26) << "px; font-weight: bold; font-size: " << px(12) << "px; }\n"
-        << ".plain-btn:hover { background-color: " << strong << "; color: " << bg << "; border-color: " << strong << "; }\n"
-        << ".plain-btn:disabled { color: " << border << "; border-color: " << border << "; }\n"
-        << "#downloads-btn { background-color: " << card << "; background-image: none; color: " << accent << "; border: 1px solid " << accent << "; padding: " << px(4) << "px " << px(10) << "px; min-height: " << px(26) << "px; font-weight: bold; font-size: " << px(12) << "px; }\n"
+        << "#home-bar { background-color: " << bg << "; border-bottom: 1px solid " << border << "; padding: " << px(6) << "px " << px(8) << "px; }\n"
+        << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 600; font-size: " << px(13) << "px; }\n"
+        << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
+        << ".plain-btn:disabled { color: " << border << "; border-color: transparent; background-color: transparent; }\n"
+        << "#downloads-btn { background-color: transparent; background-image: none; color: " << accent << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(10) << "px; min-height: " << px(28) << "px; font-weight: 600; font-size: " << px(12) << "px; }\n"
         << "#downloads-btn:hover, #downloads-btn.dl-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
-        << "#share-btn { background-color: " << bg << "; background-image: none; color: " << info << "; border: 1px solid " << info << "; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(26) << "px; font-weight: bold; font-size: " << px(12) << "px; }\n"
+        << "#share-btn { background-color: transparent; background-image: none; color: " << info << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; font-weight: 600; font-size: " << px(12) << "px; }\n"
         << "#share-btn:hover { background-color: " << info << "; color: #000000; border-color: " << info << "; }\n"
-        << "#menu-btn { background-color: " << card << "; background-image: none; color: " << accent << "; border: 1px solid " << strong << "; padding: " << px(4) << "px " << px(10) << "px; min-height: " << px(26) << "px; font-weight: bold; font-size: " << px(14) << "px; }\n"
+        << "#menu-btn { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(10) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: bold; font-size: " << px(14) << "px; }\n"
         << "#menu-btn:hover { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
-        << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 2px solid " << accent << "; padding: " << px(6) << "px; }\n"
+        << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
         << ".menu-section-lbl { color: " << accent << "; font-size: " << px(10) << "px; font-weight: bold; padding: " << px(4) << "px " << px(6) << "px " << px(2) << "px " << px(6) << "px; }\n"
-        << ".menu-item-btn { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(5) << "px " << px(10) << "px; font-size: " << px(12) << "px; }\n"
-        << ".menu-item-btn:hover { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
+        << ".menu-item-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(6) << "px " << px(12) << "px; min-height: " << px(28) << "px; font-size: " << px(13) << "px; }\n"
+        << ".menu-item-btn:hover { background-color: " << card << "; color: " << accent << "; border-color: " << border << "; }\n"
         << ".menu-item-btn.menu-on { border-color: " << ok << "; color: " << ok << "; }\n"
         << ".menu-item-btn.menu-on:hover { background-color: " << ok << "; color: #000000; }\n"
         << ".bm-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
@@ -228,14 +234,14 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".sec-https { color: " << ok << "; border-color: " << ok << "; }\n"
         << ".sec-local { color: " << accent << "; border-color: " << accent << "; }\n"
         << ".sec-http { color: " << danger << "; border-color: " << danger << "; }\n"
-        << "#url-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 2px solid " << border << "; padding: " << px(4) << "px " << px(10) << "px; min-height: " << px(26) << "px; }\n"
-        << "#url-entry:focus { border-color: " << accent << "; }\n"
+        << "#url-entry { background-color: " << card << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: " << px(16) << "px; padding: " << px(5) << "px " << px(14) << "px; min-height: " << px(28) << "px; }\n"
+        << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; }\n"
         << "#privacy-btn { color: " << ok << "; border: 1px solid " << ok << "; background-color: " << bg << "; background-image: none; padding: " << px(3) << "px " << px(8) << "px; font-size: " << px(11) << "px; font-weight: bold; }\n"
         << "#privacy-btn:hover, #privacy-btn.panel-active { background-color: " << ok << "; color: #000000; }\n"
         << "#load-bar trough { background-color: " << bg << "; min-height: 3px; border: none; }\n"
         << "#load-bar progress { background-color: " << accent << "; min-height: 3px; }\n"
-        << "#privacy-panel { background-color: " << panel << "; border-left: 2px solid " << strong << "; padding: " << px(10) << "px; }\n"
-        << "#privacy-header { border-bottom: 2px solid " << accent << "; padding-bottom: 6px; margin-bottom: 6px; }\n"
+        << "#privacy-panel { background-color: " << panel << "; border-left: 1px solid " << border << "; padding: " << px(10) << "px; }\n"
+        << "#privacy-header { border-bottom: 1px solid " << border << "; padding-bottom: 6px; margin-bottom: 6px; }\n"
         << ".panel-title { color: " << accent << "; font-weight: bold; font-size: " << px(13) << "px; }\n"
         << ".panel-summary { color: " << fg << "; background-color: " << card << "; border: 1px solid " << border << "; padding: " << px(8) << "px; font-size: " << px(12) << "px; }\n"
         << ".panel-meta { color: " << muted << "; font-size: " << px(12) << "px; }\n"
@@ -248,7 +254,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "menu.tab-menu, .tab-menu menu { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << accent << "; }\n"
         << ".tab-menu menuitem { padding: " << px(5) << "px " << px(12) << "px; }\n"
         << ".tab-menu menuitem:hover { background-color: " << accent << "; color: " << accent_fg << "; }\n"
-        << "#tab-switcher { background-color: " << panel << "; border: 2px solid " << accent << "; padding: " << px(14) << "px; }\n"
+        << "#tab-switcher { background-color: " << panel << "; border: 1px solid " << border << "; padding: " << px(14) << "px; }\n"
         << "#switch-title { color: " << accent << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << ".switch-card { background-color: " << card << "; background-image: none; color: " << fg << "; border: 2px solid " << border << "; padding: " << px(6) << "px; }\n"
         << ".switch-card.switch-sel, .switch-card:hover { border-color: " << accent << "; }\n"
@@ -261,7 +267,8 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#cmd-hint { color: " << muted << "; font-size: " << px(11) << "px; }\n"
         << "#toast-bar { background-color: " << accent << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(10) << "px; }\n"
         << "#toast-lbl { color: " << accent_fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
-        << "scrollbar slider { background-color: " << border << "; min-width: 8px; min-height: 8px; }\n";
+        << "scrollbar slider { background-color: " << border << "; min-width: 6px; min-height: 6px; }\n"
+        << "scrollbar { background-color: transparent; border: none; }\n";
     if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
     css << corners::gtk_css(cfg.corner_style, cfg.ui_scale);
     return css.str();
@@ -408,6 +415,7 @@ BrowserApp::~BrowserApp() {
     if (shutdown_timer_id_) g_source_remove(shutdown_timer_id_);
     for (auto& t : tabs_) release_tab_context(t.get());
     tor_.stop_managed_tor();
+    for (const auto& t : tabs_) go_udp_stop(t->udp, t->isolated);
     if (css_provider_) { g_object_unref(css_provider_); css_provider_ = nullptr; }
     if (ucm_) { g_object_unref(ucm_); ucm_ = nullptr; }
     if (web_ctx_) { g_object_unref(web_ctx_); web_ctx_ = nullptr; }
@@ -770,13 +778,14 @@ void BrowserApp::sync_theme_to_webviews() {
         "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
         "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(tname) + ";"
         "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
-        "window.__HOREYEUS_BROWSER__=Object.assign(window.__HOREYEUS_BROWSER__||{},{product:'HoreYeuS',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__});"
+        "window.__HOREYEUS_BROWSER__=Object.assign(window.__HOREYEUS_BROWSER__||{},{product:'HorEYEuS',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__});"
         "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));"
         "}catch(_){}})();" + reskin::build_skin_broadcast_js(config_);
     for (const auto& t : tabs_) {
         if (!t->web_view) continue;
         WebKitSettings* st = webkit_web_view_get_settings(t->web_view);
         if (st) webkit_settings_set_user_agent(st, ua.c_str());
+        if (t->udp) continue;
         webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
 }
@@ -811,8 +820,7 @@ void BrowserApp::apply_media_settings(WebKitSettings* settings) {
     webkit_settings_set_hardware_acceleration_policy(
         settings,
         config_.hardware_acceleration ? WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS
-                                      : (config_.smooth_media_playback ? WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND
-                                                                       : WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER));
+                                      : WEBKIT_HARDWARE_ACCELERATION_POLICY_ON_DEMAND);
 }
 
 void BrowserApp::sync_media_settings_to_webviews() {
@@ -824,6 +832,7 @@ void BrowserApp::sync_media_settings_to_webviews() {
     for (const auto& t : tabs_) {
         if (!t->web_view) continue;
         apply_media_settings(webkit_web_view_get_settings(t->web_view));
+        if (t->udp) continue;
         webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
 }
@@ -930,6 +939,9 @@ void BrowserApp::rebuild_user_scripts() {
     for (auto& tab : tabs_) if(tab->content_manager) managers.push_back(tab->content_manager);
     for (auto* manager : managers) {
     webkit_user_content_manager_remove_all_scripts(manager);
+    // A goudp:// app holds the chat identity: no extension or other script may run beside it.
+    if (std::any_of(tabs_.begin(), tabs_.end(), [manager](const auto& t) { return t->udp && t->content_manager == manager; }))
+        continue;
 
     WebKitUserScript* boot = webkit_user_script_new(
         kBootUserScript, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
@@ -937,7 +949,7 @@ void BrowserApp::rebuild_user_scripts() {
     webkit_user_content_manager_add_script(manager, boot);
     webkit_user_script_unref(boot);
 
-    // HoreYeuS Passkeys shim: top frame only, document start, carries the per-session token.
+    // HorEYEuS Passkeys shim: top frame only, document start, carries the per-session token.
     if (passkeys_ && !passkeys_->shim_script().empty()) {
         WebKitUserScript* pk = webkit_user_script_new(
             passkeys_->shim_script().c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
@@ -956,7 +968,7 @@ void BrowserApp::rebuild_user_scripts() {
         "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config_.smooth_media_playback ? "true" : "false") + ";"
         "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config_.theme_name()) + ";"
         "window.__HOREYEUS_ACCOUNT__=" + acct_js + ";"
-        "window.__HOREYEUS_BROWSER__={product:'HoreYeuS',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};})();" +
+        "window.__HOREYEUS_BROWSER__={product:'HorEYEuS',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};})();" +
         reskin::build_skin_broadcast_js(config_);
     WebKitUserScript* tscript = webkit_user_script_new(
         theme_boot.c_str(), WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
@@ -978,7 +990,7 @@ void BrowserApp::rebuild_user_scripts() {
 void BrowserApp::apply_extension_live_to_all_tabs(const HoreyeusExtension& ext) {
     std::string script = ExtensionsManager::build_live_apply_script(ext);
     for (const auto& t : tabs_) {
-        if (!t->web_view || t->uri.rfind("horeyeus://", 0) == 0) continue;
+        if (!t->web_view || t->udp || t->uri.rfind("horeyeus://", 0) == 0) continue;
         webkit_web_view_evaluate_javascript(t->web_view, script.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
 }
@@ -986,7 +998,7 @@ void BrowserApp::apply_extension_live_to_all_tabs(const HoreyeusExtension& ext) 
 void BrowserApp::remove_extension_live_from_all_tabs(const std::string& ext_id) {
     std::string script = ExtensionsManager::build_live_remove_script(ext_id);
     for (const auto& t : tabs_) {
-        if (!t->web_view || t->uri.rfind("horeyeus://", 0) == 0) continue;
+        if (!t->web_view || t->udp || t->uri.rfind("horeyeus://", 0) == 0) continue;
         webkit_web_view_evaluate_javascript(t->web_view, script.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
 }
@@ -1132,6 +1144,7 @@ void BrowserApp::toggle_reader_mode() {
     } else {
         js = "(function(){try{var st=document.getElementById('__horeyeus_reader_css');if(st)st.remove();}catch(_){}})();";
     }
+    if (current_tab_->udp) return;
     webkit_web_view_evaluate_javascript(current_tab_->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     show_status_toast(current_tab_->reader_mode ? "READER MODE ON (click again to restore full layout)" : "READER MODE OFF", 3500);
 }
@@ -1194,13 +1207,13 @@ void BrowserApp::check_for_updates_now() {
         show_status_toast("Check for updates on https://horeyeus.com (launcher binary not colocated).", 6000);
         return;
     }
-    show_status_toast("Checking & downloading HoreYeuS updates...", 3000);
+    show_status_toast("Checking & downloading HorEYEuS updates...", 3000);
 #if !defined(_WIN32)
     auto alive = app_alive_flag();
     std::string lpath = launcher.string();
     std::string murl = config_.update_manifest_url;
     std::thread([this, alive, lpath, murl]() {
-        std::string out_msg = "HoreYeuS is up to date.";
+        std::string out_msg = "HorEYEuS is up to date.";
         int pipefd[2]{-1, -1};
         if (::pipe(pipefd) == 0) {
             pid_t pid = ::fork();
@@ -1313,6 +1326,19 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(is_reader ? "Exit reader mode" : "Reader mode", is_reader, [this]() { toggle_reader_mode(); });
     add("Find in page" + key("find"), false, [this]() { open_find_bar(); });
     add("Print / save PDF" + key("print"), false, [this]() { print_current_page(); });
+    // Password fill is user-initiated only; several accounts for this host get one item each.
+    std::vector<VaultEntry> fills;
+    if (current_tab_ && vault_ && vault_->unlocked() && current_tab_->uri.rfind("https://", 0) == 0)
+        fills = vault_->for_host(Vault::normalize_host(current_tab_->uri));
+    if (fills.size() < 2) {
+        add("Fill password on this page", false, [this]() { fill_password(""); });
+    } else {
+        for (const auto& e : fills) {
+            add("Fill password: " + (e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40)),
+                false, [this, id = e.id]() { fill_password(id); });
+        }
+    }
+    Vault::wipe(fills);
     add("Zoom in" + key("zoom_in"), false, [this]() { adjust_zoom(0.1, false); });
     add("Zoom out" + key("zoom_out"), false, [this]() { adjust_zoom(-0.1, false); });
     add("Reset zoom" + key("zoom_reset"), false, [this]() { adjust_zoom(0.0, true); });
@@ -1335,6 +1361,8 @@ void BrowserApp::rebuild_three_dots_menu() {
     add("Forum", false, [this]() { open_tab("horeyeus://forum/", true); });
     add("Detective notes & mindmap", false, [this]() { open_tab("horeyeus://notes/", true); });
     add("Passkeys", false, [this]() { open_tab("horeyeus://passkeys/", true); });
+    add("Passwords", false, [this]() { open_tab("horeyeus://passwords/", true); });
+    add("Open PDF\xE2\x80\xA6", false, [this]() { open_pdf_dialog(); });
     add(account_.is_signed_in() ? ("Account (@" + account_.username + ")") : "Account (sign in)", account_.is_signed_in(),
         [this]() { open_settings("account"); });
 
@@ -1361,8 +1389,8 @@ void BrowserApp::rebuild_three_dots_menu() {
     add("Documentation", false, [this]() { open_tab("https://horeyeus.com/#docs", true); });
     add("Contact & support", false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
     add("Developer tools" + key("devtools"), false, [this]() { execute_command("devtools"); });
-    add(std::string("About HoreYeuS ") + updater::kHorEyeUsVersion, false, [this]() {
-        show_status_toast(std::string("HoreYeuS ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com", 7000);
+    add(std::string("About HorEYEuS ") + updater::kHorEyeUsVersion, false, [this]() {
+        show_status_toast(std::string("HorEYEuS ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com", 7000);
     });
 
     if (menu_cat_index_ >= menu_cats_.size()) menu_cat_index_ = 0;
@@ -1503,7 +1531,10 @@ void BrowserApp::delete_site_data_for_tab(BrowserTab* tab) {
         const auto types2 = static_cast<WebKitWebsiteDataTypes>(0x3FFF);
         if (match) webkit_website_data_manager_remove(del->mgr, types2, match, nullptr, nullptr, nullptr);
         del->app->show_status_toast("Deleted cookies, storage and cache for " + del->domain + " and its subdomains.", 5000);
-        if (del->app->tab_alive(del->tab) && del->tab->web_view) webkit_web_view_reload(del->tab->web_view);
+        if (del->app->tab_alive(del->tab) && del->tab->web_view) {
+            del->app->go_step_view_ = del->tab->web_view;
+            webkit_web_view_reload(del->tab->web_view);
+        }
         if (match) g_list_free(match);
         g_list_free_full(all, reinterpret_cast<void (*)(gpointer)>(webkit_website_data_unref));
     }, new Del{this, tab, mgr, domain, host});
@@ -1590,7 +1621,7 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
 void BrowserApp::prompt_install_extension(const HoreyeusExtension& incoming) {
     GtkWidget* dlg = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(dlg, "ext-dialog");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "INSTALL HoreYeuS EXTENSION");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "INSTALL HorEYEuS EXTENSION");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(dlg), 520, 260);
     gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(window_));
     gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
@@ -1604,7 +1635,7 @@ void BrowserApp::prompt_install_extension(const HoreyeusExtension& incoming) {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), make_wrapped_lbl(hdr, "panel-title", 58), 0, 1, 0);
 
     std::string desc = incoming.description.empty()
-        ? "Use this extension GLOBALLY across all websites, or only on specific website(s)?\n(Auto-imported into HoreYeuS next session.)"
+        ? "Use this extension GLOBALLY across all websites, or only on specific website(s)?\n(Auto-imported into HorEYEuS next session.)"
         : incoming.description + "\n\nUse GLOBALLY across all websites, or only on specific website(s)? (Auto-imported next session.)";
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), make_wrapped_lbl(desc, "panel-summary", 60), 0, 1, 0);
 
@@ -1818,6 +1849,7 @@ void BrowserApp::toggle_active_tab_isolation() {
 void BrowserApp::toggle_tor_whole_browser() {
     config_.tor_whole_browser = !config_.tor_whole_browser;
     if (config_.tor_whole_browser) {
+        for (auto& t : tabs_) go_udp_stop(t->udp, true);
         active_tor_proxy_uri_="socks5://127.0.0.1:"+std::to_string(config_.tor_socks_port);
         apply_tor_proxy_to_wdm(wdm_,true,active_tor_proxy_uri_);
         for(auto& t:tabs_) {
@@ -1868,6 +1900,7 @@ void BrowserApp::toggle_active_tab_tor() {
     bool next_tor = !current_tab_->tor_enabled;
     std::string note;
     if (next_tor) {
+        go_udp_stop(current_tab_->udp, true);
         TorStatus st = tor_.ensure_tor_ready(config_.tor_socks_port);
         if (!st.running) {
             current_tab_->pending_tor_url=current_tab_->uri;
@@ -1894,6 +1927,7 @@ void BrowserApp::toggle_js_blocker() {
     for (auto& t : tabs_) {
         apply_js_policy_for_tab(t.get());
         if (t.get() == current_tab_ && t->web_view && t->uri.rfind("horeyeus://", 0) != 0) {
+            go_step_view_ = t->web_view;
             webkit_web_view_reload(t->web_view);
         }
     }
@@ -1952,10 +1986,14 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     web_ctx_ = webkit_web_context_new_with_website_data_manager(wdm_);
     webkit_web_context_set_cache_model(web_ctx_, WEBKIT_CACHE_MODEL_WEB_BROWSER);
     webkit_web_context_register_uri_scheme(web_ctx_, "horeyeus", on_horeyeus_scheme, this, nullptr);
+    register_go_runtime_scheme(web_ctx_);
     horeyeus_signal_connect(web_ctx_, "download-started", reinterpret_cast<GCallback>(on_download_started), this);
     privacy_.attach_webkit(web_ctx_, wdm_);
 
     extensions_.init(config_.extensions_dir());
+
+    vault_crypto_ = std::make_unique<passkeys::OpenSslCryptoBackend>();
+    vault_ = std::make_unique<Vault>(*vault_crypto_);
 
     passkeys_ = std::make_unique<passkeys::GtkPasskeyBridge>(
         [this](WebKitUserContentManager* manager) {
@@ -2006,7 +2044,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 void BrowserApp::build_window() {
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(window_, "horeyeus-window");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "HoreYeuS");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "HorEYEuS");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window_), 1360, 860);
     gtk_window_set_icon_name(reinterpret_cast<GtkWindow*>(window_), "horeyeus-base");
 
@@ -2068,7 +2106,7 @@ void BrowserApp::build_window() {
     back_btn_ = make_plain("\xE2\x86\x90", "Back (Alt+Left)", reinterpret_cast<GCallback>(on_back_clicked), this);
     forward_btn_ = make_plain("\xE2\x86\x92", "Forward (Alt+Right)", reinterpret_cast<GCallback>(on_forward_clicked), this);
     reload_btn_ = make_plain("\xE2\x86\xBB", "Reload / Stop (Ctrl+R)", reinterpret_cast<GCallback>(on_reload_clicked), this);
-    home_btn_ = make_plain("\xE2\x8C\x82", "Home (HoreYeuS Sanctuary)", reinterpret_cast<GCallback>(on_home_clicked), this);
+    home_btn_ = make_plain("\xE2\x8C\x82", "Home (HorEYEuS Sanctuary)", reinterpret_cast<GCallback>(on_home_clicked), this);
 
     sec_badge_ = gtk_label_new("LOCAL");
     gtk_widget_set_name(sec_badge_, "sec-badge");
@@ -2237,7 +2275,7 @@ void BrowserApp::build_window() {
 
     GtkWidget* hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_set_name(hdr, "privacy-header");
-    GtkWidget* title = gtk_label_new("HoreYeuS // SHIELD");
+    GtkWidget* title = gtk_label_new("HorEYEuS // SHIELD");
     gtk_style_context_add_class(gtk_widget_get_style_context(title), "panel-title");
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(title), 0.0f);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(hdr), title, 1, 1, 0);
@@ -2258,7 +2296,7 @@ void BrowserApp::build_window() {
     gtk_container_add(reinterpret_cast<GtkContainer*>(sc), privacy_body_box_);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_panel_), sc, 1, 1, 0);
 
-    GtkWidget* creator_lbl = gtk_label_new("HoreYeuS // by roman a. s. arco");
+    GtkWidget* creator_lbl = gtk_label_new("HorEYEuS // by roman a. s. arco");
     gtk_style_context_add_class(gtk_widget_get_style_context(creator_lbl), "panel-meta");
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(creator_lbl), 1.0f);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(privacy_panel_), creator_lbl, 0, 1, 0);
@@ -2353,6 +2391,9 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     if (was_split) close_split_screen();
     std::string target_url = tab->uri.empty() ? "horeyeus://home/" : tab->uri;
 
+    go_udp_stop(tab->udp, want_tor || config_.tor_whole_browser);
+    tab->udp.reset();
+
     // Remove old WebView page if present
     if (tab->web_view && passkeys_) passkeys_->forget_view(tab->web_view);
     if (tab->web_view) {
@@ -2378,6 +2419,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         tab->own_ctx = webkit_web_context_new_with_website_data_manager(tab->own_wdm);
         webkit_web_context_set_cache_model(tab->own_ctx, WEBKIT_CACHE_MODEL_WEB_BROWSER);
         webkit_web_context_register_uri_scheme(tab->own_ctx, "horeyeus", on_horeyeus_scheme, this, nullptr);
+        register_go_runtime_scheme(tab->own_ctx);
         horeyeus_signal_connect(tab->own_ctx, "download-started", reinterpret_cast<GCallback>(on_download_started), this);
         ctx_to_use = tab->own_ctx;
     }
@@ -2386,6 +2428,27 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     webkit_user_content_manager_register_script_message_handler(tab->content_manager, "horeyeus");
     horeyeus_signal_connect(tab->content_manager, "script-message-received::horeyeus", reinterpret_cast<GCallback>(on_script_message), this);
     if (passkeys_) passkeys_->attach(tab->content_manager);
+    // Only goudp:// pages get this handler registered, see load_uri_in_tab.
+    horeyeus_signal_connect(tab->content_manager, "script-message-received::horeyeusgoudp",
+        reinterpret_cast<GCallback>(+[](WebKitUserContentManager* manager, WebKitJavascriptResult* res, gpointer data) {
+            auto* app = static_cast<BrowserApp*>(data);
+            JSCValue* val = res ? webkit_javascript_result_get_js_value(res) : nullptr;
+            if (!val || !jsc_value_is_string(val)) return;
+            for (const auto& t : app->tabs_) {
+                if (t->content_manager != manager) continue;
+                if (!t->udp || !t->web_view) return;
+                const char* page = webkit_web_view_get_uri(t->web_view);
+                if (!page || !is_goudp_url(page) || (!t->udp->url.empty() && t->udp->url != page)) return;
+                gchar* text = jsc_value_to_string(val);
+                const std::string message = text ? text : "";
+                if (text) g_free(text);
+                if (message == "ready" && !t->tor_enabled && !app->config_.tor_whole_browser)
+                    go_udp_start(t->udp, UserConfig::data_root_dir(), t->isolated);
+                else if (message.rfind("send ", 0) == 0) go_udp_write(t->udp, "MSG", message.substr(5));
+                else if (message.rfind("save ", 0) == 0) go_udp_write(t->udp, "SAVE", message.substr(5));
+                return;
+            }
+        }), this);
     rebuild_user_scripts();
     tab->web_view = reinterpret_cast<WebKitWebView*>(
         g_object_new(webkit_web_view_get_type(),
@@ -2416,6 +2479,8 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     horeyeus_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
     horeyeus_signal_connect(tab->web_view, "enter-fullscreen", reinterpret_cast<GCallback>(on_enter_fullscreen), this);
     horeyeus_signal_connect(tab->web_view, "leave-fullscreen", reinterpret_cast<GCallback>(on_leave_fullscreen), this);
+    horeyeus_signal_connect(tab->web_view, "web-process-terminated",
+                            reinterpret_cast<GCallback>(on_web_process_terminated), this);
 
     if (tab == current_tab_) {
         gint pg = gtk_notebook_page_num(reinterpret_cast<GtkNotebook*>(notebook_),
@@ -2515,6 +2580,25 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     return raw;
 }
 
+// Reload a tab whose page process crashed or ran out of memory, at most once a minute.
+void BrowserApp::on_web_process_terminated(WebKitWebView* view, gint, gpointer data) {
+    auto* app = static_cast<BrowserApp*>(data);
+    for (const auto& t : app->tabs_) {
+        if (t->web_view != view) continue;
+        const auto now = std::chrono::steady_clock::now();
+        const bool again = t->last_crash.time_since_epoch().count() != 0 && now - t->last_crash < std::chrono::minutes(1);
+        t->last_crash = now;
+        if (again) {
+            app->show_status_toast("This page keeps crashing. Press reload to try again.", 8000);
+        } else {
+            app->show_status_toast("This page crashed and is being reloaded.", 5000);
+            app->go_step_view_ = view;
+            webkit_web_view_reload(view);
+        }
+        return;
+    }
+}
+
 void BrowserApp::close_tab(BrowserTab* tab) {
     if (!tab) return;
     if (is_html_fullscreen_ && tab->web_view == fullscreen_view_) leave_media_fullscreen(false);
@@ -2527,6 +2611,8 @@ void BrowserApp::close_tab(BrowserTab* tab) {
         if (closed_tabs_stack_.size() > 30) closed_tabs_stack_.erase(closed_tabs_stack_.begin());
     }
     size_t idx = static_cast<size_t>(std::distance(tabs_.begin(), it));
+    go_udp_stop(tab->udp, tab->isolated);
+    tab->udp.reset();
     if (tab->web_view && passkeys_) passkeys_->forget_view(tab->web_view);
     if (tab->web_view) {
         gint page = gtk_notebook_page_num(reinterpret_cast<GtkNotebook*>(notebook_),
@@ -2536,13 +2622,15 @@ void BrowserApp::close_tab(BrowserTab* tab) {
     release_tab_context(tab);
     gtk_widget_destroy(tab->tab_box);
     if (last_web_tab_ == tab) last_web_tab_ = nullptr;
+    const bool was_current = (current_tab_ == tab);
+    if (was_current) current_tab_ = nullptr;  // select_tab() must not touch the freed tab
     tabs_.erase(it);
 
     if (tabs_.empty()) {
         gtk_widget_destroy(window_);
         return;
     }
-    if (current_tab_ == tab) {
+    if (was_current) {
         select_tab(tabs_[std::min(idx, tabs_.size() - 1)].get());
     } else {
         update_tab_styles();
@@ -2586,7 +2674,7 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     }
     gtk_entry_set_text(reinterpret_cast<GtkEntry*>(url_entry_), tab->uri.c_str());
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_),
-                         (tab->title.empty() ? "HoreYeuS" : tab->title + " \xE2\x80\x94 HoreYeuS").c_str());
+                         (tab->title.empty() ? "HorEYEuS" : tab->title + " \xE2\x80\x94 HorEYEuS").c_str());
     update_tab_styles();
     update_nav_buttons();
     update_security_badge();
@@ -2648,14 +2736,112 @@ void BrowserApp::update_nav_buttons() {
     gtk_button_set_label(reinterpret_cast<GtkButton*>(reload_btn_), page_is_loading_ ? "\xE2\x9C\x95" : "\xE2\x86\xBB");
 }
 
+// https only, vault unlocked, exact host. Runs in its own script world: the page sees only the filled
+// fields, never a bridge or the vault.
+void BrowserApp::fill_password(const std::string& entry_id) {
+    if (!current_tab_ || !current_tab_->web_view) return;
+    const char* raw = webkit_web_view_get_uri(current_tab_->web_view);
+    const std::string uri = raw ? raw : "";
+    if (uri.rfind("https://", 0) != 0) {
+        show_status_toast("Passwords are only filled on https pages.", 4000);
+        return;
+    }
+    if (!vault_ || !vault_->unlocked()) {
+        show_status_toast("Unlock your passwords first.", 4000);
+        open_tab("horeyeus://passwords/", true);
+        return;
+    }
+    const std::string host = Vault::normalize_host(uri);
+    std::vector<VaultEntry> matches = vault_->for_host(host);
+    std::string script;
+    for (const auto& e : matches) {
+        if (entry_id.empty() || e.id == entry_id) {
+            script = build_vault_fill_script(host, e.username, e.password);
+            break;
+        }
+    }
+    Vault::wipe(matches);
+    if (script.empty()) {
+        show_status_toast("No saved password for " + (host.empty() ? std::string("this site") : host), 4000);
+        return;
+    }
+    struct FillCtx { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
+    webkit_web_view_evaluate_javascript(
+        current_tab_->web_view, script.c_str(), -1, "horeyeus_vault", nullptr, nullptr,
+        +[](GObject* src, GAsyncResult* res, gpointer data) {
+            std::unique_ptr<FillCtx> c(static_cast<FillCtx*>(data));
+            GError* err = nullptr;
+            JSCValue* val = webkit_web_view_evaluate_javascript_finish(reinterpret_cast<WebKitWebView*>(src), res, &err);
+            if (err) g_error_free(err);
+            std::string result;
+            if (val && jsc_value_is_string(val)) {
+                gchar* s = jsc_value_to_string(val);
+                if (s) { result = s; g_free(s); }
+            }
+            if (!c->alive || !c->alive->load()) return;
+            c->app->show_status_toast(result == "ok" ? "PASSWORD FILLED"
+                                      : result == "nofield" ? "No password field found on this page."
+                                                            : "Password not filled.", 4000);
+        },
+        new FillCtx{this, app_alive_flag()});
+    Vault::wipe(script);
+}
+
+void BrowserApp::open_pdf_dialog() {
+    GtkFileChooserNative* dlg = gtk_file_chooser_native_new("Open PDF", reinterpret_cast<GtkWindow*>(window_),
+                                                            0 /* GTK_FILE_CHOOSER_ACTION_OPEN */, "_Open", "_Cancel");
+    GtkFileFilter* filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(filter, "PDF documents (*.pdf)");
+    gtk_file_filter_add_pattern(filter, "*.[pP][dD][fF]");
+    gtk_file_chooser_add_filter(reinterpret_cast<GtkFileChooser*>(dlg), filter);
+    std::string path;
+    if (gtk_native_dialog_run(reinterpret_cast<GtkNativeDialog*>(dlg)) == -3 /* GTK_RESPONSE_ACCEPT */) {
+        gchar* name = gtk_file_chooser_get_filename(reinterpret_cast<GtkFileChooser*>(dlg));
+        if (name) { path = name; g_free(name); }
+    }
+    g_object_unref(dlg);
+    if (!path.empty()) open_tab(path_to_file_uri(path), true);
+}
+
+// Actions of horeyeus://passwords. The caller has already checked the bridge token and source page.
+void BrowserApp::handle_vault_message(const std::string& msg) {
+    if (!vault_ || msg.size() > 16 * 1024) return;
+    const size_t colon = msg.find(':');
+    if (colon == std::string::npos) return;
+    const std::string action = msg.substr(0, colon);
+    std::vector<std::string> args;
+    for (size_t start = colon + 1; args.size() < 4;) {
+        const size_t amp = msg.find('&', start);
+        args.push_back(page_actions::url_decode(msg.substr(start, amp == std::string::npos ? amp : amp - start)));
+        if (amp == std::string::npos) break;
+        start = amp + 1;
+    }
+    args.resize(4);
+    std::string err, done;
+    if (action == "vault_create") { err = vault_->create(args[0]); done = "PASSWORD VAULT CREATED"; }
+    else if (action == "vault_unlock") { err = vault_->unlock(args[0]); done = "PASSWORDS UNLOCKED"; }
+    else if (action == "vault_lock") { vault_->lock(); done = "PASSWORDS LOCKED"; }
+    else if (action == "vault_add") { err = vault_->add(args[0], args[1], args[2]); done = "PASSWORD SAVED"; }
+    else if (action == "vault_update") { err = vault_->update(args[0], args[1], args[2], args[3]); done = "PASSWORD UPDATED"; }
+    else if (action == "vault_delete") { err = vault_->remove(args[0]); done = "PASSWORD DELETED"; }
+    else return;
+    for (auto& a : args) Vault::wipe(a);
+    show_status_toast(err.empty() ? done : err, 4000);
+    for (const auto& t : tabs_)
+        if (t->uri.rfind("horeyeus://passwords", 0) == 0) load_uri_in_tab(t.get(), "horeyeus://passwords/");
+}
+
 void BrowserApp::update_security_badge() {
     if (!sec_badge_ || !current_tab_) return;
     GtkStyleContext* sc = gtk_widget_get_style_context(sec_badge_);
     gtk_style_context_remove_class(sc, "sec-https");
     gtk_style_context_remove_class(sc, "sec-local");
     gtk_style_context_remove_class(sc, "sec-http");
-    const std::string& u = current_tab_->uri;
-    if (u.rfind("https://", 0) == 0) {
+    const std::string u = is_go_url(current_tab_->uri) ? go_target_url(current_tab_->uri) : current_tab_->uri;
+    if (is_goudp_url(u)) {
+        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "GOUDP");
+        gtk_style_context_add_class(sc, "sec-https");
+    } else if (u.rfind("https://", 0) == 0) {
         gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "HTTPS");
         gtk_style_context_add_class(sc, "sec-https");
     } else if (u.rfind("horeyeus://", 0) == 0 || u.rfind("file://", 0) == 0 || u.rfind("about:", 0) == 0) {
@@ -2686,7 +2872,29 @@ void BrowserApp::load_uri_in_tab(BrowserTab* tab, const std::string& raw_url) {
     }
     tab->uri = uri;
     apply_js_policy_for_tab(tab);
-    webkit_web_view_load_uri(tab->web_view, uri.c_str());
+    if (tab->udp) {
+        go_udp_stop(tab->udp, tab->tor_enabled || config_.tor_whole_browser);
+        tab->udp.reset();
+        webkit_user_content_manager_unregister_script_message_handler(tab->content_manager, "horeyeusgoudp");
+        rebuild_user_scripts();
+    }
+    if (is_goudp_url(uri)) {
+        const bool tor = tab->tor_enabled || config_.tor_whole_browser;
+        if (!tor) {
+            tab->udp = std::make_shared<GoUdpSession>();
+            tab->udp->view = tab->web_view;
+            webkit_user_content_manager_remove_all_scripts(tab->content_manager);
+            webkit_user_content_manager_register_script_message_handler(tab->content_manager, "horeyeusgoudp");
+        }
+        webkit_web_view_load_alternate_html(tab->web_view, (tor ? go_udp_blocked_html() : go_udp_shell_html()).c_str(),
+                                            uri.c_str(), "about:blank");
+    } else if (is_go_url(uri)) {
+        // Alternate HTML skips decide-policy, so this cannot loop back into the go:// branch there.
+        webkit_web_view_load_alternate_html(tab->web_view, go_shell_html().c_str(), uri.c_str(),
+                                            go_target_url(uri).c_str());
+    } else {
+        webkit_web_view_load_uri(tab->web_view, uri.c_str());
+    }
     if (tab == current_tab_) {
         gtk_entry_set_text(reinterpret_cast<GtkEntry*>(url_entry_), tab->uri.c_str());
         update_security_badge();
@@ -3094,7 +3302,7 @@ void BrowserApp::render_privacy_panel() {
     bool cur_saved = !cur_host.empty() && privacy_.is_site_saved(cur_host);
 
     std::ostringstream info;
-    info << "HoreYeuS // PRIVACY SHIELD\n"
+    info << "HorEYEuS // PRIVACY SHIELD\n"
          << "Tab Isolation : " << (config_.isolate_tabs ? "ON (All New Tabs)" : (cur_iso ? "ACTIVE TAB [ISO]" : "OFF (default)")) << "\n"
          << "Tor Routing   : " << (config_.tor_whole_browser ? ("WHOLE BROWSER (" + active_tor_proxy_uri_ + ")")
                                                              : (cur_tor ? ("ACTIVE TAB (" + active_tor_proxy_uri_ + ")") : "OFF (default)")) << "\n"
@@ -3326,9 +3534,9 @@ void BrowserApp::run_action(const std::string& id) {
         gtk_widget_grab_focus(url_entry_);
         gtk_editable_select_region(reinterpret_cast<GtkEditable*>(url_entry_), 0, -1);
     }
-    else if (id == "reload") { if (wv) webkit_web_view_reload(wv); }
-    else if (id == "back") { if (wv) webkit_web_view_go_back(wv); }
-    else if (id == "forward") { if (wv) webkit_web_view_go_forward(wv); }
+    else if (id == "reload") { if (wv) { go_step_view_ = wv; webkit_web_view_reload(wv); } }
+    else if (id == "back") { if (wv) { go_step_view_ = wv; webkit_web_view_go_back(wv); } }
+    else if (id == "forward") { if (wv) { go_step_view_ = wv; webkit_web_view_go_forward(wv); } }
     else if (id == "find") open_find_bar();
     else if (id == "bookmark") toggle_bookmark_current_page();
     else if (id == "downloads") open_downloads_page();
@@ -3521,19 +3729,28 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
 
 void BrowserApp::on_back_clicked(GtkButton*, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
-    if (app->current_tab_ && app->current_tab_->web_view) webkit_web_view_go_back(app->current_tab_->web_view);
+    if (app->current_tab_ && app->current_tab_->web_view) {
+        app->go_step_view_ = app->current_tab_->web_view;
+        webkit_web_view_go_back(app->current_tab_->web_view);
+    }
 }
 
 void BrowserApp::on_forward_clicked(GtkButton*, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
-    if (app->current_tab_ && app->current_tab_->web_view) webkit_web_view_go_forward(app->current_tab_->web_view);
+    if (app->current_tab_ && app->current_tab_->web_view) {
+        app->go_step_view_ = app->current_tab_->web_view;
+        webkit_web_view_go_forward(app->current_tab_->web_view);
+    }
 }
 
 void BrowserApp::on_reload_clicked(GtkButton*, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     if (!app->current_tab_ || !app->current_tab_->web_view) return;
     if (app->page_is_loading_) webkit_web_view_stop_loading(app->current_tab_->web_view);
-    else webkit_web_view_reload(app->current_tab_->web_view);
+    else {
+        app->go_step_view_ = app->current_tab_->web_view;
+        webkit_web_view_reload(app->current_tab_->web_view);
+    }
 }
 
 void BrowserApp::on_home_clicked(GtkButton*, gpointer data) {
@@ -3733,7 +3950,7 @@ GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationActi
     }
     GtkWidget* pwin = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(pwin, "horeyeus-window");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(pwin), "HoreYeuS POP-UP");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(pwin), "HorEYEuS POP-UP");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(pwin), 860, 620);
 
     GtkWidget* pbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -3784,7 +4001,7 @@ GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationActi
     horeyeus_signal_connect(popup_wv, "notify::title", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
         auto* p = static_cast<PopupData*>(d);
         const gchar* t = webkit_web_view_get_title(reinterpret_cast<WebKitWebView*>(obj));
-        if (t && *t) gtk_window_set_title(reinterpret_cast<GtkWindow*>(p->win), (std::string(t) + " — HoreYeuS POP-UP").c_str());
+        if (t && *t) gtk_window_set_title(reinterpret_cast<GtkWindow*>(p->win), (std::string(t) + " — HorEYEuS POP-UP").c_str());
         const gchar* u = webkit_web_view_get_uri(reinterpret_cast<WebKitWebView*>(obj));
         if (u && *u) gtk_label_set_text(reinterpret_cast<GtkLabel*>(p->url_lbl), u);
     }), pd);
@@ -3854,7 +4071,7 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
     if (msg.size() > 24 * 1024 * 1024) return;
     BrowserTab* sender = nullptr;
     for (auto& tab : app->tabs_) if(tab->content_manager == manager) {sender=tab.get();break;}
-    if (!sender || !sender->web_view) return;
+    if (!sender || !sender->web_view || sender->udp) return;
     const char* source = webkit_web_view_get_uri(sender->web_view);
     handle_page_message(app, sender, source ? source : "", std::move(msg));
 }
@@ -3962,6 +4179,9 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         bool ok = !cred_id.empty() && cred_id.size() <= 200 && app->passkeys_ && app->passkeys_->remove(cred_id, &err);
         app->show_status_toast(ok ? "PASSKEY DELETED" : ("PASSKEY NOT DELETED: " + (err.empty() ? std::string("unknown error") : err)));
         app->load_uri_in_tab(sender, "horeyeus://passkeys/");
+    } else if (trusted && msg.rfind("vault_", 0) == 0 && source_uri.rfind("horeyeus://passwords", 0) == 0) {
+        app->handle_vault_message(msg);
+        Vault::wipe(msg);
     } else if (msg.rfind("account_sync:", 0) == 0) {
         std::string payload = msg.substr(13);
         std::string u = strip_ctrl_chars(trim_ws(extract_json_string_field(payload, "username")));
@@ -4321,12 +4541,21 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
     if (!tab) return;
 
     const gchar* cur_uri = webkit_web_view_get_uri(view);
+    // Back or forward to another page ends the goudp:// helper.
+    if (ev == WEBKIT_LOAD_COMMITTED && tab->udp && cur_uri && !is_goudp_url(cur_uri)) {
+        go_udp_stop(tab->udp, tab->tor_enabled || app->config_.tor_whole_browser);
+        tab->udp.reset();
+        webkit_user_content_manager_unregister_script_message_handler(tab->content_manager, "horeyeusgoudp");
+        app->rebuild_user_scripts();
+    }
     // Passkeys: track the committed origin + navigation generation; any navigation start, redirect or
     // commit closes an open passkey prompt of this view (its result is never delivered afterwards).
     if (app->passkeys_) app->passkeys_->on_load_event(view, ev);
     if (ev == WEBKIT_LOAD_COMMITTED && app->is_auto_media_fullscreen_ && view == app->fullscreen_view_) {
         app->leave_media_fullscreen(false);
     }
+    // horeyeus://act/ carries action data (including vault passwords): never record or display it.
+    if (cur_uri && std::string(cur_uri).rfind("horeyeus://act", 0) == 0) return;
     if (cur_uri && *cur_uri && std::string(cur_uri) != "about:blank") {
         tab->uri = cur_uri;
         if (tab == app->current_tab_ && is_web_uri(tab->uri)) app->last_web_tab_ = tab;
@@ -4375,7 +4604,7 @@ void BrowserApp::on_title_notify(GObject* obj, void*, gpointer data) {
             app->update_tab_label(t.get());
             if (t.get() == app->current_tab_) {
                 gtk_window_set_title(reinterpret_cast<GtkWindow*>(app->window_),
-                                     (t->title + " \xE2\x80\x94 HoreYeuS").c_str());
+                                     (t->title + " \xE2\x80\x94 HorEYEuS").c_str());
             }
             if (t.get() == app->split_tab_ && app->split_title_lbl_) {
                 gtk_label_set_text(reinterpret_cast<GtkLabel*>(app->split_title_lbl_), ("SPLIT: " + t->title).c_str());
@@ -4421,10 +4650,50 @@ gboolean BrowserApp::on_decide_policy(WebKitWebView* view,
     const gchar* uri_c = webkit_uri_request_get_uri(req);
     if (!uri_c) return 0;
     std::string uri = uri_c;
+    const bool browser_step = app->go_step_view_ == view;
+    if (browser_step) app->go_step_view_ = nullptr;
+
+    // A goudp:// app has no network: it may not navigate or open windows. Only the browser moves the tab.
+    for (const auto& t : app->tabs_) {
+        if (t->web_view != view || !t->udp) continue;
+        if (!browser_step) {
+            webkit_policy_decision_ignore(decision);
+            return 1;
+        }
+        if (!is_goudp_url(uri)) {  // back or forward out of the app: its scripts come back before the page does
+            go_udp_stop(t->udp, t->tor_enabled || app->config_.tor_whole_browser);
+            t->udp.reset();
+            webkit_user_content_manager_unregister_script_message_handler(t->content_manager, "horeyeusgoudp");
+            app->rebuild_user_scripts();
+        }
+    }
 
     if (uri == "about:home" || uri == "about:bookmarks") {
         webkit_policy_decision_ignore(decision);
         for (const auto& t : app->tabs_) if (t->web_view == view) { app->load_uri_in_tab(t.get(), uri); return 1; }
+        return 1;
+    }
+    if (is_go_url(uri) || is_goudp_url(uri)) {
+        // Only a click or similar may open a go:// page: an iframe or script must not take over the tab.
+        // The browser's own back/forward/reload carry no page gesture but were asked for by the user.
+        const WebKitNavigationType kind = webkit_navigation_action_get_navigation_type(action);
+        const bool history_step = browser_step && (kind == WEBKIT_NAVIGATION_TYPE_BACK_FORWARD ||
+                                                   kind == WEBKIT_NAVIGATION_TYPE_RELOAD);
+        if (history_step) {
+            // WebKit cannot fetch go://, so this fails and on_load_failed supplies the shell. Loading it
+            // from there keeps the back/forward list as it is.
+            app->go_step_load_ = view;
+            webkit_policy_decision_use(decision);
+            return 1;
+        }
+        webkit_policy_decision_ignore(decision);
+        if (!webkit_navigation_action_is_user_gesture(action)) return 1;
+        for (const auto& t : app->tabs_) {
+            if (t->web_view != view) continue;
+            if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) app->open_tab(uri, true, t->isolated, t->tor_enabled);
+            else app->load_uri_in_tab(t.get(), uri);
+            break;
+        }
         return 1;
     }
     if (type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
@@ -4461,6 +4730,15 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
     std::string uri = failing_uri ? failing_uri : "";
     std::string msg = (error && error->message) ? error->message : "Load failed";
     if (msg.find("Load request cancelled") != std::string::npos) return 0;
+    // An action that reloads its page interrupts the horeyeus://act/ load. Its URL carries the action
+    // data (including vault passwords), so it must never be shown on an error page.
+    if (uri.rfind("horeyeus://act", 0) == 0) return 1;
+
+    if (app->go_step_load_ == view && (is_go_url(uri) || is_goudp_url(uri))) {
+        app->go_step_load_ = nullptr;
+        for (const auto& t : app->tabs_) if (t->web_view == view) { app->load_uri_in_tab(t.get(), uri); break; }
+        return 1;
+    }
 
     for(auto& tab:app->tabs_) if(tab->web_view==view && (tab->tor_enabled || app->config_.tor_whole_browser) && uri.rfind("horeyeus://",0)!=0) {
         tab->pending_tor_url=uri;app->load_uri_in_tab(tab.get(),"horeyeus://tor-blocked/");return 1;
@@ -4562,15 +4840,27 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         for (auto& t : app->tabs_) if (t->web_view == req_view) { sender = t.get(); break; }
         bool replay = false;
         for (const auto& n : app->recent_act_nonces_) if (!act.nonce.empty() && n == act.nonce) replay = true;
+        // Answer first: an action may rebuild or close the view that owns this request.
+        finish_scheme_with_string(request, page_actions::return_page(act.back), html_mime);
         if (act.ok && sender && !replay) {
             if (!act.nonce.empty()) {
                 app->recent_act_nonces_.push_back(act.nonce);
                 if (app->recent_act_nonces_.size() > 64) app->recent_act_nonces_.pop_front();
             }
+            struct Pending { BrowserApp* app; BrowserTab* tab; std::string back; std::vector<std::string> messages; };
+            auto* pending = new Pending{app, sender, act.back, {}};
             const std::string prefix = "@internal:" + app->config_.bridge_token + ":";
-            for (const auto& m : act.messages) handle_page_message(app, sender, act.back, prefix + m);
+            for (const auto& m : act.messages) pending->messages.push_back(prefix + m);
+            g_idle_add(+[](gpointer d) -> gboolean {
+                std::unique_ptr<Pending> p(static_cast<Pending*>(d));
+                if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+                for (const auto& m : p->messages) {
+                    if (!p->app->tab_alive(p->tab)) break;
+                    handle_page_message(p->app, p->tab, p->back, m);
+                }
+                return 0;
+            }, pending);
         }
-        finish_scheme_with_string(request, page_actions::return_page(act.back), html_mime);
         return;
     }
     if (host == "tor-blocked") {
@@ -4623,8 +4913,17 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         std::string err;
         std::vector<passkeys::PasskeyEntry> entries;
         if (app->passkeys_) entries = app->passkeys_->list(&err);
-        else err = "HoreYeuS Passkeys is not available.";
+        else err = "HorEYEuS Passkeys is not available.";
         send_html(build_passkeys_page_html(entries, app->config_, err));
+        return;
+    }
+    if (host == "passwords") {
+        std::vector<VaultEntry> entries;
+        std::string err;
+        const bool unlocked = app->vault_ && app->vault_->unlocked();
+        if (unlocked && !app->vault_->load(entries)) err = "Could not read the vault file.";
+        send_html(build_passwords_page_html(app->vault_ && app->vault_->exists(), unlocked, entries, app->config_, err));
+        Vault::wipe(entries);
         return;
     }
     if (host == "notes") {

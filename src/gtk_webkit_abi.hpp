@@ -58,6 +58,33 @@ guint g_timeout_add(guint interval, GSourceFunc function, gpointer data);
 guint g_idle_add(GSourceFunc function, gpointer data);
 GInputStream* g_memory_input_stream_new_from_data(const void* data, gssize len, GDestroyNotify destroy);
 
+// Subprocess pipes (goudp:// helper) and custom scheme replies (go:// runtime).
+struct GOutputStream;
+struct GDataInputStream;
+struct GSubprocess;
+struct SoupMessageHeaders;
+enum GSubprocessFlags : int { G_SUBPROCESS_FLAGS_STDIN_PIPE = 1 << 0, G_SUBPROCESS_FLAGS_STDOUT_PIPE = 1 << 2 };
+inline constexpr GSubprocessFlags operator|(GSubprocessFlags a, GSubprocessFlags b) {
+    return static_cast<GSubprocessFlags>(static_cast<int>(a) | static_cast<int>(b));
+}
+enum SoupMessageHeadersType : int { SOUP_MESSAGE_HEADERS_RESPONSE = 1 };
+GSubprocess* g_subprocess_newv(const gchar* const* argv, GSubprocessFlags flags, GError** error);
+GOutputStream* g_subprocess_get_stdin_pipe(GSubprocess* subprocess);
+GInputStream* g_subprocess_get_stdout_pipe(GSubprocess* subprocess);
+void g_subprocess_force_exit(GSubprocess* subprocess);
+GDataInputStream* g_data_input_stream_new(GInputStream* base_stream);
+void g_data_input_stream_read_line_async(GDataInputStream* stream, gint io_priority, GCancellable* cancellable,
+                                         GAsyncReadyCallback callback, gpointer user_data);
+char* g_data_input_stream_read_line_finish(GDataInputStream* stream, GAsyncResult* result, gsize* length, GError** error);
+void g_output_stream_write_all_async(GOutputStream* stream, const void* buffer, gsize count, gint io_priority,
+                                     GCancellable* cancellable, GAsyncReadyCallback callback, gpointer user_data);
+gboolean g_output_stream_write_all_finish(GOutputStream* stream, GAsyncResult* result, gsize* bytes_written, GError** error);
+gboolean g_output_stream_close(GOutputStream* stream, GCancellable* cancellable, GError** error);
+uint32_t g_quark_from_static_string(const gchar* string);
+GError* g_error_new_literal(uint32_t domain, gint code, const gchar* message);
+SoupMessageHeaders* soup_message_headers_new(SoupMessageHeadersType type);
+void soup_message_headers_append(SoupMessageHeaders* headers, const char* name, const char* value);
+
 gpointer g_object_new(GType object_type, const gchar* first_property_name, ...);
 gpointer g_object_ref(gpointer object);
 void g_object_unref(gpointer object);
@@ -242,6 +269,20 @@ void gtk_entry_set_text(GtkEntry* entry, const gchar* text);
 const gchar* gtk_entry_get_text(GtkEntry* entry);
 void gtk_entry_set_placeholder_text(GtkEntry* entry, const gchar* text);
 void gtk_entry_set_visibility(GtkEntry* entry, gboolean visible);
+
+// File chooser ("Open PDF...").
+struct GtkFileChooser;
+struct GtkFileChooserNative;
+struct GtkNativeDialog;
+struct GtkFileFilter;
+GtkFileChooserNative* gtk_file_chooser_native_new(const gchar* title, GtkWindow* parent, gint action,
+                                                  const gchar* accept_label, const gchar* cancel_label);
+gint gtk_native_dialog_run(GtkNativeDialog* self);
+GtkFileFilter* gtk_file_filter_new(void);
+void gtk_file_filter_set_name(GtkFileFilter* filter, const gchar* name);
+void gtk_file_filter_add_pattern(GtkFileFilter* filter, const gchar* pattern);
+void gtk_file_chooser_add_filter(GtkFileChooser* chooser, GtkFileFilter* filter);
+gchar* gtk_file_chooser_get_filename(GtkFileChooser* chooser);
 void gtk_entry_set_max_length(GtkEntry* entry, gint max);
 void gtk_entry_set_width_chars(GtkEntry* entry, gint n_chars);
 void gtk_entry_set_max_width_chars(GtkEntry* entry, gint n_chars);
@@ -400,6 +441,11 @@ enum WebKitUserScriptInjectionTime : int {
     WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END = 1
 };
 
+enum WebKitNavigationType : int {
+    WEBKIT_NAVIGATION_TYPE_BACK_FORWARD = 2,
+    WEBKIT_NAVIGATION_TYPE_RELOAD = 3
+};
+
 enum WebKitLoadEvent : int {
     WEBKIT_LOAD_STARTED = 0,
     WEBKIT_LOAD_REDIRECTED = 1,
@@ -482,6 +528,17 @@ void webkit_uri_scheme_request_finish(WebKitURISchemeRequest* request,
                                       gint64 stream_length,
                                       const gchar* content_type);
 
+struct WebKitSecurityManager;
+struct WebKitURISchemeResponse;
+WebKitSecurityManager* webkit_web_context_get_security_manager(WebKitWebContext* context);
+void webkit_security_manager_register_uri_scheme_as_secure(WebKitSecurityManager* manager, const gchar* scheme);
+void webkit_security_manager_register_uri_scheme_as_cors_enabled(WebKitSecurityManager* manager, const gchar* scheme);
+void webkit_uri_scheme_request_finish_error(WebKitURISchemeRequest* request, GError* error);
+WebKitURISchemeResponse* webkit_uri_scheme_response_new(GInputStream* stream, gint64 stream_length);
+void webkit_uri_scheme_response_set_content_type(WebKitURISchemeResponse* response, const gchar* content_type);
+void webkit_uri_scheme_response_set_http_headers(WebKitURISchemeResponse* response, SoupMessageHeaders* headers);
+void webkit_uri_scheme_request_finish_with_response(WebKitURISchemeRequest* request, WebKitURISchemeResponse* response);
+
 void webkit_cookie_manager_set_persistent_storage(WebKitCookieManager* cookie_manager,
                                                   const gchar* filename,
                                                   WebKitCookiePersistentStorage storage);
@@ -515,6 +572,7 @@ void webkit_user_content_manager_add_script(WebKitUserContentManager* manager, W
 void webkit_user_content_manager_remove_all_scripts(WebKitUserContentManager* manager);
 gboolean webkit_user_content_manager_register_script_message_handler(WebKitUserContentManager* manager,
                                                                      const gchar* name);
+void webkit_user_content_manager_unregister_script_message_handler(WebKitUserContentManager* manager, const gchar* name);
 JSCValue* webkit_javascript_result_get_js_value(WebKitJavascriptResult* js_result);
 
 // WebKitGTK >= 2.40 script-message replies ("script-message-with-reply-received::<name>" passes
@@ -532,6 +590,8 @@ typedef void (*HoreyeusScriptMessageReplyReturnValueFn)(WebKitScriptMessageReply
 GType webkit_web_view_get_type(void);
 void webkit_web_view_load_uri(WebKitWebView* web_view, const gchar* uri);
 void webkit_web_view_load_html(WebKitWebView* web_view, const gchar* content, const gchar* base_uri);
+void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* content, const gchar* content_uri,
+                                         const gchar* base_uri);
 const gchar* webkit_web_view_get_uri(WebKitWebView* web_view);
 const gchar* webkit_web_view_get_title(WebKitWebView* web_view);
 double webkit_web_view_get_estimated_load_progress(WebKitWebView* web_view);
@@ -589,6 +649,8 @@ JSCValue* webkit_web_view_evaluate_javascript_finish(WebKitWebView* web_view,
 
 WebKitNavigationAction* webkit_navigation_policy_decision_get_navigation_action(WebKitNavigationPolicyDecision* decision);
 WebKitURIRequest* webkit_navigation_action_get_request(WebKitNavigationAction* navigation);
+gboolean webkit_navigation_action_is_user_gesture(WebKitNavigationAction* navigation);
+WebKitNavigationType webkit_navigation_action_get_navigation_type(WebKitNavigationAction* navigation);
 const gchar* webkit_uri_request_get_uri(WebKitURIRequest* request);
 WebKitURIResponse* webkit_response_policy_decision_get_response(WebKitResponsePolicyDecision* decision);
 gboolean webkit_response_policy_decision_is_mime_type_supported(WebKitResponsePolicyDecision* decision);

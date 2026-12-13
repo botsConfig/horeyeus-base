@@ -1,5 +1,5 @@
 #pragma once
-// HoreYeuS — Developer Beta Layouts (by roman a. s. arco)
+// HorEYEuS — Developer Beta Layouts (by roman a. s. arco)
 //
 // Reskins: each preset is one complete direction (palette + tab look + tab placement + new-tab
 // behaviour + toolbar arrangement + start page layout + density), "classic" being the original.

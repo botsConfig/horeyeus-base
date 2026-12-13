@@ -130,7 +130,7 @@ inline std::string reskin_display_name(const std::string& id) {
 }
 
 inline std::string reskin_display_blurb(const beta::Preset& p) {
-    if (std::string(p.id) == "classic") return "The original HoreYeuS look. Always installed.";
+    if (std::string(p.id) == "classic") return "The original HorEYEuS look. Always installed.";
     return p.blurb;
 }
 
@@ -301,7 +301,7 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
     const std::string last_fav = reskin_last_favourite(cfg);
     std::ostringstream o;
     o << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-      << "<title>" << (first_run ? "Choose your look" : "Reskins") << " // HoreYeuS</title><style>"
+      << "<title>" << (first_run ? "Choose your look" : "Reskins") << " // HorEYEuS</title><style>"
       << ":root{--bg:" << pal.bg << ";--bar:" << pal.bar << ";--card:" << pal.card << ";--fg:" << pal.fg << ";--muted:" << pal.muted
       << ";--border:" << pal.border << ";--strong:" << pal.strong << ";--accent:" << pal.accent << ";--afg:" << pal.accent_fg << ";--ok:" << pal.ok << ";}"
       << "*{box-sizing:border-box}html{scroll-behavior:auto}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 'DejaVu Sans',system-ui,sans-serif;font-variant-numeric:tabular-nums}"
@@ -326,7 +326,7 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
       << ".actions{position:sticky;bottom:0;display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:14px 0;margin-top:18px;background:var(--bg);border-top:1px solid var(--border)}"
       << "#status{color:var(--ok);font-size:13px}.note{color:var(--muted);font-size:12px;margin-top:14px}"
       << reskin_preview_css() << "</style></head><body><main class=\"wrap\">"
-      << "<div class=\"eyebrow\">HoreYeuS // by roman a. s. arco</div>"
+      << "<div class=\"eyebrow\">HorEYEuS // by roman a. s. arco</div>"
       << "<h1>" << (first_run ? "Choose your look" : "Reskins") << "</h1>"
       << "<p class=\"lead\">" << (first_run ? "Pick the reskins you want. You can switch any time in Settings &rarr; Reskins."
                                             : "Install the reskins you like and switch between them. Original is always installed.") << "</p>"
@@ -441,7 +441,7 @@ function setEngine(e){engine=e;post('cfg_engine:'+e);document.querySelectorAll('
 function searchTarget(raw){
  const q=raw.trim();if(!q)return '';
  const low=q.toLowerCase();
- const pages=['home','bookmarks','settings','extensions','notes','downloads','history','account'];
+ const pages=['home','bookmarks','settings','extensions','notes','downloads','history','account','passwords'];
  for(const p of pages)if(low==='about:'+p||low==='horeyeus://'+p)return 'horeyeus://'+p+'/';
  const map={ddg:'https://duckduckgo.com/?q=',wikipedia:'https://en.wikipedia.org/w/index.php?search=',scholar:'https://scholar.google.com/scholar?q=',brave:'https://search.brave.com/search?q=',startpage:'https://www.startpage.com/sp/search?query='};
  const bang=q.match(/^\?(w|s|b|ddg|sp)\s+([\s\S]*)$/i);
@@ -512,8 +512,8 @@ inline std::string beta_home_nav_html(const AccountSession& acc, size_t hist_cnt
 }
 
 inline std::string beta_home_brand_html(const std::string& edition = "BASE &middot; FREE &middot; NO AI") {
-    return "<a class=\"brand\" href=\"horeyeus://home/\" aria-label=\"HoreYeuS home\">" + build_horeyeus_mark_svg(44) +
-           "<div class=\"bt\">HoreYeuS<span class=\"edition\">" + edition + "</span></div></a>";
+    return "<a class=\"brand\" href=\"horeyeus://home/\" aria-label=\"HorEYEuS home\">" + build_horeyeus_mark_svg(44) +
+           "<div class=\"bt\">HorEYEuS<span class=\"edition\">" + edition + "</span></div></a>";
 }
 
 inline std::string beta_home_rail_note_html(const AccountSession& acc, size_t saved_sites_cnt, const std::string& fg) {
@@ -599,7 +599,7 @@ inline std::string beta_home_shortcuts_html() {
 }
 
 inline std::string beta_home_footer_html() {
-    return "<footer><span>HoreYeuS &middot; 100% FREE DESKTOP BROWSER &middot; NO BUILT-IN AI</span>"
+    return "<footer><span>HorEYEuS &middot; 100% FREE DESKTOP BROWSER &middot; NO BUILT-IN AI</span>"
            "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All Rights Reserved</span></footer>";
 }
 
@@ -812,7 +812,7 @@ inline std::string build_beta_home_html(const std::string& layout,
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HoreYeuS // Workspace</title><style>:root{"
+        << "<title>HorEYEuS // Workspace</title><style>:root{"
         << "--bg:" << pal.bg << ";--bar:" << pal.bar << ";--panel:" << pal.panel << ";--card:" << pal.card << ";--fg:" << pal.fg
         << ";--muted:" << pal.muted << ";--accent:" << pal.accent << ";--accent-fg:" << pal.accent_fg
         << ";--border:" << pal.border << ";--strong:" << pal.strong << ";--ok:" << pal.ok << ";--info:" << pal.info << ";}"
@@ -837,24 +837,24 @@ inline std::string build_beta_home_html(const std::string& layout,
 
     if (layout == "dock") {
         out << "<div class=\"shell\"><aside class=\"rail\">" << brand << nav << note << "</aside><main>"
-            << beta_home_topline_html(cfg, acc, "HoreYeuS // Workspace") << hero << search << body_tail << beta_home_footer_html()
+            << beta_home_topline_html(cfg, acc, "HorEYEuS // Workspace") << hero << search << body_tail << beta_home_footer_html()
             << "</main><aside class=\"dock\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Extensions") << "</aside></div>";
     } else if (layout == "centered") {
         out << "<div class=\"shell\"><aside class=\"rail\">" << brand << nav << "</aside><main>"
-            << beta_home_topline_html(cfg, acc, "HoreYeuS // Workspace") << hero << search << body_tail << beta_home_footer_html()
+            << beta_home_topline_html(cfg, acc, "HorEYEuS // Workspace") << hero << search << body_tail << beta_home_footer_html()
             << "</main><aside class=\"dock\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Extensions") << "</aside></div>";
     } else if (layout == "cards") {
         out << "<header class=\"bar\">" << brand << nav << "</header><div class=\"page\"><div class=\"main-col\">"
-            << beta_home_topline_html(cfg, acc, "HoreYeuS // Workspace") << "<div class=\"hero-panel\">" << hero << search << "</div>" << body_tail
+            << beta_home_topline_html(cfg, acc, "HorEYEuS // Workspace") << "<div class=\"hero-panel\">" << hero << search << "</div>" << body_tail
             << "</div><aside class=\"dock-col\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Your extensions") << "</aside></div>"
             << "<div class=\"page-foot\">" << note << beta_home_footer_html() << "</div>";
     } else if (layout == "hud") {
         out << "<div class=\"shell\"><aside class=\"rail\">" << brand << nav << note << "</aside><main class=\"reg\">"
-            << beta_home_topline_html(cfg, acc, "SYS // HoreYeuS // Workspace") << hero << search << body_tail << beta_home_footer_html()
+            << beta_home_topline_html(cfg, acc, "SYS // HorEYEuS // Workspace") << hero << search << body_tail << beta_home_footer_html()
             << "</main><aside class=\"dock reg\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Instruments") << "</aside></div>";
     } else {
         out << "<div class=\"shell\"><aside class=\"panel p-nav\">" << brand << nav << note << "</aside><main class=\"panel p-centre\">"
-            << beta_home_topline_html(cfg, acc, "HoreYeuS // Workspace") << hero << search << body_tail << beta_home_footer_html()
+            << beta_home_topline_html(cfg, acc, "HorEYEuS // Workspace") << hero << search << body_tail << beta_home_footer_html()
             << "</main><aside class=\"panel p-ext\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Extensions") << "</aside></div>";
     }
     out << "</body></html>";
@@ -876,7 +876,7 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HoreYeuS // Workspace</title><style>:root{"
+        << "<title>HorEYEuS // Workspace</title><style>:root{"
         << "--bg:" << pal.bg << ";--panel:" << pal.bar << ";--fg:" << pal.fg
         << ";--muted:" << pal.muted << ";--accent:" << pal.accent << ";--accent-fg:" << pal.accent_fg
         << ";--border:" << pal.border << ";--strong:" << pal.strong << ";--ok:" << pal.ok << ";}"
@@ -903,9 +903,9 @@ kbd{font:11px monospace;border:1px solid var(--border);padding:1px 5px;color:var
 )HOME"
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";";
-    out << home_page_script_body() << R"HOME(</script></head><body><div class="shell"><aside class="rail"><a class="brand" href="horeyeus://home/" aria-label="HoreYeuS home">)HOME"
+    out << home_page_script_body() << R"HOME(</script></head><body><div class="shell"><aside class="rail"><a class="brand" href="horeyeus://home/" aria-label="HorEYEuS home">)HOME"
         << build_horeyeus_mark_svg(44)
-        << R"HOME(<div>HoreYeuS<span class="edition">BASE &middot; FREE &middot; NO AI</span></div></a><nav aria-label="Workspace">
+        << R"HOME(<div>HorEYEuS<span class="edition">BASE &middot; FREE &middot; NO AI</span></div></a><nav aria-label="Workspace">
 <a aria-current="page" href="horeyeus://home/"><span>01</span> Start page</a><a href="horeyeus://downloads/"><span>02</span> Downloads</a><a href="horeyeus://history/"><span>03</span> History ()HOME"
         << hist_cnt
         << R"HOME()</a><a href="horeyeus://bookmarks/"><span>04</span> Bookmarks</a><a href="horeyeus://notes/"><span>05</span> Notes &amp; mindmap</a><a href="horeyeus://account/"><span>06</span> )HOME"
@@ -917,7 +917,7 @@ kbd{font:11px monospace;border:1px solid var(--border);padding:1px 5px;color:var
         << R"HOME(</a>
 )HOME"
         << build_creator_arch_svg(pal.fg)
-        << "</div></aside><main><header class=\"topline\"><span class=\"eyebrow\">HoreYeuS // Obsidian Sanctuary</span>"
+        << "</div></aside><main><header class=\"topline\"><span class=\"eyebrow\">HorEYEuS // Obsidian Sanctuary</span>"
         << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;align-items:center;\">"
         << "<a class=\"theme-link\" href=\"horeyeus://account/\">"
         << (acc.is_signed_in() ? ("@" + html_escape(acc.username) + " &middot; Karma " + std::to_string(acc.karma)) : "SIGN IN / ACCOUNT")
@@ -952,7 +952,7 @@ kbd{font:11px monospace;border:1px solid var(--border);padding:1px 5px;color:var
         << "<span><kbd>Ctrl+D</kbd> Save page</span><span><kbd>Ctrl+F</kbd> Find in page</span>"
         << "<span><kbd>Ctrl+J</kbd> Downloads</span><span><kbd>Ctrl+H</kbd> History</span>"
         << "<span><kbd>Ctrl+M</kbd> Mute tab</span><a href=\"horeyeus://settings/\"><kbd>Ctrl+,</kbd> Settings &rarr;</a>";
-    out << "</div><footer><span>HoreYeuS &middot; 100% FREE DESKTOP BROWSER &middot; NO BUILT-IN AI</span>"
+    out << "</div><footer><span>HorEYEuS &middot; 100% FREE DESKTOP BROWSER &middot; NO BUILT-IN AI</span>"
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All Rights Reserved</span>"
         << "</footer></main></div></body></html>";
     return out.str();
@@ -963,7 +963,7 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HoreYeuS BASE // Bookmarks</title><style>:root{--bg:" << pal.bg << ";--panel:" << pal.bar
+        << "<title>HorEYEuS BASE // Bookmarks</title><style>:root{--bg:" << pal.bg << ";--panel:" << pal.bar
         << ";--fg:" << pal.fg << ";--muted:" << pal.muted << ";--accent:" << pal.accent << ";--border:" << pal.border << ";--danger:" << pal.danger << ";}"
         << R"LIBRARY(
 *{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font-family:'DejaVu Sans',system-ui,sans-serif;padding:30px 22px;margin:0;line-height:1.5}.wrap{max-width:1050px;margin:auto}a{color:inherit;text-decoration:none}button,input,select{font:inherit}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
@@ -1119,7 +1119,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
 
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        << "<title>HoreYeuS // Settings, Privacy, Account &amp; Extensions</title><style>"
+        << "<title>HorEYEuS // Settings, Privacy, Account &amp; Extensions</title><style>"
         << "*{box-sizing:border-box;}"
         << "body{margin:0;background:" << pal.bg << ";color:" << pal.fg
         << ";font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;padding:24px 22px;line-height:1.5;}"
@@ -1225,7 +1225,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "}"
         << "</script></head><body><div class=\"wrap\">"
         << "<div class=\"top\"><div style=\"display:flex;align-items:center;gap:14px;\">" << build_horeyeus_mark_svg(56)
-        << "<div><h1>HoreYeuS // SETTINGS</h1>"
+        << "<div><h1>HorEYEuS // SETTINGS</h1>"
         << "<div class=\"muted\">Every browser, privacy, site-data, account, theme &amp; extension control built cleanly into one sanctuary</div></div></div>"
         << "<div style=\"display:flex;align-items:center;gap:10px;flex-wrap:wrap;\">"
         << build_creator_arch_svg(pal.fg)
@@ -1282,7 +1282,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<button class=\"btn btn-ok" << (cfg.smooth_media_playback ? " on" : "")
         << "\" onclick=\"post('cfg_smooth_media:" << (cfg.smooth_media_playback ? "0" : "1") << "')\">"
         << (cfg.smooth_media_playback ? "SMOOTH MEDIA PLAYBACK: ON" : "SMOOTH MEDIA PLAYBACK: OFF") << "</button></div>"
-        << "<div class=\"row\"><div><strong>Auto-Updating Launcher</strong><div class=\"muted\">Automatically verify SHA-256 and update HoreYeuS when launched via the desktop launcher</div></div>"
+        << "<div class=\"row\"><div><strong>Auto-Updating Launcher</strong><div class=\"muted\">Automatically verify SHA-256 and update HorEYEuS when launched via the desktop launcher</div></div>"
         << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
         << "<button class=\"btn btn-ok" << (cfg.auto_update_enabled ? " on" : "")
         << "\" onclick=\"post('cfg_auto_update:" << (cfg.auto_update_enabled ? "0" : "1") << "')\">"
@@ -1369,7 +1369,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
 
     // === PANE 3: ACCOUNT (UNIFIED FORUM & PROJECT ACCOUNT) ===
     out << "<div id=\"pane-account\" class=\"pane" << (active_tab == "account" ? " active" : "") << "\">"
-        << "<div class=\"card\"><h2>Unified HoreYeuS Project &amp; Forum Account</h2>";
+        << "<div class=\"card\"><h2>Unified HorEYEuS Project &amp; Forum Account</h2>";
     if (acc.is_signed_in()) {
         out << "<div class=\"row\"><div><strong>Signed in as @" << html_escape(acc.username) << "</strong> "
             << "<span class=\"badge badge-ok\">ACTIVE SESSION</span> "
@@ -1382,7 +1382,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
             << "</div></div>";
     } else {
         out << "<div class=\"row\"><div><strong>Not signed in yet</strong>"
-            << "<div class=\"muted\" style=\"margin-top:4px;\">Use your Forum username + password (no email or phone) across the whole project and inside HoreYeuS.</div></div>"
+            << "<div class=\"muted\" style=\"margin-top:4px;\">Use your Forum username + password (no email or phone) across the whole project and inside HorEYEuS.</div></div>"
             << "<a class=\"btn btn-accent\" href=\"horeyeus://account/\">SIGN IN OR CREATE ACCOUNT &rarr;</a></div>";
     }
     out << "</div></div>";
@@ -1447,7 +1447,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
             << (on ? " aria-current=\"true\"" : "") << ">" << html_escape(cl) << (on ? "<span translate=\"no\"> ✓</span>" : "") << "</a>";
     }
     out << "</div></div>"
-        << "<div class=\"card\"><h2>HoreYeuS High-Contrast &amp; Shareable Themes</h2>"
+        << "<div class=\"card\"><h2>HorEYEuS High-Contrast &amp; Shareable Themes</h2>"
         << "<div class=\"muted\" style=\"margin-bottom:14px;\">Click any theme to apply live, or copy its 1-line <code>PTHEME1:</code> code to share with anyone. Syncs to the Extensions &amp; Themes Market and Forum.</div>"
         << "<div class=\"theme-grid\">";
     if (cfg.beta.active() && !beta::preset_theme_code(cfg.beta.preset).empty()) {
@@ -1541,13 +1541,13 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
 
     // === PANE 6: EXTENSIONS ===
     out << "<div id=\"pane-extensions\" class=\"pane" << (active_tab == "extensions" ? " active" : "") << "\">"
-        << "<div class=\"card\"><h2>HoreYeuS Extensions Bridge &amp; Community Store</h2>"
+        << "<div class=\"card\"><h2>HorEYEuS Extensions Bridge &amp; Community Store</h2>"
         << "<div class=\"muted\" style=\"margin-bottom:12px;\">Extensions append live JS/CSS directly into websites without restarting. "
         << "Installing prompts whether to run <strong>Globally</strong> or on a <strong>Specific Website</strong>, and auto-imports into every future browser session.</div>"
         << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
         << "<a class=\"btn btn-ok\" href=\"horeyeus://market/\">OPEN EXTENSIONS &amp; THEMES MARKET</a>"
         << "<a class=\"btn btn-accent\" href=\"https://horeyeus.com/#docs\">DIRECT EXTENSION DOCS &amp; AI SCAFFOLD</a>"
-        << "<a class=\"btn\" href=\"" << html_escape(cfg.forum_url) << "\">OPEN HoreYeuS FORUM</a>"
+        << "<a class=\"btn\" href=\"" << html_escape(cfg.forum_url) << "\">OPEN HorEYEuS FORUM</a>"
         << "<span class=\"muted\" style=\"align-self:center;\">Auto-import folder: " << html_escape(exts.storage_dir()) << "</span>"
         << "</div></div>"
         << "<div class=\"card\"><h2>Direct Extension API Quick-Reference (.pext)</h2>"

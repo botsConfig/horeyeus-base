@@ -1,5 +1,5 @@
 #pragma once
-// HoreYeuS page actions without the WebKit message bridge (by roman a. s. arco).
+// HorEYEuS page actions without the WebKit message bridge (by roman a. s. arco).
 // Built-in horeyeus:// pages call post('<message>'). On builds where the script-message bridge does not
 // deliver, the page's post() is replaced after load by one that batches messages and navigates to
 //   horeyeus://act/?t=<bridge token>&m=<msg>[&m=<msg>...]&back=<horeyeus:// page>
@@ -86,7 +86,7 @@ inline std::string return_page(const std::string& back) {
         if (c == '\\' || c == '\'' || c == '"' || c == '<' || c == '>') continue;
         safe.push_back(c);
     }
-    return "<!doctype html><meta charset=utf-8><title>HoreYeuS</title><body style=\"background:#090B10\">"
+    return "<!doctype html><meta charset=utf-8><title>HorEYEuS</title><body style=\"background:#090B10\">"
            "<script>location.replace('" + safe + "')</script></body>";
 }
 

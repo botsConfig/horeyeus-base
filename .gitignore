@@ -10,3 +10,10 @@ horeyeus-launcher.exe
 *.tar.gz
 *.zip
 .DS_Store
+.hysai/settings.local.json
+phone/.hysai/settings.local.json
+phone/screens/
+phone/app/.kotlin/
+phone/.old/
+.hysai/
+phone/.hysai/

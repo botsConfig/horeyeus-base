@@ -33,7 +33,7 @@
 #include <string>
 #include <vector>
 
-// HoreYeuS Passkeys (macOS): Security.framework keys, LocalAuthentication user verification,
+// HorEYEuS Passkeys (macOS): Security.framework keys, LocalAuthentication user verification,
 // CommonCrypto SHA-256 / PBKDF2. Imported after the portable headers so no Apple macro touches them.
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
@@ -117,7 +117,7 @@ int extract_json_num(const std::string& json, const std::string& key, int fb = 0
 
 } // namespace
 
-// ==================== HoreYeuS Passkeys — macOS glue ====================
+// ==================== HorEYEuS Passkeys — macOS glue ====================
 //  * Shim: build_passkey_shim_script(token, /*force_install=*/true) as a document-start WKUserScript,
 //    forMainFrameOnly:YES, page world (the native PublicKeyCredential fails without Apple's entitlement).
 //  * Handler "horeyeusPasskey": WKScriptMessageHandlerWithReply on macOS 11+, otherwise a plain
@@ -150,7 +150,7 @@ inline std::string std_utf8(NSString* s) {
 }
 
 inline constexpr const char* kKeychainTagPrefix = "org.horeyeus.passkey.";
-inline constexpr const char* kKeychainLabel = "HoreYeuS Passkey";
+inline constexpr const char* kKeychainLabel = "HorEYEuS Passkey";
 
 class MacCryptoBackend final : public CryptoBackend {
 public:
@@ -443,7 +443,7 @@ public:
         open.swap(active_);
         for (auto& kv : open) {
             cancel(kv.second);
-            send_reply(kv.second, error_reply("NotAllowedError", "HoreYeuS Passkeys is shutting down."), false);
+            send_reply(kv.second, error_reply("NotAllowedError", "HorEYEuS Passkeys is shutting down."), false);
             kv.second->view = nil;
         }
     }
@@ -720,13 +720,13 @@ inline void show_consent_sheet(const std::shared_ptr<MacCeremony>& c, const std:
     if (!req.notice.empty()) info += "\n" + req.notice;
     if (!notice && !consent) info += "\nYou will confirm with Touch ID or your Mac login password.";
     if (req.private_mode && !notice)
-        info += "\n\nThis tab is in Isolation/Tor mode. HoreYeuS Passkeys still works here, and the site will "
+        info += "\n\nThis tab is in Isolation/Tor mode. HorEYEuS Passkeys still works here, and the site will "
                 "recognise the passkey's account.";
     if (!req.error.empty()) info += "\n\n" + req.error;
 
     NSAlert* alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleInformational;
-    alert.messageText = create ? @"HoreYeuS Passkeys: create a passkey?" : @"HoreYeuS Passkeys: sign in with a passkey?";
+    alert.messageText = create ? @"HorEYEuS Passkeys: create a passkey?" : @"HorEYEuS Passkeys: sign in with a passkey?";
     alert.informativeText = ns_utf8(info);
     if (notice) {
         [alert addButtonWithTitle:@"Close"];
@@ -887,7 +887,7 @@ struct BrowserApp::Impl {
     bool in_media_fs = false;
     bool vote_in_flight = false;  // one anonymous reskin vote request at a time
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
-    std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // HoreYeuS Passkeys
+    std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // HorEYEuS Passkeys
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
@@ -939,7 +939,7 @@ struct BrowserApp::Impl {
                "window.__HOREYEUS_AUTO_FS_VIDEO__=" + std::string(config.auto_fullscreen_videos ? "true" : "false") + ";"
                "window.__HOREYEUS_SMOOTH_MEDIA__=" + std::string(config.smooth_media_playback ? "true" : "false") + ";"
                "window.__HOREYEUS_THEME__=" + ExtensionsManager::js_string_literal(config.theme_name()) + ";"
-               "window.__HOREYEUS_BROWSER__={product:'HoreYeuS',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};"
+               "window.__HOREYEUS_BROWSER__={product:'HorEYEuS',tier:'Unified',version:'" + std::string(updater::kHorEyeUsVersion) + "',theme:window.__HOREYEUS_THEME__,bridge:true};"
                "window.dispatchEvent(new CustomEvent('horeyeus-theme-change',{detail:{theme:window.__HOREYEUS_THEME__}}));}catch(_){}})();" +
                reskin::build_skin_broadcast_js(config);
     }
@@ -1210,7 +1210,7 @@ struct BrowserApp::Impl {
     if (self.impl && self.impl->passkey_bridge) {
         self.impl->passkey_bridge->on_message(message, replyHandler);
     } else {
-        replyHandler(@"{\"ok\":false,\"name\":\"NotAllowedError\",\"message\":\"HoreYeuS Passkeys is unavailable.\"}", nil);
+        replyHandler(@"{\"ok\":false,\"name\":\"NotAllowedError\",\"message\":\"HorEYEuS Passkeys is unavailable.\"}", nil);
     }
 }
 @end
@@ -1244,7 +1244,7 @@ struct BrowserApp::Impl {
                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                               forMainFrameOnly:NO];
     [ucc addUserScript:flags];
-    // HoreYeuS Passkeys: forced shim (native WebAuthn needs Apple's browser entitlement), top frame only.
+    // HorEYEuS Passkeys: forced shim (native WebAuthn needs Apple's browser entitlement), top frame only.
     if (self.passkeyHandler && self.impl->passkey_bridge && !self.impl->passkey_bridge->shim_script().empty()) {
         WKUserScript* pk = [[WKUserScript alloc] initWithSource:horeyeus::passkeys::mac::ns_utf8(self.impl->passkey_bridge->shim_script())
                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
@@ -1365,7 +1365,7 @@ struct BrowserApp::Impl {
     addItem(@"Bookmarks", @selector(onBookmarks:));
     addItem(@"Detective Notes", @selector(onNotes:));
     addItem(@"Project Account", @selector(onAccount:));
-    addItem(@"HoreYeuS Passkeys", @selector(onPasskeys:));
+    addItem(@"HorEYEuS Passkeys", @selector(onPasskeys:));
     [m addItem:[NSMenuItem separatorItem]];
     addItem(@"Save / Forget Current Site Data", @selector(onSaveSite:));
     addItem(@"Print / Save PDF", @selector(onPrint:));
@@ -1655,7 +1655,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
                         backing:NSBackingStoreBuffered
                           defer:NO];
-        win.title = @"HoreYeuS // by roman a. s. arco";
+        win.title = @"HorEYEuS // by roman a. s. arco";
         win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
         impl_->window = win;
         NSView* root = win.contentView;
@@ -1687,7 +1687,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;
         impl_->tab_view = tv;
-        NSTextField* toast = [NSTextField labelWithString:@"HoreYeuS // 100% Free Native Browser (All Privacy Controls Opt-In)"];
+        NSTextField* toast = [NSTextField labelWithString:@"HorEYEuS // 100% Free Native Browser (All Privacy Controls Opt-In)"];
         toast.translatesAutoresizingMaskIntoConstraints = NO;
         impl_->toast_label = toast;
         NSTextField* cmd = [[NSTextField alloc] initWithFrame:NSZeroRect];

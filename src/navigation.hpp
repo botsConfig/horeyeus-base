@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "go_pages.hpp"
 
 #include <algorithm>
 #include <array>
@@ -156,7 +157,7 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
-    for (const char* page : {"home", "bookmarks", "settings", "extensions", "notes"}) {
+    for (const char* page : {"home", "bookmarks", "settings", "extensions", "notes", "passwords"}) {
         const std::string p(page);
         if (lower == p || lower == "about:" + p || lower == "horeyeus://" + p)
             return "horeyeus://" + p + "/";
@@ -189,6 +190,8 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
         }
         return cfg.search_url_for(url_encode(s));
     }
+    if (is_go_url(s)) return go_target_url(s).empty() ? cfg.search_url_for(url_encode(s)) : s;
+    if (is_goudp_url(s)) return is_valid_goudp_url(s) ? s : cfg.search_url_for(url_encode(s));
     if (lower == "about:blank") return s;
 
     std::error_code ec;

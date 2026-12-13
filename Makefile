@@ -2,7 +2,7 @@ UNAME_S  := $(shell uname -s)
 CXX      := g++
 CXXFLAGS := -std=c++20 -O2 -pthread -Wall -Wextra -Wno-unused-parameter
 PREFIX   ?= $(HOME)/.local
-VERSION  ?= 1.0.0
+VERSION  ?= 2.2.0
 
 CORE_OBJS := \
   build/bookmarks.o \
@@ -51,7 +51,7 @@ TARGET       := horeyeus-base
 LAUNCHER_TARGET := horeyeus-launcher
 TEST_TARGET  := build/test_suite
 
-.PHONY: all test install uninstall package clean
+.PHONY: all test test-package install uninstall package clean go-runtime go-udp
 
 all: $(TARGET) $(LAUNCHER_TARGET)
 
@@ -69,6 +69,23 @@ $(TARGET): $(BROWSER_OBJS)
 $(LAUNCHER_TARGET): src/launcher.cpp src/updater.hpp src/config.hpp src/platform.hpp
 	$(CXX) $(CXXFLAGS) src/launcher.cpp -o $@
 
+# Optional Go parts, `make` alone needs no Go: the interpreter for text/go pages and the goudp:// helper.
+GOENV := GOPROXY=off GOTOOLCHAIN=local
+
+go-runtime: build/goruntime.wasm
+
+build/goruntime.wasm: goweb/runtime/*.go goweb/runtime/go.mod goweb/runtime/go.sum
+	@mkdir -p build
+	cd goweb/runtime && $(GOENV) GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags="-s -w" -o $(CURDIR)/$@ .
+
+build/horeyeus-udp: $(shell find goweb/udpchat -name '*.go' -o -name go.mod -o -name go.sum)
+	@mkdir -p build
+	cd goweb/udpchat && $(GOENV) CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o $(CURDIR)/$@ ./cmd/horeyeus-udp
+
+go-udp: build/horeyeus-udp
+	cd goweb/udpchat && $(GOENV) CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o $(CURDIR)/build/chatd ./cmd/chatd
+	cd goweb/udpchat && $(GOENV) GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags="-s -w" -o $(CURDIR)/build/app.wasm ./cmd/app
+
 test: $(TEST_TARGET)
 	./$(TEST_TARGET)
 
@@ -76,17 +93,29 @@ $(TEST_TARGET): $(CORE_OBJS) tests/test_suite.cpp src/*.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $(CORE_OBJS) tests/test_suite.cpp $(TEST_LIBS)
 
-package: $(TARGET) $(LAUNCHER_TARGET)
+# The Linux package carries the Go parts next to the binary, where the browser looks for them.
+ifneq ($(UNAME_S),Darwin)
+  PACKAGE_GO := build/goruntime.wasm build/horeyeus-udp
+endif
+PACKAGE_FILE = dist/horeyeus-base-$(VERSION)-$(PLATFORM).tar.gz
+
+package: $(TARGET) $(LAUNCHER_TARGET) $(PACKAGE_GO)
 	@mkdir -p dist/horeyeus-base-$(PLATFORM)/assets
-	cp $(TARGET) $(LAUNCHER_TARGET) dist/horeyeus-base-$(PLATFORM)/
+	cp $(TARGET) $(LAUNCHER_TARGET) $(PACKAGE_GO) dist/horeyeus-base-$(PLATFORM)/
 	cp -r assets/* dist/horeyeus-base-$(PLATFORM)/assets/
 	cp README.md LICENSE dist/horeyeus-base-$(PLATFORM)/
 	tar -czf dist/horeyeus-base-$(VERSION)-$(PLATFORM).tar.gz -C dist horeyeus-base-$(PLATFORM)
 	@echo "Packaged dist/horeyeus-base-$(VERSION)-$(PLATFORM).tar.gz"
 
+# Applies the built package the way an installed launcher does.
+test-package: package $(TEST_TARGET)
+	HOREYEUS_TEST_PACKAGE=$(CURDIR)/$(PACKAGE_FILE) ./$(TEST_TARGET)
+
 install: $(TARGET) $(LAUNCHER_TARGET)
 	install -Dm755 $(TARGET) $(PREFIX)/bin/$(TARGET)
 	install -Dm755 $(LAUNCHER_TARGET) $(PREFIX)/bin/$(LAUNCHER_TARGET)
+	if [ -f build/goruntime.wasm ]; then install -Dm644 build/goruntime.wasm $(PREFIX)/share/horeyeus-base/goruntime.wasm; fi
+	if [ -f build/horeyeus-udp ]; then install -Dm755 build/horeyeus-udp $(PREFIX)/share/horeyeus-base/horeyeus-udp; fi
 	install -Dm644 assets/horeyeus-base.desktop $(PREFIX)/share/applications/horeyeus-base.desktop
 	install -Dm644 assets/horeyeus-mark.svg $(PREFIX)/share/icons/hicolor/scalable/apps/horeyeus-base.svg
 	@for sz in 48 64 128 256; do \
@@ -100,6 +129,7 @@ install: $(TARGET) $(LAUNCHER_TARGET)
 uninstall:
 	rm -f $(PREFIX)/bin/$(TARGET)
 	rm -f $(PREFIX)/bin/$(LAUNCHER_TARGET)
+	rm -f $(PREFIX)/share/horeyeus-base/goruntime.wasm $(PREFIX)/share/horeyeus-base/horeyeus-udp
 	rm -f $(PREFIX)/share/applications/horeyeus-base.desktop
 	rm -f $(PREFIX)/share/icons/hicolor/scalable/apps/horeyeus-base.svg
 	rm -f $(PREFIX)/share/icons/hicolor/48x48/apps/horeyeus-base.png
