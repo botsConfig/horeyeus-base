@@ -1228,7 +1228,7 @@ struct BrowserApp::Impl {
     cfg.websiteDataStore = (iso || useTor || self.impl->config.isolate_tabs)
         ? [WKWebsiteDataStore nonPersistentDataStore]
         : self.impl->shared_store;
-    if ([cfg.preferences respondsToSelector:@selector(setElementFullscreenEnabled:)]) {
+    if (@available(macOS 12.3, *)) {
         cfg.preferences.elementFullscreenEnabled = YES;
     }
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
