@@ -67,7 +67,9 @@ jobs:
         run: |
           cat .windows-build/chunk-* | base64 -d > source.tar.gz
           mkdir source shots && tar xzf source.tar.gz -C source && cd source
-          make -j4 || { echo build failed; exit 1; }
+          cmake -S . -B b -DCMAKE_BUILD_TYPE=Release && cmake --build b -j4 || exit 1
+          ./b/horeyeus_base_tests || echo TESTS_FAILED
+          cp b/horeyeus-base b/horeyeus-launcher .
           ./horeyeus-base horeyeus://settings/ > ../shots/run.log 2>&1 &
           APP=$!
           sleep 25
