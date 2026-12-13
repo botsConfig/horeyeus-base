@@ -100,6 +100,9 @@ public:
     void toggle_reader_mode();
     void print_current_page();
     void fill_password(const std::string& entry_id);
+    void open_password_menu();
+    void toggle_password_manager();
+    static void on_passwords_btn_clicked(GtkButton* btn, gpointer data);
     void open_pdf_dialog();
     void handle_vault_message(const std::string& msg);
     void open_three_dots_menu();
@@ -286,6 +289,7 @@ private:
     GtkWidget* split_btn_ = nullptr;
     GtkWidget* downloads_btn_ = nullptr;
     GtkWidget* share_btn_ = nullptr;
+    GtkWidget* passwords_btn_ = nullptr;
     GtkWidget* settings_btn_ = nullptr;
     GtkWidget* menu_btn_ = nullptr;
     GtkWidget* menu_popover_ = nullptr;

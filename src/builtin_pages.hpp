@@ -1106,7 +1106,8 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
                                             const ExtensionsManager& exts,
                                             const std::string& initial_tab = "general",
                                             const PrivacyManager* pm = nullptr,
-                                            const AccountSession& acc = AccountSession()) {
+                                            const AccountSession& acc = AccountSession(),
+                                            bool builtin_passwords = false) {  // platforms with a vault
     ThemePalette pal = cfg.palette();
     int zoom_pct = static_cast<int>(std::round(cfg.default_zoom * 100.0));
     std::string cfg_export_text = cfg.export_config_text();
@@ -1239,7 +1240,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<button class=\"tab-btn" << (active_tab == "account" ? " active" : "") << "\" data-tab=\"account\" onclick=\"showTab('account')\">ACCOUNT"
         << (acc.is_signed_in() ? (" (@" + html_escape(acc.username) + ")") : "") << "</button>"
         << "<button class=\"tab-btn" << (active_tab == "themes" ? " active" : "") << "\" data-tab=\"themes\" onclick=\"showTab('themes')\">THEMES (7)</button>"
-        << "<button class=\"tab-btn" << (active_tab == "extensions" ? " active" : "") << "\" data-tab=\"extensions\" onclick=\"showTab('extensions')\">EXTENSIONS (" << exts.all().size() << ")</button>"
+        << "<button class=\"tab-btn" << (active_tab == "extensions" ? " active" : "") << "\" data-tab=\"extensions\" onclick=\"showTab('extensions')\">EXTENSIONS (" << exts.all().size() + (builtin_passwords ? 1 : 0) << ")</button>"
         << "<button class=\"tab-btn" << (active_tab == "reskins" ? " active" : "") << "\" data-tab=\"reskins\" onclick=\"showTab('reskins')\">RESKINS</button>"
         << "<button class=\"tab-btn" << (active_tab == "shortcuts" ? " active" : "") << "\" data-tab=\"shortcuts\" onclick=\"showTab('shortcuts')\">SHORTCUTS</button>"
         << "<button class=\"tab-btn" << (active_tab == "advanced" ? " active" : "") << "\" data-tab=\"advanced\" onclick=\"showTab('advanced')\">ADVANCED</button>"
@@ -1555,11 +1556,25 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "<code>horeyeusExt.appendCSS(css)</code>, <code>horeyeusExt.appendHTML(selector, html)</code>, <code>horeyeusExt.onCleanup(fn)</code>, "
         << "plus <code>window.horeyeusBridge.installExtension(obj)</code> and <code>window.horeyeusBridge.installTheme(code)</code>. "
         << "Download the free <strong>Extension Scaffold (.zip)</strong> on the Extensions Store to start building your own extensions.</div></div>"
-        << "<div class=\"card\"><div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;\"><h2 style=\"margin:0;\">Installed Extensions (" << exts.all().size() << ")</h2>"
+        << "<div class=\"card\"><div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;\"><h2 style=\"margin:0;\">Installed Extensions (" << exts.all().size() + (builtin_passwords ? 1 : 0) << ")</h2>"
         << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
         << "<label class=\"btn btn-ok\" style=\"cursor:pointer;\">IMPORT .PEXT / .JSON<input type=\"file\" accept=\".pext,.json,.txt\" style=\"display:none;\" onchange=\"importExtPextFile(this)\"></label>"
         << "<button type=\"button\" class=\"btn\" onclick=\"exportAllExtJson()\">EXPORT ALL (.JSON)</button>"
         << "</div></div>";
+
+    if (builtin_passwords) {
+        const bool on = cfg.password_manager_enabled;
+        out << "<div class=\"ext-item\" id=\"builtin-passwords\">"
+            << "<div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;\">"
+            << "<div><strong>Password Manager</strong> <span class=\"badge badge-acc\">BUILT-IN</span> "
+            << "<span class=\"badge " << (on ? "badge-ok" : "") << "\">" << (on ? "LIVE ON" : "DISABLED") << "</span></div>"
+            << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
+            << "<button class=\"btn btn-ok" << (on ? " on" : "") << "\" onclick=\"post('pwm_toggle')\">"
+            << (on ? "DISABLE" : "ENABLE") << "</button>";
+        if (on) out << "<a class=\"btn\" href=\"horeyeus://passwords/\">OPEN PASSWORDS</a>";
+        out << "</div></div><div class=\"muted\" style=\"margin-top:6px;\">Saved passwords, encrypted on this computer and "
+            << "filled only when you ask, on https pages of the same site.</div></div>";
+    }
 
     if (exts.all().empty()) {
         out << "<div class=\"muted\">No extensions installed yet. Visit the <strong>Extensions Store</strong> or create a live extension below.</div>";

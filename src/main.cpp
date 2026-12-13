@@ -3,7 +3,6 @@
 #include "config.hpp"
 #include "platform.hpp"
 #include "privacy_manager.hpp"
-#include "updater.hpp"
 #if defined(__linux__)
   #include "gtk_webkit_abi.hpp"
 #endif
@@ -15,6 +14,7 @@
 #include <string>
 #include <vector>
 #if !defined(_WIN32)
+  #include "updater.hpp"
   #include <unistd.h>
 #endif
 

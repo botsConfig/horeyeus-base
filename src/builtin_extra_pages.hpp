@@ -359,6 +359,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
 // passwords are never written into the page; they only leave the vault through "Fill password".
 inline std::string build_passwords_page_html(bool exists, bool unlocked, const std::vector<VaultEntry>& entries,
                                              const UserConfig& cfg, const std::string& load_error = "") {
+    const bool off = !cfg.password_manager_enabled;
     const auto pal = cfg.palette();
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -384,8 +385,14 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "<div><span class=\"eyebrow\">HorEYEuS // PASSWORDS</span><h1>HorEYEuS Passwords</h1>"
         << "<div class=\"muted\">Encrypted on this computer &middot; locked by your master password</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>";
-    if (unlocked) out << "<button type=\"button\" class=\"btn\" onclick=\"post('vault_lock:')\">Lock</button>";
+    if (unlocked && !off) out << "<button type=\"button\" class=\"btn\" onclick=\"post('vault_lock:')\">Lock</button>";
     out << "</div></header>";
+    if (off) {
+        out << "<section class=\"card\"><h2>Password Manager is turned off</h2><p class=\"muted\">Your saved passwords "
+            << "are kept, encrypted, on this computer. <a href=\"horeyeus://extensions/\" style=\"color:inherit;\">Turn it on in Extensions</a> "
+            << "to use them.</p></section></main></body></html>";
+        return out.str();
+    }
     if (!exists) {
         out << "<section class=\"card\"><h2>Create your vault</h2>"
             << "<p class=\"muted\">Choose a master password of 8 or more characters. It cannot be recovered.</p>"

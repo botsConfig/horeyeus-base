@@ -89,9 +89,18 @@ public:
     }
     bool unlocked() const { return !key_.empty(); }
 
+    // The built-in "Password Manager" extension. Off: locked, so nothing can be read, filled or
+    // changed. The vault file is not touched.
+    void set_enabled(bool on) {
+        enabled_ = on;
+        if (!on) lock();
+    }
+    bool enabled() const { return enabled_; }
+
     // All mutating calls return "" on success, otherwise a message for the user.
     std::string create(std::string master) {
         const Wiper w{master};
+        if (!enabled_) return turned_off();
         if (passkeys::utf8_length(master) < kMinMasterChars) return "Master password must be at least 8 characters";
         if (exists()) return "A vault already exists";
         passkeys::Bytes salt(16);
@@ -111,6 +120,7 @@ public:
     std::string unlock(std::string master) {
         const Wiper w{master};
         lock();
+        if (!enabled_) return turned_off();
         passkeys::Bytes file;
         if (!read_file(file)) return exists() ? "Cannot read the vault file" : "No vault yet";
         if (!header_ok(file)) return "The vault file is damaged";
@@ -237,7 +247,9 @@ private:
     std::filesystem::path path_;
     passkeys::Bytes key_;
     passkeys::Bytes salt_;
+    bool enabled_ = true;
 
+    static std::string turned_off() { return "Password Manager is turned off"; }
     static std::string unreadable() { return "Vault is locked or cannot be read"; }
 
     static std::string check(const VaultEntry& e) {
