@@ -918,9 +918,9 @@ int main(int argc, char** argv) {
             const std::string cur_ver = horeyeus::updater::kHorEyeUsVersion;
             const std::string old_sha(64, 'a');
             const std::string new_sha(64, 'b');
-            horeyeus::updater::ReleaseManifest eq_man{"2.2.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
-            horeyeus::updater::ReleaseManifest newer_man{"2.3.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
-            horeyeus::updater::ReleaseManifest older_man{"2.1.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
+            horeyeus::updater::ReleaseManifest eq_man{cur_ver, "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
+            horeyeus::updater::ReleaseManifest newer_man{"999.0.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
+            horeyeus::updater::ReleaseManifest older_man{"0.1.0", "https://horeyeus.com/api/download?edition=base&os=linux", new_sha, "horeyeus-base-1.0.0-linux-x86_64.tar.gz"};
             CHECK(horeyeus::updater::should_apply_update(newer_man, cur_ver, new_sha),
                   "should_apply_update must return true for newer semver");
             CHECK(!horeyeus::updater::should_apply_update(eq_man, cur_ver, ""),
