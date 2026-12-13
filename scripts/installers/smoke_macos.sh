@@ -34,6 +34,13 @@ pkgutil --expand "$NEW" "$WEB/expanded"
 ver="$("$BIN/horeyeus-launcher" --version)"
 echo "$ver" | grep -qF "$VERSION"; check "version is $VERSION (got $ver)" $?
 
+# Real first launch: no settings yet, started like a double-click.
+rm -rf "$DATA"; sw_vers
+open "$APP"; sleep 40
+alive; check "00-first-run: browser running on a brand-new install" $?
+shot 00-first-run; stop_all
+seed
+
 before=$(hits); "$BIN/horeyeus-base" "$URL" > "$OUT/base.log" 2>&1 &
 wait_hit "$before"; sleep 8
 [ "$(hits)" -gt "$before" ]; check "01-page: page loaded and JavaScript ran" $?
