@@ -28,6 +28,9 @@ stop_all() { pkill -x horeyeus-base; pkill -x horeyeus-launcher; pkill -x Instal
 # Fresh install of the new build
 seed
 sudo installer -pkg "$NEW" -target /; check "installer exit 0" $?
+[ -x "$BIN/horeyeus-launcher" ] && [ -f "$APP/Contents/Resources/AppIcon.icns" ]; check "app and icon are in /Applications" $?
+pkgutil --expand "$NEW" "$WEB/expanded"
+! sed -n '/<relocate>/,/<\/relocate>/p' "$WEB/expanded/component.pkg/PackageInfo" | grep -q '<bundle '; check "installer is not relocatable" $?
 ver="$("$BIN/horeyeus-launcher" --version)"
 echo "$ver" | grep -qF "$VERSION"; check "version is $VERSION (got $ver)" $?
 

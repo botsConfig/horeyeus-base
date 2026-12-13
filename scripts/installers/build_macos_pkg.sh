@@ -45,8 +45,14 @@ h1 { font-size: 20px; margin-bottom: 6px; }
 HTML
 
 COMP_PKG="$WORK/component.pkg"
+# pkgbuild marks bundles relocatable by default: Installer then "updates" any
+# other copy with the same bundle ID (e.g. in Downloads) and nothing appears in
+# /Applications. Pin the install location.
+pkgbuild --analyze --root "$WORK/root" "$WORK/component.plist"
+/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$WORK/component.plist"
 pkgbuild \
   --root "$WORK/root" \
+  --component-plist "$WORK/component.plist" \
   --identifier "$BUNDLE_ID" \
   --version "$VERSION" \
   --install-location "/" \
@@ -57,7 +63,7 @@ cat > "$WORK/Distribution.xml" <<XML
 <installer-gui-script minSpecVersion="2">
   <title>${APP_NAME}</title>
   <organization>org.horeyeus</organization>
-  <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
   <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
   <welcome file="welcome.html" mime-type="text/html"/>
   <license file="LICENSE.txt" mime-type="text/plain"/>

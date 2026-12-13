@@ -2,7 +2,7 @@ UNAME_S  := $(shell uname -s)
 CXX      := g++
 CXXFLAGS := -std=c++20 -O2 -pthread -Wall -Wextra -Wno-unused-parameter
 PREFIX   ?= $(HOME)/.local
-VERSION  ?= 2.2.0
+VERSION  ?= 2.2.1
 
 CORE_OBJS := \
   build/bookmarks.o \
