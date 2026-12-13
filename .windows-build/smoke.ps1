@@ -27,8 +27,10 @@ function Launch($exe) {
 function Go($url,$name) { Click 400 49; Keys $url; Keys "{ENTER}"; Start-Sleep 8; Shot $name }
 $old = Launch "$PWD/old/horeyeus-base.exe"; Shot "1-old-first-run"; Stop-Process -Id $old.Id -Force; Start-Sleep 5
 $new = Launch "$PWD/package/horeyeus-base.exe"; Shot "2-new-first-run"
+Click 147 660; Start-Sleep 6; Shot "2b-save-and-start"
 Go "horeyeus://home/" "3-home"
 Go "horeyeus://settings/" "4-settings"
+Click 878 480; Start-Sleep 6; Shot "4b-popups-toggled"
 Go "https://example.com" "5-web"
 Click 700 500; Keys "{TAB}"; Keys "{ENTER}"; Start-Sleep 8; Shot "6-link-followed"
 Click 22 49; Start-Sleep 6; Shot "7-back"
@@ -37,3 +39,5 @@ Click 400 49; Keys "junk"; Keys "^a"; Keys "horeyeus://history/"; Keys "{ENTER}"
 Click 974 49; Start-Sleep 2; Shot "9-menu"; Keys "{ESC}"
 [U]::MoveWindow($new.MainWindowHandle,0,0,300,200,$true) | Out-Null; Start-Sleep 3; Shot "10-min-size"
 Stop-Process -Id $new.Id -Force
+$env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = "C:\no-such-webview2"
+$bad = Launch "$PWD/package/horeyeus-base.exe"; Shot "11-engine-missing"; Stop-Process -Id $bad.Id -Force
