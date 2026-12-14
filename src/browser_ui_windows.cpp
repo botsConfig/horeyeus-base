@@ -1519,7 +1519,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"HoreyeusBaseWindowClass";
     wc.hbrBackground = nullptr;  // painted in WM_ERASEBKGND with the theme colour
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wchar_t exe[MAX_PATH] = {};
     if (GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
         const fs::path ico = fs::path(exe).parent_path() / L"assets" / L"horeyeus.ico";
@@ -1529,7 +1529,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     WNDCLASSW tc{};
     tc.lpfnWndProc = horeyeus_tabbar_proc;
     tc.hInstance = wc.hInstance;
-    tc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    tc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     tc.lpszClassName = L"HoreyeusTabBar";
     RegisterClassW(&tc);
     impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"HorEYEuS // by roman a. s. arco",
