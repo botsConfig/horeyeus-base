@@ -12,6 +12,7 @@
 #endif
 
 #include <windows.h>
+#include <windowsx.h>
 #include <objbase.h>
 #include <shlwapi.h>
 #include <wrl.h>
@@ -32,6 +33,8 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -70,6 +73,11 @@ constexpr int kIdToast = 1014;
 constexpr int kIdDl = 1015;
 constexpr int kIdShare = 1016;
 constexpr int kIdMenu = 1017;
+constexpr int kIdSec = 1018;
+constexpr int kIdBookmark = 1019;
+constexpr int kIdPrivacy = 1020;
+constexpr int kIdCmdBtn = 1021;
+constexpr int kIdTabBar = 1022;
 constexpr int kIdMenuNewTab = 2001;
 constexpr int kIdMenuDl = 2002;
 constexpr int kIdMenuHistory = 2003;
@@ -85,6 +93,8 @@ constexpr int kIdMenuThemes = 2012;
 constexpr int kIdMenuExts = 2013;
 constexpr int kIdMenuSettings = 2014;
 constexpr int kIdMenuDevtools = 2015;
+constexpr int kIdMenuReopenTab = 2016;
+constexpr int kIdMenuCloseTab = 2017;
 constexpr int kIdMenuChooseReskins = 2099;
 constexpr int kIdMenuReskinBase = 2100;  // + index into beta::presets()
 constexpr UINT kMsgToast = WM_APP + 11;
@@ -93,6 +103,94 @@ constexpr UINT kEngineTimeoutMs = 20000;
 constexpr UINT kMsgVoteDone = WM_APP + 12;  // LPARAM: VoteDone* (heap, owned by the receiver)
 
 struct VoteDone { bool ok = false; std::string err; std::string previous; };
+
+// One WebView2 per tab. Event handlers capture the WinTab* plus its `alive` flag; the flag is
+// cleared before the tab is destroyed so late callbacks never touch freed memory.
+struct WinTab {
+    int id = 0;
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> webview;
+    std::string url = "horeyeus://home/";
+    std::string title;
+    bool internal_doc = false;
+    bool pending_internal_doc = false;
+    std::string pending_tor_url;
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+};
+
+struct Chrome {
+    COLORREF bg = RGB(9, 11, 16), bar = RGB(17, 20, 28), panel = RGB(13, 16, 23), card = RGB(19, 23, 34);
+    COLORREF fg = RGB(255, 255, 255), muted = RGB(182, 191, 204), border = RGB(60, 66, 80), strong = RGB(255, 255, 255);
+    COLORREF accent = RGB(255, 212, 0), accent_fg = RGB(0, 0, 0), ok = RGB(0, 255, 102), info = RGB(0, 200, 255);
+    COLORREF danger = RGB(255, 51, 85);
+};
+
+COLORREF hex_rgb(const std::string& s, COLORREF fallback) {
+    size_t i = (!s.empty() && s[0] == '#') ? 1 : 0;
+    if (s.size() - i != 6) return fallback;
+    unsigned v[3] = {0, 0, 0};
+    for (int c = 0; c < 3; ++c) {
+        unsigned x = 0;
+        for (int k = 0; k < 2; ++k) {
+            char ch = s[i + static_cast<size_t>(c) * 2 + static_cast<size_t>(k)];
+            unsigned d;
+            if (ch >= '0' && ch <= '9') d = static_cast<unsigned>(ch - '0');
+            else if (ch >= 'a' && ch <= 'f') d = static_cast<unsigned>(ch - 'a' + 10);
+            else if (ch >= 'A' && ch <= 'F') d = static_cast<unsigned>(ch - 'A' + 10);
+            else return fallback;
+            x = x * 16 + d;
+        }
+        v[c] = x;
+    }
+    return RGB(v[0], v[1], v[2]);
+}
+
+// Solid fill with the stock DC brush: no brush objects to leak.
+void fill_rc(HDC dc, const RECT& r, COLORREF c) {
+    SetDCBrushColor(dc, c);
+    FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+}
+
+void frame_rc(HDC dc, const RECT& r, COLORREF c, int t, bool top = true, bool bottom = true) {
+    if (top) fill_rc(dc, RECT{r.left, r.top, r.right, r.top + t}, c);
+    if (bottom) fill_rc(dc, RECT{r.left, r.bottom - t, r.right, r.bottom}, c);
+    fill_rc(dc, RECT{r.left, r.top, r.left + t, r.bottom}, c);
+    fill_rc(dc, RECT{r.right - t, r.top, r.right, r.bottom}, c);
+}
+
+void draw_text_rc(HDC dc, const std::wstring& txt, RECT r, COLORREF c, HFONT f, UINT flags) {
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, c);
+    HGDIOBJ old = SelectObject(dc, f);
+    DrawTextW(dc, txt.c_str(), static_cast<int>(txt.size()), &r, flags | DT_NOPREFIX | DT_SINGLELINE);
+    SelectObject(dc, old);
+}
+
+// JetBrains Mono when installed, otherwise Consolas (GDI would substitute silently, so check the face).
+HFONT make_ui_font(int height, int weight) {
+    auto mk = [&](const wchar_t* face) {
+        return CreateFontW(height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, face);
+    };
+    HFONT f = mk(L"JetBrains Mono");
+    if (!f) return mk(L"Consolas");
+    HDC dc = GetDC(nullptr);
+    wchar_t got[LF_FACESIZE] = {};
+    if (dc) {
+        HGDIOBJ old = SelectObject(dc, f);
+        GetTextFaceW(dc, LF_FACESIZE, got);
+        SelectObject(dc, old);
+        ReleaseDC(nullptr, dc);
+    }
+    if (lstrcmpiW(got, L"JetBrains Mono") != 0) {
+        DeleteObject(f);
+        f = mk(L"Consolas");
+    }
+    return f;
+}
+
+constexpr UINT kMsgCloseTab = WM_APP + 13;  // WPARAM: WinTab::id (deferred close from inside a tab's own handler)
+
 
 std::wstring to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -163,7 +261,6 @@ std::string extract_json_str_win(const std::string& json, const std::string& key
 }
 
 } // namespace
-
 struct BrowserApp::Impl {
     PrivacyManager& privacy;
     BookmarkManager& bookmarks;
@@ -173,26 +270,43 @@ struct BrowserApp::Impl {
     std::vector<DownloadItemInfo> downloads;
 
     HWND hwnd = nullptr;
+    HWND tabbar = nullptr;
     HWND url_edit = nullptr;
     HWND cmd_edit = nullptr;
     HWND toast_lbl = nullptr;
     HWND engine_lbl = nullptr;  // shown over the page area when WebView2 cannot start
-    HFONT icon_font = nullptr;
+    HFONT icon_font = nullptr;  // Segoe UI Symbol: the mono fonts lack the arrow/gear/reload glyphs
+    std::map<int, std::wstring> btn_fallback;  // text label for icon buttons whose glyph icon_font cannot draw
     HFONT mono_font = nullptr;
-    HBRUSH bg_brush = nullptr;
+    HFONT bold_font = nullptr;
+    HBRUSH br_bg = nullptr;
+    HBRUSH br_bar = nullptr;
+    Chrome col;
+    int text_h = 16;
+    RECT url_outer{0, 0, 0, 0};
+    int hover_btn = 0;
+    int hover_tab = -1;
+    bool hover_close = false;
+    bool hover_plus = false;
+    bool tab_tracking = false;
+    bool engine_ok = false;  // the first tab controller exists
+    int sec_kind = 0;  // 0 LOCAL, 1 HTTPS, 2 HTTP
 
     ComPtr<ICoreWebView2Environment> env;
-    ComPtr<ICoreWebView2Controller> controller;
-    ComPtr<ICoreWebView2> webview;
-    std::string current_url = "horeyeus://home/";
+    std::vector<std::unique_ptr<WinTab>> tabs;
+    WinTab* cur = nullptr;
+    int next_tab_id = 1;
+    std::vector<std::string> closed_tabs;  // capped at 30, like Linux closed_tabs_stack_
+    std::string fallback_url = "horeyeus://home/";
+    std::shared_ptr<bool> alive = std::make_shared<bool>(true);  // cleared in WM_DESTROY
     std::string initial_url;
-    bool internal_doc = false;
-    bool pending_internal_doc = false;
-    std::string pending_tor_url;
     bool is_fullscreen = false;
     bool is_auto_media_fs = false;
     DWORD saved_style = 0;
     WINDOWPLACEMENT saved_placement{sizeof(WINDOWPLACEMENT)};
+
+    ICoreWebView2* wv() const { return cur ? cur->webview.Get() : nullptr; }
+    std::string& cur_url() { return cur ? cur->url : fallback_url; }
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
@@ -219,14 +333,98 @@ struct BrowserApp::Impl {
                reskin::build_skin_broadcast_js(config);
     }
 
-    void sync_theme_to_webview() {
-        if (!webview) return;
-        ComPtr<ICoreWebView2Settings> s;
-        if (SUCCEEDED(webview->get_Settings(&s)) && s) {
-            ComPtr<ICoreWebView2Settings2> s2;
-            if (SUCCEEDED(s.As(&s2)) && s2) s2->put_UserAgent(to_wide(build_user_agent()).c_str());
+    int px(int v) const {
+        const double sc = std::clamp(config.ui_scale, 0.75, 2.0);
+        return std::max(1, static_cast<int>(std::lround(v * sc)));
+    }
+
+    // Recolours/refonts the native chrome from the current palette. Safe to call repeatedly.
+    void rebuild_chrome() {
+        const ThemePalette p = config.palette();
+        col.bg = hex_rgb(p.bg, col.bg);         col.bar = hex_rgb(p.bar, col.bar);
+        col.panel = hex_rgb(p.panel, col.panel); col.card = hex_rgb(p.card, col.card);
+        col.fg = hex_rgb(p.fg, col.fg);         col.muted = hex_rgb(p.muted, col.muted);
+        col.border = hex_rgb(p.border, col.border); col.strong = hex_rgb(p.strong, col.strong);
+        col.accent = hex_rgb(p.accent, col.accent); col.accent_fg = hex_rgb(p.accent_fg, col.accent_fg);
+        col.ok = hex_rgb(p.ok, col.ok);         col.info = hex_rgb(p.info, col.info);
+        col.danger = hex_rgb(p.danger, col.danger);
+        HBRUSH old_bg = br_bg, old_bar = br_bar;
+        br_bg = CreateSolidBrush(col.bg);
+        br_bar = CreateSolidBrush(col.bar);
+        HDC sdc = GetDC(nullptr);
+        int dpi = sdc ? GetDeviceCaps(sdc, LOGPIXELSY) : 96;
+        if (sdc) ReleaseDC(nullptr, sdc);
+        if (dpi <= 0) dpi = 96;
+        const double sc = std::clamp(config.ui_scale, 0.75, 2.0);
+        const int h = -static_cast<int>(std::lround(13.0 * sc * dpi / 96.0));
+        HFONT old_mono = mono_font, old_bold = bold_font, old_icon = icon_font;
+        mono_font = make_ui_font(h, FW_NORMAL);
+        bold_font = make_ui_font(h, FW_BOLD);
+        icon_font = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Symbol");
+        // Icon buttons fall back to a text label when the font cannot draw the glyph.
+        btn_fallback.clear();
+        if (HDC gdc = GetDC(nullptr)) {
+            HGDIOBJ go = SelectObject(gdc, icon_font);
+            struct IconBtn { int id; const wchar_t* glyph; const wchar_t* text; };
+            const IconBtn icons[] = {{kIdBack, L"\x2190", L"<"}, {kIdFwd, L"\x2192", L">"}, {kIdReload, L"\x21BB", L"R"},
+                                     {kIdHome, L"\x2302", L"H"}, {kIdDl, L"\x2193", L"DL"}, {kIdShare, L"\x2197", L"SH"},
+                                     {kIdTheme, L"\x2699", L"SET"}, {kIdMenu, L"\x22EE", L"..."}};
+            for (const IconBtn& ib : icons) {
+                WORD glyph = 0xFFFF;
+                const bool ok = icon_font && GetGlyphIndicesW(gdc, ib.glyph, 1, &glyph, GGI_MARK_NONEXISTING_GLYPHS) == 1 && glyph != 0xFFFF;
+                if (!ok) btn_fallback[ib.id] = ib.text;
+            }
+            SelectObject(gdc, go);
+            ReleaseDC(nullptr, gdc);
         }
-        webview->ExecuteScript(to_wide(build_boot_flags_js()).c_str(), nullptr);
+        if (HDC dc = GetDC(nullptr)) {
+            HGDIOBJ o = SelectObject(dc, mono_font);
+            TEXTMETRICW tm{};
+            if (GetTextMetricsW(dc, &tm)) text_h = tm.tmHeight;
+            SelectObject(dc, o);
+            ReleaseDC(nullptr, dc);
+        }
+        if (hwnd) {
+            for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy,
+                           kIdCmdBtn, kIdTheme, kIdMenu, kIdToast, kIdCmd, kIdRunCmd}) {
+                HWND c = GetDlgItem(hwnd, id);
+                if (c) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>((id == kIdUrl || id == kIdCmd || id == kIdToast) ? mono_font : bold_font), TRUE);
+            }
+            if (engine_lbl) SendMessageW(engine_lbl, WM_SETFONT, reinterpret_cast<WPARAM>(mono_font), TRUE);
+        }
+        if (old_icon) DeleteObject(old_icon);
+        if (old_bg) DeleteObject(old_bg);
+        if (old_bar) DeleteObject(old_bar);
+        if (old_mono) DeleteObject(old_mono);
+        if (old_bold) DeleteObject(old_bold);
+        if (hwnd) {
+            InvalidateRect(hwnd, nullptr, TRUE);
+            if (tabbar) InvalidateRect(tabbar, nullptr, FALSE);
+            for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy, kIdCmdBtn,
+                           kIdTheme, kIdMenu, kIdRunCmd}) {
+                if (HWND c = GetDlgItem(hwnd, id)) InvalidateRect(c, nullptr, TRUE);
+            }
+        }
+    }
+
+    void invalidate_tabbar() { if (tabbar) InvalidateRect(tabbar, nullptr, FALSE); }
+    void invalidate_url() { if (hwnd) InvalidateRect(hwnd, &url_outer, FALSE); }
+
+    void sync_theme_to_webview() {
+        rebuild_chrome();
+        layout();
+        const std::wstring ua = to_wide(build_user_agent());
+        const std::wstring js = to_wide(build_boot_flags_js());
+        for (auto& t : tabs) {
+            if (!t->webview) continue;
+            ComPtr<ICoreWebView2Settings> s;
+            if (SUCCEEDED(t->webview->get_Settings(&s)) && s) {
+                ComPtr<ICoreWebView2Settings2> s2;
+                if (SUCCEEDED(s.As(&s2)) && s2) s2->put_UserAgent(ua.c_str());
+            }
+            t->webview->ExecuteScript(js.c_str(), nullptr);
+        }
     }
 
     void set_fullscreen(bool enable, bool from_auto_media = false) {
@@ -264,17 +462,20 @@ struct BrowserApp::Impl {
         PostMessageW(hwnd, kMsgToast, 0, reinterpret_cast<LPARAM>(new std::string(msg)));
     }
 
-    void apply_js_policy() {
-        if (!webview) return;
+    void apply_js_policy(WinTab* t = nullptr) {
+        if (!t) t = cur;
+        if (!t || !t->webview) return;
         ComPtr<ICoreWebView2Settings> st;
-        if (SUCCEEDED(webview->get_Settings(&st)) && st) {
-            BOOL allow = (current_url.rfind("horeyeus://", 0) == 0) || !config.js_blocker_enabled;
+        if (SUCCEEDED(t->webview->get_Settings(&st)) && st) {
+            BOOL allow = (t->url.rfind("horeyeus://", 0) == 0) || !config.js_blocker_enabled;
             st->put_IsScriptEnabled(allow);
         }
     }
 
     void apply_scale() {
-        if (controller) controller->put_ZoomFactor(config.ui_scale * config.default_zoom);
+        for (auto& t : tabs) if (t->controller) t->controller->put_ZoomFactor(config.ui_scale * config.default_zoom);
+        rebuild_chrome();
+        layout();
     }
 
     void layout() {
@@ -283,55 +484,85 @@ struct BrowserApp::Impl {
         GetClientRect(hwnd, &rc);
         int w = rc.right - rc.left, h = rc.bottom - rc.top;
         int show_chrome = is_fullscreen ? SW_HIDE : SW_SHOW;
-        for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdGo, kIdDl, kIdShare, kIdTheme, kIdMenu, kIdToast}) {
-            ShowWindow(GetDlgItem(hwnd, id), show_chrome);
+        for (int id : {kIdTabBar, kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy,
+                       kIdCmdBtn, kIdTheme, kIdMenu, kIdToast}) {
+            if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, show_chrome);
         }
         int show_cmd = (!is_fullscreen && config.vim_mode_enabled) ? SW_SHOW : SW_HIDE;
         ShowWindow(cmd_edit, show_cmd);
         ShowWindow(GetDlgItem(hwnd, kIdRunCmd), show_cmd);
-        if (engine_lbl) MoveWindow(engine_lbl, 24, 60, std::max(100, w - 48), std::max(40, h - 120), TRUE);
         if (is_fullscreen) {
-            if (controller) {
-                RECT wrc{0, 0, w, h};
-                controller->put_Bounds(wrc);
-            }
+            RECT wrc{0, 0, w, h};
+            for (auto& t : tabs) if (t->controller) t->controller->put_Bounds(wrc);
             return;
         }
-        int top_h = 36, bot_h = config.vim_mode_enabled ? 52 : 24;
-        int x = 4;
-        auto place = [&](int id, int bw) { MoveWindow(GetDlgItem(hwnd, id), x, 4, bw, 28, TRUE); x += bw + 4; };
-        place(kIdBack, 32); place(kIdFwd, 32); place(kIdReload, 32); place(kIdHome, 34);
-        int right_btns = 40 + 40 + 40 + 40 + 40 + 16;
-        int url_w = std::max(140, w - x - right_btns);
-        MoveWindow(url_edit, x, 4, url_w, 28, TRUE);
-        x += url_w + 4;
-        place(kIdGo, 36); place(kIdDl, 36); place(kIdShare, 36); place(kIdTheme, 36); place(kIdMenu, 36);
+        const int tab_h = px(30), home_h = px(38), btn_h = px(28), gap = px(4);
+        const int top_h = tab_h + home_h, bot_h = config.vim_mode_enabled ? 52 : 24;
+        const int by = tab_h + (home_h - btn_h) / 2;
+        MoveWindow(tabbar, 0, 0, w, tab_h, TRUE);
+        int x = px(6);
+        auto placeL = [&](int id, int bw) { MoveWindow(GetDlgItem(hwnd, id), x, by, bw, btn_h, TRUE); x += bw + gap; };
+        placeL(kIdBack, px(32)); placeL(kIdFwd, px(32)); placeL(kIdReload, px(32)); placeL(kIdHome, px(34));
+        placeL(kIdSec, px(68));
+        int xr = w - px(6);
+        auto placeR = [&](int id, int bw) { xr -= bw; MoveWindow(GetDlgItem(hwnd, id), xr, by, bw, btn_h, TRUE); xr -= gap; };
+        placeR(kIdMenu, px(34)); placeR(kIdTheme, px(34)); placeR(kIdCmdBtn, px(28)); placeR(kIdPrivacy, px(110));
+        placeR(kIdShare, px(34)); placeR(kIdDl, px(34)); placeR(kIdBookmark, px(34));
+        url_outer = RECT{x, by, std::max(x + px(100), xr), by + btn_h};
+        const int eh = std::min(text_h, btn_h - 4);
+        MoveWindow(url_edit, url_outer.left + px(8), by + (btn_h - eh) / 2, (url_outer.right - url_outer.left) - px(16), eh, TRUE);
 
         int web_h = std::max(100, h - top_h - bot_h);
-        if (controller) {
-            RECT wrc{0, top_h, w, top_h + web_h};
-            controller->put_Bounds(wrc);
-        }
+        RECT wrc{0, top_h, w, top_h + web_h};
+        for (auto& t : tabs) if (t->controller) t->controller->put_Bounds(wrc);
+        if (engine_lbl) MoveWindow(engine_lbl, px(24), top_h + px(24), std::max(100, w - 2 * px(24)), std::max(40, web_h - 2 * px(24)), TRUE);
         MoveWindow(toast_lbl, 6, h - bot_h + 2, w - 12, 18, TRUE);
         MoveWindow(cmd_edit, 4, h - 28, w - 66, 24, TRUE);
         MoveWindow(GetDlgItem(hwnd, kIdRunCmd), w - 58, h - 28, 54, 24, TRUE);
+        RECT strip{0, tab_h, w, top_h};
+        InvalidateRect(hwnd, &strip, FALSE);
     }
 
-    void navigate(const std::string& raw) {
-        if (is_auto_media_fs) set_fullscreen(false, false);
+    // Refreshes the security badge, bookmark star and privacy counters for the active tab.
+    void update_badges() {
+        if (!hwnd) return;
+        const std::string& u = cur_url();
+        sec_kind = u.rfind("https://", 0) == 0 ? 1 : (u.rfind("http://", 0) == 0 ? 2 : 0);
+        SetWindowTextW(GetDlgItem(hwnd, kIdSec), sec_kind == 1 ? L"HTTPS" : (sec_kind == 2 ? L"HTTP" : L"LOCAL"));
+        SetWindowTextW(GetDlgItem(hwnd, kIdBookmark), bookmarks.is_bookmarked(u) ? L"\x2605" : L"\x2606");
+        const auto& st = privacy.stats();
+        std::string pb = "\xE2\x98\xA5 T:" + std::to_string(st.observed_trackers) + " C:" + std::to_string(st.cookie_count);
+        SetWindowTextW(GetDlgItem(hwnd, kIdPrivacy), to_wide(pb).c_str());
+        for (int id : {kIdSec, kIdBookmark, kIdPrivacy}) InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
+    }
+
+    void toggle_bookmark() {
+        const std::string u = cur_url();
+        if (!cur || u.empty() || u.rfind("horeyeus://bookmarks", 0) == 0) return;
+        if (bookmarks.is_bookmarked(u)) { bookmarks.remove_page(u); set_toast("BOOKMARK REMOVED"); }
+        else { bookmarks.add_or_update_page(u, cur->title.empty() ? u : cur->title); set_toast("BOOKMARKED"); }
+        update_badges();
+    }
+
+    void navigate(std::string raw) { navigate_tab(cur, raw); }
+
+    void navigate_tab(WinTab* t, std::string raw) {
+        if (!t) return;
+        if (t == cur && is_auto_media_fs) set_fullscreen(false, false);
         std::string u = raw=="horeyeus://tor-blocked/"?raw:normalize_url(raw, config);
-        pending_internal_doc = u.rfind("horeyeus://",0)==0;
-        internal_doc = internal_doc && pending_internal_doc;
-        if(config.tor_whole_browser && !pending_internal_doc) {
-            pending_tor_url=u;
+        t->pending_internal_doc = u.rfind("horeyeus://",0)==0;
+        t->internal_doc = t->internal_doc && t->pending_internal_doc;
+        if(config.tor_whole_browser && !t->pending_internal_doc) {
+            t->pending_tor_url=u;
             set_toast("Tor blocked (fail-closed): this WebView2 build has no verified per-view SOCKS routing.");
-            if (webview) webview->Stop();
-            u="horeyeus://tor-blocked/";pending_internal_doc=true;
+            if (t->webview) t->webview->Stop();
+            u="horeyeus://tor-blocked/";t->pending_internal_doc=true;
         }
-        current_url = u;
-        SetWindowTextW(url_edit, to_wide(u).c_str());
-        if (!webview) return;
-        apply_js_policy();
+        t->url = u;
+        if (t == cur) { SetWindowTextW(url_edit, to_wide(u).c_str()); update_badges(); }
+        invalidate_tabbar();
+        if (!t->webview) return;  // controller still being created: setup_tab navigates to t->url
+        apply_js_policy(t);
         if (u.rfind("horeyeus://", 0) == 0) {
             std::string html;
             const bool lang_page = u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0;
@@ -362,9 +593,9 @@ struct BrowserApp::Impl {
             } else html = build_home_page_html(bookmarks, config, &privacy, account);
             html = ui_i18n::localize(corners::apply_to_page(html, config.corner_style), config.ui_language, lang_page);
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
-            webview->NavigateToString(to_wide(html).c_str());
+            t->webview->NavigateToString(to_wide(html).c_str());
         } else {
-            webview->Navigate(to_wide(u).c_str());
+            t->webview->Navigate(to_wide(u).c_str());
         }
     }
 
@@ -372,12 +603,12 @@ struct BrowserApp::Impl {
         std::string cmd = raw;
         while (!cmd.empty() && (cmd.front() == ':' || std::isspace(static_cast<unsigned char>(cmd.front())))) cmd.erase(cmd.begin());
         if (cmd == "q" || cmd == "quit") DestroyWindow(hwnd);
-        else if (cmd == "s") privacy.save_all_browsing_data({current_url}, [this](const std::string& st) { set_toast(st); });
+        else if (cmd == "s") privacy.save_all_browsing_data({cur_url()}, [this](const std::string& st) { set_toast(st); });
         else if (cmd == "rt") {
-            if (webview) webview->ExecuteScript(to_wide(kStripDomTrackersScript).c_str(), nullptr);
+            if (wv()) wv()->ExecuteScript(to_wide(kStripDomTrackersScript).c_str(), nullptr);
             privacy.remove_trackers({}, [this](const std::string& st) { set_toast(st); });
         } else if (cmd == "rc") {
-            if (webview) webview->ExecuteScript(to_wide(kClearDocCookiesScript).c_str(), nullptr);
+            if (wv()) wv()->ExecuteScript(to_wide(kClearDocCookiesScript).c_str(), nullptr);
             privacy.remove_all_cookies({}, [this](const std::string& st) { set_toast(st); });
         } else if (cmd == "isolate" || cmd == "iso") {
             config.isolate_tabs = !config.isolate_tabs;
@@ -385,12 +616,12 @@ struct BrowserApp::Impl {
             set_toast("ISO unavailable: this WebView2 build uses one profile; isolation has not been enabled.");
         } else if (cmd == "tor") {
             config.tor_whole_browser = !config.tor_whole_browser;
-            if(config.tor_whole_browser)navigate(current_url);
+            if(config.tor_whole_browser)navigate(cur_url());
             set_toast(config.tor_whole_browser ? "TOR BLOCKED (FAIL-CLOSED): SOCKS routing unavailable in this build" : "TOR MODE OFF");
         } else if (cmd == "js" || cmd == "jsblock") {
             config.js_blocker_enabled = !config.js_blocker_enabled;
             apply_js_policy();
-            if (webview && current_url.rfind("horeyeus://", 0) != 0) webview->Reload();
+            if (wv() && cur_url().rfind("horeyeus://", 0) != 0) wv()->Reload();
             set_toast(config.js_blocker_enabled ? "JS BLOCKER ON" : "JS BLOCKER OFF");
         } else if (cmd.rfind("scale ", 0) == 0) {
             try {
@@ -403,7 +634,7 @@ struct BrowserApp::Impl {
             config.cycle_theme(); config.save();
             sync_theme_to_webview();
             set_toast("Theme: " + config.theme_name());
-            if (current_url.rfind("horeyeus://", 0) == 0) navigate(current_url);
+            if (cur_url().rfind("horeyeus://", 0) == 0) navigate(cur_url());
         } else if (cmd == "fs" || cmd == "fullscreen") {
             set_fullscreen(!is_fullscreen, false);
         } else if (cmd == "autofs") {
@@ -416,12 +647,12 @@ struct BrowserApp::Impl {
             config.save();
             sync_theme_to_webview();
             set_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (config.smooth_media_playback ? "ON" : "OFF"));
-        } else if (cmd == "b") { bookmarks.add_or_update_page(current_url, current_url); set_toast("BOOKMARKED"); }
+        } else if (cmd == "b") { bookmarks.add_or_update_page(cur_url(), cur_url()); set_toast("BOOKMARKED"); }
         else if (cmd == "bms") navigate("horeyeus://bookmarks/");
         else if (cmd == "home") navigate(config.homepage);
         else if (cmd == "settings") navigate("horeyeus://settings/");
         else if (cmd == "c") privacy.purge_cache_now();
-        else if (cmd == "devtools") {if(webview)webview->OpenDevToolsWindow();}
+        else if (cmd == "devtools") {if(wv())wv()->OpenDevToolsWindow();}
         else if (cmd == "cleantrack") {config.strip_tracking_params=!config.strip_tracking_params;config.save();}
         else if (cmd.rfind("tortab",0)==0) {config.tor_whole_browser=true;set_toast("Tor blocked (fail-closed): SOCKS routing unavailable");}
         else if (cmd.rfind("tiso",0)==0) set_toast("ISO unavailable: no independent WebView2 profile");
@@ -434,7 +665,7 @@ struct BrowserApp::Impl {
     void reload_reskin_pages() {
         for (const char* p : {"horeyeus://home", "horeyeus://settings", "horeyeus://reskins", "horeyeus://extensions",
                               "horeyeus://bookmarks", "horeyeus://downloads", "horeyeus://history", "horeyeus://account"}) {
-            if (current_url.rfind(p, 0) == 0) { navigate(current_url); return; }
+            if (cur_url().rfind(p, 0) == 0) { navigate(cur_url()); return; }
         }
     }
 
@@ -488,18 +719,19 @@ struct BrowserApp::Impl {
             config.save();
             set_toast("Vote not sent: " + done->err);
         }
-        if (current_url.rfind("horeyeus://reskins", 0) == 0 || current_url.rfind("horeyeus://settings", 0) == 0) navigate(current_url);
+        if (cur_url().rfind("horeyeus://reskins", 0) == 0 || cur_url().rfind("horeyeus://settings", 0) == 0) navigate(cur_url());
     }
 
-    void handle_message(std::string msg, const std::string& source) {
+    void handle_message(WinTab* tab, std::string msg, const std::string& source) {
+        if(!tab)return;
         if(msg.size()>24*1024*1024)return;
         const std::string prefix="@internal:"+config.bridge_token+":";
         std::string allowedProj=origin_of_win(account.api_origin.empty()?"https://horeyeus.com":account.api_origin);
-        bool trusted=internal_doc && source=="about:blank" && msg.rfind(prefix,0)==0;
+        bool trusted=tab->internal_doc && source=="about:blank" && msg.rfind(prefix,0)==0;
         if(trusted)msg.erase(0,prefix.size());
         else if(msg=="open_cmd") {if(config.vim_mode_enabled)SetFocus(cmd_edit);return;}
         else if(msg=="media_fs:enter") {
-            if(config.auto_fullscreen_videos && !internal_doc && current_url.rfind("horeyeus://",0)!=0) set_fullscreen(true,true);
+            if(config.auto_fullscreen_videos && !tab->internal_doc && cur_url().rfind("horeyeus://",0)!=0) set_fullscreen(true,true);
             return;
         } else if(msg=="media_fs:exit") {
             if(is_auto_media_fs) set_fullscreen(false,false);
@@ -514,9 +746,9 @@ struct BrowserApp::Impl {
         else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && origin_of_win(source)==allowedProj) {}
         else return;
         if(msg=="tor_retry") {set_toast("Tor still blocked: no verified per-view SOCKS routing in this build");return;}
-        if(msg=="tor_direct") {config.tor_whole_browser=false;auto target=pending_tor_url;pending_tor_url.clear();if(!target.empty())navigate(target);return;}
-        if(msg=="devtools" || msg=="cfg_devtools") {if(webview)webview->OpenDevToolsWindow();return;}
-        if(msg=="share_url") {copy_text_win32(hwnd,current_url);set_toast("SHARE LINK COPIED -> "+current_url);return;}
+        if(msg=="tor_direct") {config.tor_whole_browser=false;auto target=tab->pending_tor_url;tab->pending_tor_url.clear();if(!target.empty())navigate(target);return;}
+        if(msg=="devtools" || msg=="cfg_devtools") {if(wv())wv()->OpenDevToolsWindow();return;}
+        if(msg=="share_url") {copy_text_win32(hwnd,cur_url());set_toast("SHARE LINK COPIED -> "+cur_url());return;}
         if(msg=="dl_clear_done:") {downloads.clear();navigate("horeyeus://downloads/");return;}
         if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate("horeyeus://settings/?tab=privacy");return;}
         if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate("horeyeus://settings/?tab=privacy");return;}
@@ -524,10 +756,10 @@ struct BrowserApp::Impl {
         if(msg=="history_clear:") {privacy.clear_history();navigate("horeyeus://history/");return;}
         if(msg.rfind("account_sync:",0)==0) {
             std::string p=msg.substr(13),u=extract_json_str_win(p,"username"),t=extract_json_str_win(p,"token");
-            if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(internal_doc)navigate("horeyeus://account/");set_toast("Signed in -> @"+u);}
+            if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(tab->internal_doc)navigate("horeyeus://account/");set_toast("Signed in -> @"+u);}
             return;
         }
-        if(msg=="account_signout:") {account=AccountSession{};clear_account_session(UserConfig::data_root_dir());if(internal_doc)navigate("horeyeus://account/");set_toast("Signed out");return;}
+        if(msg=="account_signout:") {account=AccountSession{};clear_account_session(UserConfig::data_root_dir());if(tab->internal_doc)navigate("horeyeus://account/");set_toast("Signed out");return;}
         if(trusted && msg.rfind("reskins_install:",0)==0) {
             std::vector<std::string> ids;
             if(!reskin::parse_ids_csv(msg.substr(16),ids)) {set_toast("Unknown reskin selection.");return;}
@@ -541,7 +773,7 @@ struct BrowserApp::Impl {
         if(trusted && msg.rfind("reskin_vote:",0)==0) {send_reskin_vote(msg.substr(12));return;}
         if(trusted && msg=="reskins_done") {
             config.beta.prompted=true;config.save();
-            if(current_url.rfind("horeyeus://reskins",0)==0)navigate(config.homepage);
+            if(cur_url().rfind("horeyeus://reskins",0)==0)navigate(config.homepage);
             return;
         }
         if(msg.rfind("cfg_auto_update:",0)==0) {config.auto_update_enabled=msg.substr(16)=="1";config.save();navigate("horeyeus://settings/");return;}
@@ -572,7 +804,7 @@ struct BrowserApp::Impl {
             }
             sync_theme_to_webview();
             // The reskins chooser also sends this; only Settings should jump to its Themes tab.
-            if(current_url.rfind("horeyeus://settings",0)==0)navigate("horeyeus://settings/?tab=themes");
+            if(cur_url().rfind("horeyeus://settings",0)==0)navigate("horeyeus://settings/?tab=themes");
         }
         else if(msg.rfind("theme_import:",0)==0 || msg.rfind("theme_install:",0)==0) {
             size_t off=(msg.rfind("theme_install:",0)==0)?14:13;
@@ -598,17 +830,18 @@ struct BrowserApp::Impl {
             if(install && MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?").c_str(),L"HorEYEuS Extension Consent",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
             auto saved=extensions.install_or_update(ext);
             if(saved.id.empty()) {set_toast("Extension save failed");return;}
-            if(webview)webview->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(),nullptr);
+            if(wv())wv()->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(),nullptr);
         } else if(msg.rfind("ext_toggle:",0)==0) {auto id=msg.substr(11);if(auto* ex=extensions.find(id))extensions.set_enabled(id,!ex->enabled);}
         else if(msg.rfind("ext_delete:",0)==0)extensions.remove(msg.substr(11));
         config.save();
         // Redraw Settings so the control shows its new value.
-        if(current_url.rfind("horeyeus://settings",0)==0) {
+        if(cur_url().rfind("horeyeus://settings",0)==0) {
             for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
-                if(msg.rfind(key,0)==0) {navigate(current_url);break;}
+                if(msg.rfind(key,0)==0) {navigate(cur_url());break;}
         }
     }
 
+    // Updates the address bar unless the user is typing in it.
     void set_address(const std::string& u) {
         if (url_edit && GetFocus() != url_edit) SetWindowTextW(url_edit, to_wide(u).c_str());
     }
@@ -628,124 +861,475 @@ struct BrowserApp::Impl {
         set_toast("WebView2 Runtime unavailable: pages cannot be shown");
     }
 
+    // ---- tabs ----
+    WinTab* find_tab_id(int id) {
+        for (auto& t : tabs) if (t->id == id) return t.get();
+        return nullptr;
+    }
+
+    int tab_index(const WinTab* t) const {
+        for (size_t i = 0; i < tabs.size(); ++i) if (tabs[i].get() == t) return static_cast<int>(i);
+        return -1;
+    }
+
+    void select_tab(WinTab* t) {
+        if (!t) return;
+        if (is_auto_media_fs && t != cur) set_fullscreen(false, false);
+        cur = t;
+        for (auto& o : tabs) if (o->controller) o->controller->put_IsVisible(o.get() == t ? TRUE : FALSE);
+        SetWindowTextW(url_edit, to_wide(t->url).c_str());
+        layout();
+        if (t->controller) t->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        update_badges();
+        invalidate_tabbar();
+    }
+
+    void next_tab(int dir) {
+        if (tabs.size() < 2 || !cur) return;
+        int n = static_cast<int>(tabs.size());
+        select_tab(tabs[static_cast<size_t>((tab_index(cur) + dir + n) % n)].get());
+    }
+
+    WinTab* open_tab(const std::string& url, bool switch_to = true) {
+        if (!env || !hwnd) return nullptr;
+        auto owned = std::make_unique<WinTab>();
+        owned->id = next_tab_id++;
+        owned->url = url;
+        WinTab* t = owned.get();
+        tabs.push_back(std::move(owned));
+        if (switch_to || !cur) select_tab(t);
+        else invalidate_tabbar();
+        std::shared_ptr<bool> ta = t->alive;
+        std::shared_ptr<bool> ia = alive;
+        env->CreateCoreWebView2Controller(
+            hwnd,
+            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [this, t, ta, ia](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                    if (!*ia) { if (ctrl) ctrl->Close(); return S_OK; }  // window went away meanwhile
+                    if (FAILED(chr) || !ctrl) { if (!engine_ok) engine_failed(FAILED(chr) ? chr : E_FAIL); return S_OK; }
+                    if (!engine_ok) {
+                        engine_ok = true;
+                        KillTimer(hwnd, kEngineTimer);
+                        if (engine_lbl) ShowWindow(engine_lbl, SW_HIDE);
+                    }
+                    if (!*ta) { ctrl->Close(); return S_OK; }  // tab went away meanwhile
+                    setup_tab(t, ctrl);
+                    return S_OK;
+                }).Get());
+        return t;
+    }
+
+    void close_tab(WinTab* t) {
+        int idx = tab_index(t);
+        if (idx < 0) return;
+        if (!t->url.empty() && t->url != "horeyeus://tor-blocked/") {
+            closed_tabs.push_back(t->url);
+            if (closed_tabs.size() > 30) closed_tabs.erase(closed_tabs.begin());
+        }
+        const bool was_cur = (t == cur);
+        if (was_cur && is_auto_media_fs) set_fullscreen(false, false);
+        *t->alive = false;  // late callbacks must not touch this tab
+        if (t->controller) t->controller->Close();
+        t->webview.Reset();
+        t->controller.Reset();
+        tabs.erase(tabs.begin() + idx);
+        hover_tab = -1; hover_close = false;
+        if (tabs.empty()) {
+            cur = nullptr;
+            open_tab("horeyeus://home/", true);
+        } else if (was_cur) {
+            cur = nullptr;
+            select_tab(tabs[static_cast<size_t>(std::min<int>(idx, static_cast<int>(tabs.size()) - 1))].get());
+        }
+        invalidate_tabbar();
+    }
+
+    void reopen_closed_tab() {
+        if (closed_tabs.empty()) { set_toast("No closed tab to reopen"); return; }
+        std::string u = closed_tabs.back();
+        closed_tabs.pop_back();
+        open_tab(u, true);
+    }
+
+    void setup_tab(WinTab* t, ICoreWebView2Controller* ctrl) {
+        t->controller = ctrl;
+        ctrl->get_CoreWebView2(&t->webview);
+        if (!t->webview) return;
+        std::shared_ptr<bool> ta = t->alive;
+        ICoreWebView2* wvp = t->webview.Get();
+        ctrl->put_IsVisible(t == cur ? TRUE : FALSE);
+        ctrl->put_ZoomFactor(config.ui_scale * config.default_zoom);
+        layout();
+        ComPtr<ICoreWebView2Settings> st;
+        if (SUCCEEDED(wvp->get_Settings(&st)) && st) {
+            ComPtr<ICoreWebView2Settings2> s2;
+            if (SUCCEEDED(st.As(&s2)) && s2) s2->put_UserAgent(to_wide(build_user_agent()).c_str());
+        }
+        EventRegistrationToken token{};
+        wvp->AddScriptToExecuteOnDocumentCreated(
+            L"window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m));}}}};",nullptr);
+        wvp->AddScriptToExecuteOnDocumentCreated(to_wide(kBootUserScript).c_str(),nullptr);
+        wvp->AddScriptToExecuteOnDocumentCreated(to_wide(build_boot_flags_js()).c_str(),nullptr);
+        wvp->ExecuteScript(to_wide(build_boot_flags_js()).c_str(), nullptr);
+        wvp->add_ContainsFullScreenElementChanged(
+            Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
+                [this, t, ta](ICoreWebView2* sender, IUnknown*) -> HRESULT {
+                    if (!*ta || t != cur) return S_OK;  // background tabs never drive fullscreen
+                    BOOL fs = FALSE;
+                    if (sender && SUCCEEDED(sender->get_ContainsFullScreenElement(&fs))) set_fullscreen(fs == TRUE, false);
+                    return S_OK;
+                }).Get(),
+            &token);
+        wvp->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+            [this, t, ta](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                if (!*ta || t != cur) return S_OK;  // ignore background tabs
+                LPWSTR value=nullptr,source=nullptr;
+                if(SUCCEEDED(args->TryGetWebMessageAsString(&value)) && value) {
+                    args->get_Source(&source);handle_message(t,to_utf8(value),source?to_utf8(source):"");
+                }
+                CoTaskMemFree(value);CoTaskMemFree(source);return S_OK;
+            }).Get(),&token);
+        wvp->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [this, t, ta](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                if (!*ta) return S_OK;
+                LPWSTR raw=nullptr;args->get_Uri(&raw);std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
+                if(t==cur && is_auto_media_fs)set_fullscreen(false,false);
+                t->internal_doc=false;
+                if(t->pending_internal_doc && (u=="about:blank" || u.rfind("data:text/html",0)==0))return S_OK;
+                t->pending_internal_doc=false;
+                if(u.rfind("horeyeus://",0)==0) {args->put_Cancel(TRUE);navigate_tab(t,u);return S_OK;}
+                if(!parse_web_address(u).valid || config.tor_whole_browser) {args->put_Cancel(TRUE);return S_OK;}
+                t->url=u;apply_js_policy(t);
+                if(t==cur){set_address(u);update_badges();}
+                invalidate_tabbar();
+                return S_OK;
+            }).Get(),&token);
+        wvp->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [this, ta](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                args->put_Handled(TRUE);
+                if(*ta && config.allow_popups) {LPWSTR raw=nullptr;args->get_Uri(&raw);if(raw)open_tab(to_utf8(raw),true);CoTaskMemFree(raw);}
+                return S_OK;
+            }).Get(),&token);
+        wvp->add_DocumentTitleChanged(Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
+            [this, t, ta](ICoreWebView2* sender, IUnknown*) -> HRESULT {
+                if (!*ta) return S_OK;
+                LPWSTR title = nullptr;
+                if (sender && SUCCEEDED(sender->get_DocumentTitle(&title)) && title) t->title = to_utf8(title);
+                CoTaskMemFree(title);
+                invalidate_tabbar();
+                return S_OK;
+            }).Get(),&token);
+        wvp->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
+            [this, t, ta](ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
+                if (!*ta || t->pending_internal_doc || t->internal_doc) return S_OK;
+                LPWSTR src = nullptr;
+                if (sender && SUCCEEDED(sender->get_Source(&src)) && src) {
+                    std::string u = to_utf8(src);
+                    if (u != "about:blank" && parse_web_address(u).valid) {
+                        t->url = u;
+                        if (t == cur) { set_address(u); update_badges(); }
+                    }
+                }
+                CoTaskMemFree(src);
+                return S_OK;
+            }).Get(),&token);
+        wvp->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
+            [this, t, ta](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs*) -> HRESULT {
+                if (*ta && t == cur) set_toast("The page engine stopped responding. Press reload, or restart the browser.");
+                return S_OK;
+            }).Get(),&token);
+        ctrl->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+            [this, t, ta](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                if (!*ta) return S_OK;
+                UINT key=0;COREWEBVIEW2_KEY_EVENT_KIND kind{};args->get_VirtualKey(&key);args->get_KeyEventKind(&kind);
+                if(kind!=COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) return S_OK;
+                const bool ctrl_down = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                const bool shift_down = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                ICoreWebView2* w = t->webview.Get();
+                if(key==VK_F11) {
+                    bool was_auto=is_auto_media_fs;
+                    set_fullscreen(!is_fullscreen,false);
+                    if(was_auto && w)w->ExecuteScript(L"try{if(window.__horeyeusExitMediaFs)window.__horeyeusExitMediaFs();}catch(_){}",nullptr);
+                    args->put_Handled(TRUE);
+                } else if(key==VK_ESCAPE && is_auto_media_fs) {
+                    set_fullscreen(false,false);
+                    if(w)w->ExecuteScript(L"try{if(window.__horeyeusExitMediaFs)window.__horeyeusExitMediaFs();}catch(_){}",nullptr);
+                    args->put_Handled(TRUE);
+                } else if(key==VK_F12 && w) {
+                    w->OpenDevToolsWindow();
+                    args->put_Handled(TRUE);
+                } else if(ctrl_down && key=='T') {
+                    if(shift_down)reopen_closed_tab();else open_tab("horeyeus://home/",true);
+                    args->put_Handled(TRUE);
+                } else if(ctrl_down && key=='W') {
+                    PostMessageW(hwnd,kMsgCloseTab,static_cast<WPARAM>(t->id),0);  // deferred: we are inside this tab's handler
+                    args->put_Handled(TRUE);
+                } else if(ctrl_down && key==VK_TAB) {
+                    next_tab(shift_down?-1:1);
+                    args->put_Handled(TRUE);
+                } else if(ctrl_down && key=='L') {
+                    focus_address();
+                    args->put_Handled(TRUE);
+                } else if(ctrl_down && key=='D') {
+                    toggle_bookmark();
+                    args->put_Handled(TRUE);
+                }
+                return S_OK;
+            }).Get(),&token);
+        wvp->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [this, t, ta](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+                if (!*ta || !t->webview) return S_OK;
+                BOOL ok=FALSE;args->get_IsSuccess(&ok);t->internal_doc=t->pending_internal_doc && ok;
+                if(ok && !t->internal_doc)t->webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
+                if(ok)t->webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
+                if(t==cur)update_badges();
+                return S_OK;
+            }).Get(),&token);
+        navigate_tab(t, t->url);
+    }
+
     void init_webview() {
         std::wstring user_data = to_wide(privacy.data_dir());
+        std::shared_ptr<bool> ia = alive;
         const HRESULT started = CreateCoreWebView2EnvironmentWithOptions(
             nullptr, user_data.c_str(), nullptr,
             Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-                [this](HRESULT hr, ICoreWebView2Environment* created_env) -> HRESULT {
+                [this, ia](HRESULT hr, ICoreWebView2Environment* created_env) -> HRESULT {
+                    if (!*ia) return S_OK;
                     if (FAILED(hr) || !created_env) { engine_failed(FAILED(hr) ? hr : E_FAIL); return S_OK; }
                     env = created_env;
-                    env->CreateCoreWebView2Controller(
-                        hwnd,
-                        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                            [this](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
-                                if (FAILED(chr) || !ctrl) { engine_failed(FAILED(chr) ? chr : E_FAIL); return S_OK; }
-                                controller = ctrl;
-                                KillTimer(hwnd, kEngineTimer);
-                                if (engine_lbl) ShowWindow(engine_lbl, SW_HIDE);
-                                controller->get_CoreWebView2(&webview);
-                                layout();
-                                apply_scale();
-                                ComPtr<ICoreWebView2Settings> st;
-                                if (SUCCEEDED(webview->get_Settings(&st)) && st) {
-                                    ComPtr<ICoreWebView2Settings2> s2;
-                                    if (SUCCEEDED(st.As(&s2)) && s2) s2->put_UserAgent(to_wide(build_user_agent()).c_str());
-                                }
-                                EventRegistrationToken token{};
-                                webview->AddScriptToExecuteOnDocumentCreated(
-                                    L"window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m));}}}};",nullptr);
-                                webview->AddScriptToExecuteOnDocumentCreated(to_wide(kBootUserScript).c_str(),nullptr);
-                                webview->AddScriptToExecuteOnDocumentCreated(to_wide(build_boot_flags_js()).c_str(),nullptr);
-                                sync_theme_to_webview();
-                                webview->add_ContainsFullScreenElementChanged(
-                                    Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
-                                        [this](ICoreWebView2* sender, IUnknown*) -> HRESULT {
-                                            BOOL fs = FALSE;
-                                            if (sender && SUCCEEDED(sender->get_ContainsFullScreenElement(&fs))) {
-                                                set_fullscreen(fs == TRUE, false);
-                                            }
-                                            return S_OK;
-                                        }).Get(),
-                                    &token);
-                                webview->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                                    [this](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* args)->HRESULT {
-                                        LPWSTR value=nullptr,source=nullptr;
-                                        if(SUCCEEDED(args->TryGetWebMessageAsString(&value)) && value) {
-                                            args->get_Source(&source);handle_message(to_utf8(value),source?to_utf8(source):"");
-                                        }
-                                        CoTaskMemFree(value);CoTaskMemFree(source);return S_OK;
-                                    }).Get(),&token);
-                                webview->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
-                                    [this](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs* args)->HRESULT {
-                                        LPWSTR raw=nullptr;args->get_Uri(&raw);std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
-                                        if(is_auto_media_fs)set_fullscreen(false,false);
-                                        internal_doc=false;
-                                        if(pending_internal_doc && (u=="about:blank" || u.rfind("data:text/html",0)==0))return S_OK;
-                                        pending_internal_doc=false;
-                                        if(u.rfind("horeyeus://",0)==0) {args->put_Cancel(TRUE);navigate(u);return S_OK;}
-                                        if(!parse_web_address(u).valid || config.tor_whole_browser) {args->put_Cancel(TRUE);return S_OK;}
-                                        current_url=u;set_address(u);apply_js_policy();return S_OK;
-                                    }).Get(),&token);
-                                // Same-document navigations (pushState) do not raise NavigationStarting.
-                                webview->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
-                                    [this](ICoreWebView2* sender,ICoreWebView2SourceChangedEventArgs*)->HRESULT {
-                                        LPWSTR raw=nullptr;sender->get_Source(&raw);std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
-                                        if(!internal_doc && !pending_internal_doc && parse_web_address(u).valid) {current_url=u;set_address(u);}
-                                        return S_OK;
-                                    }).Get(),&token);
-                                webview->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
-                                    [this](ICoreWebView2*,ICoreWebView2ProcessFailedEventArgs*)->HRESULT {
-                                        set_toast("The page engine stopped responding. Press reload, or restart the browser.");
-                                        return S_OK;
-                                    }).Get(),&token);
-                                webview->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-                                    [this](ICoreWebView2*,ICoreWebView2NewWindowRequestedEventArgs* args)->HRESULT {
-                                        args->put_Handled(TRUE);
-                                        if(config.allow_popups) {LPWSTR raw=nullptr;args->get_Uri(&raw);if(raw)navigate(to_utf8(raw));CoTaskMemFree(raw);}
-                                        return S_OK;
-                                    }).Get(),&token);
-                                controller->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
-                                    [this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* args)->HRESULT {
-                                        UINT key=0;COREWEBVIEW2_KEY_EVENT_KIND kind{};args->get_VirtualKey(&key);args->get_KeyEventKind(&kind);
-                                        if(kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) {
-                                            if(key==VK_F11) {
-                                                bool was_auto=is_auto_media_fs;
-                                                set_fullscreen(!is_fullscreen,false);
-                                                if(was_auto && webview)webview->ExecuteScript(L"try{if(window.__horeyeusExitMediaFs)window.__horeyeusExitMediaFs();}catch(_){}",nullptr);
-                                                args->put_Handled(TRUE);
-                                            } else if(key==VK_ESCAPE && is_auto_media_fs) {
-                                                set_fullscreen(false,false);
-                                                if(webview)webview->ExecuteScript(L"try{if(window.__horeyeusExitMediaFs)window.__horeyeusExitMediaFs();}catch(_){}",nullptr);
-                                                args->put_Handled(TRUE);
-                                            } else if(key=='L' && (GetKeyState(VK_CONTROL)&0x8000)) {
-                                                focus_address();
-                                                args->put_Handled(TRUE);
-                                            } else if(key==VK_F12 && webview) {
-                                                webview->OpenDevToolsWindow();
-                                                args->put_Handled(TRUE);
-                                            }
-                                        }
-                                        return S_OK;
-                                    }).Get(),&token);
-                                webview->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                    [this](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT {
-                                        BOOL ok=FALSE;args->get_IsSuccess(&ok);internal_doc=pending_internal_doc && ok;
-                                        if(ok && !internal_doc)webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
-                                        if(ok)webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
-                                        return S_OK;
-                                    }).Get(),&token);
-                                // First run (fresh install, or first launch after updating from a build without reskins).
-                                if(!config.beta.prompted) navigate("horeyeus://reskins/");
-                                else navigate(initial_url.empty() ? config.homepage : initial_url);
-                                return S_OK;
-                            }).Get());
+                    // First run (fresh install, or first launch after updating from a build without reskins).
+                    if(!config.beta.prompted) open_tab("horeyeus://reskins/", true);
+                    else open_tab(initial_url.empty() ? config.homepage : initial_url, true);
                     return S_OK;
                 }).Get());
         if (FAILED(started)) engine_failed(started);
-        else if (!webview) SetTimer(hwnd, kEngineTimer, kEngineTimeoutMs, nullptr);  // it can die without calling back
+        else if (!engine_ok) SetTimer(hwnd, kEngineTimer, kEngineTimeoutMs, nullptr);  // it can die without calling back
+    }
+
+    // ---- native drawing ----
+    struct TabGeom { std::vector<RECT> tabs; std::vector<RECT> closes; RECT plus{0, 0, 0, 0}; };
+
+    TabGeom tab_geom(int width, int height) const {
+        TabGeom g;
+        const int n = static_cast<int>(tabs.size());
+        const int x0 = px(4), top = px(2), gap = px(3), plus_w = px(28);
+        int avail = width - 2 * x0 - plus_w - gap;
+        int tw = n > 0 ? avail / n - gap : px(120);
+        tw = std::min(px(220), std::max(px(40), tw));
+        int x = x0;
+        const int cs = px(18);
+        for (int i = 0; i < n; ++i) {
+            RECT r{x, top, x + tw, height};
+            g.tabs.push_back(r);
+            const int cy = top + (height - top - cs) / 2;
+            g.closes.push_back(RECT{r.right - cs - px(4), cy, r.right - px(4), cy + cs});
+            x += tw + gap;
+        }
+        g.plus = RECT{x, top + px(2), x + plus_w, height - px(2)};
+        return g;
+    }
+
+    void paint_tabbar(HDC dc, const RECT& rc) {
+        fill_rc(dc, rc, col.bg);
+        fill_rc(dc, RECT{rc.left, rc.bottom - 1, rc.right, rc.bottom}, col.border);
+        const TabGeom g = tab_geom(rc.right - rc.left, rc.bottom - rc.top);
+        const int b3 = px(3);
+        for (size_t i = 0; i < tabs.size(); ++i) {
+            const bool active = tabs[i].get() == cur;
+            const RECT& r = g.tabs[i];
+            fill_rc(dc, r, active ? col.bg : col.bar);
+            frame_rc(dc, r, active ? col.strong : col.border, 1, true, false);
+            if (active) fill_rc(dc, RECT{r.left, r.top, r.right, r.top + b3}, col.accent);
+            const bool hc = (hover_tab == static_cast<int>(i) && hover_close);
+            const RECT& c = g.closes[i];
+            if (hc) fill_rc(dc, c, col.danger);
+            draw_text_rc(dc, L"\x00D7", c, hc ? RGB(255, 255, 255) : (active ? col.fg : col.muted), bold_font, DT_CENTER | DT_VCENTER);
+            std::string label = tabs[i]->title.empty() ? tabs[i]->url : tabs[i]->title;
+            RECT tr{r.left + px(8), r.top + b3, c.left - px(2), r.bottom};
+            draw_text_rc(dc, to_wide(label), tr, active ? col.fg : col.muted, active ? bold_font : mono_font,
+                         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        }
+        const bool hp = hover_plus;
+        if (hp) fill_rc(dc, g.plus, col.card);
+        draw_text_rc(dc, L"+", g.plus, hp ? col.fg : col.muted, bold_font, DT_CENTER | DT_VCENTER);
+    }
+
+    struct TabHit { int tab = -1; bool close = false; bool plus = false; };
+
+    TabHit hit_test(int mx, int my) const {
+        TabHit h;
+        RECT rc{};
+        GetClientRect(tabbar, &rc);
+        const TabGeom g = tab_geom(rc.right, rc.bottom);
+        POINT p{mx, my};
+        for (size_t i = 0; i < g.tabs.size(); ++i) {
+            if (PtInRect(&g.tabs[i], p)) {
+                h.tab = static_cast<int>(i);
+                h.close = PtInRect(&g.closes[i], p) != 0;
+                return h;
+            }
+        }
+        h.plus = PtInRect(&g.plus, p) != 0;
+        return h;
+    }
+
+    void draw_item(const DRAWITEMSTRUCT* d) {
+        HDC dc = d->hDC;
+        RECT r = d->rcItem;
+        const int id = static_cast<int>(d->CtlID);
+        wchar_t buf[128] = {};
+        GetWindowTextW(d->hwndItem, buf, 127);
+        const bool hot = (hover_btn == id) || (d->itemState & ODS_SELECTED);
+        COLORREF fill = col.bg, line = col.border, text = col.fg;
+        if (id == kIdSec) {
+            COLORREF c = sec_kind == 1 ? col.ok : (sec_kind == 2 ? col.danger : col.accent);
+            fill = col.bg; line = c; text = c;
+        } else if (id == kIdDl) {
+            fill = hot ? col.accent : col.card; line = col.accent; text = hot ? col.accent_fg : col.accent;
+        } else if (id == kIdShare) {
+            fill = hot ? col.info : col.bg; line = col.info; text = hot ? RGB(0, 0, 0) : col.info;
+        } else if (id == kIdMenu) {
+            fill = hot ? col.accent : col.card; line = hot ? col.accent : col.strong; text = hot ? col.accent_fg : col.accent;
+        } else if (id == kIdPrivacy) {
+            fill = hot ? col.ok : col.bg; line = col.ok; text = hot ? RGB(0, 0, 0) : col.ok;
+        } else {
+            const bool bm_on = (id == kIdBookmark) && cur && bookmarks.is_bookmarked(cur->url);
+            if (bm_on) { fill = col.accent; line = col.accent; text = col.accent_fg; }
+            else if (hot) { fill = col.strong; line = col.strong; text = col.bg; }
+        }
+        fill_rc(dc, r, fill);
+        frame_rc(dc, r, line, 1);
+        HFONT font = bold_font;
+        std::wstring label = buf;
+        const bool icon_btn = id == kIdBack || id == kIdFwd || id == kIdReload || id == kIdHome || id == kIdBookmark ||
+                              id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu;
+        if (icon_btn) {
+            auto fb = btn_fallback.find(id);
+            if (fb != btn_fallback.end()) label = fb->second;
+            else if (icon_font) font = icon_font;
+        }
+        draw_text_rc(dc, label, r, text, font, DT_CENTER | DT_VCENTER);
+    }
+
+    void paint_main(HDC dc, const RECT& client) {
+        if (is_fullscreen) return;
+        const int tab_h = px(30), home_h = px(38);
+        fill_rc(dc, RECT{0, tab_h, client.right, tab_h + home_h}, col.bar);
+        fill_rc(dc, RECT{0, tab_h + home_h - 2, client.right, tab_h + home_h}, col.strong);
+        fill_rc(dc, url_outer, col.bg);
+        frame_rc(dc, url_outer, GetFocus() == url_edit ? col.accent : col.border, 2);
     }
 };
+
+static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (!impl) return DefWindowProcW(h, msg, wp, lp);
+    switch (msg) {
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP bmp = CreateCompatibleBitmap(dc, std::max<LONG>(1, rc.right), std::max<LONG>(1, rc.bottom));
+            if (mem && bmp) {
+                HGDIOBJ old = SelectObject(mem, bmp);
+                impl->paint_tabbar(mem, rc);
+                BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old);
+            }
+            if (bmp) DeleteObject(bmp);
+            if (mem) DeleteDC(mem);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (!impl->tab_tracking) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+                TrackMouseEvent(&tme);
+                impl->tab_tracking = true;
+            }
+            if (hit.tab != impl->hover_tab || hit.close != impl->hover_close || hit.plus != impl->hover_plus) {
+                impl->hover_tab = hit.tab; impl->hover_close = hit.close; impl->hover_plus = hit.plus;
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            impl->tab_tracking = false;
+            impl->hover_tab = -1; impl->hover_close = false; impl->hover_plus = false;
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        case WM_LBUTTONDOWN: {
+            auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit.tab >= 0) {
+                WinTab* t = impl->tabs[static_cast<size_t>(hit.tab)].get();
+                if (hit.close) impl->close_tab(t); else impl->select_tab(t);
+            } else if (hit.plus) {
+                impl->open_tab("horeyeus://home/", true);
+            }
+            return 0;
+        }
+        case WM_MBUTTONUP: {
+            auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit.tab >= 0) impl->close_tab(impl->tabs[static_cast<size_t>(hit.tab)].get());
+            return 0;
+        }
+        default: return DefWindowProcW(h, msg, wp, lp);
+    }
+}
+
+static WNDPROC g_old_btn_proc = nullptr;
+static WNDPROC g_old_edit_proc = nullptr;
+
+static LRESULT CALLBACK horeyeus_btn_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(GetParent(h), GWLP_USERDATA));
+    if (impl) {
+        const int id = GetDlgCtrlID(h);
+        if (msg == WM_MOUSEMOVE && impl->hover_btn != id) {
+            impl->hover_btn = id;
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+            TrackMouseEvent(&tme);
+            InvalidateRect(h, nullptr, TRUE);
+        } else if (msg == WM_MOUSELEAVE) {
+            if (impl->hover_btn == id) impl->hover_btn = 0;
+            InvalidateRect(h, nullptr, TRUE);
+        }
+    }
+    return CallWindowProcW(g_old_btn_proc, h, msg, wp, lp);
+}
+
+static LRESULT CALLBACK horeyeus_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(GetParent(h), GWLP_USERDATA));
+    if (impl && GetDlgCtrlID(h) == kIdUrl) {
+        if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+            wchar_t b[2048] = {};
+            GetWindowTextW(h, b, 2047);
+            impl->navigate(to_utf8(b));
+            if (impl->cur && impl->cur->controller) impl->cur->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+            SetWindowTextW(h, to_wide(impl->cur_url()).c_str());
+            return 0;
+        }
+        if (msg == WM_CHAR && (wp == VK_RETURN || wp == VK_ESCAPE)) return 0;  // no beep
+        if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+            LRESULT r = CallWindowProcW(g_old_edit_proc, h, msg, wp, lp);
+            impl->invalidate_url();
+            return r;
+        }
+    }
+    return CallWindowProcW(g_old_edit_proc, h, msg, wp, lp);
+}
 
 static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -760,36 +1344,77 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
         case WM_TIMER:
             if (wp == kEngineTimer) {
                 KillTimer(hwnd, kEngineTimer);
-                if (!impl->webview) impl->engine_failed(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+                if (!impl->engine_ok) impl->engine_failed(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
             }
             return 0;
         case WM_MOVE:
-            if (impl->controller) impl->controller->NotifyParentWindowPositionChanged();
+            for (auto& tb : impl->tabs) if (tb->controller) tb->controller->NotifyParentWindowPositionChanged();
             return 0;
         case WM_GETMINMAXINFO: {
             auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
             mm->ptMinTrackSize = {560, 320};
             return 0;
         }
+        case WM_ERASEBKGND: {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            fill_rc(reinterpret_cast<HDC>(wp), rc, impl->col.bg);
+            return 1;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            impl->paint_main(dc, rc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_DRAWITEM: {
+            auto* d = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+            if (d && (d->CtlType == ODT_BUTTON || d->CtlType == ODT_STATIC)) { impl->draw_item(d); return TRUE; }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        case WM_CTLCOLOREDIT: {
+            if (!impl->br_bg) return DefWindowProcW(hwnd, msg, wp, lp);
+            HDC dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, impl->col.fg);
+            SetBkColor(dc, impl->col.bg);
+            return reinterpret_cast<LRESULT>(impl->br_bg);
+        }
         case WM_CTLCOLORSTATIC: {
             HDC dc = reinterpret_cast<HDC>(wp);
-            SetTextColor(dc, RGB(226, 232, 240));
-            SetBkColor(dc, RGB(9, 11, 16));
-            return reinterpret_cast<LRESULT>(impl->bg_brush);
+            if (impl->br_bg && impl->engine_lbl && reinterpret_cast<HWND>(lp) == impl->engine_lbl) {
+                SetTextColor(dc, impl->col.fg);
+                SetBkColor(dc, impl->col.bg);
+                return reinterpret_cast<LRESULT>(impl->br_bg);
+            }
+            if (!impl->br_bar || reinterpret_cast<HWND>(lp) != impl->toast_lbl) return DefWindowProcW(hwnd, msg, wp, lp);
+            SetTextColor(dc, impl->col.muted);
+            SetBkColor(dc, impl->col.bar);
+            return reinterpret_cast<LRESULT>(impl->br_bar);
+        }
+        case kMsgCloseTab: {
+            if (WinTab* t = impl->find_tab_id(static_cast<int>(wp))) impl->close_tab(t);
+            return 0;
         }
         case WM_COMMAND: {
             int id = LOWORD(wp);
-            if (id == kIdBack && impl->webview) impl->webview->GoBack();
-            else if (id == kIdFwd && impl->webview) impl->webview->GoForward();
-            else if (id == kIdReload && impl->webview) impl->webview->Reload();
+            if (id == kIdBack && impl->wv()) impl->wv()->GoBack();
+            else if (id == kIdFwd && impl->wv()) impl->wv()->GoForward();
+            else if (id == kIdReload && impl->wv()) impl->wv()->Reload();
             else if (id == kIdHome) impl->navigate(impl->config.homepage);
-            else if (id == kIdGo) { wchar_t b[2048]={}; GetWindowTextW(impl->url_edit, b, 2047); impl->navigate(to_utf8(b)); }
+            else if (id == kIdBookmark) impl->toggle_bookmark();
+            else if (id == kIdPrivacy) impl->navigate("horeyeus://settings/?tab=privacy");
+            else if (id == kIdCmdBtn) { if (impl->config.vim_mode_enabled) SetFocus(impl->cmd_edit); }
             else if (id == kIdDl) impl->navigate("horeyeus://downloads/");
-            else if (id == kIdShare) { copy_text_win32(hwnd, impl->current_url); impl->set_toast("SHARE LINK COPIED -> " + impl->current_url); }
+            else if (id == kIdShare) { copy_text_win32(hwnd, impl->cur_url()); impl->set_toast("SHARE LINK COPIED -> " + impl->cur_url()); }
             else if (id == kIdTheme) impl->navigate("horeyeus://settings/");
             else if (id == kIdMenu) {
                 HMENU hmenu = CreatePopupMenu();
                 AppendMenuW(hmenu, MF_STRING, kIdMenuNewTab, L"New Home Tab");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuReopenTab, L"Reopen closed tab");
+                AppendMenuW(hmenu, MF_STRING, kIdMenuCloseTab, L"Close tab");
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
                 AppendMenuW(hmenu, MF_STRING, kIdMenuDl, L"Downloads Manager");
                 AppendMenuW(hmenu, MF_STRING, kIdMenuHistory, L"History");
@@ -823,26 +1448,28 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 TrackPopupMenu(hmenu, TPM_RIGHTALIGN | TPM_TOPALIGN, br.right, br.bottom, 0, hwnd, nullptr);
                 DestroyMenu(hmenu);
             }
-            else if (id == kIdMenuNewTab) impl->navigate("horeyeus://home/");
+            else if (id == kIdMenuNewTab) impl->open_tab("horeyeus://home/", true);
+            else if (id == kIdMenuReopenTab) impl->reopen_closed_tab();
+            else if (id == kIdMenuCloseTab) { if (impl->cur) impl->close_tab(impl->cur); }
             else if (id == kIdMenuDl) impl->navigate("horeyeus://downloads/");
             else if (id == kIdMenuHistory) impl->navigate("horeyeus://history/");
             else if (id == kIdMenuBm) impl->navigate("horeyeus://bookmarks/");
             else if (id == kIdMenuNotes) impl->navigate("horeyeus://notes/");
             else if (id == kIdMenuAccount) impl->navigate("horeyeus://account/");
             else if (id == kIdMenuSaveSite) {
-                std::string host = PrivacyManager::extract_site_host(impl->current_url);
+                std::string host = PrivacyManager::extract_site_host(impl->cur_url());
                 if (host.empty()) impl->set_toast("Open a website first to save site data.");
                 else if (impl->privacy.is_site_saved(host)) { impl->privacy.remove_saved_site(host); impl->set_toast("REMOVED SAVED SITE DATA: " + host); }
                 else { impl->privacy.save_site_data(host, "{}"); impl->set_toast("SAVED SITE DATA FOR: " + host); }
             }
-            else if (id == kIdMenuPrint && impl->webview) impl->webview->ExecuteScript(L"window.print()", nullptr);
+            else if (id == kIdMenuPrint && impl->wv()) impl->wv()->ExecuteScript(L"window.print()", nullptr);
             else if (id == kIdMenuIso) impl->execute_command("isolate");
             else if (id == kIdMenuTor) impl->execute_command("tor");
             else if (id == kIdMenuJs) impl->execute_command("js");
             else if (id == kIdMenuThemes) impl->navigate("horeyeus://settings/?tab=themes");
             else if (id == kIdMenuExts) impl->navigate("horeyeus://extensions/");
             else if (id == kIdMenuSettings) impl->navigate("horeyeus://settings/");
-            else if (id == kIdMenuDevtools && impl->webview) impl->webview->OpenDevToolsWindow();
+            else if (id == kIdMenuDevtools && impl->wv()) impl->wv()->OpenDevToolsWindow();
             else if (id == kIdMenuChooseReskins) impl->navigate("horeyeus://reskins/");
             else if (id >= kIdMenuReskinBase && id < kIdMenuReskinBase + static_cast<int>(beta::presets().size()))
                 impl->switch_reskin(beta::presets()[static_cast<size_t>(id - kIdMenuReskinBase)].id);
@@ -860,7 +1487,13 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         }
         case WM_DESTROY:
-            impl->controller.Reset(); impl->webview.Reset();
+            *impl->alive = false;
+            for (auto& tb : impl->tabs) {
+                *tb->alive = false;
+                if (tb->controller) tb->controller->Close();
+                tb->webview.Reset(); tb->controller.Reset();
+            }
+            impl->tabs.clear(); impl->cur = nullptr;
             impl->privacy.shutdown_and_delete_cache();
             PostQuitMessage(0);
             return 0;
@@ -872,66 +1505,65 @@ BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, User
     : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
 BrowserApp::~BrowserApp() {
     if (impl_->mono_font) DeleteObject(impl_->mono_font);
+    if (impl_->bold_font) DeleteObject(impl_->bold_font);
     if (impl_->icon_font) DeleteObject(impl_->icon_font);
-    if (impl_->bg_brush) DeleteObject(impl_->bg_brush);
+    if (impl_->br_bg) DeleteObject(impl_->br_bg);
+    if (impl_->br_bar) DeleteObject(impl_->br_bar);
     impl_->privacy.shutdown_and_delete_cache();
 }
 void BrowserApp::init_ui(const std::string& initial_url) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     impl_->initial_url = initial_url;
-    impl_->bg_brush = CreateSolidBrush(RGB(9, 11, 16));
-    impl_->mono_font = CreateFontW(16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                   CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
-    impl_->icon_font = CreateFontW(18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Symbol");
     WNDCLASSW wc{};
     wc.lpfnWndProc = horeyeus_priv_wnd_proc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"HoreyeusBaseWindowClass";
-    wc.hbrBackground = impl_->bg_brush;
-    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // arrow
+    wc.hbrBackground = nullptr;  // painted in WM_ERASEBKGND with the theme colour
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wchar_t exe[MAX_PATH] = {};
     if (GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
         const fs::path ico = fs::path(exe).parent_path() / L"assets" / L"horeyeus.ico";
         wc.hIcon = static_cast<HICON>(LoadImageW(nullptr, ico.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE));
     }
     RegisterClassW(&wc);
+    WNDCLASSW tc{};
+    tc.lpfnWndProc = horeyeus_tabbar_proc;
+    tc.hInstance = wc.hInstance;
+    tc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    tc.lpszClassName = L"HoreyeusTabBar";
+    RegisterClassW(&tc);
     impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"HorEYEuS // by roman a. s. arco",
                                   WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1340, 860,
                                   nullptr, nullptr, wc.hInstance, impl_.get());
-    // Consolas has no reload/gear/share/menu glyphs, so icons use Segoe UI Symbol and
-    // fall back to a text label when the chosen font cannot draw the icon.
-    auto mkBtn = [&](int id, const wchar_t* icon, const wchar_t* text) {
-        HWND b = CreateWindowW(L"BUTTON", icon, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 40, 28,
+    impl_->tabbar = CreateWindowExW(0, tc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 30,
+                                    impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdTabBar)), wc.hInstance, impl_.get());
+    auto mkBtn = [&](int id, const wchar_t* lbl) {
+        HWND b = CreateWindowW(L"BUTTON", lbl, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 40, 28,
                                impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), wc.hInstance, nullptr);
-        HFONT font = impl_->mono_font;
-        if (text) {
-            HDC dc = GetDC(b);
-            HGDIOBJ old = SelectObject(dc, impl_->icon_font);
-            WORD glyph = 0xFFFF;
-            const bool ok = GetGlyphIndicesW(dc, icon, 1, &glyph, GGI_MARK_NONEXISTING_GLYPHS) == 1 && glyph != 0xFFFF;
-            SelectObject(dc, old);
-            ReleaseDC(b, dc);
-            if (ok) font = impl_->icon_font; else SetWindowTextW(b, text);
-        }
-        SendMessageW(b, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        WNDPROC old = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(b, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(horeyeus_btn_proc)));
+        if (!g_old_btn_proc) g_old_btn_proc = old;
     };
-    mkBtn(kIdBack, L"\x2190", L"<"); mkBtn(kIdFwd, L"\x2192", L">");
-    mkBtn(kIdReload, L"\x21BB", L"R"); mkBtn(kIdHome, L"\x2302", L"H");
-    mkBtn(kIdGo, L"GO", nullptr); mkBtn(kIdDl, L"\x2193", L"DL"); mkBtn(kIdShare, L"\x2197", L"SH");
-    mkBtn(kIdTheme, L"\x2699", L"SET"); mkBtn(kIdMenu, L"\x22EE", L"..."); mkBtn(kIdRunCmd, L"RUN :", nullptr);
-    impl_->url_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"horeyeus://home/", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                      0, 0, 400, 28, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdUrl)), wc.hInstance, nullptr);
+    mkBtn(kIdBack, L"\x2190"); mkBtn(kIdFwd, L"\x2192"); mkBtn(kIdReload, L"\x21BB"); mkBtn(kIdHome, L"\x2302");
+    mkBtn(kIdBookmark, L"\x2606"); mkBtn(kIdDl, L"\x2193"); mkBtn(kIdShare, L"\x2197");
+    mkBtn(kIdCmdBtn, L":"); mkBtn(kIdTheme, L"\x2699"); mkBtn(kIdMenu, L"\x22EE"); mkBtn(kIdRunCmd, L"RUN :");
+    CreateWindowW(L"STATIC", L"LOCAL", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 60, 28,
+                  impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdSec)), wc.hInstance, nullptr);
+    CreateWindowW(L"BUTTON", L"\x2625 T:0 C:0", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 100, 28,
+                  impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdPrivacy)), wc.hInstance, nullptr);
+    {
+        HWND pb = GetDlgItem(impl_->hwnd, kIdPrivacy);
+        SetWindowLongPtrW(pb, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(horeyeus_btn_proc));
+    }
+    impl_->url_edit = CreateWindowExW(0, L"EDIT", L"horeyeus://home/", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                      0, 0, 400, 20, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdUrl)), wc.hInstance, nullptr);
+    g_old_edit_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(impl_->url_edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(horeyeus_edit_proc)));
     impl_->cmd_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
                                       0, 0, 400, 24, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdCmd)), wc.hInstance, nullptr);
     impl_->toast_lbl = CreateWindowW(L"STATIC", L"HorEYEuS // 100% Free Native Browser (Privacy Controls Opt-In)",
                                      WS_CHILD | WS_VISIBLE, 0, 0, 600, 18, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdToast)), wc.hInstance, nullptr);
     impl_->engine_lbl = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_CENTER, 0, 0, 100, 100,
                                       impl_->hwnd, nullptr, wc.hInstance, nullptr);
-    for (HWND c : {impl_->url_edit, impl_->cmd_edit, impl_->toast_lbl, impl_->engine_lbl})
-        SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(impl_->mono_font), TRUE);
+    impl_->rebuild_chrome();
     impl_->layout();
     impl_->init_webview();
 }
@@ -944,12 +1576,10 @@ void BrowserApp::run() {
             continue;
         }
         if (msg.message == WM_KEYDOWN) {
-            // Single-line EDIT controls ignore Enter, so submit it here.
-            if (msg.wParam == VK_RETURN && (msg.hwnd == impl_->url_edit || msg.hwnd == impl_->cmd_edit)) {
-                const int id = msg.hwnd == impl_->url_edit ? kIdGo : kIdRunCmd;
+            // The address bar handles its own Enter (subclass); the single-line command edit ignores it.
+            if (msg.wParam == VK_RETURN && msg.hwnd == impl_->cmd_edit) {
                 SetFocus(impl_->hwnd);
-                SendMessageW(impl_->hwnd, WM_COMMAND, id, 0);
-                if (id == kIdGo && impl_->controller) impl_->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                SendMessageW(impl_->hwnd, WM_COMMAND, kIdRunCmd, 0);
                 continue;
             }
             if (msg.wParam == 'L' && (GetKeyState(VK_CONTROL) & 0x8000)) { impl_->focus_address(); continue; }
