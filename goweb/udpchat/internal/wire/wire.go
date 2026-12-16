@@ -97,3 +97,6 @@ func ParseURL(s string) (addr, fp string, err error) {
 	}
 	return u.Host, fp, nil
 }
+
+// RelayPacketSize is the QUIC packet size through a relay: payload plus relay header fit any path.
+const RelayPacketSize = 1200

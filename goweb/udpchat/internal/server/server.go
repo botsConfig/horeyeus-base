@@ -44,10 +44,44 @@ const (
 	chunkUsers     = 200
 )
 
+// Limits caps one server; zero fields take the defaults above. A host running many servers in one
+// process (driftd) sets them lower.
+type Limits struct {
+	Clients     int // connected at once
+	Names       int // registered usernames
+	QueueBytes  int // waiting for one offline user
+	QueuedTotal int // waiting for all offline users
+}
+
+func (l Limits) withDefaults() Limits {
+	if l.Clients <= 0 {
+		l.Clients = MaxClients
+	}
+	if l.Names <= 0 {
+		l.Names = maxNames
+	}
+	if l.QueueBytes <= 0 {
+		l.QueueBytes = maxQueueBytes
+	}
+	if l.QueuedTotal <= 0 {
+		l.QueuedTotal = maxQueuedTotal
+	}
+	return l
+}
+
 type Config struct {
 	Listen  string
 	AppPath string
+	// App, if set, is used instead of reading AppPath, so many servers can share one copy.
+	App     []byte
 	DataDir string
+	Limits  Limits
+	// PublicHost, if set, is the host written in the URL (listening on 0.0.0.0, say, behind a public IP).
+	PublicHost string
+	// PacketConn, if set, carries QUIC instead of a socket on Listen (a relay tunnel), and PublicPort is
+	// the port written in the URL then.
+	PacketConn net.PacketConn
+	PublicPort int
 	// Tap, if set, sees every frame body the server receives and sends,
 	// except the app itself. For tests.
 	Tap func([]byte)
@@ -94,9 +128,10 @@ type Server struct {
 	appHash [32]byte
 	names   string // file persisting name -> public key
 	tap     func([]byte)
+	lim     Limits
 
 	tr     *quic.Transport
-	udp    *net.UDPConn
+	udp    net.PacketConn
 	ln     *quic.Listener
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -108,6 +143,19 @@ type Server struct {
 	seq    uint64
 	queued int
 	joins  int // room memberships
+}
+
+// LoadIdentity returns the server key in dir (made on first use) and its fingerprint, as in the URL.
+func LoadIdentity(dir string) (*ecdsa.PrivateKey, string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, "", err
+	}
+	key, err := loadKey(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	_, fp, err := selfSigned(key)
+	return key, fp, err
 }
 
 func loadKey(dir string) (*ecdsa.PrivateKey, error) {
@@ -171,15 +219,23 @@ func selfSigned(k *ecdsa.PrivateKey) (tls.Certificate, string, error) {
 }
 
 // Start listens and serves in the background until Close.
-func Start(cfg Config) (*Server, error) {
-	f, err := os.Open(cfg.AppPath)
+// LoadApp reads a chat app for Config.App.
+func LoadApp(path string) ([]byte, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	app, err := io.ReadAll(io.LimitReader(f, wire.MaxApp+1))
-	f.Close()
-	if err != nil {
-		return nil, err
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, wire.MaxApp+1))
+}
+
+func Start(cfg Config) (*Server, error) {
+	app := cfg.App
+	if app == nil {
+		var err error
+		if app, err = LoadApp(cfg.AppPath); err != nil {
+			return nil, err
+		}
 	}
 	if len(app) > wire.MaxApp {
 		return nil, errors.New("app is larger than 64 MiB")
@@ -197,7 +253,7 @@ func Start(cfg Config) (*Server, error) {
 	}
 	s := &Server{
 		app: app, appHash: sha256.Sum256(app),
-		names: filepath.Join(cfg.DataDir, "names.json"), tap: cfg.Tap,
+		names: filepath.Join(cfg.DataDir, "names.json"), tap: cfg.Tap, lim: cfg.Limits.withDefaults(),
 		users: map[string]*user{}, rooms: map[string]map[string]bool{}, conns: map[*conn]bool{},
 		// Start high so that sequence numbers do not repeat after a restart.
 		seq: uint64(time.Now().UnixNano()),
@@ -206,34 +262,54 @@ func Start(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
-	addr, err := net.ResolveUDPAddr("udp", cfg.Listen)
-	if err != nil {
-		return nil, err
-	}
-	if s.udp, err = net.ListenUDP("udp", addr); err != nil {
-		return nil, err
+	qc := &quic.Config{KeepAlivePeriod: wire.KeepAlive, MaxIdleTimeout: wire.IdleTimeout, MaxIncomingStreams: 1, MaxIncomingUniStreams: -1}
+	if cfg.PacketConn != nil {
+		s.udp = cfg.PacketConn
+		qc.InitialPacketSize, qc.DisablePathMTUDiscovery = wire.RelayPacketSize, true // room for the relay header
+	} else {
+		addr, err := net.ResolveUDPAddr("udp", cfg.Listen)
+		if err != nil {
+			return nil, err
+		}
+		if s.udp, err = net.ListenUDP("udp", addr); err != nil {
+			return nil, err
+		}
 	}
 	s.tr = &quic.Transport{Conn: s.udp}
 	s.ln, err = s.tr.Listen(
 		&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, NextProtos: []string{wire.ALPN}},
-		&quic.Config{KeepAlivePeriod: wire.KeepAlive, MaxIdleTimeout: wire.IdleTimeout, MaxIncomingStreams: 1, MaxIncomingUniStreams: -1},
+		qc,
 	)
 	if err != nil {
 		s.udp.Close()
 		return nil, err
 	}
 	host, _, err := net.SplitHostPort(cfg.Listen)
-	if err != nil {
+	if err != nil && cfg.PacketConn == nil {
+		s.udp.Close()
 		return nil, err
+	}
+	if cfg.PublicHost != "" {
+		host = cfg.PublicHost
 	}
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	port := s.udp.LocalAddr().(*net.UDPAddr).Port
+	port := cfg.PublicPort
+	if port == 0 {
+		port = s.udp.LocalAddr().(*net.UDPAddr).Port
+	}
 	s.URL = "goudp://" + net.JoinHostPort(host, fmt.Sprint(port)) + "/" + fp
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	go s.accept()
 	return s, nil
+}
+
+// Clients is how many clients are connected now.
+func (s *Server) Clients() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
 }
 
 func (s *Server) Close() {
@@ -290,7 +366,7 @@ func (s *Server) accept() {
 		}
 		c := &conn{q: q, wake: make(chan struct{}, 1)}
 		s.mu.Lock()
-		full := len(s.conns) >= MaxClients
+		full := len(s.conns) >= s.lim.Clients
 		if !full {
 			s.conns[c] = true
 		}
@@ -531,7 +607,7 @@ func (s *Server) auth(c *conn, m chat.Msg) {
 	case s.users[name] != nil:
 		s.sendMsg(c, fail("taken", "that username is taken"))
 		return
-	case len(s.users) >= maxNames:
+	case len(s.users) >= s.lim.Names:
 		s.sendMsg(c, fail("taken", "the server accepts no more users"))
 		return
 	default:
@@ -590,7 +666,7 @@ func (s *Server) relay(c *conn, m chat.Msg) {
 		reject("message too large")
 		return
 	}
-	if len(to.queue) >= maxQueueMsgs || to.qbytes+len(raw) > maxQueueBytes || s.queued+len(raw) > maxQueuedTotal {
+	if len(to.queue) >= maxQueueMsgs || to.qbytes+len(raw) > s.lim.QueueBytes || s.queued+len(raw) > s.lim.QueuedTotal {
 		reject(m.To + " has too many waiting messages")
 		return
 	}
