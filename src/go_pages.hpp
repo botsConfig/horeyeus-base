@@ -141,8 +141,9 @@ inline constexpr const char* kGoUdpJs = R"GOJS(
 (()=>{
 // WebKit (Linux, macOS): a dedicated message handler. WebView2 (Windows): the one web message channel,
 // with a "goudp " prefix, and helper lines come back as "KIND value" messages.
-const W=window.chrome&&window.chrome.webview;
-const post=W?s=>W.postMessage('goudp '+s):s=>window.webkit.messageHandlers.horeyeusgoudp.postMessage(s);
+// Android app: an injected HoreyeusAndroid object; helper lines come back through horeyeusUDPFeed.
+const W=window.chrome&&window.chrome.webview, A=window.HoreyeusAndroid;
+const post=W?s=>W.postMessage('goudp '+s):A?s=>A.postMessage(String(s)):s=>window.webkit.messageHandlers.horeyeusgoudp.postMessage(s);
 let onmessage=null,onstate=null,missed=null,app=null,connected=false,started=false;
 const queue=[];
 const drain=()=>{while(onmessage&&queue.length){try{onmessage(queue.shift())}catch(e){console.error(e)}}};
