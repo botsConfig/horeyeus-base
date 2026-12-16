@@ -26,6 +26,8 @@
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
+#include "go_udp_process.hpp"
+#include "history_suggest.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -116,6 +118,13 @@ struct WinTab {
     bool pending_internal_doc = false;
     std::string pending_tor_url;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+    // goudp:// (see go_pages.hpp): such a tab gets a WebView2 of its own with no browser or extension scripts;
+    // the page talks only to its horeyeus-udp helper.
+    bool goudp_view = false;     // this tab's WebView2 was made for a goudp:// app
+    bool pending_goudp = false;  // the browser is loading the goudp shell into it
+    std::shared_ptr<GoUdpProcess> udp;
+    uint64_t udp_serial = 0;     // matches helper lines to the session that sent them
+    bool udp_failed = false;
 };
 
 struct Chrome {
@@ -158,6 +167,22 @@ void frame_rc(HDC dc, const RECT& r, COLORREF c, int t, bool top = true, bool bo
     fill_rc(dc, RECT{r.right - t, r.top, r.right, r.bottom}, c);
 }
 
+// Rounded box: `outside` paints the corners left over around the shape, then a filled rounded rectangle with a
+// `t` px outline. radius 0 gives a plain rectangle.
+void round_box(HDC dc, const RECT& r, int radius, COLORREF fill, COLORREF line, int t, COLORREF outside) {
+    if (radius <= 0) { fill_rc(dc, r, fill); frame_rc(dc, r, line, t); return; }
+    fill_rc(dc, r, outside);
+    HPEN pen = CreatePen(PS_INSIDEFRAME, t, line);
+    HGDIOBJ old_pen = SelectObject(dc, pen);
+    HGDIOBJ old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc, fill);
+    const int d = std::min({radius * 2, static_cast<int>(r.right - r.left), static_cast<int>(r.bottom - r.top)});
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(pen);
+}
+
 void draw_text_rc(HDC dc, const std::wstring& txt, RECT r, COLORREF c, HFONT f, UINT flags) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, c);
@@ -189,6 +214,8 @@ HFONT make_ui_font(int height, int weight) {
     return f;
 }
 
+constexpr UINT kMsgGoUdp = WM_APP + 14;     // LPARAM: GoUdpLineMsg* (heap, owned by the receiver)
+struct GoUdpLineMsg { int tab_id; uint64_t serial; std::string line; bool eof; };
 constexpr UINT kMsgCloseTab = WM_APP + 13;  // WPARAM: WinTab::id (deferred close from inside a tab's own handler)
 
 
@@ -296,6 +323,7 @@ struct BrowserApp::Impl {
     std::vector<std::unique_ptr<WinTab>> tabs;
     WinTab* cur = nullptr;
     int next_tab_id = 1;
+    uint64_t next_udp_serial = 1;  // goudp:// helper sessions, see WinTab::udp_serial
     std::vector<std::string> closed_tabs;  // capped at 30, like Linux closed_tabs_stack_
     std::string fallback_url = "horeyeus://home/";
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);  // cleared in WM_DESTROY
@@ -306,6 +334,8 @@ struct BrowserApp::Impl {
     WINDOWPLACEMENT saved_placement{sizeof(WINDOWPLACEMENT)};
 
     ICoreWebView2* wv() const { return cur ? cur->webview.Get() : nullptr; }
+    // The active tab's view when it shows a page, never a goudp:// app: browser scripts must not reach an app.
+    ICoreWebView2* page_wv() const { return (cur && !cur->goudp_view) ? cur->webview.Get() : nullptr; }
     std::string& cur_url() { return cur ? cur->url : fallback_url; }
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
@@ -411,6 +441,70 @@ struct BrowserApp::Impl {
     void invalidate_tabbar() { if (tabbar) InvalidateRect(tabbar, nullptr, FALSE); }
     void invalidate_url() { if (hwnd) InvalidateRect(hwnd, &url_outer, FALSE); }
 
+    // History recommendations under the address box (history_suggest.hpp). The popup never takes the
+    // focus: typing stays in the address box, Up/Down move the highlight, Enter or a click opens one.
+    HWND suggest_wnd = nullptr;
+    std::vector<std::string> suggest_items;
+    int suggest_sel = -1;
+    int suggest_row_h() const { return px(26); }
+
+    void hide_suggestions() {
+        suggest_items.clear();
+        suggest_sel = -1;
+        if (suggest_wnd && IsWindowVisible(suggest_wnd)) ShowWindow(suggest_wnd, SW_HIDE);
+    }
+
+    bool suggestions_shown() const { return suggest_wnd && IsWindowVisible(suggest_wnd) && !suggest_items.empty(); }
+
+    void update_suggestions() {
+        // Only what the user typed: SetWindowText (the browser showing an address) clears EM_GETMODIFY.
+        if (!suggest_wnd || !url_edit || GetFocus() != url_edit || !SendMessageW(url_edit, EM_GETMODIFY, 0, 0)) {
+            hide_suggestions();
+            return;
+        }
+        wchar_t b[2048] = {};
+        GetWindowTextW(url_edit, b, 2047);
+        suggest_items = suggest_from_history(privacy.history(), to_utf8(b), 8);
+        suggest_sel = -1;
+        if (suggest_items.empty()) { hide_suggestions(); return; }
+        POINT at{url_outer.left, url_outer.bottom + px(2)};
+        ClientToScreen(hwnd, &at);
+        const int w = std::max<int>(px(240), url_outer.right - url_outer.left);
+        const int h = static_cast<int>(suggest_items.size()) * suggest_row_h() + 2;
+        SetWindowPos(suggest_wnd, HWND_TOP, at.x, at.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(suggest_wnd, nullptr, FALSE);
+    }
+
+    void move_suggestion(int delta) {
+        if (!suggestions_shown()) return;
+        const int n = static_cast<int>(suggest_items.size());
+        suggest_sel = suggest_sel < 0 ? (delta > 0 ? 0 : n - 1) : (suggest_sel + delta + n) % n;
+        InvalidateRect(suggest_wnd, nullptr, FALSE);
+    }
+
+    void pick_suggestion(int index) {
+        if (index < 0 || index >= static_cast<int>(suggest_items.size())) return;
+        const std::string url = suggest_items[static_cast<size_t>(index)];
+        hide_suggestions();
+        SetWindowTextW(url_edit, to_wide(url).c_str());
+        navigate(url);
+        if (cur && cur->controller) cur->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
+
+    void paint_suggestions(HDC dc, const RECT& rc) {
+        fill_rc(dc, rc, col.panel);
+        frame_rc(dc, rc, col.border, 1);
+        const int rh = suggest_row_h();
+        for (size_t i = 0; i < suggest_items.size(); ++i) {
+            RECT r{rc.left + 1, rc.top + 1 + static_cast<int>(i) * rh, rc.right - 1, rc.top + 1 + static_cast<int>(i + 1) * rh};
+            const bool sel = static_cast<int>(i) == suggest_sel;
+            if (sel) fill_rc(dc, r, col.card);
+            RECT tr{r.left + px(10), r.top, r.right - px(8), r.bottom};
+            draw_text_rc(dc, to_wide(suggest_items[i]), tr, sel ? col.accent : col.fg, mono_font,
+                         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        }
+    }
+
     void sync_theme_to_webview() {
         rebuild_chrome();
         layout();
@@ -423,7 +517,7 @@ struct BrowserApp::Impl {
                 ComPtr<ICoreWebView2Settings2> s2;
                 if (SUCCEEDED(s.As(&s2)) && s2) s2->put_UserAgent(ua.c_str());
             }
-            t->webview->ExecuteScript(js.c_str(), nullptr);
+            if (!t->goudp_view) t->webview->ExecuteScript(js.c_str(), nullptr);
         }
     }
 
@@ -527,8 +621,9 @@ struct BrowserApp::Impl {
     void update_badges() {
         if (!hwnd) return;
         const std::string& u = cur_url();
-        sec_kind = u.rfind("https://", 0) == 0 ? 1 : (u.rfind("http://", 0) == 0 ? 2 : 0);
-        SetWindowTextW(GetDlgItem(hwnd, kIdSec), sec_kind == 1 ? L"HTTPS" : (sec_kind == 2 ? L"HTTP" : L"LOCAL"));
+        sec_kind = (u.rfind("https://", 0) == 0 || is_goudp_url(u)) ? 1 : (u.rfind("http://", 0) == 0 ? 2 : 0);
+        SetWindowTextW(GetDlgItem(hwnd, kIdSec), is_goudp_url(u) ? L"GOUDP"
+                                                 : sec_kind == 1 ? L"HTTPS" : (sec_kind == 2 ? L"HTTP" : L"LOCAL"));
         SetWindowTextW(GetDlgItem(hwnd, kIdBookmark), bookmarks.is_bookmarked(u) ? L"\x2605" : L"\x2606");
         const auto& st = privacy.stats();
         std::string pb = "\xE2\x98\xA5 T:" + std::to_string(st.observed_trackers) + " C:" + std::to_string(st.cookie_count);
@@ -563,6 +658,17 @@ struct BrowserApp::Impl {
         invalidate_tabbar();
         if (!t->webview) return;  // controller still being created: setup_tab navigates to t->url
         apply_js_policy(t);
+        go_udp_stop(t, false);
+        if (is_goudp_url(u)) {
+            t->pending_internal_doc = false;
+            if (!t->goudp_view) { recreate_view(t, true); return; }  // setup_tab comes back here
+            t->udp_serial = next_udp_serial++;
+            t->udp_failed = false;
+            t->pending_goudp = true;
+            t->webview->NavigateToString(to_wide(go_udp_shell_html()).c_str());
+            return;
+        }
+        if (t->goudp_view) { recreate_view(t, false); return; }  // leave the app's WebView2 behind
         if (u.rfind("horeyeus://", 0) == 0) {
             std::string html;
             const bool lang_page = u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0;
@@ -570,7 +676,10 @@ struct BrowserApp::Impl {
                 const std::string pick = ui_i18n::lang_from_uri(u);
                 if (!pick.empty() && pick != config.ui_language) { config.ui_language = pick; config.save(); }
                 const std::string corner = corners::style_from_uri(u);
-                if (!corner.empty() && corner != config.corner_style) { config.corner_style = corner; config.save(); }
+                if (!corner.empty() && corner != config.corner_style) {
+                    config.corner_style = corner; config.save();
+                    if (hwnd) RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);  // new corners
+                }
             }
             if(u=="horeyeus://tor-blocked/") html=build_tor_blocked_page_html(config);
             else if (u.find("horeyeus://bookmarks") == 0) html = build_bookmarks_page_html(bookmarks, config);
@@ -599,16 +708,95 @@ struct BrowserApp::Impl {
         }
     }
 
+    // Replaces the tab's WebView2: a goudp:// app gets one without browser scripts, and other pages never
+    // share one with an app. Callbacks of the old view see a dead `alive` flag and do nothing.
+    void recreate_view(WinTab* t, bool goudp) {
+        if (!env || !hwnd) return;
+        *t->alive = false;
+        t->alive = std::make_shared<bool>(true);
+        if (t->controller) t->controller->Close();
+        t->webview.Reset();
+        t->controller.Reset();
+        t->goudp_view = goudp;
+        t->pending_goudp = false;
+        std::shared_ptr<bool> ta = t->alive;
+        std::shared_ptr<bool> ia = alive;
+        env->CreateCoreWebView2Controller(
+            hwnd,
+            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [this, t, ta, ia](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                    if (FAILED(chr) || !ctrl) return S_OK;
+                    if (!*ia || !*ta) { ctrl->Close(); return S_OK; }
+                    setup_tab(t, ctrl);
+                    return S_OK;
+                }).Get());
+    }
+
+    // Ends the tab's helper: EOF lets it store what is queued (now = kill at once).
+    void go_udp_stop(WinTab* t, bool now) {
+        if (!t || !t->udp) return;
+        t->udp->stop(now);
+        t->udp.reset();
+        ++t->udp_serial;  // lines still in flight belong to no session now
+    }
+
+    void go_udp_feed(WinTab* t, const std::string& kind, const std::string& value) {
+        if (!t->webview || !t->goudp_view || !is_goudp_url(t->url)) return;
+        t->webview->PostWebMessageAsString(to_wide(kind + " " + value).c_str());
+    }
+
+    // A message from the goudp shell page ("goudp " already removed).
+    void go_udp_page_message(WinTab* t, const std::string& message) {
+        if (!t->goudp_view || !is_valid_goudp_url(t->url)) return;
+        const std::string line = go_udp_command_for(message, t->udp ? t->udp->queued() : 0);
+        if (line.empty()) return;
+        if (line != "READY") {
+            if (t->udp) t->udp->write_line(line);
+            return;
+        }
+        if (t->udp || config.tor_whole_browser) return;
+        const std::string helper = find_go_file(go_udp_helper_name());
+        if (helper.empty()) { go_udp_feed(t, "ERR", "horeyeus-udp.exe is not installed next to the browser."); return; }
+        std::error_code ec;
+        const std::filesystem::path state = std::filesystem::path(UserConfig::data_root_dir()) / "udp";
+        std::filesystem::create_directories(state, ec);
+        HWND target = hwnd;
+        const int tab_id = t->id;
+        const uint64_t serial = t->udp_serial;
+        std::string err;
+        t->udp = GoUdpProcess::start(helper, t->url, state.string(),
+            [target, tab_id, serial](std::string line, bool eof) {
+                auto* m = new GoUdpLineMsg{tab_id, serial, std::move(line), eof};
+                if (!PostMessageW(target, kMsgGoUdp, 0, reinterpret_cast<LPARAM>(m))) delete m;  // window gone
+            }, err);
+        if (!t->udp) go_udp_feed(t, "ERR", err);
+    }
+
+    // A helper line, on the UI thread.
+    void go_udp_line(const GoUdpLineMsg& m) {
+        WinTab* t = find_tab_id(m.tab_id);
+        if (!t || m.serial != t->udp_serial || !t->udp) return;
+        if (m.eof) {
+            t->udp.reset();
+            if (!t->udp_failed) go_udp_feed(t, "ERR", "The goudp helper stopped.");
+            return;
+        }
+        const auto parsed = go_udp_filter_line(m.line);
+        if (!parsed) return;
+        t->udp_failed = t->udp_failed || parsed->fatal;
+        go_udp_feed(t, parsed->kind, parsed->value);
+    }
+
     void execute_command(const std::string& raw) {
         std::string cmd = raw;
         while (!cmd.empty() && (cmd.front() == ':' || std::isspace(static_cast<unsigned char>(cmd.front())))) cmd.erase(cmd.begin());
         if (cmd == "q" || cmd == "quit") DestroyWindow(hwnd);
         else if (cmd == "s") privacy.save_all_browsing_data({cur_url()}, [this](const std::string& st) { set_toast(st); });
         else if (cmd == "rt") {
-            if (wv()) wv()->ExecuteScript(to_wide(kStripDomTrackersScript).c_str(), nullptr);
+            if (page_wv()) page_wv()->ExecuteScript(to_wide(kStripDomTrackersScript).c_str(), nullptr);
             privacy.remove_trackers({}, [this](const std::string& st) { set_toast(st); });
         } else if (cmd == "rc") {
-            if (wv()) wv()->ExecuteScript(to_wide(kClearDocCookiesScript).c_str(), nullptr);
+            if (page_wv()) page_wv()->ExecuteScript(to_wide(kClearDocCookiesScript).c_str(), nullptr);
             privacy.remove_all_cookies({}, [this](const std::string& st) { set_toast(st); });
         } else if (cmd == "isolate" || cmd == "iso") {
             config.isolate_tabs = !config.isolate_tabs;
@@ -830,7 +1018,7 @@ struct BrowserApp::Impl {
             if(install && MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?").c_str(),L"HorEYEuS Extension Consent",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
             auto saved=extensions.install_or_update(ext);
             if(saved.id.empty()) {set_toast("Extension save failed");return;}
-            if(wv())wv()->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(),nullptr);
+            if(page_wv())page_wv()->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(),nullptr);
         } else if(msg.rfind("ext_toggle:",0)==0) {auto id=msg.substr(11);if(auto* ex=extensions.find(id))extensions.set_enabled(id,!ex->enabled);}
         else if(msg.rfind("ext_delete:",0)==0)extensions.remove(msg.substr(11));
         config.save();
@@ -929,6 +1117,7 @@ struct BrowserApp::Impl {
         const bool was_cur = (t == cur);
         if (was_cur && is_auto_media_fs) set_fullscreen(false, false);
         *t->alive = false;  // late callbacks must not touch this tab
+        go_udp_stop(t, false);
         if (t->controller) t->controller->Close();
         t->webview.Reset();
         t->controller.Reset();
@@ -966,11 +1155,20 @@ struct BrowserApp::Impl {
             if (SUCCEEDED(st.As(&s2)) && s2) s2->put_UserAgent(to_wide(build_user_agent()).c_str());
         }
         EventRegistrationToken token{};
-        wvp->AddScriptToExecuteOnDocumentCreated(
-            L"window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m));}}}};",nullptr);
-        wvp->AddScriptToExecuteOnDocumentCreated(to_wide(kBootUserScript).c_str(),nullptr);
-        wvp->AddScriptToExecuteOnDocumentCreated(to_wide(build_boot_flags_js()).c_str(),nullptr);
-        wvp->ExecuteScript(to_wide(build_boot_flags_js()).c_str(), nullptr);
+        if (t->goudp_view) {
+            // The app gets nothing of the browser: no bridge, no host objects, no dev tools, no context menu.
+            if (st) {
+                st->put_AreHostObjectsAllowed(FALSE);
+                st->put_AreDevToolsEnabled(FALSE);
+                st->put_AreDefaultContextMenusEnabled(FALSE);
+            }
+        } else {
+            wvp->AddScriptToExecuteOnDocumentCreated(
+                L"window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m));}}}};",nullptr);
+            wvp->AddScriptToExecuteOnDocumentCreated(to_wide(kBootUserScript).c_str(),nullptr);
+            wvp->AddScriptToExecuteOnDocumentCreated(to_wide(build_boot_flags_js()).c_str(),nullptr);
+            wvp->ExecuteScript(to_wide(build_boot_flags_js()).c_str(), nullptr);
+        }
         wvp->add_ContainsFullScreenElementChanged(
             Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
                 [this, t, ta](ICoreWebView2* sender, IUnknown*) -> HRESULT {
@@ -982,7 +1180,17 @@ struct BrowserApp::Impl {
             &token);
         wvp->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
             [this, t, ta](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                if (!*ta || t != cur) return S_OK;  // ignore background tabs
+                if (!*ta) return S_OK;
+                if (t->goudp_view) {  // an app tab speaks only goudp, also in the background
+                    LPWSTR value = nullptr;
+                    if (SUCCEEDED(args->TryGetWebMessageAsString(&value)) && value) {
+                        std::string m = to_utf8(value);
+                        if (m.size() <= 2 * 1024 * 1024 && m.rfind("goudp ", 0) == 0) go_udp_page_message(t, m.substr(6));
+                    }
+                    CoTaskMemFree(value);
+                    return S_OK;
+                }
+                if (t != cur) return S_OK;  // ignore background tabs
                 LPWSTR value=nullptr,source=nullptr;
                 if(SUCCEEDED(args->TryGetWebMessageAsString(&value)) && value) {
                     args->get_Source(&source);handle_message(t,to_utf8(value),source?to_utf8(source):"");
@@ -994,6 +1202,15 @@ struct BrowserApp::Impl {
                 if (!*ta) return S_OK;
                 LPWSTR raw=nullptr;args->get_Uri(&raw);std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
                 if(t==cur && is_auto_media_fs)set_fullscreen(false,false);
+                if(t->goudp_view) {  // the app may not navigate: only the browser loads its shell, once
+                    if(t->pending_goudp && (u=="about:blank" || u.rfind("data:text/html",0)==0)) {t->pending_goudp=false;return S_OK;}
+                    args->put_Cancel(TRUE);return S_OK;
+                }
+                if(is_goudp_url(u)) {  // a link to an app: only when the user clicked it
+                    args->put_Cancel(TRUE);BOOL user=FALSE;args->get_IsUserInitiated(&user);
+                    if(user)navigate_tab(t,u);
+                    return S_OK;
+                }
                 t->internal_doc=false;
                 if(t->pending_internal_doc && (u=="about:blank" || u.rfind("data:text/html",0)==0))return S_OK;
                 t->pending_internal_doc=false;
@@ -1005,9 +1222,9 @@ struct BrowserApp::Impl {
                 return S_OK;
             }).Get(),&token);
         wvp->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-            [this, ta](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+            [this, t, ta](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
                 args->put_Handled(TRUE);
-                if(*ta && config.allow_popups) {LPWSTR raw=nullptr;args->get_Uri(&raw);if(raw)open_tab(to_utf8(raw),true);CoTaskMemFree(raw);}
+                if(*ta && !t->goudp_view && config.allow_popups) {LPWSTR raw=nullptr;args->get_Uri(&raw);if(raw)open_tab(to_utf8(raw),true);CoTaskMemFree(raw);}
                 return S_OK;
             }).Get(),&token);
         wvp->add_DocumentTitleChanged(Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
@@ -1080,8 +1297,11 @@ struct BrowserApp::Impl {
             [this, t, ta](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                 if (!*ta || !t->webview) return S_OK;
                 BOOL ok=FALSE;args->get_IsSuccess(&ok);t->internal_doc=t->pending_internal_doc && ok;
-                if(ok && !t->internal_doc)t->webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
-                if(ok)t->webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
+                if(ok && !t->internal_doc && !t->goudp_view)t->webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
+                if(ok && !t->goudp_view)t->webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
+                // History (address-bar recommendations, horeyeus://history): visited web pages, never with Tor.
+                if(ok && !t->goudp_view && !t->internal_doc && !config.tor_whole_browser && is_history_web_url(t->url))
+                    privacy.record_history(t->url);
                 if(t==cur)update_badges();
                 return S_OK;
             }).Get(),&token);
@@ -1198,8 +1418,7 @@ struct BrowserApp::Impl {
             if (bm_on) { fill = col.accent; line = col.accent; text = col.accent_fg; }
             else if (hot) { fill = col.strong; line = col.strong; text = col.bg; }
         }
-        fill_rc(dc, r, fill);
-        frame_rc(dc, r, line, 1);
+        round_box(dc, r, corners::native_radius(config.corner_style, r.bottom - r.top), fill, line, 1, col.bar);
         HFONT font = bold_font;
         std::wstring label = buf;
         const bool icon_btn = id == kIdBack || id == kIdFwd || id == kIdReload || id == kIdHome || id == kIdBookmark ||
@@ -1217,10 +1436,49 @@ struct BrowserApp::Impl {
         const int tab_h = px(30), home_h = px(38);
         fill_rc(dc, RECT{0, tab_h, client.right, tab_h + home_h}, col.bar);
         fill_rc(dc, RECT{0, tab_h + home_h - 2, client.right, tab_h + home_h}, col.strong);
-        fill_rc(dc, url_outer, col.bg);
-        frame_rc(dc, url_outer, GetFocus() == url_edit ? col.accent : col.border, 2);
+        round_box(dc, url_outer, corners::native_radius(config.corner_style, url_outer.bottom - url_outer.top), col.bg,
+                  GetFocus() == url_edit ? col.accent : col.border, 2, col.bar);
     }
 };
+
+// The history recommendation popup: painted rows, highlight follows the mouse, click opens. It is never
+// activated, so the address box keeps the keyboard.
+static LRESULT CALLBACK horeyeus_suggest_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (!impl) return DefWindowProcW(h, msg, wp, lp);
+    switch (msg) {
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            impl->paint_suggestions(dc, rc);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            const int row = (GET_Y_LPARAM(lp) - 1) / std::max(1, impl->suggest_row_h());
+            if (row != impl->suggest_sel && row >= 0 && row < static_cast<int>(impl->suggest_items.size())) {
+                impl->suggest_sel = row;
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: return 0;  // no focus change
+        case WM_LBUTTONUP: {
+            impl->pick_suggestion((GET_Y_LPARAM(lp) - 1) / std::max(1, impl->suggest_row_h()));
+            return 0;
+        }
+        default: return DefWindowProcW(h, msg, wp, lp);
+    }
+}
 
 static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
@@ -1310,6 +1568,19 @@ static LRESULT CALLBACK horeyeus_btn_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp
 static LRESULT CALLBACK horeyeus_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(GetParent(h), GWLP_USERDATA));
     if (impl && GetDlgCtrlID(h) == kIdUrl) {
+        if (msg == WM_KEYDOWN && (wp == VK_DOWN || wp == VK_UP) && impl->suggestions_shown()) {
+            impl->move_suggestion(wp == VK_DOWN ? 1 : -1);
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && wp == VK_RETURN && impl->suggestions_shown() && impl->suggest_sel >= 0) {
+            impl->pick_suggestion(impl->suggest_sel);
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && wp == VK_ESCAPE && impl->suggestions_shown()) {
+            impl->hide_suggestions();
+            return 0;
+        }
+        if (msg == WM_KEYDOWN && wp == VK_RETURN) impl->hide_suggestions();
         if (msg == WM_KEYDOWN && wp == VK_RETURN) {
             wchar_t b[2048] = {};
             GetWindowTextW(h, b, 2047);
@@ -1324,6 +1595,7 @@ static LRESULT CALLBACK horeyeus_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM l
         if (msg == WM_CHAR && (wp == VK_RETURN || wp == VK_ESCAPE)) return 0;  // no beep
         if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
             LRESULT r = CallWindowProcW(g_old_edit_proc, h, msg, wp, lp);
+            if (msg == WM_KILLFOCUS) impl->hide_suggestions();
             impl->invalidate_url();
             return r;
         }
@@ -1340,7 +1612,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
     }
     if (!impl) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
-        case WM_SIZE: impl->layout(); return 0;
+        case WM_SIZE: impl->hide_suggestions(); impl->layout(); return 0;
         case WM_TIMER:
             if (wp == kEngineTimer) {
                 KillTimer(hwnd, kEngineTimer);
@@ -1348,6 +1620,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             }
             return 0;
         case WM_MOVE:
+            impl->hide_suggestions();
             for (auto& tb : impl->tabs) if (tb->controller) tb->controller->NotifyParentWindowPositionChanged();
             return 0;
         case WM_GETMINMAXINFO: {
@@ -1400,7 +1673,13 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
         }
         case WM_COMMAND: {
             int id = LOWORD(wp);
-            if (id == kIdBack && impl->wv()) impl->wv()->GoBack();
+            if (id == kIdUrl && HIWORD(wp) == EN_CHANGE) { impl->update_suggestions(); return 0; }
+            if (impl->cur && impl->cur->goudp_view && (id == kIdBack || id == kIdFwd || id == kIdReload)) {
+                // An app's WebView2 has no history of its own: reload restarts it, back leaves it.
+                if (id == kIdReload) impl->navigate_tab(impl->cur, impl->cur->url);
+                else if (id == kIdBack) impl->navigate_tab(impl->cur, "horeyeus://home/");
+            }
+            else if (id == kIdBack && impl->wv()) impl->wv()->GoBack();
             else if (id == kIdFwd && impl->wv()) impl->wv()->GoForward();
             else if (id == kIdReload && impl->wv()) impl->wv()->Reload();
             else if (id == kIdHome) impl->navigate(impl->config.homepage);
@@ -1486,9 +1765,15 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             if (s) { SetWindowTextW(impl->toast_lbl, to_wide(*s).c_str()); delete s; }
             return 0;
         }
+        case kMsgGoUdp: {
+            std::unique_ptr<GoUdpLineMsg> m(reinterpret_cast<GoUdpLineMsg*>(lp));
+            if (m && *impl->alive) impl->go_udp_line(*m);
+            return 0;
+        }
         case WM_DESTROY:
             *impl->alive = false;
             for (auto& tb : impl->tabs) {
+                impl->go_udp_stop(tb.get(), false);
                 *tb->alive = false;
                 if (tb->controller) tb->controller->Close();
                 tb->webview.Reset(); tb->controller.Reset();
@@ -1532,11 +1817,19 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     tc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     tc.lpszClassName = L"HoreyeusTabBar";
     RegisterClassW(&tc);
+    WNDCLASSW sc{};
+    sc.lpfnWndProc = horeyeus_suggest_proc;
+    sc.hInstance = wc.hInstance;
+    sc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));  // hand
+    sc.lpszClassName = L"HoreyeusSuggest";
+    RegisterClassW(&sc);
     impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"HorEYEuS // by roman a. s. arco",
                                   WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1340, 860,
                                   nullptr, nullptr, wc.hInstance, impl_.get());
     impl_->tabbar = CreateWindowExW(0, tc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 30,
                                     impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdTabBar)), wc.hInstance, impl_.get());
+    impl_->suggest_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, sc.lpszClassName, L"",
+                                         WS_POPUP, 0, 0, 10, 10, impl_->hwnd, nullptr, wc.hInstance, impl_.get());
     auto mkBtn = [&](int id, const wchar_t* lbl) {
         HWND b = CreateWindowW(L"BUTTON", lbl, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 40, 28,
                                impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), wc.hInstance, nullptr);

@@ -4,6 +4,7 @@
 // horeyeus-udp helper per goudp:// tab.
 
 #include "go_pages.hpp"
+#include "go_udp_core.hpp"
 #include "gtk_webkit_abi.hpp"
 #include "platform.hpp"
 
@@ -20,16 +21,6 @@
 #include <system_error>
 
 namespace horeyeus {
-
-// Looks next to the browser binary, in its build/ and in ../share/horeyeus-base/. "" if missing.
-inline std::string find_go_file(const char* name) {
-    const std::filesystem::path dir = platform::executable_dir();
-    for (const auto& path : {dir / name, dir / "build" / name, dir / ".." / "share" / "horeyeus-base" / name}) {
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(path, ec)) return path.string();
-    }
-    return {};
-}
 
 // horeyeus-go://runtime/goruntime.wasm answers only a view that is showing a go:// page.
 inline void on_go_runtime_request(WebKitURISchemeRequest* request, gpointer) {
@@ -120,36 +111,21 @@ struct GoUdpSession {
 };
 using GoUdp = std::shared_ptr<GoUdpSession>;
 
-inline bool is_base64(const std::string& s) {
-    for (unsigned char c : s)
-        if (!std::isalnum(c) && c != '+' && c != '/' && c != '=') return false;
-    return true;
-}
-
 // Hands one helper line to the page, and only to the page the helper was started for.
 inline void go_udp_feed(const GoUdp& s, const std::string& kind, const std::string& value) {
     if (s->stopped) return;
     const gchar* now = webkit_web_view_get_uri(s->view);
     if (!now || s->url != now) return;
-    std::string text;
-    for (unsigned char c : value) {
-        if (c == '\\' || c == '\'') text += '\\';
-        text += c < 0x20 ? ' ' : static_cast<char>(c);
-    }
-    const std::string js = "window.horeyeusUDPFeed&&window.horeyeusUDPFeed('" + kind + "','" + text + "')";
+    const std::string js =
+        "window.horeyeusUDPFeed&&window.horeyeusUDPFeed('" + kind + "','" + go_udp_js_escape(value) + "')";
     webkit_web_view_evaluate_javascript(s->view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
 inline void go_udp_line(const GoUdp& s, const std::string& line) {
-    const auto space = line.find(' ');
-    const std::string kind = line.substr(0, space);
-    const std::string value = space == std::string::npos ? std::string() : line.substr(space + 1);
-    if (kind == "ID" || kind == "DATA" || kind == "APP" || kind == "MSG") {
-        if (is_base64(value)) go_udp_feed(s, kind, value);
-    } else if (kind == "STATE" || kind == "ERR") {
-        s->failed = s->failed || kind == "ERR";
-        go_udp_feed(s, kind, value);
-    }
+    const auto parsed = go_udp_filter_line(line);
+    if (!parsed) return;
+    s->failed = s->failed || parsed->fatal;
+    go_udp_feed(s, parsed->kind, parsed->value);
 }
 
 inline void go_udp_read(const GoUdp& s) {
@@ -197,10 +173,10 @@ inline void go_udp_pump(const GoUdp& s) {
 
 // "MSG <b64>" or "SAVE <b64>", checked: nothing else ever reaches the helper.
 inline void go_udp_write(const GoUdp& s, const char* command, const std::string& payload) {
-    const size_t limit = std::strcmp(command, "SAVE") == 0 ? 1400000 : 87400;  // base64 of 1 MiB, of 64 KiB
-    if (s->stopped || s->exited || !s->input || payload.size() > limit || !is_base64(payload) ||
-        s->queued > 4 * 1024 * 1024) return;
-    s->pending.push_back(std::string(command) + " " + payload + "\n");
+    if (s->stopped || s->exited || !s->input) return;
+    std::string line = go_udp_command_for(std::strcmp(command, "SAVE") == 0 ? "save " + payload : "send " + payload, s->queued);
+    if (line.empty() || line == "READY") return;
+    s->pending.push_back(std::move(line));
     s->queued += s->pending.back().size();
     go_udp_pump(s);
 }
@@ -211,7 +187,7 @@ inline void go_udp_start(const GoUdp& s, const std::string& data_dir, bool isola
     const gchar* uri = webkit_web_view_get_uri(s->view);
     if (!uri || !is_valid_goudp_url(uri)) return;
     s->url = uri;
-    const std::string helper = find_go_file("horeyeus-udp");
+    const std::string helper = find_go_file(go_udp_helper_name());
     if (helper.empty()) { go_udp_feed(s, "ERR", "horeyeus-udp is not installed (make go-udp)."); return; }
     std::string state = (std::filesystem::path(data_dir) / "udp").string();
     std::error_code ec;

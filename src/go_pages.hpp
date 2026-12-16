@@ -139,7 +139,10 @@ inline std::string go_shell_html() {
 // the policy forbids every request, and the browser refuses navigations the page starts.
 inline constexpr const char* kGoUdpJs = R"GOJS(
 (()=>{
-const post=s=>window.webkit.messageHandlers.horeyeusgoudp.postMessage(s);
+// WebKit (Linux, macOS): a dedicated message handler. WebView2 (Windows): the one web message channel,
+// with a "goudp " prefix, and helper lines come back as "KIND value" messages.
+const W=window.chrome&&window.chrome.webview;
+const post=W?s=>W.postMessage('goudp '+s):s=>window.webkit.messageHandlers.horeyeusgoudp.postMessage(s);
 let onmessage=null,onstate=null,missed=null,app=null,connected=false,started=false;
 const queue=[];
 const drain=()=>{while(onmessage&&queue.length){try{onmessage(queue.shift())}catch(e){console.error(e)}}};
@@ -172,6 +175,7 @@ window.horeyeusUDPFeed=(kind,value)=>{
  else if(kind==='MSG'){queue.push(value);drain()}
  else if(kind==='ERR')say(value);
 };
+if(W)W.addEventListener('message',e=>{const d=String(e.data),i=d.indexOf(' ');window.horeyeusUDPFeed(i<0?d:d.slice(0,i),i<0?'':d.slice(i+1))});
 post('ready');
 })();
 )GOJS";

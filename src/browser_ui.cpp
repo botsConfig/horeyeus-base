@@ -1,5 +1,6 @@
 #include <csignal>
 #include "go_native_linux.hpp"
+#include "history_suggest.hpp"
 #include "navigation.hpp"
 #include "browser_ui.hpp"
 
@@ -417,6 +418,7 @@ BrowserApp::~BrowserApp() {
     tor_.stop_managed_tor();
     for (const auto& t : tabs_) go_udp_stop(t->udp, t->isolated);
     if (css_provider_) { g_object_unref(css_provider_); css_provider_ = nullptr; }
+    if (url_suggestions_) { g_object_unref(url_suggestions_); url_suggestions_ = nullptr; }
     if (ucm_) { g_object_unref(ucm_); ucm_ = nullptr; }
     if (web_ctx_) { g_object_unref(web_ctx_); web_ctx_ = nullptr; }
     if (wdm_) { g_object_unref(wdm_); wdm_ = nullptr; }
@@ -2121,6 +2123,25 @@ void BrowserApp::build_window() {
     gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(url_entry_),
                                    "Search the web or enter an address (?w / ?s / ?b)...");
     horeyeus_signal_connect(url_entry_, "activate", reinterpret_cast<GCallback>(on_url_activate), this);
+    // History recommendations: our "changed" handler fills the list before the completion (connected
+    // after it) filters, so every listed row is shown; picking one opens it.
+    horeyeus_signal_connect(url_entry_, "changed", reinterpret_cast<GCallback>(on_url_changed), this);
+    {
+        url_suggestions_ = gtk_list_store_new(1, HOREYEUS_G_TYPE_STRING);
+        GtkEntryCompletion* completion = gtk_entry_completion_new();
+        gtk_entry_completion_set_model(completion, reinterpret_cast<GtkTreeModel*>(url_suggestions_));
+        gtk_entry_completion_set_text_column(completion, 0);
+        gtk_entry_completion_set_match_func(
+            completion, +[](GtkEntryCompletion*, const gchar*, GtkTreeIter*, gpointer) -> gboolean { return 1; }, nullptr,
+            nullptr);
+        gtk_entry_completion_set_minimum_key_length(completion, 1);
+        gtk_entry_completion_set_inline_completion(completion, 0);
+        gtk_entry_completion_set_popup_completion(completion, 1);
+        gtk_entry_completion_set_popup_single_match(completion, 1);
+        horeyeus_signal_connect(completion, "match-selected", reinterpret_cast<GCallback>(on_url_suggestion_picked), this);
+        gtk_entry_set_completion(reinterpret_cast<GtkEntry*>(url_entry_), completion);
+        g_object_unref(completion);  // the entry keeps it
+    }
 
     bookmark_btn_ = make_plain("\xE2\x98\x86", "Bookmark this page (Ctrl+D)",
                                reinterpret_cast<GCallback>(on_bookmark_clicked), this);
@@ -4098,6 +4119,33 @@ void BrowserApp::on_cmd_btn_clicked(GtkButton*, gpointer data) {
 void BrowserApp::on_url_activate(GtkEntry* entry, gpointer data) {
     const gchar* txt = gtk_entry_get_text(entry);
     static_cast<BrowserApp*>(data)->navigate_typed(txt ? txt : "");
+}
+
+// Typing in the address bar: up to 8 visited pages that match, best first (history_suggest.hpp).
+// Text the browser sets itself (the entry is not focused then) recommends nothing.
+void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
+    auto* app = static_cast<BrowserApp*>(data);
+    if (!app->url_suggestions_) return;
+    gtk_list_store_clear(app->url_suggestions_);
+    if (!gtk_widget_has_focus(reinterpret_cast<GtkWidget*>(entry))) return;
+    const gchar* txt = gtk_entry_get_text(entry);
+    for (const auto& url : suggest_from_history(app->privacy_.history(), txt ? txt : "")) {
+        GtkTreeIter iter{};
+        gtk_list_store_insert_with_values(app->url_suggestions_, &iter, -1, 0, url.c_str(), -1);
+    }
+}
+
+gboolean BrowserApp::on_url_suggestion_picked(GtkEntryCompletion*, GtkTreeModel* model, GtkTreeIter* iter, gpointer data) {
+    gchar* url = nullptr;
+    gtk_tree_model_get(model, iter, 0, &url, -1);
+    if (url) {
+        auto* app = static_cast<BrowserApp*>(data);
+        const std::string target = url;
+        g_free(url);
+        gtk_entry_set_text(reinterpret_cast<GtkEntry*>(app->url_entry_), target.c_str());
+        app->navigate_typed(target);
+    }
+    return 1;
 }
 
 void BrowserApp::on_cmd_activate(GtkEntry* entry, gpointer data) {

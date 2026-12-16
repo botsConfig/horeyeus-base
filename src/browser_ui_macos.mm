@@ -13,6 +13,8 @@
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
+#include "go_udp_process.hpp"
+#include "history_suggest.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -44,6 +46,17 @@
 typedef void (^HoreyeusPasskeyReplyBlock)(id reply, NSString* errorMessage);
 
 namespace fs = std::filesystem;
+
+// goudp:// (see go_pages.hpp): one per app tab. It owns that tab's WKWebView set-up: serves the shell for
+// the one goudp:// address (no other request and no navigation), takes the page's messages, and runs the
+// horeyeus-udp helper. The view has no browser scripts, no bridge and a data store of its own.
+@interface HoreyeusGoUdpTab : NSObject <WKScriptMessageHandler, WKNavigationDelegate, WKURLSchemeHandler>
+@property (nonatomic, weak) WKWebView* webView;
+@property (nonatomic, assign) BOOL blocked;  // Tor: explain why, never start the helper
+@property (nonatomic, assign) BOOL loaded;   // the shell is in; nothing else may load
+- (instancetype)initWithUrl:(const std::string&)url dataDir:(const std::string&)dir;
+- (void)stop;
+@end
 
 namespace horeyeus {
 
@@ -876,11 +889,13 @@ struct BrowserApp::Impl {
     NSLayoutConstraint* toast_h = nil;
     NSLayoutConstraint* cmd_h = nil;
     NSTextField* url_field = nil;
+    std::vector<NSButton*> bar_buttons;  // address-bar row buttons, shaped by apply_corner_style()
     NSTextField* cmd_field = nil;
     NSTextField* toast_label = nil;
     NSTabView* tab_view = nil;
     WKWebsiteDataStore* shared_store = nil;
     std::vector<WKWebView*> tabs;
+    std::vector<HoreyeusGoUdpTab*> tab_goudp;  // nil, or the goudp:// app shown in that tab
     std::vector<bool> tab_isolated;
     std::vector<bool> tab_tor;
     std::vector<std::string> pending_tor_urls;
@@ -964,7 +979,7 @@ struct BrowserApp::Impl {
     void sync_theme_to_tabs() {
         NSString* ua = [NSString stringWithUTF8String:build_user_agent().c_str()];
         NSString* njs = [NSString stringWithUTF8String:build_boot_flags_js().c_str()];
-        for (WKWebView* wv : tabs) {
+        for (WKWebView* wv : web_tabs()) {
             wv.customUserAgent = ua;
             [wv evaluateJavaScript:njs completionHandler:nil];
         }
@@ -990,10 +1005,41 @@ struct BrowserApp::Impl {
         for (WKWebView* wv : tabs) wv.pageZoom = config.ui_scale * config.default_zoom;
     }
 
+    // Address-bar row shape (Themes -> Corners): round buttons and a pill address field unless the user
+    // picked square or angled corners. Main thread only.
+    void apply_corner_style() {
+        const bool round = horeyeus::corners::native_radius(config.corner_style, 28) >= 14;
+        for (NSButton* b : bar_buttons) b.bezelStyle = round ? NSBezelStyleCircular : NSBezelStyleSmallSquare;
+        if (url_field && ![url_field isKindOfClass:[NSComboBox class]]) {  // a combo box draws its own rounded bezel
+            url_field.bezeled = YES;
+            url_field.bezelStyle = round ? NSTextFieldRoundedBezel : NSTextFieldSquareBezel;
+        }
+    }
+
+    // Every tab but goudp:// apps: browser scripts and extensions never reach an app.
+    std::vector<WKWebView*> web_tabs() const {
+        std::vector<WKWebView*> out;
+        for (size_t i = 0; i < tabs.size(); ++i)
+            if (i >= tab_goudp.size() || !tab_goudp[i]) out.push_back(tabs[i]);
+        return out;
+    }
+
+    bool active_is_goudp() const {
+        const size_t i = active_index();
+        return i < tab_goudp.size() && tab_goudp[i] != nil;
+    }
+
+    std::function<void(size_t, const std::string&)> replace_view;  // see replaceViewAt:withUrl:
+
     void navigate(const std::string& raw) {
         WKWebView* wv = active_view();
         if (!wv) return;
         std::string u = normalize_input_url(raw, config);
+        // A goudp:// app gets a WKWebView of its own; leaving one gets an ordinary view back.
+        if ((is_goudp_url(u) || active_is_goudp()) && replace_view) {
+            replace_view(active_index(), u);
+            return;
+        }
         NSURL* url = [NSURL URLWithString:[NSString stringWithUTF8String:u.c_str()]];
         if (url) {
             [wv loadRequest:[NSURLRequest requestWithURL:url]];
@@ -1075,13 +1121,13 @@ struct BrowserApp::Impl {
             [NSApp terminate:nil];
         } else if (cmd == "s") {
             std::vector<std::string> urls;
-            for (WKWebView* wv : tabs) if (wv.URL.absoluteString) urls.emplace_back([wv.URL.absoluteString UTF8String]);
+            for (WKWebView* wv : web_tabs()) if (wv.URL.absoluteString) urls.emplace_back([wv.URL.absoluteString UTF8String]);
             privacy.save_all_browsing_data(urls, [this](const std::string& st) { show_toast(st); });
         } else if (cmd == "rt") {
-            for (WKWebView* wv : tabs) [wv evaluateJavaScript:[NSString stringWithUTF8String:kStripDomTrackersScript] completionHandler:nil];
+            for (WKWebView* wv : web_tabs()) [wv evaluateJavaScript:[NSString stringWithUTF8String:kStripDomTrackersScript] completionHandler:nil];
             privacy.remove_trackers({}, [this](const std::string& st) { show_toast(st); });
         } else if (cmd == "rc") {
-            for (WKWebView* wv : tabs) [wv evaluateJavaScript:[NSString stringWithUTF8String:kClearDocCookiesScript] completionHandler:nil];
+            for (WKWebView* wv : web_tabs()) [wv evaluateJavaScript:[NSString stringWithUTF8String:kClearDocCookiesScript] completionHandler:nil];
             privacy.remove_all_cookies({}, [this](const std::string& st) { show_toast(st); });
         } else if (cmd == "isolate" || cmd == "iso") {
             config.isolate_tabs = !config.isolate_tabs;
@@ -1148,7 +1194,11 @@ struct BrowserApp::Impl {
         const std::string pick = horeyeus::ui_i18n::lang_from_uri(std::string([urlSchemeTask.request.URL.absoluteString UTF8String]));
         if (!pick.empty() && pick != self.impl->config.ui_language) { self.impl->config.ui_language = pick; self.impl->config.save(); }
         const std::string corner = horeyeus::corners::style_from_uri(std::string([urlSchemeTask.request.URL.absoluteString UTF8String]));
-        if (!corner.empty() && corner != self.impl->config.corner_style) { self.impl->config.corner_style = corner; self.impl->config.save(); }
+        if (!corner.empty() && corner != self.impl->config.corner_style) {
+            self.impl->config.corner_style = corner; self.impl->config.save();
+            horeyeus::BrowserApp::Impl* impl = self.impl;
+            dispatch_async(dispatch_get_main_queue(), ^{ impl->apply_corner_style(); });
+        }
     }
     if (host == "logo") { body = horeyeus::load_logo_svg(); mime = "image/svg+xml"; }
     else if (host == "creator") { body = horeyeus::build_creator_arch_svg(self.impl->config.palette().fg); mime = "image/svg+xml"; }
@@ -1215,7 +1265,132 @@ struct BrowserApp::Impl {
 }
 @end
 
-@interface HoreyeusBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate>
+@implementation HoreyeusGoUdpTab {
+    std::string url_;
+    std::string dataDir_;
+    std::shared_ptr<horeyeus::GoUdpProcess> proc_;
+    uint64_t serial_;  // matches helper lines to the session that sent them
+    BOOL failed_;
+}
+
+- (instancetype)initWithUrl:(const std::string&)url dataDir:(const std::string&)dir {
+    if ((self = [super init])) {
+        url_ = url;
+        dataDir_ = dir;
+        serial_ = 1;
+    }
+    return self;
+}
+
+// EOF lets the helper store what is queued; it is killed after 3 s.
+- (void)stop {
+    ++serial_;
+    if (proc_) { proc_->stop(false); proc_.reset(); }
+}
+
+- (BOOL)showsApp {
+    WKWebView* wv = self.webView;
+    return wv && wv.URL && std::string(wv.URL.absoluteString.UTF8String ?: "") == url_;
+}
+
+- (void)feed:(const std::string&)kind value:(const std::string&)value {
+    if (![self showsApp]) return;
+    WKWebView* wv = self.webView;
+    if (@available(macOS 11.0, *)) {
+        NSString* k = [NSString stringWithUTF8String:kind.c_str()];
+        NSString* v = [[NSString alloc] initWithBytes:value.data() length:value.size() encoding:NSUTF8StringEncoding] ?: @"";
+        [wv callAsyncJavaScript:@"if(window.horeyeusUDPFeed)window.horeyeusUDPFeed(k,v);"
+                      arguments:@{@"k": k, @"v": v}
+                        inFrame:nil
+                 inContentWorld:WKContentWorld.pageWorld
+              completionHandler:nil];
+    } else {
+        const std::string js = "window.horeyeusUDPFeed&&window.horeyeusUDPFeed('" + kind + "','" +
+                               horeyeus::go_udp_js_escape(value) + "')";
+        [wv evaluateJavaScript:[NSString stringWithUTF8String:js.c_str()] completionHandler:nil];
+    }
+}
+
+- (void)helperLine:(const std::string&)line eof:(BOOL)eof serial:(uint64_t)serial {
+    if (serial != serial_ || !proc_) return;
+    if (eof) {
+        proc_.reset();
+        if (!failed_) [self feed:"ERR" value:"The goudp helper stopped."];
+        return;
+    }
+    const auto parsed = horeyeus::go_udp_filter_line(line);
+    if (!parsed) return;
+    failed_ = failed_ || parsed->fatal;
+    [self feed:parsed->kind value:parsed->value];
+}
+
+- (void)startHelper {
+    if (proc_ || self.blocked) return;
+    const std::string helper = horeyeus::find_go_file(horeyeus::go_udp_helper_name());
+    if (helper.empty()) { [self feed:"ERR" value:"horeyeus-udp is not installed next to the browser."]; return; }
+    std::error_code ec;
+    const std::filesystem::path state = std::filesystem::path(dataDir_) / "udp";
+    std::filesystem::create_directories(state, ec);
+    __weak HoreyeusGoUdpTab* weakSelf = self;
+    const uint64_t serial = serial_;
+    failed_ = NO;
+    std::string err;
+    proc_ = horeyeus::GoUdpProcess::start(helper, url_, state.string(),
+        [weakSelf, serial](std::string line, bool eof) {
+            auto held = std::make_shared<std::string>(std::move(line));
+            dispatch_async(dispatch_get_main_queue(), ^{
+                HoreyeusGoUdpTab* strongSelf = weakSelf;
+                if (strongSelf) [strongSelf helperLine:*held eof:eof serial:serial];
+            });
+        }, err);
+    if (!proc_) [self feed:"ERR" value:err];
+}
+
+// "ready", "send <b64>", "save <b64>" from the shell; nothing else reaches the helper.
+- (void)userContentController:(WKUserContentController*)ucc didReceiveScriptMessage:(WKScriptMessage*)message {
+    if (message.webView != self.webView || !message.frameInfo.mainFrame || ![self showsApp]) return;
+    if (![message.body isKindOfClass:[NSString class]]) return;
+    NSString* body = (NSString*)message.body;
+    if (body.length > 2 * 1024 * 1024) return;
+    const std::string line = horeyeus::go_udp_command_for(std::string(body.UTF8String ?: ""), proc_ ? proc_->queued() : 0);
+    if (line.empty()) return;
+    if (line == "READY") [self startHelper];
+    else if (proc_) proc_->write_line(line);
+}
+
+// The shell for the one address of this tab; every other request fails.
+- (void)webView:(WKWebView*)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    NSURL* asked = task.request.URL;
+    if (webView != self.webView || !asked || std::string(asked.absoluteString.UTF8String ?: "") != url_) {
+        [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorResourceUnavailable userInfo:nil]];
+        return;
+    }
+    const std::string html = self.blocked ? horeyeus::go_udp_blocked_html() : horeyeus::go_udp_shell_html();
+    NSData* data = [NSData dataWithBytes:html.data() length:html.size()];
+    NSURLResponse* response = [[NSURLResponse alloc] initWithURL:asked MIMEType:@"text/html"
+                                           expectedContentLength:static_cast<NSInteger>(data.length)
+                                                textEncodingName:@"utf-8"];
+    [task didReceiveResponse:response];
+    [task didReceiveData:data];
+    [task didFinish];
+}
+
+- (void)webView:(WKWebView*)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {}
+
+// The app may not navigate: only its own address loads, once. The browser replaces the view to move on.
+- (void)webView:(WKWebView*)webView decidePolicyForNavigationAction:(WKNavigationAction*)action
+    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    const std::string to = action.request.URL.absoluteString.UTF8String ?: "";
+    if (!self.loaded && action.targetFrame.isMainFrame && to == url_) {
+        self.loaded = YES;
+        decisionHandler(WKNavigationActionPolicyAllow);
+        return;
+    }
+    decisionHandler(WKNavigationActionPolicyCancel);
+}
+@end
+
+@interface HoreyeusBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSComboBoxDelegate>
 @property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
 @property (nonatomic, strong) HoreyeusBaseSchemeHandler* schemeHandler;
 @property (nonatomic, strong) HoreyeusPasskeyHandler* passkeyHandler;
@@ -1223,7 +1398,7 @@ struct BrowserApp::Impl {
 
 @implementation HoreyeusBaseMacController
 
-- (WKWebView*)createTabWithUrl:(NSString*)urlStr isolated:(BOOL)iso tor:(BOOL)useTor {
+- (WKWebView*)makeWebViewIsolated:(BOOL)iso tor:(BOOL)useTor {
     WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
     cfg.websiteDataStore = (iso || useTor || self.impl->config.isolate_tabs)
         ? [WKWebsiteDataStore nonPersistentDataStore]
@@ -1263,6 +1438,54 @@ struct BrowserApp::Impl {
     wv.customUserAgent = [NSString stringWithUTF8String:self.impl->build_user_agent().c_str()];
     wv.navigationDelegate = self;
     wv.pageZoom = self.impl->config.ui_scale * self.impl->config.default_zoom;
+    return wv;
+}
+
+// A WKWebView for a goudp:// app: nothing of the browser in it (see HoreyeusGoUdpTab).
+- (WKWebView*)makeGoUdpView:(HoreyeusGoUdpTab*)app {
+    WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
+    cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+    [cfg setURLSchemeHandler:app forURLScheme:@"goudp"];
+    WKUserContentController* ucc = [[WKUserContentController alloc] init];
+    [ucc addScriptMessageHandler:app name:@"horeyeusgoudp"];
+    cfg.userContentController = ucc;
+    WKWebView* wv = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
+    wv.navigationDelegate = app;
+    wv.pageZoom = self.impl->config.ui_scale * self.impl->config.default_zoom;
+    app.webView = wv;
+    return wv;
+}
+
+// Puts a new WKWebView into tab i: a goudp:// app view, or an ordinary one when an app tab moves on.
+- (void)replaceViewAt:(size_t)i withUrl:(const std::string&)u {
+    auto* impl = self.impl;
+    if (i >= impl->tabs.size()) return;
+    if (horeyeus::is_goudp_url(u) && !horeyeus::is_valid_goudp_url(u)) return;
+    NSURL* url = [NSURL URLWithString:[NSString stringWithUTF8String:u.c_str()]];
+    if (!url) return;
+    if (impl->tab_goudp[i]) { [impl->tab_goudp[i] stop]; impl->tab_goudp[i] = nil; }
+    WKWebView* old = impl->tabs[i];
+    WKWebView* wv = nil;
+    if (horeyeus::is_goudp_url(u)) {
+        HoreyeusGoUdpTab* app = [[HoreyeusGoUdpTab alloc] initWithUrl:std::string(url.absoluteString.UTF8String ?: "")
+                                                              dataDir:horeyeus::UserConfig::data_root_dir()];
+        app.blocked = impl->tab_tor[i] || impl->config.tor_whole_browser;
+        wv = [self makeGoUdpView:app];
+        impl->tab_goudp[i] = app;
+    } else {
+        wv = [self makeWebViewIsolated:impl->tab_isolated[i] tor:impl->tab_tor[i]];
+    }
+    if (old && impl->passkey_bridge) impl->passkey_bridge->cancel_for_view(old);
+    [old stopLoading];
+    NSTabViewItem* item = [impl->tab_view tabViewItemAtIndex:static_cast<NSInteger>(i)];
+    item.view = wv;
+    impl->tabs[i] = wv;
+    [wv loadRequest:[NSURLRequest requestWithURL:url]];
+    if (impl->url_field && i == impl->active_index()) [impl->url_field setStringValue:url.absoluteString];
+}
+
+- (WKWebView*)createTabWithUrl:(NSString*)urlStr isolated:(BOOL)iso tor:(BOOL)useTor {
+    WKWebView* wv = [self makeWebViewIsolated:iso tor:useTor];
     NSTabViewItem* item = [[NSTabViewItem alloc] initWithIdentifier:@(self.impl->tabs.size())];
     item.label = useTor ? @"[TOR] Tab" : ((iso || self.impl->config.isolate_tabs) ? @"[ISO] Tab" : @"Tab");
     item.view = wv;
@@ -1272,7 +1495,13 @@ struct BrowserApp::Impl {
     self.impl->tab_isolated.push_back(iso || useTor || self.impl->config.isolate_tabs);
     self.impl->tab_tor.push_back(useTor);
     self.impl->pending_tor_urls.push_back("");
+    self.impl->tab_goudp.push_back(nil);
 
+    const std::string first = urlStr ? std::string(urlStr.UTF8String ?: "") : std::string("horeyeus://home/");
+    if (horeyeus::is_goudp_url(first)) {
+        [self replaceViewAt:self.impl->tabs.size() - 1 withUrl:first];
+        return self.impl->tabs.back();
+    }
     NSURL* u = [NSURL URLWithString:urlStr ?: @"horeyeus://home/"];
     if (u) [wv loadRequest:[NSURLRequest requestWithURL:u]];
     return wv;
@@ -1284,6 +1513,16 @@ struct BrowserApp::Impl {
     NSString* scheme = navigationAction.request.URL.scheme;
     BOOL isInternal = [scheme isEqualToString:@"horeyeus"];
     auto found=std::find(self.impl->tabs.begin(),self.impl->tabs.end(),webView);
+    if ([scheme.lowercaseString isEqualToString:@"goudp"]) {
+        // A link to a goudp:// app opens it in this tab, and only when the user clicked it.
+        decisionHandler(WKNavigationActionPolicyCancel, preferences);
+        if (navigationAction.navigationType == WKNavigationTypeLinkActivated && found != self.impl->tabs.end()) {
+            const size_t index = static_cast<size_t>(found - self.impl->tabs.begin());
+            const std::string target = navigationAction.request.URL.absoluteString.UTF8String ?: "";
+            dispatch_async(dispatch_get_main_queue(), ^{ [self replaceViewAt:index withUrl:target]; });
+        }
+        return;
+    }
     bool tabTor=found!=self.impl->tabs.end() && self.impl->tab_tor[static_cast<size_t>(found-self.impl->tabs.begin())];
     if(!isInternal && (tabTor || self.impl->config.tor_whole_browser)) {
         self.impl->show_toast("Tor blocked (fail-closed): no verified WKWebView SOCKS routing; disable Tor explicitly for clearnet.");
@@ -1309,9 +1548,20 @@ struct BrowserApp::Impl {
     if (self.impl->passkey_bridge) self.impl->passkey_bridge->on_navigation(webView, horeyeus::passkeys::NavEvent::Committed);
 }
 
-- (void)onBack:(id)sender { [self.impl->active_view() goBack]; }
-- (void)onFwd:(id)sender { [self.impl->active_view() goForward]; }
-- (void)onReload:(id)sender { [self.impl->active_view() reload]; }
+// An app's WKWebView has no history of its own: back leaves the app, reload restarts it.
+- (void)onBack:(id)sender {
+    if (self.impl->active_is_goudp()) { self.impl->navigate("horeyeus://home/"); return; }
+    [self.impl->active_view() goBack];
+}
+- (void)onFwd:(id)sender { if (!self.impl->active_is_goudp()) [self.impl->active_view() goForward]; }
+- (void)onReload:(id)sender {
+    if (self.impl->active_is_goudp()) {
+        WKWebView* wv = self.impl->active_view();
+        if (wv.URL) [self replaceViewAt:self.impl->active_index() withUrl:std::string(wv.URL.absoluteString.UTF8String ?: "")];
+        return;
+    }
+    [self.impl->active_view() reload];
+}
 - (void)onHome:(id)sender { self.impl->navigate(self.impl->config.homepage); }
 - (void)onDownloads:(id)sender { self.impl->navigate("horeyeus://downloads/"); }
 - (void)onShare:(id)sender { self.impl->share_current_url(); }
@@ -1396,7 +1646,44 @@ struct BrowserApp::Impl {
     addItem(@"Choose reskins...", @selector(onChooseReskins:));
     [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, sender.bounds.size.height + 2) inView:sender];
 }
-- (void)onUrlEnter:(NSTextField*)sender { self.impl->navigate(std::string([[sender stringValue] UTF8String])); }
+- (void)onUrlEnter:(NSTextField*)sender {
+    [self showSuggestions:NO];
+    self.impl->navigate(std::string([[sender stringValue] UTF8String] ?: ""));
+}
+
+// History recommendations: the address field is an NSComboBox whose list holds up to 8 visited pages
+// that match what is typed (history_suggest.hpp). Picking one (click, or arrows + Return) sends the
+// field's action, which opens it.
+- (void)showSuggestions:(BOOL)show {
+    NSTextField* field = self.impl->url_field;
+    if (![field isKindOfClass:[NSComboBox class]]) return;
+    NSComboBox* box = (NSComboBox*)field;
+    if (!show) [box removeAllItems];
+    if (show == [box.cell isAccessibilityExpanded]) return;
+    [box.cell setAccessibilityExpanded:show];
+}
+
+- (void)controlTextDidChange:(NSNotification*)note {
+    NSTextField* field = self.impl->url_field;
+    if (note.object != field || ![field isKindOfClass:[NSComboBox class]]) return;
+    NSComboBox* box = (NSComboBox*)field;
+    const std::string typed = field.stringValue.UTF8String ?: "";
+    const auto urls = horeyeus::suggest_from_history(self.impl->privacy.history(), typed, 8);
+    NSMutableArray<NSString*>* items = [NSMutableArray arrayWithCapacity:urls.size()];
+    for (const auto& u : urls) {
+        NSString* s = [NSString stringWithUTF8String:u.c_str()];
+        if (s) [items addObject:s];
+    }
+    if (items.count == 0) { [self showSuggestions:NO]; return; }
+    if ([box.objectValues isEqualToArray:items]) { [self showSuggestions:YES]; return; }
+    [self showSuggestions:NO];  // the open list does not follow item changes: close, refill, reopen
+    [box addItemsWithObjectValues:items];
+    [self showSuggestions:YES];
+}
+
+- (void)controlTextDidEndEditing:(NSNotification*)note {
+    if (note.object == self.impl->url_field) [self showSuggestions:NO];
+}
 - (void)onCmdEnter:(NSTextField*)sender {
     std::string raw([[sender stringValue] UTF8String]);
     [sender setStringValue:@""];
@@ -1407,6 +1694,14 @@ struct BrowserApp::Impl {
     NSString* nsUrl = webView.URL.absoluteString;
     if (!nsUrl) return;
     std::string u([nsUrl UTF8String]);
+    // History (address-bar recommendations, horeyeus://history): web pages of normal tabs only.
+    {
+        auto it = std::find(self.impl->tabs.begin(), self.impl->tabs.end(), webView);
+        const size_t i = static_cast<size_t>(it - self.impl->tabs.begin());
+        const bool private_tab = it == self.impl->tabs.end() || (i < self.impl->tab_isolated.size() && self.impl->tab_isolated[i]) ||
+                                 (i < self.impl->tab_tor.size() && self.impl->tab_tor[i]) || self.impl->config.tor_whole_browser;
+        if (!private_tab && horeyeus::is_history_web_url(u)) self.impl->privacy.record_history(u);
+    }
     [webView evaluateJavaScript:[NSString stringWithUTF8String:horeyeus::reskin::build_skin_broadcast_js(self.impl->config).c_str()]
               completionHandler:nil];
     if (self.impl->privacy.is_site_saved(u)) {
@@ -1523,13 +1818,13 @@ struct BrowserApp::Impl {
             if (ext.global) ext.site_pattern = "*";
             auto saved = self.impl->extensions.install_or_update(ext);
             NSString* njs = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_apply_script(saved).c_str()];
-            for (WKWebView* wv : self.impl->tabs) [wv evaluateJavaScript:njs completionHandler:nil];
+            for (WKWebView* wv : self.impl->web_tabs()) [wv evaluateJavaScript:njs completionHandler:nil];
             self.impl->show_toast("Installed live extension: " + saved.name);
         }
     } else if (msg.rfind("ext_save:", 0) == 0) {
         auto saved = self.impl->extensions.install_or_update(horeyeus::ExtensionsManager::parse_json_payload(msg.substr(9)));
         NSString* njs = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_apply_script(saved).c_str()];
-        for (WKWebView* wv : self.impl->tabs) [wv evaluateJavaScript:njs completionHandler:nil];
+        for (WKWebView* wv : self.impl->web_tabs()) [wv evaluateJavaScript:njs completionHandler:nil];
         self.impl->navigate("horeyeus://extensions/");
     } else if (msg.rfind("ext_toggle:", 0) == 0) {
         std::string id = msg.substr(11);
@@ -1537,7 +1832,7 @@ struct BrowserApp::Impl {
             self.impl->extensions.set_enabled(id, !ex->enabled);
             if (const auto* up = self.impl->extensions.find(id)) {
                 NSString* njs = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_apply_script(*up).c_str()];
-                for (WKWebView* wv : self.impl->tabs) [wv evaluateJavaScript:njs completionHandler:nil];
+                for (WKWebView* wv : self.impl->web_tabs()) [wv evaluateJavaScript:njs completionHandler:nil];
             }
             self.impl->navigate("horeyeus://extensions/");
         }
@@ -1545,7 +1840,7 @@ struct BrowserApp::Impl {
         std::string id = msg.substr(11);
         self.impl->extensions.remove(id);
         NSString* rm = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_remove_script(id).c_str()];
-        for (WKWebView* wv : self.impl->tabs) [wv evaluateJavaScript:rm completionHandler:nil];
+        for (WKWebView* wv : self.impl->web_tabs()) [wv evaluateJavaScript:rm completionHandler:nil];
         self.impl->navigate("horeyeus://extensions/");
     } else if (msg == "share_url") {
         self.impl->share_current_url();
@@ -1668,21 +1963,30 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         auto addBtn = [&](NSString* title, SEL sel) {
             NSButton* b = [NSButton buttonWithTitle:title target:ctrl action:sel];
             b.bezelStyle = NSBezelStyleSmallSquare;
+            [b.widthAnchor constraintGreaterThanOrEqualToAnchor:b.heightAnchor].active = YES;
             [bar addArrangedSubview:b];
+            impl_->bar_buttons.push_back(b);
         };
         addBtn(@"\xE2\x86\x90", @selector(onBack:));
         addBtn(@"\xE2\x86\x92", @selector(onFwd:));
         addBtn(@"\xE2\x86\xBB", @selector(onReload:));
         addBtn(@"\xE2\x8C\x82", @selector(onHome:));
-        NSTextField* urlField = [[NSTextField alloc] initWithFrame:NSZeroRect];
+        NSComboBox* urlField = [[NSComboBox alloc] initWithFrame:NSZeroRect];
+        urlField.usesDataSource = NO;
+        urlField.completes = NO;
+        urlField.hasVerticalScroller = NO;
+        urlField.numberOfVisibleItems = 8;
+        urlField.delegate = ctrl;
         urlField.target = ctrl; urlField.action = @selector(onUrlEnter:);
         impl_->url_field = urlField;
         [bar addArrangedSubview:urlField];
+        bar.alignment = NSLayoutAttributeCenterY;
         addBtn(@"\xE2\x86\x93", @selector(onDownloads:));
         addBtn(@"\xE2\x86\x97", @selector(onShare:));
         addBtn(@"+", @selector(onNewTab:));
         addBtn(@"\xE2\x9A\x99", @selector(onSettings:));
         addBtn(@"\xE2\x8B\xAE", @selector(onMenu:));
+        impl_->apply_corner_style();
 
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1725,6 +2029,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->create_tab = [controller](const std::string& u, bool iso, bool tor) {
             [controller createTabWithUrl:[NSString stringWithUTF8String:u.c_str()] isolated:iso tor:tor];
         };
+        impl_->replace_view = [controller](size_t i, const std::string& u) { [controller replaceViewAt:i withUrl:u]; };
         [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
         // First run (fresh install, or first launch after updating from a build without reskins).
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];

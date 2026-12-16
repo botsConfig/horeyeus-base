@@ -266,6 +266,29 @@ void gtk_image_set_from_pixbuf(GtkWidget* image, GdkPixbuf* pixbuf);
 
 GtkWidget* gtk_entry_new(void);
 void gtk_entry_set_text(GtkEntry* entry, const gchar* text);
+
+// Address-bar recommendations (GtkEntryCompletion over a one-column string list).
+struct GtkEntryCompletion;
+struct GtkListStore;
+struct GtkTreeModel;
+struct GtkTreeIter { gint stamp; gpointer user_data; gpointer user_data2; gpointer user_data3; };
+inline constexpr GType HOREYEUS_G_TYPE_STRING = 16 << 2;  // G_TYPE_STRING (fundamental 16)
+typedef gboolean (*GtkEntryCompletionMatchFunc)(GtkEntryCompletion* completion, const gchar* key, GtkTreeIter* iter,
+                                                gpointer user_data);
+GtkEntryCompletion* gtk_entry_completion_new(void);
+void gtk_entry_set_completion(GtkEntry* entry, GtkEntryCompletion* completion);
+void gtk_entry_completion_set_model(GtkEntryCompletion* completion, GtkTreeModel* model);
+void gtk_entry_completion_set_text_column(GtkEntryCompletion* completion, gint column);
+void gtk_entry_completion_set_match_func(GtkEntryCompletion* completion, GtkEntryCompletionMatchFunc func,
+                                         gpointer func_data, GDestroyNotify func_notify);
+void gtk_entry_completion_set_minimum_key_length(GtkEntryCompletion* completion, gint length);
+void gtk_entry_completion_set_inline_completion(GtkEntryCompletion* completion, gboolean inline_completion);
+void gtk_entry_completion_set_popup_completion(GtkEntryCompletion* completion, gboolean popup_completion);
+void gtk_entry_completion_set_popup_single_match(GtkEntryCompletion* completion, gboolean popup_single_match);
+GtkListStore* gtk_list_store_new(gint n_columns, ...);
+void gtk_list_store_clear(GtkListStore* list_store);
+void gtk_list_store_insert_with_values(GtkListStore* list_store, GtkTreeIter* iter, gint position, ...);
+void gtk_tree_model_get(GtkTreeModel* tree_model, GtkTreeIter* iter, ...);
 const gchar* gtk_entry_get_text(GtkEntry* entry);
 void gtk_entry_set_placeholder_text(GtkEntry* entry, const gchar* text);
 void gtk_entry_set_visibility(GtkEntry* entry, gboolean visible);

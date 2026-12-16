@@ -33,7 +33,7 @@ jobs:
         run: |
           make -j$(nproc)
           make test
-          make test-package VERSION=2.2.4
+          make test-package VERSION=2.2.5
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages
@@ -49,6 +49,12 @@ jobs:
         arch: [arm64, x86_64]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Fetch Go modules (the helper builds with GOPROXY=off)
+        run: (cd goweb/udpchat && go mod download)
       - name: Build Horeyeus Base macOS Install Wizard (.pkg - ${{ matrix.arch }})
         run: |
           chmod +x scripts/installers/build_macos_pkg.sh
@@ -63,6 +69,10 @@ jobs:
           APP="dist/HOR EYE US.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/assets" release-assets
           cp horeyeus-base horeyeus-launcher "$APP/Contents/MacOS/"
+          # goudp:// helper, next to the browser binary where it is looked for (Go needs macOS 12, as the app).
+          GOARCH=$([ "${{ matrix.arch }}" = "arm64" ] && echo arm64 || echo amd64)
+          (cd goweb/udpchat && GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=darwin GOARCH=$GOARCH \
+            go build -buildvcs=false -trimpath -ldflags="-s -w" -o "../../$APP/Contents/MacOS/horeyeus-udp" ./cmd/horeyeus-udp)
           cp -r assets/* "$APP/Contents/Resources/assets/"
           # Without an icon the app is a blank tile in Applications and Launchpad.
           ICONSET="dist/AppIcon.iconset"
@@ -81,12 +91,12 @@ jobs:
             <key>LSMinimumSystemVersion</key><string>12.0</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>2.2.4</string>
+            <key>CFBundleShortVersionString</key><string>2.2.5</string>
             <key>NSHumanReadableCopyright</key><string>Copyright 2026 Roman A. S. Arco (by roman a. s. arco)</string>
           </dict></plist>
           PLIST
           ./scripts/installers/build_macos_pkg.sh \
-            "HOR EYE US" "$APP" "org.horeyeus.base" "2.2.4" \
+            "HOR EYE US" "$APP" "org.horeyeus.base" "2.2.5" \
             "LICENSE" \
             "release-assets/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg"
           # The launcher's update package: it unpacks a folder with `horeyeus-base` at its root into
@@ -112,6 +122,14 @@ jobs:
           Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile webview2.nupkg.zip
           Expand-Archive -Path webview2.nupkg.zip -DestinationPath webview2-sdk -Force
           New-Item -ItemType Directory -Force -Path "$PWD\dist\installers" | Out-Null
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Fetch Go modules (the helper builds with GOPROXY=off)
+        shell: pwsh
+        run: |
+          Push-Location goweb/udpchat; go mod download; Pop-Location
       - name: Build Horeyeus Base Windows Install Wizard (.exe)
         shell: pwsh
         run: |
@@ -124,9 +142,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage\assets" | Out-Null
           Copy-Item build-win\Release\horeyeus-base.exe "$stage\"
           Copy-Item build-win\Release\horeyeus-launcher.exe "$stage\"
+          # goudp:// helper, next to the browser binary where it is looked for.
+          $env:GOPROXY = "off"; $env:GOTOOLCHAIN = "local"; $env:CGO_ENABLED = "0"
+          Push-Location goweb/udpchat
+          go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$stage\horeyeus-udp.exe" ./cmd/horeyeus-udp
+          if ($LASTEXITCODE -ne 0) { throw "horeyeus-udp build failed" }
+          Pop-Location
           Copy-Item assets\* "$stage\assets\" -Recurse
           Copy-Item LICENSE, README.md "$stage\"
-          & $iscc /O"$PWD\dist\installers" /DAppName="HOR EYE US" /DAppVersion="2.2.4" /DAppExe="horeyeus-launcher.exe" `
+          & $iscc /O"$PWD\dist\installers" /DAppName="HOR EYE US" /DAppVersion="2.2.5" /DAppExe="horeyeus-launcher.exe" `
                '/DAppId={{A1B2C3D4-1001-4B5C-8D9E-000000000001}}' `
                "/DSourceDir=$stage" /DOutputName="Horeyeus-Base-Setup-x64" `
                scripts\installers\horeyeus.iss
@@ -147,7 +171,7 @@ jobs:
           path: built
       - name: Install, run and upgrade the Windows build
         shell: pwsh
-        run: scripts\installers\smoke_windows.ps1 -NewSetup built\Horeyeus-Base-Setup-x64.exe -Version 2.2.4
+        run: scripts\installers\smoke_windows.ps1 -NewSetup built\Horeyeus-Base-Setup-x64.exe -Version 2.2.5
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -172,7 +196,7 @@ jobs:
           name: macos-${{ matrix.arch }}-installers
           path: built
       - name: Install, run and upgrade the macOS build
-        run: bash scripts/installers/smoke_macos.sh built/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg built/Horeyeus-Base-macOS-${{ matrix.arch }}.tar.gz ${{ matrix.os }} 2.2.4
+        run: bash scripts/installers/smoke_macos.sh built/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg built/Horeyeus-Base-macOS-${{ matrix.arch }}.tar.gz ${{ matrix.os }} 2.2.5
       - uses: actions/upload-artifact@v4
         if: always()
         with:

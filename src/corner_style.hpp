@@ -110,4 +110,14 @@ inline std::string gtk_css(const std::string& style, double ui_scale) {
     return css;
 }
 
+// Corner radius for the native toolbar controls of the macOS and Windows ports (address bar row), for a control
+// `height` px tall. Those ports have no theme stylesheet, so "theme" and "round" both give full pills/circles;
+// only an explicit square or angled choice changes them.
+inline int native_radius(const std::string& style, int height) {
+    if (style == "square") return 0;
+    if (style == "angle-s") return std::max(1, height / 14);
+    if (style == "angle-l") return std::max(2, height / 7);
+    return std::max(1, height / 2);
+}
+
 } // namespace horeyeus::corners

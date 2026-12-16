@@ -225,6 +225,8 @@ private:
     static void on_cmd_btn_clicked(GtkButton* btn, gpointer data);
     static GtkWidget* on_create_popup(WebKitWebView* view, WebKitNavigationAction* action, gpointer data);
     static void on_url_activate(GtkEntry* entry, gpointer data);
+    static void on_url_changed(GtkEntry* entry, gpointer data);
+    static gboolean on_url_suggestion_picked(GtkEntryCompletion* completion, GtkTreeModel* model, GtkTreeIter* iter, gpointer data);
     static void on_cmd_activate(GtkEntry* entry, gpointer data);
     static gboolean on_cmd_key_press(GtkWidget* widget, GdkEvent* event, gpointer data);
     static void on_find_changed(GtkEntry* entry, gpointer data);
@@ -280,6 +282,7 @@ private:
     GtkWidget* home_btn_ = nullptr;
     GtkWidget* sec_badge_ = nullptr;
     GtkWidget* url_entry_ = nullptr;
+    GtkListStore* url_suggestions_ = nullptr;  // history recommendations under the address bar
     GtkWidget* bookmark_btn_ = nullptr;
     GtkWidget* bookmarks_open_btn_ = nullptr;
     GtkWidget* iso_btn_ = nullptr;
