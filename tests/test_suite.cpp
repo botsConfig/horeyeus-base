@@ -5,6 +5,8 @@
 #include "../src/extensions_manager.hpp"
 #include "../src/js_payloads.hpp"
 #include "../src/navigation.hpp"
+#include "../src/go_udp_core.hpp"
+#include "../src/history_suggest.hpp"
 #include "../src/passkeys.hpp"
 #if defined(__linux__)
 #include "../src/passkeys_openssl.hpp"
@@ -504,6 +506,50 @@ int main(int argc, char** argv) {
             CHECK(horeyeus::normalize_browser_input(input, cfg) == cfg.search_url_for(horeyeus::url_encode(input)),
                   "Invalid goudp:// address must become a search: " + input);
         }
+    }
+
+    // goudp:// helper lines and page commands (shared by the Linux, macOS and Windows ports).
+    {
+        using horeyeus::go_udp_filter_line;
+        using horeyeus::go_udp_command_for;
+        auto id = go_udp_filter_line("ID QUJD+/=");
+        CHECK(id && id->kind == "ID" && id->value == "QUJD+/=" && !id->fatal, "goudp ID line passes");
+        CHECK(!go_udp_filter_line("APP not base64!"), "goudp APP with non-base64 is dropped");
+        CHECK(!go_udp_filter_line("EVAL alert(1)") && !go_udp_filter_line(""), "unknown goudp lines are dropped");
+        auto st = go_udp_filter_line("STATE disconnected bad\x01thing\r");
+        CHECK(st && st->kind == "STATE" && st->value == "disconnected bad thing", "goudp STATE is cleaned");
+        auto err = go_udp_filter_line("ERR wrong server key");
+        CHECK(err && err->fatal, "goudp ERR is fatal");
+        CHECK(go_udp_command_for("ready", 0) == "READY", "goudp ready");
+        CHECK(go_udp_command_for("send aGk=", 0) == "MSG aGk=\n", "goudp send -> MSG");
+        CHECK(go_udp_command_for("save aGk=", 0) == "SAVE aGk=\n", "goudp save -> SAVE");
+        CHECK(go_udp_command_for("send a\nSAVE x", 0).empty(), "goudp send cannot inject a second line");
+        CHECK(go_udp_command_for("send ", 0).empty() && go_udp_command_for("exec x", 0).empty(), "goudp junk is dropped");
+        CHECK(go_udp_command_for("send " + std::string(87401, 'A'), 0).empty(), "goudp MSG over 64 KiB is dropped");
+        CHECK(!go_udp_command_for("save " + std::string(1400000, 'A'), 0).empty(), "goudp SAVE up to 1 MiB passes");
+        CHECK(go_udp_command_for("send aGk=", horeyeus::kGoUdpMaxQueued + 1).empty(), "goudp queue limit");
+        CHECK(horeyeus::go_udp_js_escape("a'b\\c\n") == "a\\'b\\\\c ", "goudp JS escaping");
+    }
+
+    // Address-bar recommendations from history.
+    {
+        using horeyeus::suggest_from_history;
+        const std::vector<std::string> h = {
+            "https://www.github.com/foo", "https://news.ycombinator.com/", "horeyeus://settings/",
+            "https://docs.github.com/en/get-started", "http://example.org/git-guide", "https://www.github.com/foo",
+            "about:blank", "goudp://127.0.0.1:1/AAAA", "https://gitlab.com/"};
+        auto r = suggest_from_history(h, "git");
+        CHECK(r.size() == 4, "history suggest: four http(s) matches for 'git' (got " + std::to_string(r.size()) + ")");
+        CHECK(!r.empty() && r[0] == "https://www.github.com/foo", "history suggest: prefix + most visited first");
+        CHECK(r.size() > 1 && r[1] == "https://gitlab.com/", "history suggest: other prefix match second");
+        CHECK(r.size() == 4 && r[2] == "http://example.org/git-guide" && r[3] == "https://docs.github.com/en/get-started",
+              "history suggest: equal word-start matches, newer first");
+        auto sub = suggest_from_history({"https://a.org/legit", "https://b.org/x-git"}, "git");
+        CHECK(sub.size() == 2 && sub[0] == "https://b.org/x-git", "history suggest: word start beats substring");
+        CHECK(std::find(r.begin(), r.end(), "goudp://127.0.0.1:1/AAAA") == r.end(), "history suggest: only http(s)");
+        CHECK(suggest_from_history(h, "  ").empty() && suggest_from_history(h, "zzz").empty(), "history suggest: no junk");
+        CHECK(suggest_from_history(h, "HTTPS://WWW.GitHub").size() == 2 && suggest_from_history(h, "HTTPS://WWW.GitHub")[0] == "https://www.github.com/foo", "history suggest: scheme/www/case ignored");
+        CHECK(suggest_from_history(h, "g", 2).size() == 2, "history suggest: limit");
     }
 
     // 2. All 7 High-Contrast Themes round-trip & cycle
