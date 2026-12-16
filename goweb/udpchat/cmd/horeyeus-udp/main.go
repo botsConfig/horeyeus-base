@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,7 +82,12 @@ func identity(dir, fp string) ([]byte, error) {
 			return nil, err
 		}
 		if err := os.Link(f.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, err
+			// No hard links here (Android app storage): create the file exclusively instead. The seed
+			// is one short write, and an identity another process just made is still never overwritten.
+			if err := createExclusive(path, base64.StdEncoding.EncodeToString(seed)+"\n"); err != nil &&
+				!errors.Is(err, os.ErrExist) {
+				return nil, err
+			}
 		}
 		b, err = os.ReadFile(path)
 		if err != nil {
@@ -95,6 +101,21 @@ func identity(dir, fp string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is damaged", path)
 	}
 	return seed, os.Chmod(path, 0o600)
+}
+
+func createExclusive(path, content string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(content)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
 }
 
 // loadData returns the app's saved blob, or an error wrapping os.ErrNotExist.
@@ -312,6 +333,24 @@ func (h *helper) stdin(r io.Reader) {
 	}
 }
 
+// dialOverride lets a caller that resolved the URL's host itself (Android: Go without cgo has no
+// system resolver there) give the IP to dial. Only an IP literal with the URL's own port is accepted;
+// the server is still accepted only with the pinned key.
+func dialOverride(addr, override string) (string, error) {
+	if override == "" {
+		return addr, nil
+	}
+	host, port, err := net.SplitHostPort(override)
+	if err != nil || net.ParseIP(host) == nil {
+		return "", errors.New("HOREYEUS_UDP_DIAL must be ip:port")
+	}
+	_, urlPort, err := net.SplitHostPort(addr)
+	if err != nil || port != urlPort {
+		return "", errors.New("HOREYEUS_UDP_DIAL must use the port of the URL")
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
 func main() {
 	if len(os.Args) != 3 {
 		fatal(errors.New("usage: horeyeus-udp <goudp-url> <state-dir>"))
@@ -325,7 +364,11 @@ func main() {
 		fatal(err)
 	}
 	emit("ID", base64.StdEncoding.EncodeToString(seed))
-	h := &helper{addr: addr, fp: fp, data: filepath.Join(os.Args[2], fp+".data")}
+	dialAddr, err := dialOverride(addr, os.Getenv("HOREYEUS_UDP_DIAL"))
+	if err != nil {
+		fatal(err)
+	}
+	h := &helper{addr: dialAddr, fp: fp, data: filepath.Join(os.Args[2], fp+".data")}
 	switch b, err := loadData(h.data); {
 	case err == nil:
 		emit("DATA", base64.StdEncoding.EncodeToString(b))

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two drifting speech bubbles in the Driftline palette (108dp adaptive canvas, safe zone 66dp). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#4FB3A9"
+        android:pathData="M30,34h34a8,8 0,0 1,8 8v16a8,8 0,0 1,-8 8H44l-10,9v-9h-4a8,8 0,0 1,-8 -8V42a8,8 0,0 1,8 -8z" />
+    <path android:fillColor="#E6E9EF"
+        android:pathData="M54,52h24a7,7 0,0 1,7 7v12a7,7 0,0 1,-7 7h-2v8l-9,-8H54a7,7 0,0 1,-7 -7V59a7,7 0,0 1,7 -7z" />
+    <path android:fillColor="#0F1218" android:pathData="M58,63h18v3H58zM58,69h12v3H58z" />
+</vector>
