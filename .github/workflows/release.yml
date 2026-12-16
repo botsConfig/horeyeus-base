@@ -72,7 +72,11 @@ jobs:
           # goudp:// helper, next to the browser binary where it is looked for (Go needs macOS 12, as the app).
           GOARCH=$([ "${{ matrix.arch }}" = "arm64" ] && echo arm64 || echo amd64)
           (cd goweb/udpchat && GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=darwin GOARCH=$GOARCH \
-            go build -buildvcs=false -trimpath -ldflags="-s -w" -o "../../$APP/Contents/MacOS/horeyeus-udp" ./cmd/horeyeus-udp)
+            go build -buildvcs=false -trimpath -ldflags="-s -w" -o "../../$APP/Contents/MacOS/horeyeus-udp" ./cmd/horeyeus-udp &&
+            GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=darwin GOARCH=$GOARCH \
+            go build -buildvcs=false -trimpath -ldflags="-s -w" -o "../../$APP/Contents/MacOS/chatd" ./cmd/chatd &&
+            GOPROXY=off GOTOOLCHAIN=local GOOS=js GOARCH=wasm \
+            go build -buildvcs=false -trimpath -ldflags="-s -w" -o "../../$APP/Contents/MacOS/app.wasm" ./cmd/app)
           cp -r assets/* "$APP/Contents/Resources/assets/"
           # Without an icon the app is a blank tile in Applications and Launchpad.
           ICONSET="dist/AppIcon.iconset"
@@ -147,6 +151,12 @@ jobs:
           Push-Location goweb/udpchat
           go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$stage\horeyeus-udp.exe" ./cmd/horeyeus-udp
           if ($LASTEXITCODE -ne 0) { throw "horeyeus-udp build failed" }
+          go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$stage\chatd.exe" ./cmd/chatd
+          if ($LASTEXITCODE -ne 0) { throw "chatd build failed" }
+          $env:GOOS = "js"; $env:GOARCH = "wasm"
+          go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$stage\app.wasm" ./cmd/app
+          if ($LASTEXITCODE -ne 0) { throw "app.wasm build failed" }
+          Remove-Item Env:GOOS; Remove-Item Env:GOARCH
           Pop-Location
           Copy-Item assets\* "$stage\assets\" -Recurse
           Copy-Item LICENSE, README.md "$stage\"

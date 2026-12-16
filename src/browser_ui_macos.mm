@@ -1031,6 +1031,61 @@ struct BrowserApp::Impl {
 
     std::function<void(size_t, const std::string&)> replace_view;  // see replaceViewAt:withUrl:
 
+    // "Run a server on this PC" (Driftline): a bundled chatd, stopped with the browser.
+    std::shared_ptr<GoUdpProcess> local_chatd;
+    std::string local_chatd_addr;
+    uint64_t local_chatd_serial = 0;
+
+    void local_chatd_start() {
+        if (local_chatd && !local_chatd_addr.empty()) {
+            copy_to_clipboard(local_chatd_addr);
+            show_toast("Your server is running: " + local_chatd_addr + " (address copied)");
+            if (create_tab) create_tab(local_chatd_addr, false, false);
+            return;
+        }
+        if (local_chatd) return;  // starting
+        const std::string chatd = find_go_file(chatd_name()), app = find_go_file("app.wasm");
+        if (chatd.empty() || app.empty()) { show_toast("Driftline server: chatd is not installed in the app."); return; }
+        std::error_code ec;
+        const std::filesystem::path dir = std::filesystem::path(UserConfig::data_root_dir()) / "driftline-local";
+        std::filesystem::create_directories(dir, ec);
+        const uint64_t serial = ++local_chatd_serial;
+        auto live = alive;
+        std::string err;
+        local_chatd = GoUdpProcess::start_argv(local_chatd_argv(chatd, app, dir.string()),
+            [this, serial, live](std::string line, bool eof) {
+                auto held = std::make_shared<std::string>(std::move(line));
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (live->load()) local_chatd_line(serial, *held, eof);
+                });
+            }, err);
+        show_toast(local_chatd ? std::string("Starting your Driftline server...") : "Driftline server: " + err);
+    }
+
+    void local_chatd_line(uint64_t serial, const std::string& line, bool eof) {
+        if (serial != local_chatd_serial || !local_chatd) return;
+        if (eof) {
+            local_chatd.reset();
+            if (local_chatd_addr.empty()) show_toast("Driftline server: it stopped before it was up.");
+            local_chatd_addr.clear();
+            return;
+        }
+        if (!local_chatd_addr.empty()) return;
+        const std::string url = local_chatd_url(line);
+        if (url.empty()) return;
+        local_chatd_addr = url;
+        copy_to_clipboard(url);
+        show_toast("Your server is running: " + url + " (address copied, share it to invite people)");
+        if (create_tab) create_tab(url, false, false);
+    }
+
+    void local_chatd_stop(bool now) {
+        if (local_chatd) local_chatd->stop(now);
+        local_chatd.reset();
+        local_chatd_addr.clear();
+        ++local_chatd_serial;
+    }
+
     void navigate(const std::string& raw) {
         WKWebView* wv = active_view();
         if (!wv) return;
@@ -1266,7 +1321,8 @@ struct BrowserApp::Impl {
 @end
 
 @implementation HoreyeusGoUdpTab {
-    std::string url_;
+    std::string url_;  // the goudp:// address without "#dm=..."
+    std::string dm_;   // chat name from "#dm=", opened by the app once signed in
     std::string dataDir_;
     std::shared_ptr<horeyeus::GoUdpProcess> proc_;
     uint64_t serial_;  // matches helper lines to the session that sent them
@@ -1275,7 +1331,8 @@ struct BrowserApp::Impl {
 
 - (instancetype)initWithUrl:(const std::string&)url dataDir:(const std::string&)dir {
     if ((self = [super init])) {
-        url_ = url;
+        url_ = horeyeus::goudp_base(url);
+        dm_ = horeyeus::goudp_dm(url);
         dataDir_ = dir;
         serial_ = 1;
     }
@@ -1290,7 +1347,7 @@ struct BrowserApp::Impl {
 
 - (BOOL)showsApp {
     WKWebView* wv = self.webView;
-    return wv && wv.URL && std::string(wv.URL.absoluteString.UTF8String ?: "") == url_;
+    return wv && wv.URL && horeyeus::goudp_base(std::string(wv.URL.absoluteString.UTF8String ?: "")) == url_;
 }
 
 - (void)feed:(const std::string&)kind value:(const std::string&)value {
@@ -1344,6 +1401,7 @@ struct BrowserApp::Impl {
             });
         }, err);
     if (!proc_) [self feed:"ERR" value:err];
+    else if (!dm_.empty()) [self feed:"OPEN" value:dm_];  // before the helper's first line arrives
 }
 
 // "ready", "send <b64>", "save <b64>" from the shell; nothing else reaches the helper.
@@ -1361,7 +1419,7 @@ struct BrowserApp::Impl {
 // The shell for the one address of this tab; every other request fails.
 - (void)webView:(WKWebView*)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
     NSURL* asked = task.request.URL;
-    if (webView != self.webView || !asked || std::string(asked.absoluteString.UTF8String ?: "") != url_) {
+    if (webView != self.webView || !asked || horeyeus::goudp_base(std::string(asked.absoluteString.UTF8String ?: "")) != url_) {
         [task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorResourceUnavailable userInfo:nil]];
         return;
     }
@@ -1381,7 +1439,7 @@ struct BrowserApp::Impl {
 - (void)webView:(WKWebView*)webView decidePolicyForNavigationAction:(WKNavigationAction*)action
     decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     const std::string to = action.request.URL.absoluteString.UTF8String ?: "";
-    if (!self.loaded && action.targetFrame.isMainFrame && to == url_) {
+    if (!self.loaded && action.targetFrame.isMainFrame && horeyeus::goudp_base(to) == url_) {
         self.loaded = YES;
         decisionHandler(WKNavigationActionPolicyAllow);
         return;
@@ -1859,6 +1917,11 @@ struct BrowserApp::Impl {
     } else if (msg == "history_clear:") {
         self.impl->privacy.clear_history();
         self.impl->navigate("horeyeus://history/");
+    } else if (msg == "driftline_local_start" && srcStr.rfind("horeyeus://home", 0) == 0) {
+        self.impl->local_chatd_start();
+    } else if (msg == "driftline_local_stop" && srcStr.rfind("horeyeus://home", 0) == 0) {
+        self.impl->local_chatd_stop(false);
+        self.impl->show_toast("Your Driftline server is stopped.");
     } else if (msg.rfind("account_sync:", 0) == 0) {
         std::string payload = msg.substr(13);
         std::string u = horeyeus::extract_json_str(payload, "username");
@@ -1918,7 +1981,10 @@ struct BrowserApp::Impl {
     }
 }
 
-- (void)applicationWillTerminate:(NSNotification*)notification { self.impl->privacy.shutdown_and_delete_cache(); }
+- (void)applicationWillTerminate:(NSNotification*)notification {
+    self.impl->local_chatd_stop(true);
+    self.impl->privacy.shutdown_and_delete_cache();
+}
 @end
 
 namespace horeyeus {

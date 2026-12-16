@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -43,9 +44,15 @@ public:
     // nullptr and err set when the helper cannot be started.
     static std::shared_ptr<GoUdpProcess> start(const std::string& helper, const std::string& url,
                                                const std::string& state_dir, Deliver deliver, std::string& err) {
+        return start_argv({helper, url, state_dir}, std::move(deliver), err);
+    }
+
+    // Any program: argv[0] is its path. Used for the helper and for a local chatd.
+    static std::shared_ptr<GoUdpProcess> start_argv(const std::vector<std::string>& argv, Deliver deliver,
+                                                    std::string& err) {
         auto p = std::shared_ptr<GoUdpProcess>(new GoUdpProcess());
         p->deliver_ = std::move(deliver);
-        if (!p->spawn(helper, url, state_dir, err)) return nullptr;
+        if (argv.empty() || !p->spawn(argv, err)) return nullptr;
         std::thread([p] { p->read_loop(); }).detach();
         std::thread([p] { p->write_loop(); }).detach();
         return p;
@@ -126,7 +133,7 @@ private:
         cmd += L'"';
     }
 
-    bool spawn(const std::string& helper, const std::string& url, const std::string& state_dir, std::string& err) {
+    bool spawn(const std::vector<std::string>& argv, std::string& err) {
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         HANDLE child_in = nullptr, child_out = nullptr;
         if (!CreatePipe(&child_in, &in_, &sa, 0)) { err = "Cannot create a pipe."; return false; }
@@ -156,11 +163,9 @@ private:
         si.StartupInfo.hStdError = inherit[2];
         si.lpAttributeList = attrs;
 
-        const std::wstring exe = widen(helper);
+        const std::wstring exe = widen(argv[0]);
         std::wstring cmd;
-        append_arg(cmd, exe);
-        append_arg(cmd, widen(url));
-        append_arg(cmd, widen(state_dir));
+        for (const auto& a : argv) append_arg(cmd, widen(a));
         PROCESS_INFORMATION pi{};
         ok = ok && CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
                                   CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &si.StartupInfo, &pi);
@@ -169,7 +174,8 @@ private:
         CloseHandle(child_out);
         if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
         if (!ok) {
-            err = "Cannot start horeyeus-udp (error " + std::to_string(GetLastError()) + ").";
+            err = "Cannot start " + std::filesystem::path(argv[0]).filename().string() + " (error " +
+                  std::to_string(GetLastError()) + ").";
             return false;
         }
         CloseHandle(pi.hThread);
@@ -204,7 +210,7 @@ private:
     pid_t pid_ = -1;
     int in_ = -1, out_ = -1;
 
-    bool spawn(const std::string& helper, const std::string& url, const std::string& state_dir, std::string& err) {
+    bool spawn(const std::vector<std::string>& args, std::string& err) {
         std::signal(SIGPIPE, SIG_IGN);  // a helper that died must not take the browser with it
         int to_child[2], from_child[2];
         if (::pipe(to_child) != 0) { err = "Cannot create a pipe."; return false; }
@@ -224,9 +230,11 @@ private:
 #if defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);  // macOS: nothing else is inherited
 #endif
-        std::string a0 = helper, a1 = url, a2 = state_dir;
-        char* argv[] = {a0.data(), a1.data(), a2.data(), nullptr};
-        const int rc = posix_spawn(&pid_, helper.c_str(), &actions, &attr, argv, environ);
+        std::vector<std::string> owned = args;
+        std::vector<char*> argv;
+        for (auto& a : owned) argv.push_back(a.data());
+        argv.push_back(nullptr);
+        const int rc = posix_spawn(&pid_, owned[0].c_str(), &actions, &attr, argv.data(), environ);
         posix_spawn_file_actions_destroy(&actions);
         posix_spawnattr_destroy(&attr);
         ::close(to_child[0]);
@@ -235,7 +243,7 @@ private:
         out_ = from_child[0];
         if (rc != 0) {
             pid_ = -1;
-            err = std::string("Cannot start horeyeus-udp: ") + std::strerror(rc);
+            err = "Cannot start " + std::filesystem::path(args[0]).filename().string() + ": " + std::strerror(rc);
             return false;
         }
         return true;

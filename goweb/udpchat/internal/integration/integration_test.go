@@ -26,6 +26,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	bin = dir
+	os.Setenv("HOREYEUS_UDP_RELAY", "off") // never ask horeyeus.com from tests; relay tests set their own
 	build := exec.Command("go", "build", "-buildvcs=false", "-o", dir+"/", "../../cmd/chatd", "../../cmd/horeyeus-udp")
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	code := 1

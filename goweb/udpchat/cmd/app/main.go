@@ -490,6 +490,8 @@ func render() {
 	shown, lastCount = client.Current, count
 }
 
+var pendingDM string // chat name from a "#dm=" link, until that chat is opened
+
 func main() {
 	seed, err := base64.StdEncoding.DecodeString(udp.Get("identity").String())
 	if err == nil {
@@ -515,7 +517,19 @@ func main() {
 		}
 	}
 	build()
-	client.OnChange = render
+	// A "#dm=<name>" link: open that direct chat as soon as we are signed in and the server knows the user.
+	if v := udp.Get("openChat"); v.Type() == js.TypeString {
+		pendingDM = strings.ToLower(v.String())
+	}
+	client.OnChange = func() {
+		if pendingDM != "" && client.Ready && pendingDM != client.Name && client.Users[pendingDM] != nil {
+			id := chat.ChatID{Name: pendingDM}
+			pendingDM = "" // before Open: it calls OnChange again
+			client.Open(id)
+			return
+		}
+		render()
+	}
 	udp.Set("onstate", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		state := args[0].String()
 		if state == "connected" {

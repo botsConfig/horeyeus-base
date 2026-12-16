@@ -584,7 +584,7 @@ const post=W?s=>W.postMessage('goudp '+s):A?s=>A.postMessage(String(s)):s=>windo
 let onmessage=null,onstate=null,missed=null,app=null,connected=false,started=false;
 const queue=[];
 const drain=()=>{while(onmessage&&queue.length){try{onmessage(queue.shift())}catch(e){console.error(e)}}};
-window.horeyeusUDP={identity:'',data:'',
+window.horeyeusUDP={identity:'',data:'',openChat:'',
  send:b=>post('send '+b), save:b=>post('save '+b),
  get onmessage(){return onmessage}, set onmessage(f){onmessage=f;setTimeout(drain,0)},
  get onstate(){return onstate}, set onstate(f){onstate=f;setTimeout(()=>{if(onstate&&missed!==null){onstate(missed);missed=null}},0)}};
@@ -601,6 +601,7 @@ const start=async()=>{
  catch(e){say('The app failed to start: '+e)}
 };
 window.horeyeusUDPFeed=(kind,value)=>{
+ if(kind==='OPEN'){if(!started&&/^[a-z0-9_.-]{1,32}$/.test(value))window.horeyeusUDP.openChat=value;return}
  if(kind==='ID')window.horeyeusUDP.identity=value;
  else if(kind==='DATA')window.horeyeusUDP.data=value;
  else if(kind==='APP'){const s=atob(value);app=new Uint8Array(s.length);for(let i=0;i<s.length;i++)app[i]=s.charCodeAt(i);start()}

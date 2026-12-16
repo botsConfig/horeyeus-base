@@ -24,6 +24,7 @@ namespace passkeys { class GtkPasskeyBridge; class OpenSslCryptoBackend; }
 class Vault;
 
 struct GoUdpSession;
+struct LocalChatd;
 
 struct BrowserTab {
     std::shared_ptr<GoUdpSession> udp;  // goudp:// page of this tab and its helper (Linux)
@@ -283,6 +284,7 @@ private:
     GtkWidget* sec_badge_ = nullptr;
     GtkWidget* url_entry_ = nullptr;
     GtkListStore* url_suggestions_ = nullptr;  // history recommendations under the address bar
+    std::shared_ptr<LocalChatd> local_chatd_;  // "Run a server on this PC" (Driftline)
     GtkWidget* bookmark_btn_ = nullptr;
     GtkWidget* bookmarks_open_btn_ = nullptr;
     GtkWidget* iso_btn_ = nullptr;

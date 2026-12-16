@@ -54,8 +54,31 @@ inline bool is_goudp_url(const std::string& url) {
            url.compare(5, 3, "://") == 0;
 }
 
-// goudp://host:port/<fingerprint>, nothing else. The helper checks the fingerprint itself.
-inline bool is_valid_goudp_url(const std::string& url) {
+// "#dm=<chat name>" after a goudp:// address asks the app to open a direct chat with that user.
+inline bool is_goudp_chat_name(const std::string& n) {
+    if (n.empty() || n.size() > 32) return false;
+    for (unsigned char c : n)
+        if (!(std::islower(c) || std::isdigit(c) || c == '_' || c == '.' || c == '-')) return false;
+    return true;
+}
+
+// The address without "#dm=..." (what the helper connects to).
+inline std::string goudp_base(const std::string& url) { return url.substr(0, url.find('#')); }
+
+// The chat name in "#dm=<name>", "" if there is none.
+inline std::string goudp_dm(const std::string& url) {
+    const auto hash = url.find('#');
+    if (hash == std::string::npos || url.compare(hash, 4, "#dm=") != 0) return {};
+    const std::string n = url.substr(hash + 4);
+    return is_goudp_chat_name(n) ? n : std::string();
+}
+
+// goudp://host:port/<fingerprint>, optionally followed by "#dm=<chat name>", nothing else. The helper
+// checks the fingerprint itself.
+inline bool is_valid_goudp_url(const std::string& full) {
+    const auto hash = full.find('#');
+    if (hash != std::string::npos && goudp_dm(full).empty()) return false;
+    const std::string url = goudp_base(full);
     if (!is_goudp_url(url) || url.size() > 512) return false;
     const auto slash = url.find('/', 8);
     if (slash == std::string::npos || slash + 1 >= url.size()) return false;
@@ -147,7 +170,7 @@ const post=W?s=>W.postMessage('goudp '+s):A?s=>A.postMessage(String(s)):s=>windo
 let onmessage=null,onstate=null,missed=null,app=null,connected=false,started=false;
 const queue=[];
 const drain=()=>{while(onmessage&&queue.length){try{onmessage(queue.shift())}catch(e){console.error(e)}}};
-window.horeyeusUDP={identity:'',data:'',
+window.horeyeusUDP={identity:'',data:'',openChat:'',
  send:b=>post('send '+b), save:b=>post('save '+b),
  get onmessage(){return onmessage}, set onmessage(f){onmessage=f;setTimeout(drain,0)},
  get onstate(){return onstate}, set onstate(f){onstate=f;setTimeout(()=>{if(onstate&&missed!==null){onstate(missed);missed=null}},0)}};
@@ -164,6 +187,7 @@ const start=async()=>{
  catch(e){say('The app failed to start: '+e)}
 };
 window.horeyeusUDPFeed=(kind,value)=>{
+ if(kind==='OPEN'){if(!started&&/^[a-z0-9_.-]{1,32}$/.test(value))window.horeyeusUDP.openChat=value;return}
  if(kind==='ID')window.horeyeusUDP.identity=value;
  else if(kind==='DATA')window.horeyeusUDP.data=value;
  else if(kind==='APP'){const s=atob(value);app=new Uint8Array(s.length);for(let i=0;i<s.length;i++)app[i]=s.charCodeAt(i);start()}

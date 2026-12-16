@@ -30,6 +30,8 @@ connect = """<!doctype html><html><head><meta charset="utf-8">
 .dl-recent button:active{border-color:var(--accent)}
 .dl-error{color:var(--bad);font-size:13px;min-height:1em}
 .dl-note{font-size:12px!important}
+.dl-find{display:flex;gap:8px}.dl-find .dl-input{flex:1;min-width:0}#fh{font-weight:600;color:var(--text)!important}
+.dl-recent .dl-dm{border-color:var(--accent);color:var(--accent)}
 </style></head><body>
 <div class="dl-gate"><form class="dl-card" id="f" autocomplete="off">
 <h1>Driftline</h1>
@@ -40,7 +42,12 @@ connect = """<!doctype html><html><head><meta charset="utf-8">
 <button class="dl-btn dl-btn-primary" type="submit">Connect</button>
 <p id="rh" hidden>Recent servers</p>
 <div class="dl-recent" id="r"></div>
-<p class="dl-note">The server you connect to supplies the chat app. Use servers you trust and compare safety numbers with your contacts.</p>
+<p id="fh">Find someone</p>
+<div class="dl-find"><input class="dl-input" id="fn" type="text" autocapitalize="off" spellcheck="false" maxlength="40"
+ placeholder="HorEYEuS account name" aria-label="Account name"><button class="dl-btn" type="button" id="fb">Find</button></div>
+<div class="dl-recent" id="fo" aria-live="polite"></div>
+<button class="dl-btn" type="button" id="hosted">Create free hosted servers</button>
+<p class="dl-note">Chats go through the HorEYEuS relay, so servers never see your IP. The server you connect to supplies the chat app. Use servers you trust and compare safety numbers with your contacts.</p>
 </form></div>
 <script>
 (()=>{
@@ -53,6 +60,20 @@ window.setRecent=list=>{
  document.getElementById('rh').hidden=!list.length;
  for(const url of list){const b=document.createElement('button');b.type='button';b.textContent=url;
   b.addEventListener('click',()=>{u.value=url;e.textContent='';A.postMessage('connect '+url)});r.appendChild(b)}
+};
+const fo=document.getElementById('fo'), fn=document.getElementById('fn');
+const ok=u=>/^goudp:\\/\\/[a-z0-9.\\-\\[\\]:]+:[0-9]{1,5}\\/[a-z0-9_-]+$/i.test(u);
+const go=(text,url,cls)=>{const b=document.createElement('button');b.type='button';b.textContent=text;if(cls)b.className=cls;
+ b.addEventListener('click',()=>{e.textContent='';A.postMessage('connect '+url)});fo.appendChild(b)};
+document.getElementById('fb').addEventListener('click',()=>{fo.textContent='Looking\u2026';A.postMessage('find '+fn.value)});
+fn.addEventListener('keydown',ev=>{if(ev.key==='Enter'){ev.preventDefault();document.getElementById('fb').click()}});
+document.getElementById('hosted').addEventListener('click',()=>A.postMessage('hosted'));
+window.showFound=(p,msg)=>{
+ fo.textContent='';
+ if(!p){fo.textContent=msg||'';return}
+ if(p.home&&ok(p.home.url)&&/^[a-z0-9_.-]{1,32}$/.test(p.home.chatName))go('Chat with @'+p.name,p.home.url+'#dm='+p.home.chatName,'dl-dm');
+ for(const s of (p.servers||[]))if(ok(s.url))go('Join '+String(s.name).slice(0,40),s.url);
+ if(!fo.childNodes.length)fo.textContent='This profile shares nothing yet.';
 };
 A.postMessage('loaded');
 })();
