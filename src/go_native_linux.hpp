@@ -15,6 +15,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -199,7 +200,8 @@ inline void go_udp_start(const GoUdp& s, const std::string& data_dir, bool isola
         std::filesystem::create_directories(data_dir, ec);
     }
     std::signal(SIGPIPE, SIG_IGN);  // a helper that died must not take the browser with it
-    const gchar* argv[] = {helper.c_str(), s->url.c_str(), state.c_str(), nullptr};
+    const std::string base = goudp_base(s->url);  // "#dm=..." is for the page, not the helper
+    const gchar* argv[] = {helper.c_str(), base.c_str(), state.c_str(), nullptr};
     GError* error = nullptr;
     s->process = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error);
     if (!s->process) {
@@ -208,6 +210,7 @@ inline void go_udp_start(const GoUdp& s, const std::string& data_dir, bool isola
         s->remove_temp();
         return;
     }
+    if (const std::string dm = goudp_dm(s->url); !dm.empty()) go_udp_feed(s, "OPEN", dm);  // before the helper's lines
     s->input = g_subprocess_get_stdin_pipe(s->process);
     s->output = g_data_input_stream_new(g_subprocess_get_stdout_pipe(s->process));
     go_udp_read(s);
@@ -231,6 +234,62 @@ inline void go_udp_stop(const GoUdp& s, bool now) {
         (*held)->remove_temp();
         return 0;
     }, new GoUdp(s));
+}
+
+// "Run a server on this PC" (Linux). The stdin pipe stays open: chatd ends when the browser does.
+struct LocalChatd {
+    GSubprocess* process = nullptr;
+    GDataInputStream* output = nullptr;
+    std::string url;
+    bool stopped = false;
+    ~LocalChatd() {
+        if (output) g_object_unref(output);
+        if (process) g_object_unref(process);
+    }
+};
+using LocalChatdPtr = std::shared_ptr<LocalChatd>;
+
+// Starts chatd; on_url gets its goudp:// address once it is up, or "" with an error text.
+inline LocalChatdPtr local_chatd_start(const std::string& data_dir, std::function<void(const std::string& url, const std::string& err)> on_url) {
+    const std::string chatd = find_go_file(chatd_name()), app = find_go_file("app.wasm");
+    if (chatd.empty() || app.empty()) { on_url("", "The chat server is not installed (make go-udp)."); return nullptr; }
+    const std::string dir = (std::filesystem::path(data_dir) / "driftline-local").string();
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const auto args = local_chatd_argv(chatd, app, dir);
+    std::vector<const gchar*> argv;
+    for (const auto& a : args) argv.push_back(a.c_str());
+    argv.push_back(nullptr);
+    std::signal(SIGPIPE, SIG_IGN);
+    GError* error = nullptr;
+    auto s = std::make_shared<LocalChatd>();
+    s->process = g_subprocess_newv(argv.data(), G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE, &error);
+    if (!s->process) {
+        on_url("", error && error->message ? error->message : "Cannot start the chat server.");
+        if (error) g_error_free(error);
+        return nullptr;
+    }
+    s->output = g_data_input_stream_new(g_subprocess_get_stdout_pipe(s->process));
+    struct Ctx { LocalChatdPtr s; std::function<void(const std::string&, const std::string&)> cb; };
+    g_data_input_stream_read_line_async(s->output, 0, nullptr,
+        +[](GObject*, GAsyncResult* result, gpointer data) {
+            std::unique_ptr<Ctx> c(static_cast<Ctx*>(data));
+            gsize length = 0;
+            char* line = g_data_input_stream_read_line_finish(c->s->output, result, &length, nullptr);
+            const std::string url = line ? local_chatd_url(std::string(line, length)) : std::string();
+            if (line) g_free(line);
+            if (c->s->stopped) return;
+            c->s->url = url;
+            c->cb(url, url.empty() ? "The chat server stopped before it was up." : "");
+        },
+        new Ctx{s, std::move(on_url)});
+    return s;
+}
+
+inline void local_chatd_stop(const LocalChatdPtr& s) {
+    if (!s || s->stopped) return;
+    s->stopped = true;
+    if (s->process) g_subprocess_force_exit(s->process);
 }
 
 } // namespace horeyeus

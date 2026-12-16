@@ -18,7 +18,11 @@ import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.URL
+import java.net.URLEncoder
+import org.json.JSONObject
 
 // Driftline: the goudp:// encrypted chat of HOR EYE US as an Android app. One WebView shows either the
 // connect page (assets/connect.html) or a server's chat app inside the same shell the desktop browser uses
@@ -31,6 +35,8 @@ class MainActivity : Activity() {
     private var mode = Mode.CONNECT
     private var appUrl = ""
     private var dialAddress: String? = null
+    private var relayAddress: String? = null   // ip:port of the HorEYEuS relay for this chat, null = direct
+    private var dmName = ""                    // "#dm=" chat to open once signed in
     private var session: HelperSession? = null
     private var sessionId = 0          // lines of an older session are dropped
     private var failed = false
@@ -117,8 +123,46 @@ class MainActivity : Activity() {
         connectAddress = null
     }
 
-    // Validates, resolves the host with the system resolver (Go without cgo has none on Android), then
-    // opens the chat app. The helper accepts the server only with the key pinned in the address.
+    private fun resolve(host: String, port: Int): String? = try {
+        val ip = InetAddress.getAllByName(host.removePrefix("[").removeSuffix("]")).firstOrNull()?.hostAddress
+        if (ip == null) null else if (ip.contains(':')) "[$ip]:$port" else "$ip:$port"
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun httpGet(url: String): Pair<Int, String>? = try {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 6000
+        c.readTimeout = 6000
+        c.setRequestProperty("Accept", "application/json")
+        val code = c.responseCode
+        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+        code to body.take(64 * 1024)
+    } catch (_: Exception) {
+        null
+    }
+
+    // The relay horeyeus.com publishes, resolved to ip:port; cached for 6 hours. Every chat goes through
+    // it, so chat servers never see this phone's IP. Null while none is published (then: direct).
+    private fun relay(): String? {
+        val prefs = getSharedPreferences("relay", MODE_PRIVATE)
+        var addr = prefs.getString("addr", "") ?: ""
+        if (System.currentTimeMillis() - prefs.getLong("fetched", 0) > 6 * 3600_000L) {
+            val r = httpGet("https://horeyeus.com/api/driftline?action=relay")
+            if (r != null && r.first == 200) {
+                addr = try { JSONObject(r.second).optString("relay", "").takeIf { it != "null" } ?: "" } catch (_: Exception) { "" }
+                prefs.edit().putString("addr", addr).putLong("fetched", System.currentTimeMillis()).apply()
+            }
+        }
+        val colon = addr.lastIndexOf(':')
+        if (colon <= 0) return null
+        val port = addr.substring(colon + 1).toIntOrNull() ?: return null
+        return resolve(addr.substring(0, colon), port)
+    }
+
+    // Validates, resolves the host with the system resolver (Go without cgo has none on Android), looks
+    // up the relay, then opens the chat app. The helper accepts the server only with the key pinned in
+    // the address.
     private fun connect(raw: String) {
         val url = raw.trim()
         if (!GoUdp.isValidUrl(url)) {
@@ -128,30 +172,49 @@ class MainActivity : Activity() {
         }
         val (host, port) = GoUdp.hostPort(url)
         Thread({
-            val dial = try {
-                val ip = InetAddress.getAllByName(host).firstOrNull()?.hostAddress
-                if (ip == null) null else if (ip.contains(':')) "[$ip]:$port" else "$ip:$port"
-            } catch (_: Exception) {
-                null
-            }
+            val dial = resolve(host, port)
+            val relay = if (dial != null) relay() else null
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (dial == null) {
                     connectAddress = url
                     showConnect("Cannot find $host. Check the address and your connection.")
                 } else {
-                    openApp(url, dial)
+                    openApp(GoUdp.base(url), dial, relay, GoUdp.dm(url))
                 }
             }
         }, "goudp-resolve").start()
     }
 
-    private fun openApp(url: String, dial: String) {
+    // "Find someone": a public Driftline profile by HorEYEuS account name.
+    private fun find(name: String) {
+        val n = name.trim().removePrefix("@")
+        if (!Regex("^[A-Za-z0-9_.-]{1,40}$").matches(n)) {
+            js("window.showFound(null,'Type an account name.')")
+            return
+        }
+        Thread({
+            val r = httpGet("https://horeyeus.com/api/driftline?action=find&name=" + URLEncoder.encode(n, "UTF-8"))
+            val profile = if (r != null && r.first == 200) try { JSONObject(r.second).toString() } catch (_: Exception) { null } else null
+            val msg = when {
+                r == null -> "Could not reach horeyeus.com."
+                profile == null -> "No public Driftline profile for “$n”."
+                else -> ""
+            }
+            runOnUiThread {
+                if (mode == Mode.CONNECT && !isDestroyed) js("window.showFound(" + (profile ?: "null") + ",'" + GoUdp.jsEscape(msg) + "')")
+            }
+        }, "driftline-find").start()
+    }
+
+    private fun openApp(url: String, dial: String, relay: String?, dm: String) {
         stopSession()
         remember(url)
         mode = Mode.APP
         appUrl = url
         dialAddress = dial
+        relayAddress = relay
+        dmName = dm
         failed = false
         sessionId++
         web.loadDataWithBaseURL(url, asset("shell.html"), "text/html", "utf-8", null)
@@ -166,13 +229,14 @@ class MainActivity : Activity() {
         state.setExecutable(false, false); state.setExecutable(true, true)
         val id = sessionId
         session = try {
-            HelperSession(binary, appUrl, state, dialAddress,
+            HelperSession(binary, appUrl, state, dialAddress, relayAddress,
                 onLine = { line -> runOnUiThread { helperLine(id, line) } },
                 onExit = { runOnUiThread { helperExit(id) } })
         } catch (e: IOException) {
             feed("ERR", "Cannot start the chat helper: ${e.message}")
             null
         }
+        if (session != null && dmName.isNotEmpty()) feed("OPEN", dmName)  // before the helper's first line
     }
 
     private fun helperLine(id: Int, line: String) {
@@ -205,6 +269,11 @@ class MainActivity : Activity() {
             Mode.CONNECT -> when {
                 message == "loaded" -> connectPageLoaded()
                 message.startsWith("connect ") -> connect(message.substring(8))
+                message.startsWith("find ") -> find(message.substring(5))
+                message == "hosted" -> try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://horeyeus.com/#dl-hub")))
+                } catch (_: Exception) {
+                }
             }
             Mode.APP -> {
                 val line = GoUdp.commandFor(message, session?.queued() ?: 0) ?: return

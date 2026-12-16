@@ -16,6 +16,7 @@ class HelperSession(
     url: String,
     stateDir: File,
     dialAddress: String?,
+    relayAddress: String?,  // ip:port of the HorEYEuS relay, null to connect directly
     private val onLine: (String) -> Unit,
     private val onExit: () -> Unit,
 ) {
@@ -28,6 +29,8 @@ class HelperSession(
         val pb = ProcessBuilder(binary.absolutePath, url, stateDir.absolutePath)
             .redirectError(ProcessBuilder.Redirect.to(File("/dev/null")))
         if (dialAddress != null) pb.environment()["HOREYEUS_UDP_DIAL"] = dialAddress
+        // The helper cannot look up names here (Go without cgo), so the app gives it the relay itself.
+        pb.environment()["HOREYEUS_UDP_RELAY"] = relayAddress ?: "off"
         process = pb.start()  // IOException: the caller reports it
         Thread({ readLoop() }, "goudp-read").apply { isDaemon = true }.start()
         Thread({ writeLoop() }, "goudp-write").apply { isDaemon = true }.start()

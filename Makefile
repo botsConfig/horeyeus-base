@@ -82,9 +82,16 @@ build/horeyeus-udp: $(shell find goweb/udpchat -name '*.go' -o -name go.mod -o -
 	@mkdir -p build
 	cd goweb/udpchat && $(GOENV) CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o $(CURDIR)/$@ ./cmd/horeyeus-udp
 
-go-udp: build/horeyeus-udp
-	cd goweb/udpchat && $(GOENV) CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o $(CURDIR)/build/chatd ./cmd/chatd
-	cd goweb/udpchat && $(GOENV) GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags="-s -w" -o $(CURDIR)/build/app.wasm ./cmd/app
+# chatd + app.wasm: "Run a server on this PC" in the Driftline panel.
+build/chatd: $(shell find goweb/udpchat -name '*.go' -o -name go.mod -o -name go.sum)
+	@mkdir -p build
+	cd goweb/udpchat && $(GOENV) CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o $(CURDIR)/$@ ./cmd/chatd
+
+build/app.wasm: $(shell find goweb/udpchat -name '*.go' -o -name go.mod -o -name go.sum)
+	@mkdir -p build
+	cd goweb/udpchat && $(GOENV) GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags="-s -w" -o $(CURDIR)/$@ ./cmd/app
+
+go-udp: build/horeyeus-udp build/chatd build/app.wasm
 
 test: $(TEST_TARGET)
 	./$(TEST_TARGET)
@@ -95,7 +102,7 @@ $(TEST_TARGET): $(CORE_OBJS) tests/test_suite.cpp src/*.hpp
 
 # The Linux package carries the Go parts next to the binary, where the browser looks for them.
 ifneq ($(UNAME_S),Darwin)
-  PACKAGE_GO := build/goruntime.wasm build/horeyeus-udp
+  PACKAGE_GO := build/goruntime.wasm build/horeyeus-udp build/chatd build/app.wasm
 endif
 PACKAGE_FILE = dist/horeyeus-base-$(VERSION)-$(PLATFORM).tar.gz
 
@@ -116,6 +123,8 @@ install: $(TARGET) $(LAUNCHER_TARGET)
 	install -Dm755 $(LAUNCHER_TARGET) $(PREFIX)/bin/$(LAUNCHER_TARGET)
 	if [ -f build/goruntime.wasm ]; then install -Dm644 build/goruntime.wasm $(PREFIX)/share/horeyeus-base/goruntime.wasm; fi
 	if [ -f build/horeyeus-udp ]; then install -Dm755 build/horeyeus-udp $(PREFIX)/share/horeyeus-base/horeyeus-udp; fi
+	if [ -f build/chatd ]; then install -Dm755 build/chatd $(PREFIX)/share/horeyeus-base/chatd; fi
+	if [ -f build/app.wasm ]; then install -Dm644 build/app.wasm $(PREFIX)/share/horeyeus-base/app.wasm; fi
 	install -Dm644 assets/horeyeus-base.desktop $(PREFIX)/share/applications/horeyeus-base.desktop
 	install -Dm644 assets/horeyeus-mark.svg $(PREFIX)/share/icons/hicolor/scalable/apps/horeyeus-base.svg
 	@for sz in 48 64 128 256; do \
@@ -129,7 +138,7 @@ install: $(TARGET) $(LAUNCHER_TARGET)
 uninstall:
 	rm -f $(PREFIX)/bin/$(TARGET)
 	rm -f $(PREFIX)/bin/$(LAUNCHER_TARGET)
-	rm -f $(PREFIX)/share/horeyeus-base/goruntime.wasm $(PREFIX)/share/horeyeus-base/horeyeus-udp
+	rm -f $(PREFIX)/share/horeyeus-base/goruntime.wasm $(PREFIX)/share/horeyeus-base/horeyeus-udp $(PREFIX)/share/horeyeus-base/chatd $(PREFIX)/share/horeyeus-base/app.wasm
 	rm -f $(PREFIX)/share/applications/horeyeus-base.desktop
 	rm -f $(PREFIX)/share/icons/hicolor/scalable/apps/horeyeus-base.svg
 	rm -f $(PREFIX)/share/icons/hicolor/48x48/apps/horeyeus-base.png

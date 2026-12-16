@@ -28,6 +28,7 @@ import (
 	"horeyeus/udpchat/internal/chat"
 	"horeyeus/udpchat/internal/e2e"
 	"horeyeus/udpchat/internal/relay"
+	"horeyeus/udpchat/internal/relayinfo"
 	"horeyeus/udpchat/internal/wire"
 )
 
@@ -401,7 +402,7 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	h := &helper{addr: dialAddr, fp: fp, data: filepath.Join(os.Args[2], fp+".data"), relay: os.Getenv("HOREYEUS_UDP_RELAY")}
+	h := &helper{addr: dialAddr, fp: fp, data: filepath.Join(os.Args[2], fp+".data"), relay: relayinfo.Addr(os.Args[2])}
 	switch b, err := loadData(h.data); {
 	case err == nil:
 		emit("DATA", base64.StdEncoding.EncodeToString(b))

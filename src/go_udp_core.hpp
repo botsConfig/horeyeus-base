@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 #include <system_error>
 
 namespace horeyeus {
@@ -92,6 +93,28 @@ inline std::string go_udp_js_escape(const std::string& value) {
         text += c < 0x20 ? ' ' : static_cast<char>(c);
     }
     return text;
+}
+
+// "Run a server on this PC": a bundled chatd that registers with the HorEYEuS relay (reachable from
+// anywhere, no port forwarding; the LAN address while no relay is published) and stops when its
+// stdin closes, so it never outlives the browser.
+inline const char* chatd_name() {
+#if defined(_WIN32)
+    return "chatd.exe";
+#else
+    return "chatd";
+#endif
+}
+
+inline std::vector<std::string> local_chatd_argv(const std::string& chatd, const std::string& app, const std::string& dir) {
+    return {chatd, "-relay", "auto", "-exit-on-stdin-eof", "-listen", ":46433", "-app", app, "-data", dir};
+}
+
+// The address chatd prints when it is up, "" for any other line.
+inline std::string local_chatd_url(const std::string& line) {
+    std::string l = line;
+    while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+    return l.rfind("goudp://", 0) == 0 && l.size() <= 512 ? l : std::string();
 }
 
 } // namespace horeyeus

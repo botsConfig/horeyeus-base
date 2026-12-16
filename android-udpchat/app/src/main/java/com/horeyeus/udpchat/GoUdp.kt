@@ -12,8 +12,26 @@ object GoUdp {
 
     fun isGoUdpUrl(url: String) = url.length >= 8 && url.substring(0, 8).lowercase() == "goudp://"
 
-    // goudp://host:port/<fingerprint>, nothing else. The helper checks the fingerprint itself.
-    fun isValidUrl(url: String): Boolean {
+    private val chatName = Regex("^[a-z0-9_.-]{1,32}$")
+
+    fun isChatName(n: String) = chatName.matches(n)
+
+    // The address without "#dm=..." (what the helper connects to).
+    fun base(url: String) = url.substringBefore('#')
+
+    // The chat name in "#dm=<name>" (open a direct chat with that user), "" if none.
+    fun dm(url: String): String {
+        val hash = url.indexOf('#')
+        if (hash < 0 || !url.startsWith("#dm=", hash)) return ""
+        val n = url.substring(hash + 4)
+        return if (isChatName(n)) n else ""
+    }
+
+    // goudp://host:port/<fingerprint>, optionally "#dm=<chat name>", nothing else. The helper checks the
+    // fingerprint itself.
+    fun isValidUrl(full: String): Boolean {
+        if (full.contains('#') && dm(full).isEmpty()) return false
+        val url = base(full)
         if (!isGoUdpUrl(url) || url.length > 512) return false
         val slash = url.indexOf('/', 8)
         if (slash < 0 || slash + 1 >= url.length) return false
@@ -27,7 +45,8 @@ object GoUdp {
     }
 
     // Host (without [ ] for IPv6) and port of a valid address.
-    fun hostPort(url: String): Pair<String, Int> {
+    fun hostPort(full: String): Pair<String, Int> {
+        val url = base(full)
         val authority = url.substring(8, url.indexOf('/', 8))
         val colon = authority.lastIndexOf(':')
         return authority.substring(0, colon).removePrefix("[").removeSuffix("]") to authority.substring(colon + 1).toInt()

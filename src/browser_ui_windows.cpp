@@ -214,6 +214,7 @@ HFONT make_ui_font(int height, int weight) {
     return f;
 }
 
+constexpr UINT kMsgLocalChatd = WM_APP + 15; // LPARAM: GoUdpLineMsg* from the local chatd (tab_id unused)
 constexpr UINT kMsgGoUdp = WM_APP + 14;     // LPARAM: GoUdpLineMsg* (heap, owned by the receiver)
 struct GoUdpLineMsg { int tab_id; uint64_t serial; std::string line; bool eof; };
 constexpr UINT kMsgCloseTab = WM_APP + 13;  // WPARAM: WinTab::id (deferred close from inside a tab's own handler)
@@ -324,6 +325,10 @@ struct BrowserApp::Impl {
     WinTab* cur = nullptr;
     int next_tab_id = 1;
     uint64_t next_udp_serial = 1;  // goudp:// helper sessions, see WinTab::udp_serial
+    // "Run a server on this PC" (Driftline): a bundled chatd, stopped with the browser.
+    std::shared_ptr<GoUdpProcess> local_chatd;
+    std::string local_chatd_addr;  // its goudp:// address once it is up
+    uint64_t local_chatd_serial = 0;
     std::vector<std::string> closed_tabs;  // capped at 30, like Linux closed_tabs_stack_
     std::string fallback_url = "horeyeus://home/";
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);  // cleared in WM_DESTROY
@@ -764,12 +769,54 @@ struct BrowserApp::Impl {
         const int tab_id = t->id;
         const uint64_t serial = t->udp_serial;
         std::string err;
-        t->udp = GoUdpProcess::start(helper, t->url, state.string(),
+        t->udp = GoUdpProcess::start(helper, goudp_base(t->url), state.string(),
             [target, tab_id, serial](std::string line, bool eof) {
                 auto* m = new GoUdpLineMsg{tab_id, serial, std::move(line), eof};
                 if (!PostMessageW(target, kMsgGoUdp, 0, reinterpret_cast<LPARAM>(m))) delete m;  // window gone
             }, err);
         if (!t->udp) go_udp_feed(t, "ERR", err);
+        else if (const std::string dm = goudp_dm(t->url); !dm.empty()) go_udp_feed(t, "OPEN", dm);  // before the helper's lines
+    }
+
+    void local_chatd_start() {
+        if (local_chatd && !local_chatd_addr.empty()) {
+            copy_text_win32(hwnd, local_chatd_addr);
+            set_toast("Your server is running: " + local_chatd_addr + " (address copied)");
+            open_tab(local_chatd_addr, true);
+            return;
+        }
+        if (local_chatd) return;  // starting
+        const std::string chatd = find_go_file(chatd_name()), app = find_go_file("app.wasm");
+        if (chatd.empty() || app.empty()) { set_toast("Driftline server: chatd.exe is not installed next to the browser."); return; }
+        std::error_code ec;
+        const std::filesystem::path dir = std::filesystem::path(UserConfig::data_root_dir()) / "driftline-local";
+        std::filesystem::create_directories(dir, ec);
+        HWND target = hwnd;
+        const uint64_t serial = ++local_chatd_serial;
+        std::string err;
+        local_chatd = GoUdpProcess::start_argv(local_chatd_argv(chatd, app, dir.string()),
+            [target, serial](std::string line, bool eof) {
+                auto* m = new GoUdpLineMsg{-1, serial, std::move(line), eof};
+                if (!PostMessageW(target, kMsgLocalChatd, 0, reinterpret_cast<LPARAM>(m))) delete m;
+            }, err);
+        set_toast(local_chatd ? "Starting your Driftline server..." : "Driftline server: " + err);
+    }
+
+    void local_chatd_line(const GoUdpLineMsg& m) {
+        if (m.serial != local_chatd_serial || !local_chatd) return;
+        if (m.eof) {
+            local_chatd.reset();
+            if (local_chatd_addr.empty()) set_toast("Driftline server: it stopped before it was up.");
+            local_chatd_addr.clear();
+            return;
+        }
+        if (!local_chatd_addr.empty()) return;
+        const std::string url = local_chatd_url(m.line);
+        if (url.empty()) return;
+        local_chatd_addr = url;
+        copy_text_win32(hwnd, url);
+        set_toast("Your server is running: " + url + " (address copied, share it to invite people)");
+        open_tab(url, true);
     }
 
     // A helper line, on the UI thread.
@@ -942,6 +989,12 @@ struct BrowserApp::Impl {
         if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate("horeyeus://settings/?tab=privacy");return;}
         if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate("horeyeus://settings/?tab=privacy");return;}
         if(msg=="history_clear:") {privacy.clear_history();navigate("horeyeus://history/");return;}
+        if(msg=="driftline_local_start" && tab->url.rfind("horeyeus://home",0)==0) {local_chatd_start();return;}
+        if(msg=="driftline_local_stop" && tab->url.rfind("horeyeus://home",0)==0) {
+            if(local_chatd)local_chatd->stop(false);
+            local_chatd.reset();local_chatd_addr.clear();++local_chatd_serial;
+            set_toast("Your Driftline server is stopped.");return;
+        }
         if(msg.rfind("account_sync:",0)==0) {
             std::string p=msg.substr(13),u=extract_json_str_win(p,"username"),t=extract_json_str_win(p,"token");
             if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(tab->internal_doc)navigate("horeyeus://account/");set_toast("Signed in -> @"+u);}
@@ -1765,6 +1818,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             if (s) { SetWindowTextW(impl->toast_lbl, to_wide(*s).c_str()); delete s; }
             return 0;
         }
+        case kMsgLocalChatd: {
+            std::unique_ptr<GoUdpLineMsg> m(reinterpret_cast<GoUdpLineMsg*>(lp));
+            if (m && *impl->alive) impl->local_chatd_line(*m);
+            return 0;
+        }
         case kMsgGoUdp: {
             std::unique_ptr<GoUdpLineMsg> m(reinterpret_cast<GoUdpLineMsg*>(lp));
             if (m && *impl->alive) impl->go_udp_line(*m);
@@ -1772,6 +1830,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
         }
         case WM_DESTROY:
             *impl->alive = false;
+            if (impl->local_chatd) impl->local_chatd->stop(true);
             for (auto& tb : impl->tabs) {
                 impl->go_udp_stop(tb.get(), false);
                 *tb->alive = false;

@@ -542,6 +542,13 @@ inline std::string driftline_panel_html() {
 <input id="dlp-url" type="text" autocomplete="off" spellcheck="false" placeholder="goudp://host:port/fingerprint">
 <p class="dlp-err" id="dlp-err" role="alert"></p>
 <div class="dlp-row"><button type="submit" class="dlp-go">Open chat &rarr;</button><button type="button" onclick="hideDriftline()">Close</button></div>
+<h3 class="dlp-h">Find someone</h3>
+<div class="dlp-row"><label class="sr-only" for="dlp-find">HorEYEuS account name</label><input id="dlp-find" type="text" autocomplete="off" spellcheck="false" placeholder="HorEYEuS account name" maxlength="40"><button type="button" onclick="findDriftline()">Find</button></div>
+<div id="dlp-found" aria-live="polite"></div>
+<h3 class="dlp-h">Your own server</h3>
+<div class="dlp-row"><button type="button" onclick="post('driftline_local_start')">Run a server on this PC</button><button type="button" onclick="post('driftline_local_stop')">Stop it</button></div>
+<p class="dlp-note">It runs while the browser is open and is reachable from anywhere through the HorEYEuS relay, no port forwarding. Its address is copied for you to share.</p>
+<p class="dlp-note"><a href="https://horeyeus.com/#dl-hub">Create up to 5 free hosted servers</a> and set up your public profile on horeyeus.com. Chat traffic goes through the HorEYEuS relay, so servers never see your IP.</p>
 <p class="dlp-note">On Android: get the Driftline app from the <a href="https://horeyeus.com/fdroid/repo">F-Droid repo</a> or as a <a href="https://horeyeus.com/fdroid/repo/com.horeyeus.udpchat_1.apk">direct .apk</a>.</p>
 <a id="dlp-link" hidden></a>
 </form></div>
@@ -550,6 +557,7 @@ inline std::string driftline_panel_html() {
 .dlp-card h2{margin:0;font-size:20px}.dlp-card p{margin:0;font-size:13px;color:var(--muted)}.dlp-card a{color:var(--accent)}
 .dlp-card input{background:var(--bg);color:var(--fg);border:1px solid var(--border);padding:12px;font:13px monospace}
 .dlp-row{display:flex;gap:8px}.dlp-row button{padding:10px 14px;border:1px solid var(--border);background:var(--bg);color:var(--fg)}
+.dlp-row input{flex:1;min-width:0}.dlp-h{margin:8px 0 0;font-size:14px}#dlp-found a{display:block;margin:4px 0}#dlp-found .dlp-dm{font-weight:700}
 .dlp-row .dlp-go{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:700}.dlp-err{color:#ff6b6b!important;min-height:1em}</style>
 <script>
 function showDriftline(){const d=document.getElementById('driftline');d.hidden=false;document.getElementById('dlp-err').textContent='';document.getElementById('dlp-url').focus();}
@@ -558,6 +566,22 @@ function openDriftline(){
  const u=document.getElementById('dlp-url').value.trim();
  if(u.length>512||!/^goudp:\/\/[a-z0-9.\-\[\]:]+:[0-9]{1,5}\/[a-z0-9_-]+$/i.test(u)){document.getElementById('dlp-err').textContent='That is not a goudp://host:port/fingerprint address.';return false;}
  const a=document.getElementById('dlp-link');a.href=u;a.click();return false;
+}
+async function findDriftline(){
+ const box=document.getElementById('dlp-found');box.textContent='Looking\u2026';
+ const name=document.getElementById('dlp-find').value.trim().replace(/^@/,'');
+ if(!/^[A-Za-z0-9_.-]{1,40}$/.test(name)){box.textContent='Type an account name.';return;}
+ const ok=u=>/^goudp:\/\/[a-z0-9.\-\[\]:]+:[0-9]{1,5}\/[a-z0-9_-]+$/i.test(u);
+ const link=(text,href,cls)=>{const a=document.createElement('a');a.textContent=text;a.href=href;if(cls)a.className=cls;return a;};
+ try{
+  const r=await fetch('https://horeyeus.com/api/driftline?action=find&name='+encodeURIComponent(name));
+  box.textContent='';
+  if(!r.ok){box.textContent='No public Driftline profile for \u201c'+name+'\u201d.';return;}
+  const p=await r.json();
+  if(p.home&&ok(p.home.url)&&/^[a-z0-9_.-]{1,32}$/.test(p.home.chatName))box.appendChild(link('Chat with @'+p.name+' \u2192',p.home.url+'#dm='+p.home.chatName,'dlp-dm'));
+  for(const s of (p.servers||[]))if(ok(s.url))box.appendChild(link('Join '+String(s.name).slice(0,40)+' \u2192',s.url));
+  if(!box.childNodes.length)box.textContent='This profile shares nothing yet.';
+ }catch(_){box.textContent='Could not reach horeyeus.com.';}
 }
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.getElementById('driftline').hidden)hideDriftline();});
 </script>)DLP";

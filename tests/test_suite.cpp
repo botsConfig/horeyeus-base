@@ -565,6 +565,21 @@ int main(int argc, char** argv) {
         }
     }
 
+    // goudp:// "#dm=<chat name>" links (direct chats from Driftline profiles).
+    {
+        const std::string base = "goudp://203.0.113.5:20001/" + std::string(43, 'A');
+        CHECK(horeyeus::is_valid_goudp_url(base + "#dm=alice.b_1-x"), "goudp #dm link is valid");
+        CHECK(horeyeus::goudp_dm(base + "#dm=alice") == "alice" && horeyeus::goudp_base(base + "#dm=alice") == base,
+              "goudp #dm split");
+        for (const std::string& bad : {base + "#dm=", base + "#dm=Alice", base + "#dm=a b", base + "#x=alice",
+                                       base + "#dm=" + std::string(33, 'a'), base + "#dm=a'b"}) {
+            CHECK(!horeyeus::is_valid_goudp_url(bad), "invalid goudp fragment rejected: " + bad);
+        }
+        CHECK(horeyeus::goudp_dm(base).empty() && horeyeus::goudp_base(base) == base, "goudp without #dm");
+        horeyeus::UserConfig dcfg;
+        CHECK(horeyeus::normalize_browser_input(base + "#dm=alice", dcfg) == base + "#dm=alice", "#dm link passes the address bar");
+    }
+
     // 2. All 7 High-Contrast Themes round-trip & cycle
     {
         horeyeus::UserConfig ucfg;

@@ -19,6 +19,16 @@ class GoUdpTest {
         }
     }
 
+    @Test fun directChatLinks() {
+        val base = "goudp://203.0.113.5:20001/$print"
+        assertTrue(GoUdp.isValidUrl("$base#dm=alice.b_1"))
+        assertEquals("alice", GoUdp.dm("$base#dm=alice"))
+        assertEquals(base, GoUdp.base("$base#dm=alice"))
+        for (bad in listOf("$base#dm=", "$base#dm=Alice", "$base#x=a", "$base#dm=" + "a".repeat(33))) assertFalse(bad, GoUdp.isValidUrl(bad))
+        assertEquals("" , GoUdp.dm(base))
+        assertEquals("203.0.113.5" to 20001, GoUdp.hostPort("$base#dm=alice"))
+    }
+
     @Test fun hostPort() {
         assertEquals("chat.example.org" to 4433, GoUdp.hostPort("goudp://chat.example.org:4433/$print"))
         assertEquals("::1" to 9, GoUdp.hostPort("goudp://[::1]:9/$print"))

@@ -419,6 +419,7 @@ BrowserApp::~BrowserApp() {
     for (const auto& t : tabs_) go_udp_stop(t->udp, t->isolated);
     if (css_provider_) { g_object_unref(css_provider_); css_provider_ = nullptr; }
     if (url_suggestions_) { g_object_unref(url_suggestions_); url_suggestions_ = nullptr; }
+    local_chatd_stop(local_chatd_);
     if (ucm_) { g_object_unref(ucm_); ucm_ = nullptr; }
     if (web_ctx_) { g_object_unref(web_ctx_); web_ctx_ = nullptr; }
     if (wdm_) { g_object_unref(wdm_); wdm_ = nullptr; }
@@ -4557,6 +4558,25 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->switch_reskin(msg.substr(14));
     } else if (trusted && msg.rfind("reskin_vote:", 0) == 0) {
         app->send_reskin_vote(msg.substr(12));
+    } else if (trusted && msg == "driftline_local_start" && source_uri.rfind("horeyeus://home", 0) == 0) {
+        if (app->local_chatd_ && !app->local_chatd_->stopped && !app->local_chatd_->url.empty()) {
+            app->copy_text_to_clipboard(app->local_chatd_->url);
+            app->show_status_toast("Your server is running: " + app->local_chatd_->url + " (address copied)", 9000);
+            app->open_tab(app->local_chatd_->url, true);
+        } else if (!app->local_chatd_ || app->local_chatd_->stopped) {
+            app->show_status_toast("Starting your Driftline server\u2026", 4000);
+            app->local_chatd_ = local_chatd_start(UserConfig::data_root_dir(), [app](const std::string& url, const std::string& err) {
+                if (!app_alive_flag() || !app_alive_flag()->load()) return;
+                if (url.empty()) { app->show_status_toast("Driftline server: " + err, 8000); return; }
+                app->copy_text_to_clipboard(url);
+                app->show_status_toast("Your server is running: " + url + " (address copied, share it to invite people)", 12000);
+                app->open_tab(url, true);
+            });
+        }
+    } else if (trusted && msg == "driftline_local_stop" && source_uri.rfind("horeyeus://home", 0) == 0) {
+        local_chatd_stop(app->local_chatd_);
+        app->local_chatd_.reset();
+        app->show_status_toast("Your Driftline server is stopped.", 4000);
     } else if (trusted && msg == "reskins_done") {
         app->config_.beta.prompted = true;
         app->config_.save();
