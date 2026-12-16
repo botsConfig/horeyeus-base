@@ -552,6 +552,19 @@ int main(int argc, char** argv) {
         CHECK(suggest_from_history(h, "g", 2).size() == 2, "history suggest: limit");
     }
 
+    // Start page: Driftline button and panel in every home layout.
+    {
+        horeyeus::UserConfig hc;
+        horeyeus::BookmarkManager hbm;
+        for (const char* layout : {"classic", "dock", "centered", "cards", "hud", "panels"}) {
+            hc.beta.set(horeyeus::beta::kHome, layout);
+            const std::string html = horeyeus::build_home_page_html(hbm, hc);
+            CHECK(html.find("DRIFTLINE CHAT") != std::string::npos && html.find("id=\"driftline\"") != std::string::npos &&
+                      html.find("function openDriftline") != std::string::npos,
+                  std::string("Driftline button and panel on the ") + layout + " start page");
+        }
+    }
+
     // 2. All 7 High-Contrast Themes round-trip & cycle
     {
         horeyeus::UserConfig ucfg;
