@@ -27,6 +27,7 @@ import (
 
 	"horeyeus/udpchat/internal/chat"
 	"horeyeus/udpchat/internal/e2e"
+	"horeyeus/udpchat/internal/relay"
 	"horeyeus/udpchat/internal/wire"
 )
 
@@ -159,6 +160,7 @@ type link struct {
 
 type helper struct {
 	addr, fp string
+	relay    string // host:port of the HorEYEuS relay, "" to connect directly
 	data     string // where the app's blob is kept
 	gotApp   bool
 
@@ -186,7 +188,7 @@ func (h *helper) dial() (*link, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, err := quic.DialAddr(ctx, h.addr, tc, &quic.Config{KeepAlivePeriod: wire.KeepAlive, MaxIdleTimeout: wire.IdleTimeout, MaxIncomingStreams: -1, MaxIncomingUniStreams: -1})
+	conn, err := h.dialQUIC(ctx, tc)
 	if mismatch.Load() {
 		fatal(errors.New("server key does not match the fingerprint in the URL"))
 	}
@@ -333,6 +335,37 @@ func (h *helper) stdin(r io.Reader) {
 	}
 }
 
+// dialQUIC connects directly, or through the HorEYEuS relay when HOREYEUS_UDP_RELAY is set: then the
+// chat server sees the relay's address, never the user's. The key pin still decides whom we talk to.
+func (h *helper) dialQUIC(ctx context.Context, tc *tls.Config) (*quic.Conn, error) {
+	qc := &quic.Config{KeepAlivePeriod: wire.KeepAlive, MaxIdleTimeout: wire.IdleTimeout, MaxIncomingStreams: -1, MaxIncomingUniStreams: -1}
+	if h.relay == "" {
+		return quic.DialAddr(ctx, h.addr, tc, qc)
+	}
+	target, err := net.ResolveUDPAddr("udp", h.addr)
+	if err != nil {
+		return nil, err
+	}
+	fc, err := relay.Forward(h.relay)
+	if err != nil {
+		return nil, err
+	}
+	qc.InitialPacketSize, qc.DisablePathMTUDiscovery = wire.RelayPacketSize, true
+	tr := &quic.Transport{Conn: fc}
+	conn, err := tr.Dial(ctx, target, tc, qc)
+	if err != nil {
+		tr.Close()
+		fc.Close()
+		return nil, err
+	}
+	go func() {
+		<-conn.Context().Done()
+		tr.Close()
+		fc.Close()
+	}()
+	return conn, nil
+}
+
 // dialOverride lets a caller that resolved the URL's host itself (Android: Go without cgo has no
 // system resolver there) give the IP to dial. Only an IP literal with the URL's own port is accepted;
 // the server is still accepted only with the pinned key.
@@ -368,7 +401,7 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	h := &helper{addr: dialAddr, fp: fp, data: filepath.Join(os.Args[2], fp+".data")}
+	h := &helper{addr: dialAddr, fp: fp, data: filepath.Join(os.Args[2], fp+".data"), relay: os.Getenv("HOREYEUS_UDP_RELAY")}
 	switch b, err := loadData(h.data); {
 	case err == nil:
 		emit("DATA", base64.StdEncoding.EncodeToString(b))
