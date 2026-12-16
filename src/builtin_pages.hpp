@@ -526,13 +526,51 @@ inline std::string beta_home_rail_note_html(const AccountSession& acc, size_t sa
     return o.str();
 }
 
+
+// Driftline: the goudp:// encrypted chat. A start-page button opens this panel; "Open chat" follows a
+// real link (each port opens goudp:// only from a user's click) and the Android app is linked below.
+inline std::string driftline_button_html() {
+    return "<button type=\"button\" class=\"theme-link\" onclick=\"showDriftline()\" aria-haspopup=\"dialog\">DRIFTLINE CHAT</button>";
+}
+
+inline std::string driftline_panel_html() {
+    return R"DLP(<div id="driftline" class="dlp" role="dialog" aria-modal="true" aria-labelledby="dlp-title" hidden onclick="if(event.target===this)hideDriftline()">
+<form class="dlp-card" onsubmit="return openDriftline()">
+<h2 id="dlp-title">Driftline</h2>
+<p>End-to-end encrypted chat over goudp://. Paste the address of a chat server:</p>
+<label class="sr-only" for="dlp-url">Server address</label>
+<input id="dlp-url" type="text" autocomplete="off" spellcheck="false" placeholder="goudp://host:port/fingerprint">
+<p class="dlp-err" id="dlp-err" role="alert"></p>
+<div class="dlp-row"><button type="submit" class="dlp-go">Open chat &rarr;</button><button type="button" onclick="hideDriftline()">Close</button></div>
+<p class="dlp-note">On Android: get the Driftline app from the <a href="https://horeyeus.com/fdroid/repo">F-Droid repo</a> or as a <a href="https://horeyeus.com/fdroid/repo/com.horeyeus.udpchat_1.apk">direct .apk</a>.</p>
+<a id="dlp-link" hidden></a>
+</form></div>
+<style>button.theme-link{background:transparent;cursor:pointer;font-family:inherit}.dlp{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:rgba(0,0,0,.6)}.dlp[hidden]{display:none}
+.dlp-card{width:min(460px,92vw);background:var(--panel);color:var(--fg);border:1px solid var(--border);padding:22px;display:flex;flex-direction:column;gap:10px}
+.dlp-card h2{margin:0;font-size:20px}.dlp-card p{margin:0;font-size:13px;color:var(--muted)}.dlp-card a{color:var(--accent)}
+.dlp-card input{background:var(--bg);color:var(--fg);border:1px solid var(--border);padding:12px;font:13px monospace}
+.dlp-row{display:flex;gap:8px}.dlp-row button{padding:10px 14px;border:1px solid var(--border);background:var(--bg);color:var(--fg)}
+.dlp-row .dlp-go{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:700}.dlp-err{color:#ff6b6b!important;min-height:1em}</style>
+<script>
+function showDriftline(){const d=document.getElementById('driftline');d.hidden=false;document.getElementById('dlp-err').textContent='';document.getElementById('dlp-url').focus();}
+function hideDriftline(){document.getElementById('driftline').hidden=true;}
+function openDriftline(){
+ const u=document.getElementById('dlp-url').value.trim();
+ if(u.length>512||!/^goudp:\/\/[a-z0-9.\-\[\]:]+:[0-9]{1,5}\/[a-z0-9_-]+$/i.test(u)){document.getElementById('dlp-err').textContent='That is not a goudp://host:port/fingerprint address.';return false;}
+ const a=document.getElementById('dlp-link');a.href=u;a.click();return false;
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.getElementById('driftline').hidden)hideDriftline();});
+</script>)DLP";
+}
+
 inline std::string beta_home_topline_html(const UserConfig& cfg, const AccountSession& acc, const std::string& eyebrow) {
     std::ostringstream o;
     o << "<header class=\"topline\"><span class=\"eyebrow\">" << eyebrow << "</span><div class=\"toplinks\">"
       << "<a class=\"theme-link\" href=\"horeyeus://settings/?tab=reskins\">Reskin: " << html_escape(reskin_display_name(cfg.beta.preset)) << " &middot; Switch</a>"
       << "<a class=\"theme-link\" href=\"horeyeus://account/\">"
       << (acc.is_signed_in() ? ("@" + html_escape(acc.username) + " &middot; Karma " + std::to_string(acc.karma)) : std::string("SIGN IN / ACCOUNT"))
-      << "</a><a class=\"theme-link\" href=\"horeyeus://settings/?tab=themes\">THEME / " << html_escape(cfg.theme_name()) << "</a></div></header>";
+      << "</a><a class=\"theme-link\" href=\"horeyeus://settings/?tab=themes\">THEME / " << html_escape(cfg.theme_name()) << "</a>"
+      << driftline_button_html() << "</div></header>";
     return o.str();
 }
 
@@ -857,7 +895,7 @@ inline std::string build_beta_home_html(const std::string& layout,
             << beta_home_topline_html(cfg, acc, "HorEYEuS // Workspace") << hero << search << body_tail << beta_home_footer_html()
             << "</main><aside class=\"panel p-ext\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Extensions") << "</aside></div>";
     }
-    out << "</body></html>";
+    out << driftline_panel_html() << "</body></html>";
     return out.str();
 }
 
@@ -922,7 +960,8 @@ kbd{font:11px monospace;border:1px solid var(--border);padding:1px 5px;color:var
         << "<a class=\"theme-link\" href=\"horeyeus://account/\">"
         << (acc.is_signed_in() ? ("@" + html_escape(acc.username) + " &middot; Karma " + std::to_string(acc.karma)) : "SIGN IN / ACCOUNT")
         << "</a>"
-        << "<a class=\"theme-link\" href=\"horeyeus://settings/?tab=themes\">THEME / " << html_escape(cfg.theme_name()) << "</a></div></header>"
+        << "<a class=\"theme-link\" href=\"horeyeus://settings/?tab=themes\">THEME / " << html_escape(cfg.theme_name()) << "</a>"
+        << driftline_button_html() << "</div></header>"
         << R"HOME(<section class="hero" aria-labelledby="welcome"><span class="eyebrow">Sacred Geometry &middot; Zero Telemetry</span><h1 id="welcome">Explore the web.<br><span>Keep your own perspective.</span></h1><p>A fast, high-contrast browser inspired by ancient clarity: every privacy control, per-site data saving toggle, download manager, and creative workspace is built right into Settings.</p></section>
 <section aria-label="Web search"><div class="search-panel"><form class="search-box" onsubmit="return goSearch();"><label class="sr-only" for="q">Search the web or enter a web address</label><input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Search or enter a web address"><button class="go" type="submit">Go &rarr;</button></form><div class="engines"><span>SEARCH WITH</span>
 )HOME";
@@ -954,7 +993,7 @@ kbd{font:11px monospace;border:1px solid var(--border);padding:1px 5px;color:var
         << "<span><kbd>Ctrl+M</kbd> Mute tab</span><a href=\"horeyeus://settings/\"><kbd>Ctrl+,</kbd> Settings &rarr;</a>";
     out << "</div><footer><span>HorEYEuS &middot; 100% FREE DESKTOP BROWSER &middot; NO BUILT-IN AI</span>"
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All Rights Reserved</span>"
-        << "</footer></main></div></body></html>";
+        << "</footer></main></div>" << driftline_panel_html() << "</body></html>";
     return out.str();
 }
 
