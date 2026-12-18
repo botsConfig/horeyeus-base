@@ -73,6 +73,9 @@ try {
   Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
   curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP\old-setup.exe" "https://horeyeus.com/api/download?edition=base&os=windows"
   Install "$env:RUNNER_TEMP\old-setup.exe"
+  # Releases before 2.3.0 install to "Programs\HOR EYE US"; the update keeps that folder (same AppId).
+  $legacyDir = Join-Path $env:LOCALAPPDATA "Programs\HOR EYE US"
+  if (-not (Test-Path "$dir\horeyeus-launcher.exe") -and (Test-Path "$legacyDir\horeyeus-launcher.exe")) { $dir = $legacyDir }
   $old = & "$dir\horeyeus-launcher.exe" --version
   Write-Host "public release installed: $old"
   Copy-Item $NewSetup "$web\Horeyeus-Base-Setup-x64.exe"

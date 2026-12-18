@@ -67,6 +67,9 @@ shot 03-https; stop_all
 sudo rm -rf "$APP"; sudo pkgutil --forget org.horeyeus.base >/dev/null 2>&1; rm -rf "$DATA"
 curl -fsSL --retry 3 -o "$WEB/old.pkg" "https://horeyeus.com/api/download?edition=base&os=$OS_QUERY"
 sudo installer -pkg "$WEB/old.pkg" -target /; check "public release installs" $?
+# Releases before 2.3.0 are "HOR EYE US.app"; the launcher update keeps that bundle.
+NEW_APP="$APP"
+if [ ! -d "$APP" ] && [ -d "/Applications/HOR EYE US.app" ]; then APP="/Applications/HOR EYE US.app"; BIN="$APP/Contents/MacOS"; fi
 echo "public release installed: $("$BIN/horeyeus-launcher" --version)"
 seed
 key=macos_arm64; [ "$OS_QUERY" = macos-x64 ] && key=macos_x64
@@ -92,7 +95,8 @@ shot 05-reopen; stop_all
 sudo touch "$APP/Contents/stale"; echo keep > "$DATA/user-data-marker"
 [ -d "$DATA/app" ]; check "reinstall: an updater copy exists beforehand" $?
 sudo installer -pkg "$NEW" -target /; check "reinstall: installer exit 0" $?
-[ ! -e "$APP/Contents/stale" ] && [ -x "$BIN/horeyeus-launcher" ]; check "reinstall: app replaced" $?
+OLD_APP="$APP"; APP="$NEW_APP"; BIN="$APP/Contents/MacOS"
+[ ! -e "$OLD_APP/Contents/stale" ] && [ -x "$BIN/horeyeus-launcher" ]; check "reinstall: app replaced" $?
 [ ! -e "$DATA/app" ] && [ ! -e "$DATA/installed_version.ini" ]; check "reinstall: updater copy removed" $?
 [ -f "$DATA/user-data-marker" ]; check "reinstall: user data kept" $?
 open "$APP"; sleep 40
