@@ -28,7 +28,7 @@ inline constexpr size_t kGoUdpMaxLine = 96u * 1024 * 1024;
 inline constexpr size_t kGoUdpMaxQueued = 4u * 1024 * 1024;
 
 struct GoUdpLine {
-    std::string kind;   // ID, DATA, APP, MSG, STATE or ERR
+    std::string kind;   // ID, DATA, APP, MSG, DGRAM, STATE or ERR
     std::string value;
     bool fatal = false;  // ERR: the helper is giving up
 };
@@ -40,7 +40,7 @@ inline std::optional<GoUdpLine> go_udp_filter_line(const std::string& line) {
     out.kind = line.substr(0, space);
     out.value = space == std::string::npos ? std::string() : line.substr(space + 1);
     if (!out.value.empty() && out.value.back() == '\r') out.value.pop_back();
-    if (out.kind == "ID" || out.kind == "DATA" || out.kind == "APP" || out.kind == "MSG") {
+    if (out.kind == "ID" || out.kind == "DATA" || out.kind == "APP" || out.kind == "MSG" || out.kind == "DGRAM") {
         if (!is_base64(out.value)) return std::nullopt;
         return out;
     }
@@ -53,15 +53,18 @@ inline std::optional<GoUdpLine> go_udp_filter_line(const std::string& line) {
     return std::nullopt;
 }
 
-// A page message ("ready", "send <b64>", "save <b64>") -> the helper stdin line, "" to drop it.
+// A page message ("ready", "send <b64>", "save <b64>", "dgram <b64>": call media) -> the helper stdin line,
+// "" to drop it.
 // "ready" maps to "READY" and never reaches the helper: the caller starts the helper instead.
 inline std::string go_udp_command_for(const std::string& message, size_t queued) {
     if (message == "ready") return "READY";
     std::string command, payload;
     if (message.rfind("send ", 0) == 0) { command = "MSG"; payload = message.substr(5); }
     else if (message.rfind("save ", 0) == 0) { command = "SAVE"; payload = message.substr(5); }
+    else if (message.rfind("dgram ", 0) == 0) { command = "DGRAM"; payload = message.substr(6); }
     else return {};
-    const size_t limit = command == "SAVE" ? 1400000 : 87400;  // base64 of 1 MiB, of 64 KiB
+    // base64 of 1 MiB, of a 1150-byte datagram, of 64 KiB
+    const size_t limit = command == "SAVE" ? 1400000 : command == "DGRAM" ? 1536 : 87400;
     if (payload.empty() || payload.size() > limit || !is_base64(payload) || queued > kGoUdpMaxQueued) return {};
     return command + " " + payload + "\n";
 }
@@ -95,7 +98,7 @@ inline std::string go_udp_js_escape(const std::string& value) {
     return text;
 }
 
-// "Run a server on this PC": a bundled chatd that registers with the HorEYEuS relay (reachable from
+// "Run a server on this PC": a bundled chatd that registers with the Prowseir relay (reachable from
 // anywhere, no port forwarding; the LAN address while no relay is published) and stops when its
 // stdin closes, so it never outlives the browser.
 inline const char* chatd_name() {

@@ -1,9 +1,9 @@
 /* Driftline chat - self-contained, no external assets. Prefix: dl- */
 :root{
-  --bg:#0f1218; --panel:#161b24; --panel2:#1d2430; --line:#2a3240;
-  --text:#e6e9ef; --muted:#8b95a7; --accent:#4fb3a9; --accent-ink:#0b1a18;
-  --mine:#21443f; --theirs:#232b38; --ok:#3ecf8e; --warn:#f0b429; --bad:#ef5d5d;
-  --r:12px; --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --bg:#160f26; --panel:#25173d; --panel2:#301f4e; --line:#5e457d;
+  --text:#fffaff; --muted:#d6cae7; --accent:#f2e75a; --accent-ink:#1f1438;
+  --mine:#4b2879; --theirs:#2b1c44; --ok:#5ef2c2; --warn:#ffd24c; --bad:#ff6b8b;
+  --r:14px; --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:ui-monospace,"DejaVu Sans Mono",monospace;
 }
 *{box-sizing:border-box}
@@ -34,8 +34,8 @@ button{cursor:pointer;border:0;background:none}
 .dl-item{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;padding:6px 8px;border-radius:10px;text-align:left}
 .dl-item:hover{background:var(--panel2)}
 .dl-item.is-active{background:var(--panel2);box-shadow:inset 3px 0 0 var(--accent)}
-.dl-avatar{position:relative;flex:none;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:#2c3a4d;font-weight:700;font-size:14px}
-.dl-avatar.is-room{border-radius:9px;background:#33304d}
+.dl-avatar{position:relative;flex:none;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:#44286e;font-weight:700;font-size:14px}
+.dl-avatar.is-room{border-radius:10px;background:#3a225e}
 .dl-presence{position:absolute;right:-1px;bottom:-1px;width:11px;height:11px;border-radius:50%;border:2px solid var(--panel);background:var(--muted)}
 .dl-item.is-online .dl-presence{background:var(--ok)}
 .dl-item.is-offline .dl-name{color:var(--muted)}

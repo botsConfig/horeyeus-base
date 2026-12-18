@@ -528,6 +528,11 @@ int main(int argc, char** argv) {
         CHECK(go_udp_command_for("send " + std::string(87401, 'A'), 0).empty(), "goudp MSG over 64 KiB is dropped");
         CHECK(!go_udp_command_for("save " + std::string(1400000, 'A'), 0).empty(), "goudp SAVE up to 1 MiB passes");
         CHECK(go_udp_command_for("send aGk=", horeyeus::kGoUdpMaxQueued + 1).empty(), "goudp queue limit");
+        CHECK(go_udp_command_for("dgram aGk=", 0) == "DGRAM aGk=\n", "goudp dgram -> DGRAM (call media)");
+        CHECK(go_udp_command_for("dgram " + std::string(1540, 'A'), 0).empty(), "goudp dgram size limit");
+        CHECK(go_udp_command_for("dgram a\nMSG x", 0).empty(), "goudp dgram rejects newlines");
+        CHECK(horeyeus::go_udp_filter_line("DGRAM aGk=").has_value(), "goudp DGRAM line reaches the page");
+        CHECK(!horeyeus::go_udp_filter_line("DGRAM not base64!").has_value(), "goudp DGRAM must be base64");
         CHECK(horeyeus::go_udp_js_escape("a'b\\c\n") == "a\\'b\\\\c ", "goudp JS escaping");
     }
 
@@ -550,6 +555,46 @@ int main(int argc, char** argv) {
         CHECK(suggest_from_history(h, "  ").empty() && suggest_from_history(h, "zzz").empty(), "history suggest: no junk");
         CHECK(suggest_from_history(h, "HTTPS://WWW.GitHub").size() == 2 && suggest_from_history(h, "HTTPS://WWW.GitHub")[0] == "https://www.github.com/foo", "history suggest: scheme/www/case ignored");
         CHECK(suggest_from_history(h, "g", 2).size() == 2, "history suggest: limit");
+    }
+
+    // Similar searches and the combined address-bar list.
+    {
+        using namespace horeyeus;
+        CHECK(search_query_from_url("https://duckduckgo.com/?q=rust+async%20book&ia=web") == "rust async book", "search query: duckduckgo + decoding");
+        CHECK(search_query_from_url("https://www.startpage.com/sp/search?query=Linux%20Mint") == "Linux Mint", "search query: startpage keeps case");
+        CHECK(search_query_from_url("https://en.wikipedia.org/w/index.php?search=Ada+Lovelace") == "Ada Lovelace", "search query: wikipedia");
+        CHECK(search_query_from_url("https://scholar.google.com/scholar?q=quic") == "quic", "search query: scholar");
+        CHECK(search_query_from_url("https://www.google.de/search?client=x&q=wetter") == "wetter", "search query: google any tld");
+        CHECK(search_query_from_url("https://example.com/?q=nope").empty() && search_query_from_url("https://notduckduckgo.com/?q=x").empty(),
+              "search query: other sites ignored");
+        CHECK(search_query_from_url("https://duckduckgo.com/?q=%0a%0d").empty(), "search query: control characters dropped");
+        const std::vector<std::string> h = {
+            "https://duckduckgo.com/?q=rust+async+book", "https://github.com/rust-lang/rust",
+            "https://search.brave.com/search?q=rust+borrow+checker", "https://duckduckgo.com/?q=python+async",
+            "https://duckduckgo.com/?q=Rust+async+book", "https://duckduckgo.com/?q=gardening+tips",
+            "https://www.rust-lang.org/learn"};
+        auto s = suggest_searches(h, "rust");
+        CHECK(s.size() == 2 && s[0] == "Rust async book" && s[1] == "rust borrow checker",
+              "similar searches: prefix matches, repeated + newest spelling first");
+        auto s2 = suggest_searches(h, "async");
+        CHECK(s2.size() == 2, "similar searches: shared word matches (got " + std::to_string(s2.size()) + ")");
+        {
+            auto same = suggest_searches(h, "rust async book");
+            bool repeated = false;
+            for (const auto& x : same) if (suggest_lower(x) == "rust async book") repeated = true;
+            CHECK(!repeated && same.size() == 2, "similar searches: exact typed search not repeated");
+        }
+        CHECK(suggest_searches(h, "zzz").empty() && suggest_searches(h, " ").empty(), "similar searches: no junk");
+        auto a = suggest_for_address_bar(h, "rust", 8);
+        size_t sites = 0, searches = 0;
+        for (const auto& x : a) (x.search ? searches : sites)++;
+        CHECK(sites == 2 && searches == 2, "address bar: visited sites + similar searches (sites " + std::to_string(sites) +
+              ", searches " + std::to_string(searches) + ")");
+        CHECK(!a.empty() && !a[0].search && a.back().search, "address bar: sites first, searches after");
+        bool no_results_pages = true;
+        for (const auto& x : a) if (!x.search && !search_query_from_url(x.value).empty()) no_results_pages = false;
+        CHECK(no_results_pages, "address bar: search-result pages shown as searches, not as sites");
+        CHECK(suggest_for_address_bar(h, "r", 3).size() == 3, "address bar: limit");
     }
 
     // Start page: Driftline button and panel in every home layout.
@@ -642,7 +687,7 @@ int main(int argc, char** argv) {
         bm.init(tmp_bm);
         CHECK(bm.add_or_update_page("https://duckduckgo.com", "DuckDuckGo"), "Should add bookmark");
         CHECK(bm.is_bookmarked("https://duckduckgo.com"), "Should report page bookmarked");
-        CHECK(bm.export_all_text().find("HorEYEuS BASE") != std::string::npos, "Export should include HorEYEuS BASE header");
+        CHECK(bm.export_all_text().find("Prowseir") != std::string::npos, "Export should include Prowseir header");
 
         horeyeus::BookmarkManager bm2;
         bm2.init(tmp_bm);
@@ -661,7 +706,7 @@ int main(int argc, char** argv) {
         horeyeus::UserConfig cfg;
         std::string home = horeyeus::build_home_page_html(bm, cfg);
         std::string bms = horeyeus::build_bookmarks_page_html(bm, cfg);
-        CHECK(home.find("HorEYEuS") != std::string::npos, "Home page should display HorEYEuS");
+        CHECK(home.find("Prowseir") != std::string::npos, "Home page should display Prowseir");
         CHECK(home.find("by roman a. s. arco") != std::string::npos, "Home page should preserve author arch mark");
         CHECK(home.find("Clearview Atlas") == std::string::npos &&
               home.find("horeyeus://test/") == std::string::npos &&
@@ -822,7 +867,7 @@ int main(int argc, char** argv) {
             horeyeus::UserConfig tcfg;
             tcfg.set_theme_by_name("cyberpunk");
             std::string preset_code = tcfg.export_theme_share_code();
-            CHECK(preset_code.rfind("PTHEME1:Cyberpunk|", 0) == 0, "Preset theme should export compact PTHEME1 share code");
+            CHECK(preset_code.rfind("PTHEME1:Sunset%20Pop|", 0) == 0, "Preset theme should export compact PTHEME1 share code");
             horeyeus::UserConfig imported_theme;
             CHECK(imported_theme.import_shared_theme("PTHEME1:Solar%20Gold|10141C|181E2A|FFFFFF|FFD400|00E5A8|FF4D4D|334155"),
                   "7-color PTHEME1 share code should import cleanly");
@@ -907,11 +952,12 @@ int main(int argc, char** argv) {
         CHECK(!horeyeus::load_account_session(acc_dir).is_signed_in(),
               "clear_account_session should remove persisted session");
 
-        // 3. Built-in Extra Pages & 3x3 Sacred Emblem
+        // 3. Built-in Extra Pages & Prowseir mark
         const std::string mark_svg = horeyeus::build_horeyeus_mark_svg(64);
-        CHECK(mark_svg.find("HOR EYE US 3x3 Sacred Emblem") != std::string::npos &&
+        CHECK(mark_svg.find("aria-label=\"Prowseir eye mark\"") != std::string::npos &&
+                  mark_svg.find("width=\"64\" height=\"64\"") != std::string::npos &&
                   mark_svg.find("<svg") != std::string::npos,
-              "build_horeyeus_mark_svg should emit sacred 3x3 SVG emblem");
+              "build_horeyeus_mark_svg should emit an accessible, correctly sized SVG mark");
         std::vector<horeyeus::DownloadItemInfo> dls = {
             {1, "horeyeus-base.tar.gz", "https://example.org/dl", (tmp_hyu / "dl.tar.gz").string(), "completed", 1.0, 2048},
         };

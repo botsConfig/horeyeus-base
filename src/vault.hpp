@@ -1,6 +1,6 @@
 #pragma once
 
-// HorEYEuS password vault: one encrypted local file.
+// Prowseir password vault: one encrypted local file.
 //   "HYVAULT1" | salt(16) | iv(12) | AES-256-GCM(entries JSON) + tag(16)
 // Key = PBKDF2-HMAC-SHA256(master, salt, 600000); magic + salt are authenticated as AAD, every write
 // uses a fresh IV. Only the key stays in memory while unlocked; entries are decrypted per call.

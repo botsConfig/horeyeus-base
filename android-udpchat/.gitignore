@@ -5,3 +5,4 @@ app/build/
 local.properties
 app/src/main/jniLibs/
 *.apk
+app/src/main/assets/app.wasm

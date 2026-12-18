@@ -23,6 +23,8 @@ type Msg struct {
 	Users []UserInfo `json:"users,omitempty"`
 	// Members is the member list of Room.
 	Members []string `json:"members,omitempty"`
+	// Caps, in "welcome", lists what the server supports beyond chat ("call1": calls).
+	Caps []string `json:"caps,omitempty"`
 }
 
 type UserInfo struct {

@@ -61,7 +61,7 @@ object GoUdp {
         var value = if (space < 0) "" else line.substring(space + 1)
         if (value.endsWith('\r')) value = value.dropLast(1)
         return when (kind) {
-            "ID", "DATA", "APP", "MSG" -> if (isBase64(value)) Line(kind, value, false) else null
+            "ID", "DATA", "APP", "MSG", "DGRAM" -> if (isBase64(value)) Line(kind, value, false) else null
             "STATE", "ERR" -> Line(kind, value.map { if (it.code < 0x20) ' ' else it }.joinToString(""), kind == "ERR")
             else -> null
         }
@@ -73,9 +73,11 @@ object GoUdp {
         val (command, payload) = when {
             message.startsWith("send ") -> "MSG" to message.substring(5)
             message.startsWith("save ") -> "SAVE" to message.substring(5)
+            message.startsWith("dgram ") -> "DGRAM" to message.substring(6)  // call media
             else -> return null
         }
-        val limit = if (command == "SAVE") 1_400_000 else 87_400  // base64 of 1 MiB, of 64 KiB
+        // base64 of 1 MiB, of a 1150-byte datagram, of 64 KiB
+        val limit = when (command) { "SAVE" -> 1_400_000; "DGRAM" -> 1_536; else -> 87_400 }
         if (payload.isEmpty() || payload.length > limit || !isBase64(payload) || queued > MAX_QUEUED) return null
         return "$command $payload\n"
     }

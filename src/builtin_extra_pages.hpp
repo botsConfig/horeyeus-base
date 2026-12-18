@@ -35,50 +35,64 @@ inline std::string extra_html_escape(const std::string& s) {
 }
 
 inline std::string build_horeyeus_mark_svg(int size_px = 72) {
-    // New eye-and-key emblem on a transparent background (no frame/border).
     std::ostringstream s;
     s << "<svg class=\"hyu-mark\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" "
       << "width=\"" << size_px << "\" height=\"" << size_px << "\" "
-      << "role=\"img\" aria-label=\"HOR EYE US 3x3 Sacred Emblem\">"
-      << "<image width=\"128\" height=\"128\" href=\"data:image/png;base64," << kHoreyeusLogoPng128Base64 << "\"/>"
-      << "</svg>";
+      << "role=\"img\" aria-label=\"Prowseir eye mark\">"
+      << "<defs>"
+      << "<linearGradient id=\"hym-bg\" x1=\"12\" y1=\"8\" x2=\"116\" y2=\"120\" gradientUnits=\"userSpaceOnUse\">"
+      << "<stop offset=\"0%\" stop-color=\"#3b2069\"/><stop offset=\"55%\" stop-color=\"#271647\"/><stop offset=\"100%\" stop-color=\"#190e2f\"/></linearGradient>"
+      << "<linearGradient id=\"hym-acc\" x1=\"22\" y1=\"36\" x2=\"106\" y2=\"98\" gradientUnits=\"userSpaceOnUse\">"
+      << "<stop offset=\"0%\" stop-color=\"#fff48f\"/><stop offset=\"55%\" stop-color=\"#f2e75a\"/><stop offset=\"100%\" stop-color=\"#ffbe55\"/></linearGradient>"
+      << "</defs>"
+      << "<rect width=\"128\" height=\"128\" rx=\"32\" fill=\"url(#hym-bg)\"/>"
+      << "<path d=\"M97 26l2.4 5.6 5.6 2.4-5.6 2.4-2.4 5.6-2.4-5.6-5.6-2.4 5.6-2.4Z\" fill=\"#fff38a\"/>"
+      << "<circle cx=\"29\" cy=\"34\" r=\"2.6\" fill=\"#d3b2ff\" opacity=\"0.85\"/>"
+      << "<path d=\"M22 62C33 44 48 35 64 35s31 9 42 27c-11 18-26 27-42 27S33 80 22 62Z\" fill=\"#1c1033\" fill-opacity=\"0.55\" stroke=\"url(#hym-acc)\" stroke-width=\"6.5\" stroke-linejoin=\"round\"/>"
+      << "<circle cx=\"64\" cy=\"62\" r=\"13.5\" fill=\"url(#hym-acc)\"/>"
+      << "<circle cx=\"64\" cy=\"62\" r=\"5.2\" fill=\"#28164a\"/>"
+      << "<circle cx=\"68.5\" cy=\"57.5\" r=\"2.4\" fill=\"#fffbe0\"/>"
+      << "<path d=\"M64 76v22m0-7h10\" stroke=\"url(#hym-acc)\" stroke-width=\"6.5\" stroke-linecap=\"round\"/></svg>";
     return s.str();
 }
 
 inline std::string build_extra_page_css(const ThemePalette& pal) {
     std::ostringstream css;
     css << "*{box-sizing:border-box;}"
-        << "body{margin:0;background:" << pal.bg << ";color:" << pal.fg
+        << "body{margin:0;background:" << pal.bg
+        << ";background-image:radial-gradient(820px 380px at 85% 0%,color-mix(in srgb," << pal.info << " 18%,transparent),transparent 65%),"
+        << "radial-gradient(640px 320px at 10% 10%,color-mix(in srgb," << pal.accent << " 10%,transparent),transparent 62%);"
+        << "color:" << pal.fg
         << ";font-family:'DejaVu Sans',system-ui,sans-serif;padding:28px 22px;line-height:1.55;}"
         << ".wrap{max-width:1020px;margin:0 auto;}"
         << ".top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;"
-        << "border-bottom:2px solid #D4AF37;padding-bottom:14px;margin-bottom:20px;}"
+        << "border-bottom:1px solid " << pal.border << ";padding-bottom:20px;margin-bottom:28px;}"
         << ".brand{display:flex;align-items:center;gap:14px;}"
-        << ".eyebrow{font:11px monospace;letter-spacing:1.8px;text-transform:uppercase;color:#D4AF37;}"
-        << "h1{margin:2px 0 4px;font-size:clamp(22px,3vw,30px);letter-spacing:1px;}"
+        << ".eyebrow{font:11px monospace;letter-spacing:1.8px;text-transform:uppercase;color:" << pal.accent << ";}"
+        << "h1{margin:2px 0 4px;font-size:clamp(22px,3vw,30px);letter-spacing:-0.02em;}"
         << ".muted{color:" << pal.muted << ";font-size:13px;}"
         << ".actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}"
         << ".card{background:" << pal.bar << ";border:1px solid " << pal.border
-        << ";border-top:3px solid #D4AF37;padding:18px;margin-bottom:16px;border-radius:10px;}"
-        << ".card h2{margin:0 0 10px;font-size:14px;color:#D4AF37;text-transform:uppercase;letter-spacing:1.3px;}"
+        << ";padding:24px;margin-bottom:16px;border-radius:18px;}"
+        << ".card h2{margin:0 0 10px;font-size:18px;color:" << pal.accent << ";letter-spacing:0;}"
         << ".row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;"
         << "padding:12px 0;border-bottom:1px solid " << pal.border << ";}"
         << ".row:last-child{border-bottom:none;}"
         << ".btn{background:" << pal.bg << ";color:" << pal.fg << ";border:1px solid " << pal.border
-        << ";padding:8px 14px;font-size:12px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block;border-radius:7px;}"
-        << ".btn:hover{border-color:#D4AF37;color:#D4AF37;}"
-        << ".btn-gold{background:linear-gradient(135deg,#F6D365,#D4AF37);color:#090B10;border-color:#D4AF37;}"
-        << ".btn-gold:hover{color:#090B10;opacity:0.92;}"
+        << ";padding:9px 16px;font-size:12.5px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block;border-radius:999px;}"
+        << ".btn:hover{border-color:" << pal.accent << ";color:" << pal.accent << ";}"
+        << ".btn-gold{background:" << pal.accent << ";color:" << pal.accent_fg << ";border-color:" << pal.accent << ";}"
+        << ".btn-gold:hover{color:" << pal.accent_fg << ";opacity:0.92;}"
         << ".btn-ok{border-color:" << pal.ok << ";color:" << pal.ok << ";}"
         << ".btn-del{border-color:" << pal.danger << ";color:" << pal.danger << ";}"
         << "input[type=text],input[type=password],input[type=search]{width:100%;background:" << pal.bg
         << ";color:" << pal.fg << ";border:1px solid " << pal.border
-        << ";padding:10px 12px;font-size:13px;border-radius:7px;}"
-        << "input:focus{outline:none;border-color:#D4AF37;}"
+        << ";padding:10px 14px;font-size:13px;border-radius:10px;}"
+        << "input:focus{outline:none;border-color:" << pal.accent << ";}"
         << ".pbar{height:8px;width:100%;background:" << pal.bg << ";border:1px solid " << pal.border
         << ";border-radius:999px;overflow:hidden;margin:8px 0 4px;}"
-        << ".pfill{height:100%;background:linear-gradient(90deg,#2DD4BF,#D4AF37);}"
-        << ".badge{display:inline-block;padding:2px 8px;border:1px solid #D4AF37;color:#D4AF37;font:11px monospace;border-radius:999px;}"
+        << ".pfill{height:100%;background:linear-gradient(90deg," << pal.ok << "," << pal.accent << ");}"
+        << ".badge{display:inline-block;padding:2px 10px;border:1px solid " << pal.accent << ";color:" << pal.accent << ";font:11px monospace;border-radius:999px;}"
         << ".badge-ok{border-color:" << pal.ok << ";color:" << pal.ok << ";}"
         << ".grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;}"
         << "footer{margin-top:26px;padding-top:14px;border-top:1px solid " << pal.border
@@ -93,7 +107,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HorEYEuS // Downloads Manager</title><style>"
+        << "<title>Prowseir // Downloads Manager</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -101,7 +115,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         << "function copyPath(p,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(p);if(btn){const o=btn.textContent;btn.textContent='COPIED';setTimeout(()=>{btn.textContent=o;},1200);}}catch(_){}}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">HorEYEuS // TRANSFERS</span><h1>Downloads Manager</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir // TRANSFERS</span><h1>Downloads Manager</h1>"
         << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; Auto-refresh or inspect paths below</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a>"
@@ -138,7 +152,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         }
     }
 
-    out << "</section><footer><span>HorEYEuS &middot; Downloads Manager</span><span>by roman a. s. arco</span></footer>"
+    out << "</section><footer><span>Prowseir &middot; Downloads Manager</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -149,7 +163,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HorEYEuS // Session History</title><style>"
+        << "<title>Prowseir // Session History</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -157,7 +171,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         << "function filterHist(){const q=(document.getElementById('hist-q').value||'').toLowerCase().trim();let n=0;document.querySelectorAll('[data-hist]').forEach(el=>{const ok=!q||el.textContent.toLowerCase().includes(q);el.style.display=ok?'flex':'none';if(ok)n++;});document.getElementById('hist-cnt').textContent=n+' entries';}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">HorEYEuS // LOG</span><h1>Browsing History</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir // LOG</span><h1>Browsing History</h1>"
         << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; Cache always auto-deletes on close</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved Sites</a>"
@@ -179,7 +193,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         }
     }
 
-    out << "</section><footer><span>HorEYEuS &middot; History</span><span>by roman a. s. arco</span></footer>"
+    out << "</section><footer><span>Prowseir &middot; History</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -194,7 +208,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HorEYEuS // Unified Project Account</title><style>"
+        << "<title>Prowseir // Unified Project Account</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -207,7 +221,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "const u=(document.getElementById('acc-user').value||'').trim();"
         << "const p=(document.getElementById('acc-pass').value||'');"
         << "if(!u||!p){setStatus('Enter username and password.',false);return;}"
-        << "setStatus('Connecting to HorEYEuS server...',true);"
+        << "setStatus('Connecting to Prowseir server...',true);"
         << "try{const res=await fetch(AUTH_API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,username:u,password:p})});"
         << "const data=await res.json();if(!res.ok||!data.token){setStatus((data&&data.error)||'Authentication failed.',false);return;}"
         << "post('account_save:'+JSON.stringify({username:data.user.username,token:data.token,karma:Number(data.user.karma||0),api_origin:" << ExtensionsManager::js_string_literal(origin) << "}));"
@@ -216,7 +230,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "function signOutAccount(){post('account_signout:');setStatus('Signed out across browser.',true);setTimeout(()=>location.reload(),200);}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(64)
-        << "<div><span class=\"eyebrow\">HorEYEuS // UNIFIED IDENTITY</span><h1>Forum &amp; Project Account</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir // UNIFIED IDENTITY</span><h1>Forum &amp; Project Account</h1>"
         << "<div class=\"muted\">One account signs you into this Browser, the Website, Extensions Market &amp; Community Forum (no email or phone required)</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>";
@@ -236,7 +250,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
             << "<div id=\"acc-msg\" class=\"muted\" style=\"margin-top:8px;\"></div></section>";
     } else {
         out << "<section class=\"card\"><h2>Sign In or Create Account</h2>"
-            << "<div class=\"muted\" style=\"margin-bottom:12px;\">Uses the official HorEYEuS Community / Forum account (username + password only). Never exported to config.ini.</div>"
+            << "<div class=\"muted\" style=\"margin-bottom:12px;\">Uses the official Prowseir Community / Forum account (username + password only). Never exported to config.ini.</div>"
             << "<div class=\"grid-2\" style=\"margin-bottom:12px;\">"
             << "<div><div class=\"muted\" style=\"margin-bottom:4px;\">Username (3&ndash;24 chars: letters, numbers, _ -)</div><input id=\"acc-user\" type=\"text\" autocomplete=\"username\" placeholder=\"your_handle\"></div>"
             << "<div><div class=\"muted\" style=\"margin-bottom:4px;\">Password (6+ characters)</div><input id=\"acc-pass\" type=\"password\" autocomplete=\"current-password\" placeholder=\"********\"></div></div>"
@@ -248,7 +262,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
 
     out << "<section class=\"card\"><h2>Why One Unified Account?</h2>"
         << "<div class=\"muted\">Publish custom AI-scaffolded <code>.pext</code> extensions and <code>PTHEME1:</code> themes, vote and comment on the Community Forum, and keep your identity synced seamlessly inside the native browser.</div></section>"
-        << "<footer><span>HorEYEuS &middot; Unified Account</span><span>by roman a. s. arco</span></footer>"
+        << "<footer><span>Prowseir &middot; Unified Account</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -283,7 +297,7 @@ inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) 
     return out.str();
 }
 
-// horeyeus://passkeys — list / delete HorEYEuS Passkeys (deletes go through the privileged bridge).
+// horeyeus://passkeys — list / delete Prowseir Passkeys (deletes go through the privileged bridge).
 inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyEntry>& entries,
                                             const UserConfig& cfg,
                                             const std::string& load_error = "") {
@@ -303,12 +317,12 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
         "someone who copies passkeys.json (and, if one is used, your unlocked keyring) can try to guess the PIN offline, so "
         "use a long one. Without a keyring the PIN must be at least 8 characters and not only digits. "
         "Forgetting the passkey PIN means these passkeys cannot be used again; delete them and create new ones. "
-        "Five wrong PINs lock HorEYEuS Passkeys for 60 seconds.";
+        "Five wrong PINs lock Prowseir Passkeys for 60 seconds.";
 #endif
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HorEYEuS // Passkeys</title><style>"
+        << "<title>Prowseir // Passkeys</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -318,7 +332,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
         << "if(confirm('Delete this passkey for '+site+'? You will not be able to sign in with it again.'))post('passkey_delete:'+id);}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">HorEYEuS // PASSKEYS</span><h1>HorEYEuS Passkeys</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir // PASSKEYS</span><h1>Prowseir Passkeys</h1>"
         << "<div class=\"muted\">" << tagline << "</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>"
@@ -326,7 +340,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
     if (!load_error.empty()) {
         out << "<p class=\"muted\">Could not read the passkey store: " << extra_html_escape(load_error) << "</p>";
     } else if (entries.empty()) {
-        out << "<p class=\"muted\">No passkeys yet. When a site offers &ldquo;Sign in with a passkey&rdquo;, HorEYEuS Passkeys creates one here " << empty_hint << ".</p>";
+        out << "<p class=\"muted\">No passkeys yet. When a site offers &ldquo;Sign in with a passkey&rdquo;, Prowseir Passkeys creates one here " << empty_hint << ".</p>";
     } else {
         for (const auto& e : entries) {
             char when[32] = "unknown";
@@ -350,7 +364,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
     out << "</section><section class=\"card\"><h2>About</h2><p class=\"muted\">"
         << "Passkeys are bound to the site they were made for and work in normal, Isolation and Tor tabs. "
         << about << "</p></section>"
-        << "<footer><span>HorEYEuS &middot; Passkeys</span><span>by roman a. s. arco</span></footer>"
+        << "<footer><span>Prowseir &middot; Passkeys</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -364,7 +378,7 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>HorEYEuS // Passwords</title><style>"
+        << "<title>Prowseir // Passwords</title><style>"
         << build_extra_page_css(pal)
         << "form.vf{display:flex;gap:8px;flex-wrap:wrap;align-items:center;width:100%;}"
         << "form.vf input{flex:1;min-width:180px;width:auto!important;}form.vf[hidden]{display:none;}"
@@ -382,7 +396,7 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "function vDelete(b){if(confirm('Delete the password for '+b.dataset.site+'?'))post('vault_delete:'+b.dataset.id);}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">HorEYEuS // PASSWORDS</span><h1>HorEYEuS Passwords</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir // PASSWORDS</span><h1>Prowseir Passwords</h1>"
         << "<div class=\"muted\">Encrypted on this computer &middot; locked by your master password</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>";
     if (unlocked && !off) out << "<button type=\"button\" class=\"btn\" onclick=\"post('vault_lock:')\">Lock</button>";
@@ -431,7 +445,7 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
     out << "<section class=\"card\"><h2>About</h2><p class=\"muted\">"
         << "Nothing is filled or saved automatically. On an https page use the menu: Page &rarr; Fill password on this page "
         << "(exact site name only). The vault stays unlocked until you press Lock or close the browser.</p></section>"
-        << "<footer><span>HorEYEuS &middot; Passwords</span><span>by roman a. s. arco</span></footer>"
+        << "<footer><span>Prowseir &middot; Passwords</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }

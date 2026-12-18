@@ -237,6 +237,14 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".sec-http { color: " << danger << "; border-color: " << danger << "; }\n"
         << "#url-entry { background-color: " << card << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: " << px(16) << "px; padding: " << px(5) << "px " << px(14) << "px; min-height: " << px(28) << "px; }\n"
         << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; }\n"
+        // Address text: rounder, larger face (falls back to the normal UI font if Comfortaa is missing).
+        << "#url-entry { font-family: 'Comfortaa', 'Nunito', 'Quicksand', 'Inter', 'Cantarell', sans-serif; font-size: " << px(16)
+        << "px; font-weight: 600; min-height: " << px(34) << "px; }\n"
+        // Homebar icons (back, forward, reload, home, downloads, share, menu): bigger glyphs and hit areas.
+        << "#home-bar .plain-btn, #home-bar .plain-btn label, #downloads-btn, #downloads-btn label, #share-btn, #share-btn label,"
+        << " #menu-btn, #menu-btn label { font-size: " << px(20) << "px; }\n"
+        << "#home-bar .plain-btn, #downloads-btn, #share-btn, #menu-btn { min-height: " << px(36) << "px; min-width: " << px(34)
+        << "px; padding: " << px(0) << "px " << px(3) << "px; }\n"
         << "#privacy-btn { color: " << ok << "; border: 1px solid " << ok << "; background-color: " << bg << "; background-image: none; padding: " << px(3) << "px " << px(8) << "px; font-size: " << px(11) << "px; font-weight: bold; }\n"
         << "#privacy-btn:hover, #privacy-btn.panel-active { background-color: " << ok << "; color: #000000; }\n"
         << "#load-bar trough { background-color: " << bg << "; min-height: 3px; border: none; }\n"
@@ -566,6 +574,33 @@ void BrowserApp::apply_beta_layout() {
     }
 }
 
+// Buttons the current window width has no room for, least used first. Settings, ⋮, back, reload and
+// the address bar always stay. Tier boundaries are window widths in (unscaled) pixels.
+std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
+    std::vector<GtkWidget*> out;
+    if (homebar_fit_tier_ >= 1) out.insert(out.end(), {share_btn_, sec_badge_});
+    if (homebar_fit_tier_ >= 2) out.insert(out.end(), {forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_});
+    if (homebar_fit_tier_ >= 3) out.insert(out.end(), {home_btn_, bookmark_btn_, privacy_btn_});
+    return out;
+}
+
+void BrowserApp::fit_homebar_to_window() {
+    if (!window_) return;
+    const double sc = std::clamp(config_.ui_scale, 0.5, 3.0);
+    const int w = static_cast<int>(gtk_widget_get_allocated_width(window_) / sc);
+    // Small hysteresis so a width right on a boundary does not toggle back and forth.
+    auto tier_for = [](int px) { return px >= 1000 ? 0 : px >= 820 ? 1 : px >= 660 ? 2 : 3; };
+    int tier = tier_for(w);
+    if (tier != homebar_fit_tier_ && std::abs(tier - homebar_fit_tier_) == 1) {
+        const int edge = tier > homebar_fit_tier_ ? (tier == 1 ? 1000 : tier == 2 ? 820 : 660)
+                                                  : (tier == 0 ? 1000 : tier == 1 ? 820 : 660);
+        if (std::abs(w - edge) < 12) tier = homebar_fit_tier_;
+    }
+    if (tier == homebar_fit_tier_) return;
+    homebar_fit_tier_ = tier;
+    apply_beta_layout();
+}
+
 void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& pos, const std::string& newtab) {
     struct Slot { GtkWidget* w; bool expand; guint pad; };
     std::vector<Slot> order;
@@ -614,7 +649,8 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
 
     // Address width: centred caps at ~760px between the spacers; inline keeps a usable minimum.
     auto* entry = reinterpret_cast<GtkEntry*>(url_entry_);
-    gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : -1);
+    // A small minimum (instead of GTK's 150px default) lets the bar fit narrow tiled windows; it still expands.
+    gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : 8);
     gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
 
     for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, settings_btn_}) {
@@ -625,6 +661,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
         else gtk_widget_hide(cmd_toggle_btn_);
     }
     for (GtkWidget* w : hidden) if (w) gtk_widget_hide(w);
+    for (GtkWidget* w : homebar_fit_hidden()) if (w) gtk_widget_hide(w);
     if (!config_.password_manager_enabled && passwords_btn_) gtk_widget_hide(passwords_btn_);
     if (centered) { gtk_widget_show(tb_spacer_l_); gtk_widget_show(tb_spacer_r_); }
     else { gtk_widget_hide(tb_spacer_l_); gtk_widget_hide(tb_spacer_r_); }
@@ -853,7 +890,7 @@ void BrowserApp::enter_media_fullscreen(WebKitWebView* view, bool from_auto_medi
     fullscreen_view_ = view;
 
     if (tab_bar_) gtk_widget_hide(tab_bar_);
-    if (home_bar_) gtk_widget_hide(home_bar_);
+    if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
     if (load_bar_) gtk_widget_hide(load_bar_);
     if (find_bar_) gtk_widget_hide(find_bar_);
     if (site_bar_) gtk_widget_hide(site_bar_);
@@ -887,7 +924,7 @@ void BrowserApp::leave_media_fullscreen(bool notify_js) {
     }
     if (!is_window_fullscreen_) {
         if (tab_bar_) gtk_widget_show(tab_bar_);
-        if (home_bar_) gtk_widget_show(home_bar_);
+        if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
         if (window_) gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(window_));
     }
     if (notebook_ && fs_restore_notebook_) gtk_widget_show(notebook_);
@@ -925,7 +962,7 @@ void BrowserApp::toggle_browser_fullscreen() {
     is_window_fullscreen_ = !is_window_fullscreen_;
     if (is_window_fullscreen_) {
         if (tab_bar_) gtk_widget_hide(tab_bar_);
-        if (home_bar_) gtk_widget_hide(home_bar_);
+        if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
         gtk_style_context_add_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_fullscreen(reinterpret_cast<GtkWindow*>(window_));
         show_status_toast("FULLSCREEN ON (Press F11 or Esc to exit)", 2800);
@@ -933,7 +970,7 @@ void BrowserApp::toggle_browser_fullscreen() {
         gtk_style_context_remove_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(window_));
         if (tab_bar_) gtk_widget_show(tab_bar_);
-        if (home_bar_) gtk_widget_show(home_bar_);
+        if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
     }
 }
 
@@ -953,7 +990,7 @@ void BrowserApp::rebuild_user_scripts() {
     webkit_user_content_manager_add_script(manager, boot);
     webkit_user_script_unref(boot);
 
-    // HorEYEuS Passkeys shim: top frame only, document start, carries the per-session token.
+    // Prowseir Passkeys shim: top frame only, document start, carries the per-session token.
     if (passkeys_ && !passkeys_->shim_script().empty()) {
         WebKitUserScript* pk = webkit_user_script_new(
             passkeys_->shim_script().c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
@@ -1211,13 +1248,13 @@ void BrowserApp::check_for_updates_now() {
         show_status_toast("Check for updates on https://horeyeus.com (launcher binary not colocated).", 6000);
         return;
     }
-    show_status_toast("Checking & downloading HorEYEuS updates...", 3000);
+    show_status_toast("Checking & downloading Prowseir updates...", 3000);
 #if !defined(_WIN32)
     auto alive = app_alive_flag();
     std::string lpath = launcher.string();
     std::string murl = config_.update_manifest_url;
     std::thread([this, alive, lpath, murl]() {
-        std::string out_msg = "HorEYEuS is up to date.";
+        std::string out_msg = "Prowseir is up to date.";
         int pipefd[2]{-1, -1};
         if (::pipe(pipefd) == 0) {
             pid_t pid = ::fork();
@@ -1308,11 +1345,13 @@ void BrowserApp::rebuild_three_dots_menu() {
     add("Close tab" + key("close_tab"), false, [this]() { close_tab(current_tab_); });
 
     cat("Page");
-    if (config_.beta.get(beta::kToolbar) == "minimal") {
-        // Minimal toolbar: every button it hides stays one click away here.
+    if (config_.beta.get(beta::kToolbar) == "minimal" || homebar_fit_tier_ > 0) {
+        // Minimal toolbar or a narrow window: every button hidden from the bar stays one click away here.
         add("Forward" + key("forward"), false, [this]() { on_forward_clicked(nullptr, this); });
         add("Home", false, [this]() { navigate_active("horeyeus://home/"); });
         add("Share / copy link", false, [this]() { share_current_url(); });
+        add("Downloads", false, [this]() { open_downloads_page(); });
+        add("Privacy shield (trackers & cookies)", false, [this]() { toggle_privacy_panel(); });
         if (config_.vim_mode_enabled) {
             const bool cmd_on = cmd_bar_ && gtk_widget_is_visible(cmd_bar_);
             add(cmd_on ? "Close command bar (:)" : "Command bar (:)", cmd_on, [this]() { on_cmd_btn_clicked(nullptr, this); });
@@ -1396,8 +1435,8 @@ void BrowserApp::rebuild_three_dots_menu() {
     add("Documentation", false, [this]() { open_tab("https://horeyeus.com/#docs", true); });
     add("Contact & support", false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
     add("Developer tools" + key("devtools"), false, [this]() { execute_command("devtools"); });
-    add(std::string("About HorEYEuS ") + updater::kHorEyeUsVersion, false, [this]() {
-        show_status_toast(std::string("HorEYEuS ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com", 7000);
+    add(std::string("About Prowseir ") + updater::kHorEyeUsVersion, false, [this]() {
+        show_status_toast(std::string("Prowseir ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com", 7000);
     });
 
     if (menu_cat_index_ >= menu_cats_.size()) menu_cat_index_ = 0;
@@ -1628,7 +1667,7 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
 void BrowserApp::prompt_install_extension(const HoreyeusExtension& incoming) {
     GtkWidget* dlg = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(dlg, "ext-dialog");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "INSTALL HorEYEuS EXTENSION");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg), "INSTALL Prowseir EXTENSION");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(dlg), 520, 260);
     gtk_window_set_transient_for(reinterpret_cast<GtkWindow*>(dlg), reinterpret_cast<GtkWindow*>(window_));
     gtk_window_set_modal(reinterpret_cast<GtkWindow*>(dlg), 1);
@@ -1642,7 +1681,7 @@ void BrowserApp::prompt_install_extension(const HoreyeusExtension& incoming) {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), make_wrapped_lbl(hdr, "panel-title", 58), 0, 1, 0);
 
     std::string desc = incoming.description.empty()
-        ? "Use this extension GLOBALLY across all websites, or only on specific website(s)?\n(Auto-imported into HorEYEuS next session.)"
+        ? "Use this extension GLOBALLY across all websites, or only on specific website(s)?\n(Auto-imported into Prowseir next session.)"
         : incoming.description + "\n\nUse GLOBALLY across all websites, or only on specific website(s)? (Auto-imported next session.)";
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), make_wrapped_lbl(desc, "panel-summary", 60), 0, 1, 0);
 
@@ -1993,6 +2032,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     web_ctx_ = webkit_web_context_new_with_website_data_manager(wdm_);
     webkit_web_context_set_cache_model(web_ctx_, WEBKIT_CACHE_MODEL_WEB_BROWSER);
     webkit_web_context_register_uri_scheme(web_ctx_, "horeyeus", on_horeyeus_scheme, this, nullptr);
+    webkit_security_manager_register_uri_scheme_as_secure(webkit_web_context_get_security_manager(web_ctx_), "goudp");
     register_go_runtime_scheme(web_ctx_);
     horeyeus_signal_connect(web_ctx_, "download-started", reinterpret_cast<GCallback>(on_download_started), this);
     privacy_.attach_webkit(web_ctx_, wdm_);
@@ -2052,8 +2092,22 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 void BrowserApp::build_window() {
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(window_, "horeyeus-window");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "HorEYEuS");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "Prowseir");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window_), 1360, 860);
+    // Refit the homebar after every resize (deferred: changing visibility inside size-allocate is not allowed).
+    horeyeus_signal_connect(window_, "size-allocate", reinterpret_cast<GCallback>(+[](GtkWidget*, void*, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (app->homebar_fit_pending_) return;
+        app->homebar_fit_pending_ = true;
+        struct Fit { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
+        g_idle_add(+[](gpointer p) -> gboolean {
+            std::unique_ptr<Fit> f(static_cast<Fit*>(p));
+            if (!f->alive || !f->alive->load()) return 0;
+            f->app->homebar_fit_pending_ = false;
+            f->app->fit_homebar_to_window();
+            return 0;
+        }, new Fit{app, app_alive_flag()});
+    }), this);
     gtk_window_set_icon_name(reinterpret_cast<GtkWindow*>(window_), "horeyeus-base");
 
     fs::path exe = platform::executable_dir();
@@ -2114,7 +2168,7 @@ void BrowserApp::build_window() {
     back_btn_ = make_plain("\xE2\x86\x90", "Back (Alt+Left)", reinterpret_cast<GCallback>(on_back_clicked), this);
     forward_btn_ = make_plain("\xE2\x86\x92", "Forward (Alt+Right)", reinterpret_cast<GCallback>(on_forward_clicked), this);
     reload_btn_ = make_plain("\xE2\x86\xBB", "Reload / Stop (Ctrl+R)", reinterpret_cast<GCallback>(on_reload_clicked), this);
-    home_btn_ = make_plain("\xE2\x8C\x82", "Home (HorEYEuS Sanctuary)", reinterpret_cast<GCallback>(on_home_clicked), this);
+    home_btn_ = make_plain("\xE2\x8C\x82", "Home (Prowseir Sanctuary)", reinterpret_cast<GCallback>(on_home_clicked), this);
 
     sec_badge_ = gtk_label_new("LOCAL");
     gtk_widget_set_name(sec_badge_, "sec-badge");
@@ -2128,7 +2182,7 @@ void BrowserApp::build_window() {
     // after it) filters, so every listed row is shown; picking one opens it.
     horeyeus_signal_connect(url_entry_, "changed", reinterpret_cast<GCallback>(on_url_changed), this);
     {
-        url_suggestions_ = gtk_list_store_new(1, HOREYEUS_G_TYPE_STRING);
+        url_suggestions_ = gtk_list_store_new(2, HOREYEUS_G_TYPE_STRING, HOREYEUS_G_TYPE_STRING);  // label, value
         GtkEntryCompletion* completion = gtk_entry_completion_new();
         gtk_entry_completion_set_model(completion, reinterpret_cast<GtkTreeModel*>(url_suggestions_));
         gtk_entry_completion_set_text_column(completion, 0);
@@ -2207,7 +2261,12 @@ void BrowserApp::build_window() {
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(home_bar_), tb_spacer_l_, 0, 0, 0);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(home_bar_), tb_spacer_r_, 0, 0, 0);
 
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), home_bar_, 0, 1, 0);
+    // The bar sits in a scroller without scrollbars: the window may get narrower than the bar's minimum,
+    // so its real width reaches fit_homebar_to_window(), which then hides buttons that no longer fit.
+    home_bar_scroll_ = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(home_bar_scroll_), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(home_bar_scroll_), home_bar_);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), home_bar_scroll_, 0, 1, 0);
 
     load_bar_ = gtk_progress_bar_new();
     gtk_widget_set_name(load_bar_, "load-bar");
@@ -2306,7 +2365,7 @@ void BrowserApp::build_window() {
 
     GtkWidget* hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_set_name(hdr, "privacy-header");
-    GtkWidget* title = gtk_label_new("HorEYEuS // SHIELD");
+    GtkWidget* title = gtk_label_new("Prowseir // SHIELD");
     gtk_style_context_add_class(gtk_widget_get_style_context(title), "panel-title");
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(title), 0.0f);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(hdr), title, 1, 1, 0);
@@ -2327,7 +2386,7 @@ void BrowserApp::build_window() {
     gtk_container_add(reinterpret_cast<GtkContainer*>(sc), privacy_body_box_);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(privacy_panel_), sc, 1, 1, 0);
 
-    GtkWidget* creator_lbl = gtk_label_new("HorEYEuS // by roman a. s. arco");
+    GtkWidget* creator_lbl = gtk_label_new("Prowseir // by roman a. s. arco");
     gtk_style_context_add_class(gtk_widget_get_style_context(creator_lbl), "panel-meta");
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(creator_lbl), 1.0f);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(privacy_panel_), creator_lbl, 0, 1, 0);
@@ -2451,6 +2510,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
         tab->own_ctx = webkit_web_context_new_with_website_data_manager(tab->own_wdm);
         webkit_web_context_set_cache_model(tab->own_ctx, WEBKIT_CACHE_MODEL_WEB_BROWSER);
         webkit_web_context_register_uri_scheme(tab->own_ctx, "horeyeus", on_horeyeus_scheme, this, nullptr);
+        webkit_security_manager_register_uri_scheme_as_secure(webkit_web_context_get_security_manager(tab->own_ctx), "goudp");
         register_go_runtime_scheme(tab->own_ctx);
         horeyeus_signal_connect(tab->own_ctx, "download-started", reinterpret_cast<GCallback>(on_download_started), this);
         ctx_to_use = tab->own_ctx;
@@ -2478,6 +2538,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
                     go_udp_start(t->udp, UserConfig::data_root_dir(), t->isolated);
                 else if (message.rfind("send ", 0) == 0) go_udp_write(t->udp, "MSG", message.substr(5));
                 else if (message.rfind("save ", 0) == 0) go_udp_write(t->udp, "SAVE", message.substr(5));
+                else if (message.rfind("dgram ", 0) == 0) go_udp_write(t->udp, "DGRAM", message.substr(6));
                 return;
             }
         }), this);
@@ -2508,6 +2569,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     horeyeus_signal_connect(tab->web_view, "notify::estimated-load-progress",
                             reinterpret_cast<GCallback>(on_progress_notify), this);
     horeyeus_signal_connect(tab->web_view, "decide-policy", reinterpret_cast<GCallback>(on_decide_policy), this);
+    horeyeus_signal_connect(tab->web_view, "permission-request", reinterpret_cast<GCallback>(on_goudp_permission_request), nullptr);
     horeyeus_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
     horeyeus_signal_connect(tab->web_view, "enter-fullscreen", reinterpret_cast<GCallback>(on_enter_fullscreen), this);
     horeyeus_signal_connect(tab->web_view, "leave-fullscreen", reinterpret_cast<GCallback>(on_leave_fullscreen), this);
@@ -2706,7 +2768,7 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     }
     gtk_entry_set_text(reinterpret_cast<GtkEntry*>(url_entry_), tab->uri.c_str());
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_),
-                         (tab->title.empty() ? "HorEYEuS" : tab->title + " \xE2\x80\x94 HorEYEuS").c_str());
+                         (tab->title.empty() ? "Prowseir" : tab->title + " \xE2\x80\x94 Prowseir").c_str());
     update_tab_styles();
     update_nav_buttons();
     update_security_badge();
@@ -2971,6 +3033,7 @@ void BrowserApp::load_uri_in_tab(BrowserTab* tab, const std::string& raw_url) {
         tab->udp.reset();
         webkit_user_content_manager_unregister_script_message_handler(tab->content_manager, "horeyeusgoudp");
         set_link_hints(tab->web_view, true);
+        set_media_stream(tab->web_view, false);
         rebuild_user_scripts();
     }
     if (is_goudp_url(uri)) {
@@ -2981,6 +3044,7 @@ void BrowserApp::load_uri_in_tab(BrowserTab* tab, const std::string& raw_url) {
             webkit_user_content_manager_remove_all_scripts(tab->content_manager);
             set_link_hints(tab->web_view, false);
             webkit_user_content_manager_register_script_message_handler(tab->content_manager, "horeyeusgoudp");
+            set_media_stream(tab->web_view, true);  // calls; every use still asks the user
         }
         webkit_web_view_load_alternate_html(tab->web_view, (tor ? go_udp_blocked_html() : go_udp_shell_html()).c_str(),
                                             uri.c_str(), "about:blank");
@@ -3398,7 +3462,7 @@ void BrowserApp::render_privacy_panel() {
     bool cur_saved = !cur_host.empty() && privacy_.is_site_saved(cur_host);
 
     std::ostringstream info;
-    info << "HorEYEuS // PRIVACY SHIELD\n"
+    info << "Prowseir // PRIVACY SHIELD\n"
          << "Tab Isolation : " << (config_.isolate_tabs ? "ON (All New Tabs)" : (cur_iso ? "ACTIVE TAB [ISO]" : "OFF (default)")) << "\n"
          << "Tor Routing   : " << (config_.tor_whole_browser ? ("WHOLE BROWSER (" + active_tor_proxy_uri_ + ")")
                                                              : (cur_tor ? ("ACTIVE TAB (" + active_tor_proxy_uri_ + ")") : "OFF (default)")) << "\n"
@@ -4046,7 +4110,7 @@ GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationActi
     }
     GtkWidget* pwin = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(pwin, "horeyeus-window");
-    gtk_window_set_title(reinterpret_cast<GtkWindow*>(pwin), "HorEYEuS POP-UP");
+    gtk_window_set_title(reinterpret_cast<GtkWindow*>(pwin), "Prowseir POP-UP");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(pwin), 860, 620);
 
     GtkWidget* pbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -4097,7 +4161,7 @@ GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationActi
     horeyeus_signal_connect(popup_wv, "notify::title", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
         auto* p = static_cast<PopupData*>(d);
         const gchar* t = webkit_web_view_get_title(reinterpret_cast<WebKitWebView*>(obj));
-        if (t && *t) gtk_window_set_title(reinterpret_cast<GtkWindow*>(p->win), (std::string(t) + " — HorEYEuS POP-UP").c_str());
+        if (t && *t) gtk_window_set_title(reinterpret_cast<GtkWindow*>(p->win), (std::string(t) + " — Prowseir POP-UP").c_str());
         const gchar* u = webkit_web_view_get_uri(reinterpret_cast<WebKitWebView*>(obj));
         if (u && *u) gtk_label_set_text(reinterpret_cast<GtkLabel*>(p->url_lbl), u);
     }), pd);
@@ -4122,7 +4186,7 @@ void BrowserApp::on_url_activate(GtkEntry* entry, gpointer data) {
     static_cast<BrowserApp*>(data)->navigate_typed(txt ? txt : "");
 }
 
-// Typing in the address bar: up to 8 visited pages that match, best first (history_suggest.hpp).
+// Typing in the address bar: visited pages that match, then similar earlier searches (history_suggest.hpp).
 // Text the browser sets itself (the entry is not focused then) recommends nothing.
 void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
@@ -4130,15 +4194,16 @@ void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     gtk_list_store_clear(app->url_suggestions_);
     if (!gtk_widget_has_focus(reinterpret_cast<GtkWidget*>(entry))) return;
     const gchar* txt = gtk_entry_get_text(entry);
-    for (const auto& url : suggest_from_history(app->privacy_.history(), txt ? txt : "")) {
+    for (const auto& s : suggest_for_address_bar(app->privacy_.history(), txt ? txt : "", 8)) {
+        const std::string label = s.search ? "\xE2\x8C\x95  " + s.label : s.label;  // ⌕ marks a search
         GtkTreeIter iter{};
-        gtk_list_store_insert_with_values(app->url_suggestions_, &iter, -1, 0, url.c_str(), -1);
+        gtk_list_store_insert_with_values(app->url_suggestions_, &iter, -1, 0, label.c_str(), 1, s.value.c_str(), -1);
     }
 }
 
 gboolean BrowserApp::on_url_suggestion_picked(GtkEntryCompletion*, GtkTreeModel* model, GtkTreeIter* iter, gpointer data) {
     gchar* url = nullptr;
-    gtk_tree_model_get(model, iter, 0, &url, -1);
+    gtk_tree_model_get(model, iter, 1, &url, -1);  // the value column: URL or search words
     if (url) {
         auto* app = static_cast<BrowserApp*>(data);
         const std::string target = url;
@@ -4692,6 +4757,7 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
         tab->udp.reset();
         webkit_user_content_manager_unregister_script_message_handler(tab->content_manager, "horeyeusgoudp");
         set_link_hints(view, true);
+        set_media_stream(view, false);
         app->rebuild_user_scripts();
     }
     // Passkeys: track the committed origin + navigation generation; any navigation start, redirect or
@@ -4750,7 +4816,7 @@ void BrowserApp::on_title_notify(GObject* obj, void*, gpointer data) {
             app->update_tab_label(t.get());
             if (t.get() == app->current_tab_) {
                 gtk_window_set_title(reinterpret_cast<GtkWindow*>(app->window_),
-                                     (t->title + " \xE2\x80\x94 HorEYEuS").c_str());
+                                     (t->title + " \xE2\x80\x94 Prowseir").c_str());
             }
             if (t.get() == app->split_tab_ && app->split_title_lbl_) {
                 gtk_label_set_text(reinterpret_cast<GtkLabel*>(app->split_title_lbl_), ("SPLIT: " + t->title).c_str());
@@ -4811,6 +4877,8 @@ gboolean BrowserApp::on_decide_policy(WebKitWebView* view,
             t->udp.reset();
             webkit_user_content_manager_unregister_script_message_handler(t->content_manager, "horeyeusgoudp");
             set_link_hints(view, true);
+            set_media_stream(view, false);
+        set_media_stream(view, false);
             app->rebuild_user_scripts();
         }
     }
@@ -5060,7 +5128,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         std::string err;
         std::vector<passkeys::PasskeyEntry> entries;
         if (app->passkeys_) entries = app->passkeys_->list(&err);
-        else err = "HorEYEuS Passkeys is not available.";
+        else err = "Prowseir Passkeys is not available.";
         send_html(build_passkeys_page_html(entries, app->config_, err));
         return;
     }

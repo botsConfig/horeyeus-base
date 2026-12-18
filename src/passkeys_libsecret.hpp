@@ -1,6 +1,6 @@
 #pragma once
 
-// HorEYEuS Passkeys — OS secret for the PIN KEK on Linux (Secret Service: GNOME Keyring, KWallet...).
+// Prowseir Passkeys — OS secret for the PIN KEK on Linux (Secret Service: GNOME Keyring, KWallet...).
 //
 // A random 32-byte secret is stored in the user's default keyring collection and mixed into the KEK
 // (Authenticator::derive_kek), so a copied passkeys.json alone is not enough for an offline PIN guess.

@@ -100,3 +100,15 @@ func ParseURL(s string) (addr, fp string, err error) {
 
 // RelayPacketSize is the QUIC packet size through a relay: payload plus relay header fit any path.
 const RelayPacketSize = 1200
+
+// Call media travels in QUIC datagrams (RFC 9221), one per packet:
+//
+//	client -> server: DatagramCall, len(to) byte, to, payload
+//	server -> client: DatagramCall, len(from) byte, from, payload
+//
+// The payload is end-to-end encrypted by the callers; the server only swaps the name.
+const (
+	DatagramCall = 0x01
+	// MaxDatagram fits a QUIC packet of RelayPacketSize with its headers.
+	MaxDatagram = 1150
+)

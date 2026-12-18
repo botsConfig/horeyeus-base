@@ -6,12 +6,12 @@ set -u
 NEW="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 UPDATE="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; OS_QUERY="$3"; VERSION="$4"
 OUT="$PWD/smoke-out"; WEB="$(mktemp -d)"; mkdir -p "$OUT"
-APP="/Applications/HOR EYE US.app"; BIN="$APP/Contents/MacOS"
+APP="/Applications/Prowseir.app"; BIN="$APP/Contents/MacOS"
 DATA="$HOME/Library/Application Support/horeyeus-base"
 URL="http://127.0.0.1:8765/page.html"
 FAILED=0
 
-printf '%s' '<!doctype html><meta charset="utf-8"><title>HOREYEUS-SMOKE</title><h1>HOR EYE US smoke page</h1><p id="r" style="font-size:40px">JavaScript did not run</p><script>document.getElementById("r").textContent="JavaScript ran: "+(6*7);fetch("/js-ok?v="+(6*7))</script>' > "$WEB/page.html"
+printf '%s' '<!doctype html><meta charset="utf-8"><title>HOREYEUS-SMOKE</title><h1>Prowseir smoke page</h1><p id="r" style="font-size:40px">JavaScript did not run</p><script>document.getElementById("r").textContent="JavaScript ran: "+(6*7);fetch("/js-ok?v="+(6*7))</script>' > "$WEB/page.html"
 python3 -u -m http.server 8765 --bind 127.0.0.1 --directory "$WEB" > "$OUT/server.log" 2>&1 &
 SERVER=$!
 trap 'pkill -x horeyeus-base; pkill -x horeyeus-launcher; kill $SERVER' EXIT

@@ -191,6 +191,26 @@ void draw_text_rc(HDC dc, const std::wstring& txt, RECT r, COLORREF c, HFONT f, 
     SelectObject(dc, old);
 }
 
+// First installed face from the list (GDI substitutes silently, so check the face), else Segoe UI.
+HFONT make_face_font(int height, int weight, std::initializer_list<const wchar_t*> faces) {
+    for (const wchar_t* face : faces) {
+        HFONT f = CreateFontW(height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                              CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, VARIABLE_PITCH | FF_SWISS, face);
+        if (!f) continue;
+        wchar_t got[LF_FACESIZE] = {};
+        if (HDC dc = GetDC(nullptr)) {
+            HGDIOBJ old = SelectObject(dc, f);
+            GetTextFaceW(dc, LF_FACESIZE, got);
+            SelectObject(dc, old);
+            ReleaseDC(nullptr, dc);
+        }
+        if (lstrcmpiW(got, face) == 0) return f;
+        DeleteObject(f);
+    }
+    return CreateFontW(height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, VARIABLE_PITCH | FF_SWISS, L"Segoe UI");
+}
+
 // JetBrains Mono when installed, otherwise Consolas (GDI would substitute silently, so check the face).
 HFONT make_ui_font(int height, int weight) {
     auto mk = [&](const wchar_t* face) {
@@ -307,6 +327,20 @@ struct BrowserApp::Impl {
     std::map<int, std::wstring> btn_fallback;  // text label for icon buttons whose glyph icon_font cannot draw
     HFONT mono_font = nullptr;
     HFONT bold_font = nullptr;
+    HFONT url_font = nullptr;   // address bar: rounder, larger face
+    int url_text_h = 20;
+    // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
+    // Same tiers as Linux, in unscaled pixels of the window's client width.
+    int homebar_fit_tier = 0;
+    std::vector<int> homebar_fit_hidden() const {
+        std::vector<int> out;
+        if (homebar_fit_tier >= 1) out.insert(out.end(), {kIdShare, kIdSec});
+        if (homebar_fit_tier >= 2) out.insert(out.end(), {kIdFwd, kIdDl, kIdCmdBtn});
+        if (homebar_fit_tier >= 3) out.insert(out.end(), {kIdHome, kIdBookmark, kIdPrivacy});
+        return out;
+    }
+    // Homebar geometry (shared by layout() and paint_main()).
+    int home_bar_h() const { return px(46); }
     HBRUSH br_bg = nullptr;
     HBRUSH br_bar = nullptr;
     Chrome col;
@@ -392,10 +426,13 @@ struct BrowserApp::Impl {
         if (dpi <= 0) dpi = 96;
         const double sc = std::clamp(config.ui_scale, 0.75, 2.0);
         const int h = -static_cast<int>(std::lround(13.0 * sc * dpi / 96.0));
-        HFONT old_mono = mono_font, old_bold = bold_font, old_icon = icon_font;
+        HFONT old_mono = mono_font, old_bold = bold_font, old_icon = icon_font, old_url = url_font;
         mono_font = make_ui_font(h, FW_NORMAL);
         bold_font = make_ui_font(h, FW_BOLD);
-        icon_font = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        const int big_h = -static_cast<int>(std::lround(16.0 * sc * dpi / 96.0));
+        const int icon_h = -static_cast<int>(std::lround(20.0 * sc * dpi / 96.0));
+        url_font = make_face_font(big_h, FW_SEMIBOLD, {L"Comfortaa", L"Nunito", L"Segoe UI Variable Display", L"Segoe UI"});
+        icon_font = CreateFontW(icon_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Symbol");
         // Icon buttons fall back to a text label when the font cannot draw the glyph.
         btn_fallback.clear();
@@ -417,6 +454,8 @@ struct BrowserApp::Impl {
             HGDIOBJ o = SelectObject(dc, mono_font);
             TEXTMETRICW tm{};
             if (GetTextMetricsW(dc, &tm)) text_h = tm.tmHeight;
+            SelectObject(dc, url_font);
+            if (GetTextMetricsW(dc, &tm)) url_text_h = tm.tmHeight;
             SelectObject(dc, o);
             ReleaseDC(nullptr, dc);
         }
@@ -424,11 +463,12 @@ struct BrowserApp::Impl {
             for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy,
                            kIdCmdBtn, kIdTheme, kIdMenu, kIdToast, kIdCmd, kIdRunCmd}) {
                 HWND c = GetDlgItem(hwnd, id);
-                if (c) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>((id == kIdUrl || id == kIdCmd || id == kIdToast) ? mono_font : bold_font), TRUE);
+                if (c) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(id == kIdUrl ? url_font : ((id == kIdCmd || id == kIdToast) ? mono_font : bold_font)), TRUE);
             }
             if (engine_lbl) SendMessageW(engine_lbl, WM_SETFONT, reinterpret_cast<WPARAM>(mono_font), TRUE);
         }
         if (old_icon) DeleteObject(old_icon);
+        if (old_url) DeleteObject(old_url);
         if (old_bg) DeleteObject(old_bg);
         if (old_bar) DeleteObject(old_bar);
         if (old_mono) DeleteObject(old_mono);
@@ -449,7 +489,7 @@ struct BrowserApp::Impl {
     // History recommendations under the address box (history_suggest.hpp). The popup never takes the
     // focus: typing stays in the address box, Up/Down move the highlight, Enter or a click opens one.
     HWND suggest_wnd = nullptr;
-    std::vector<std::string> suggest_items;
+    std::vector<AddressSuggestion> suggest_items;  // visited sites, then similar searches
     int suggest_sel = -1;
     int suggest_row_h() const { return px(26); }
 
@@ -469,7 +509,7 @@ struct BrowserApp::Impl {
         }
         wchar_t b[2048] = {};
         GetWindowTextW(url_edit, b, 2047);
-        suggest_items = suggest_from_history(privacy.history(), to_utf8(b), 8);
+        suggest_items = suggest_for_address_bar(privacy.history(), to_utf8(b), 8);
         suggest_sel = -1;
         if (suggest_items.empty()) { hide_suggestions(); return; }
         POINT at{url_outer.left, url_outer.bottom + px(2)};
@@ -489,7 +529,7 @@ struct BrowserApp::Impl {
 
     void pick_suggestion(int index) {
         if (index < 0 || index >= static_cast<int>(suggest_items.size())) return;
-        const std::string url = suggest_items[static_cast<size_t>(index)];
+        const std::string url = suggest_items[static_cast<size_t>(index)].value;
         hide_suggestions();
         SetWindowTextW(url_edit, to_wide(url).c_str());
         navigate(url);
@@ -505,7 +545,154 @@ struct BrowserApp::Impl {
             const bool sel = static_cast<int>(i) == suggest_sel;
             if (sel) fill_rc(dc, r, col.card);
             RECT tr{r.left + px(10), r.top, r.right - px(8), r.bottom};
-            draw_text_rc(dc, to_wide(suggest_items[i]), tr, sel ? col.accent : col.fg, mono_font,
+            const AddressSuggestion& it = suggest_items[i];
+            // Searches get a magnifier mark and the muted colour, sites the normal one.
+            const std::wstring label = it.search ? L"\x2315  " + to_wide(it.label) : to_wide(it.label);
+            draw_text_rc(dc, label, tr, sel ? col.accent : (it.search ? col.muted : col.fg), mono_font,
+                         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        }
+    }
+
+    // ---- Three-dots menu: same look as Linux (categories on the left, that category's actions on the
+    // right), drawn in the theme colours instead of the classic Windows menu. Items post the same
+    // WM_COMMAND ids the old menu used, so every action keeps its existing handler.
+    struct MenuItem { std::wstring label; bool active = false; int cmd = 0; };
+    struct MenuCat { std::wstring title; std::vector<MenuItem> items; };
+    HWND menu_wnd = nullptr;
+    std::vector<MenuCat> menu_cats;
+    int menu_cat = 0, menu_hover_cat = -1, menu_hover_item = -1;
+    int menu_row_h() const { return px(32); }
+    int menu_title_h() const { return px(26); }
+    int menu_cat_w() const { return px(132); }
+    int menu_item_w() const { return px(300); }
+    int menu_pad() const { return px(8); }
+    int menu_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h), px(12)); }
+
+    void build_menu() {
+        menu_cats.clear();
+        auto cat = [&](const wchar_t* t) { menu_cats.push_back(MenuCat{t, {}}); };
+        auto add = [&](const std::wstring& l, bool on, int cmd) { menu_cats.back().items.push_back(MenuItem{l, on, cmd}); };
+        cat(L"Browser");
+        add(L"New tab", false, kIdMenuNewTab);
+        add(L"Tab isolation [ISO]", false, kIdMenuIso);
+        add(std::wstring(L"Tor mode for the whole browser: ") + (config.tor_whole_browser ? L"ON" : L"OFF"), config.tor_whole_browser, kIdMenuTor);
+        add(L"All settings", false, kIdMenuSettings);
+        cat(L"Tabs");
+        add(L"Reopen closed tab", false, kIdMenuReopenTab);
+        add(L"Close tab", false, kIdMenuCloseTab);
+        cat(L"Page");
+        // Buttons a narrow window hides from the bar stay one click away here.
+        for (int id : homebar_fit_hidden()) {
+            if (id == kIdFwd) add(L"Forward", false, kIdFwd);
+            else if (id == kIdHome) add(L"Home", false, kIdHome);
+            else if (id == kIdShare) add(L"Share / copy link", false, kIdShare);
+            else if (id == kIdDl) add(L"Downloads", false, kIdDl);
+            else if (id == kIdBookmark) add(bookmarks.is_bookmarked(cur_url()) ? L"Remove bookmark" : L"Bookmark this page", bookmarks.is_bookmarked(cur_url()), kIdBookmark);
+            else if (id == kIdPrivacy) add(L"Privacy shield (trackers & cookies)", false, kIdPrivacy);
+        }
+        const std::string host = PrivacyManager::extract_site_host(cur_url());
+        const bool saved = !host.empty() && privacy.is_site_saved(host);
+        add(host.empty() ? L"Save site data (open a site first)" : (saved ? L"Stop saving data for " + to_wide(host) : L"Always save data for " + to_wide(host)),
+            saved, kIdMenuSaveSite);
+        add(L"Print / save as PDF", false, kIdMenuPrint);
+        cat(L"Privacy");
+        add(std::wstring(L"JavaScript blocker: ") + (config.js_blocker_enabled ? L"ON" : L"OFF"), config.js_blocker_enabled, kIdMenuJs);
+        add(L"Privacy settings", false, kIdPrivacy);
+        cat(L"Library");
+        add(L"Downloads", false, kIdMenuDl);
+        add(L"History", false, kIdMenuHistory);
+        add(L"Bookmarks", false, kIdMenuBm);
+        add(L"Notes & mindmap", false, kIdMenuNotes);
+        add(L"Account", false, kIdMenuAccount);
+        cat(L"Look");
+        add(L"Themes & custom studio", false, kIdMenuThemes);
+        add(L"Extensions", false, kIdMenuExts);
+        const auto& reskins = beta::presets();
+        for (size_t i = 0; i < reskins.size(); ++i) {
+            const std::string rid = reskins[i].id;
+            if (!config.beta.is_installed(rid)) continue;
+            const bool on = config.beta.preset == rid || (rid == "classic" && !config.beta.active());
+            add(L"Reskin: " + to_wide(reskin::display_name(rid)), on, kIdMenuReskinBase + static_cast<int>(i));
+        }
+        add(L"Choose reskins...", false, kIdMenuChooseReskins);
+        cat(L"Help");
+        add(L"DevTools inspector", false, kIdMenuDevtools);
+        if (menu_cat < 0 || menu_cat >= static_cast<int>(menu_cats.size())) menu_cat = 0;
+    }
+
+    void show_menu() {
+        if (!menu_wnd || !hwnd) return;
+        build_menu();
+        size_t most = 1;
+        for (const auto& c : menu_cats) most = std::max(most, c.items.size());
+        const int pad = menu_pad(), rh = menu_row_h();
+        const int w = pad * 2 + menu_cat_w() + px(9) + menu_item_w();
+        const int h = pad * 2 + std::max(static_cast<int>(menu_cats.size()) * rh, menu_title_h() + static_cast<int>(most) * rh);
+        RECT br{};
+        GetWindowRect(GetDlgItem(hwnd, kIdMenu), &br);
+        int x = br.right - w, y = br.bottom + px(4);
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+            x = std::clamp<int>(x, mi.rcWork.left, std::max<int>(mi.rcWork.left, mi.rcWork.right - w));
+            y = std::clamp<int>(y, mi.rcWork.top, std::max<int>(mi.rcWork.top, mi.rcWork.bottom - h));
+        }
+        menu_hover_cat = menu_hover_item = -1;
+        hide_suggestions();
+        SetWindowPos(menu_wnd, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW);
+        SetForegroundWindow(menu_wnd);
+        SetFocus(menu_wnd);
+        InvalidateRect(menu_wnd, nullptr, FALSE);
+    }
+
+    ULONGLONG menu_closed_at = 0;  // a click on ⋮ while open first deactivates the menu: do not reopen it
+    void hide_menu() {
+        if (menu_wnd && IsWindowVisible(menu_wnd)) { ShowWindow(menu_wnd, SW_HIDE); menu_closed_at = GetTickCount64(); }
+    }
+
+    // -1/-1: nothing; (cat, -1): a category; (-1, item): an item of the shown category.
+    std::pair<int, int> menu_hit(int mx, int my) const {
+        const int pad = menu_pad(), rh = menu_row_h();
+        if (mx >= pad && mx < pad + menu_cat_w()) {
+            const int i = (my - pad) / std::max(1, rh);
+            if (my >= pad && i < static_cast<int>(menu_cats.size())) return {i, -1};
+            return {-1, -1};
+        }
+        const int x0 = pad + menu_cat_w() + px(9);
+        const int y0 = pad + menu_title_h();
+        if (mx >= x0 && my >= y0 && menu_cat < static_cast<int>(menu_cats.size())) {
+            const int j = (my - y0) / std::max(1, rh);
+            if (j < static_cast<int>(menu_cats[static_cast<size_t>(menu_cat)].items.size())) return {-1, j};
+        }
+        return {-1, -1};
+    }
+
+    void paint_menu(HDC dc, const RECT& rc) {
+        fill_rc(dc, rc, col.panel);
+        frame_rc(dc, rc, col.border, 1);
+        const int pad = menu_pad(), rh = menu_row_h();
+        for (size_t i = 0; i < menu_cats.size(); ++i) {
+            RECT r{pad, pad + static_cast<int>(i) * rh, pad + menu_cat_w(), pad + static_cast<int>(i + 1) * rh - px(2)};
+            const bool on = static_cast<int>(i) == menu_cat, hov = static_cast<int>(i) == menu_hover_cat;
+            if (on || hov) round_box(dc, r, menu_radius(r.bottom - r.top), col.card, col.border, 1, col.panel);
+            RECT tr{r.left + px(12), r.top, r.right - px(6), r.bottom};
+            draw_text_rc(dc, menu_cats[i].title, tr, (on || hov) ? col.accent : col.muted, bold_font, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        }
+        const int sx = pad + menu_cat_w() + px(4);
+        fill_rc(dc, RECT{sx, pad, sx + 1, rc.bottom - pad}, col.border);
+        if (menu_cat >= static_cast<int>(menu_cats.size())) return;
+        const MenuCat& c = menu_cats[static_cast<size_t>(menu_cat)];
+        const int x0 = pad + menu_cat_w() + px(9), x1 = rc.right - pad;
+        draw_text_rc(dc, c.title, RECT{x0 + px(6), pad, x1, pad + menu_title_h()}, col.accent, bold_font, DT_LEFT | DT_VCENTER);
+        for (size_t j = 0; j < c.items.size(); ++j) {
+            const int y = pad + menu_title_h() + static_cast<int>(j) * rh;
+            RECT r{x0, y, x1, y + rh - px(2)};
+            const MenuItem& it = c.items[j];
+            const bool hov = static_cast<int>(j) == menu_hover_item;
+            if (hov || it.active)
+                round_box(dc, r, menu_radius(r.bottom - r.top), hov ? (it.active ? col.ok : col.card) : col.panel,
+                          it.active ? col.ok : col.border, 1, col.panel);
+            const COLORREF tc = it.active ? (hov ? RGB(0, 0, 0) : col.ok) : col.fg;
+            draw_text_rc(dc, it.label, RECT{r.left + px(12), r.top, r.right - px(8), r.bottom}, tc, mono_font,
                          DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         }
     }
@@ -595,20 +782,27 @@ struct BrowserApp::Impl {
             for (auto& t : tabs) if (t->controller) t->controller->put_Bounds(wrc);
             return;
         }
-        const int tab_h = px(30), home_h = px(38), btn_h = px(28), gap = px(4);
+        {
+            const int unscaled = w * 100 / std::max(1, px(100));
+            homebar_fit_tier = unscaled >= 1000 ? 0 : unscaled >= 820 ? 1 : unscaled >= 660 ? 2 : 3;
+        }
+        const std::vector<int> fit_hidden = homebar_fit_hidden();
+        auto fit_off = [&](int id) { return std::find(fit_hidden.begin(), fit_hidden.end(), id) != fit_hidden.end(); };
+        for (int id : fit_hidden) if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, SW_HIDE);
+        const int tab_h = px(30), home_h = home_bar_h(), btn_h = px(36), gap = px(4);
         const int top_h = tab_h + home_h, bot_h = config.vim_mode_enabled ? 52 : 24;
         const int by = tab_h + (home_h - btn_h) / 2;
         MoveWindow(tabbar, 0, 0, w, tab_h, TRUE);
         int x = px(6);
-        auto placeL = [&](int id, int bw) { MoveWindow(GetDlgItem(hwnd, id), x, by, bw, btn_h, TRUE); x += bw + gap; };
-        placeL(kIdBack, px(32)); placeL(kIdFwd, px(32)); placeL(kIdReload, px(32)); placeL(kIdHome, px(34));
+        auto placeL = [&](int id, int bw) { if (fit_off(id)) return; MoveWindow(GetDlgItem(hwnd, id), x, by, bw, btn_h, TRUE); x += bw + gap; };
+        placeL(kIdBack, px(40)); placeL(kIdFwd, px(40)); placeL(kIdReload, px(40)); placeL(kIdHome, px(40));
         placeL(kIdSec, px(68));
         int xr = w - px(6);
-        auto placeR = [&](int id, int bw) { xr -= bw; MoveWindow(GetDlgItem(hwnd, id), xr, by, bw, btn_h, TRUE); xr -= gap; };
-        placeR(kIdMenu, px(34)); placeR(kIdTheme, px(34)); placeR(kIdCmdBtn, px(28)); placeR(kIdPrivacy, px(110));
-        placeR(kIdShare, px(34)); placeR(kIdDl, px(34)); placeR(kIdBookmark, px(34));
+        auto placeR = [&](int id, int bw) { if (fit_off(id)) return; xr -= bw; MoveWindow(GetDlgItem(hwnd, id), xr, by, bw, btn_h, TRUE); xr -= gap; };
+        placeR(kIdMenu, px(40)); placeR(kIdTheme, px(40)); placeR(kIdCmdBtn, px(32)); placeR(kIdPrivacy, px(110));
+        placeR(kIdShare, px(40)); placeR(kIdDl, px(40)); placeR(kIdBookmark, px(40));
         url_outer = RECT{x, by, std::max(x + px(100), xr), by + btn_h};
-        const int eh = std::min(text_h, btn_h - 4);
+        const int eh = std::min(url_text_h, btn_h - 4);
         MoveWindow(url_edit, url_outer.left + px(8), by + (btn_h - eh) / 2, (url_outer.right - url_outer.left) - px(16), eh, TRUE);
 
         int web_h = std::max(100, h - top_h - bot_h);
@@ -1068,7 +1262,7 @@ struct BrowserApp::Impl {
         else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
             bool install=msg.rfind("ext_install:",0)==0;
             auto ext=ExtensionsManager::parse_json_payload(msg.substr(install?12:9));
-            if(install && MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?").c_str(),L"HorEYEuS Extension Consent",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+            if(install && MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?").c_str(),L"Prowseir Extension Consent",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
             auto saved=extensions.install_or_update(ext);
             if(saved.id.empty()) {set_toast("Extension save failed");return;}
             if(page_wv())page_wv()->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(),nullptr);
@@ -1095,7 +1289,7 @@ struct BrowserApp::Impl {
     void engine_failed(HRESULT hr) {
         std::ostringstream m;
         m << "The page engine could not start (error 0x" << std::hex << std::uppercase << static_cast<unsigned long>(hr) << ").\n\n"
-             "HOR EYE US needs the Microsoft Edge WebView2 Runtime. Install it from\n"
+             "Prowseir needs the Microsoft Edge WebView2 Runtime. Install it from\n"
              "https://developer.microsoft.com/microsoft-edge/webview2/\n"
              "and start the browser again.";
         if (engine_lbl) { SetWindowTextW(engine_lbl, to_wide(m.str()).c_str()); ShowWindow(engine_lbl, SW_SHOW); }
@@ -1486,7 +1680,7 @@ struct BrowserApp::Impl {
 
     void paint_main(HDC dc, const RECT& client) {
         if (is_fullscreen) return;
-        const int tab_h = px(30), home_h = px(38);
+        const int tab_h = px(30), home_h = home_bar_h();
         fill_rc(dc, RECT{0, tab_h, client.right, tab_h + home_h}, col.bar);
         fill_rc(dc, RECT{0, tab_h + home_h - 2, client.right, tab_h + home_h}, col.strong);
         round_box(dc, url_outer, corners::native_radius(config.corner_style, url_outer.bottom - url_outer.top), col.bg,
@@ -1527,6 +1721,72 @@ static LRESULT CALLBACK horeyeus_suggest_proc(HWND h, UINT msg, WPARAM wp, LPARA
         case WM_LBUTTONDOWN: return 0;  // no focus change
         case WM_LBUTTONUP: {
             impl->pick_suggestion((GET_Y_LPARAM(lp) - 1) / std::max(1, impl->suggest_row_h()));
+            return 0;
+        }
+        default: return DefWindowProcW(h, msg, wp, lp);
+    }
+}
+
+static LRESULT CALLBACK horeyeus_menu_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (!impl) return DefWindowProcW(h, msg, wp, lp);
+    switch (msg) {
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            // Paint off-screen first: no flicker while the highlight moves.
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+            HGDIOBJ old = SelectObject(mem, bmp);
+            impl->paint_menu(mem, rc);
+            BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_ACTIVATE:
+            if (LOWORD(wp) == WA_INACTIVE) impl->hide_menu();  // a click anywhere else closes it
+            return 0;
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) { impl->hide_menu(); SetForegroundWindow(impl->hwnd); }
+            return 0;
+        case WM_MOUSEMOVE: {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+            TrackMouseEvent(&tme);
+            const auto hit = impl->menu_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit.first != impl->menu_hover_cat || hit.second != impl->menu_hover_item) {
+                impl->menu_hover_cat = hit.first;
+                impl->menu_hover_item = hit.second;
+                InvalidateRect(h, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            impl->menu_hover_cat = impl->menu_hover_item = -1;
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        case WM_LBUTTONUP: {
+            const auto hit = impl->menu_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit.first >= 0) {
+                impl->menu_cat = hit.first;
+                impl->menu_hover_item = -1;
+                InvalidateRect(h, nullptr, FALSE);
+            } else if (hit.second >= 0 && impl->menu_cat < static_cast<int>(impl->menu_cats.size())) {
+                const int cmd = impl->menu_cats[static_cast<size_t>(impl->menu_cat)].items[static_cast<size_t>(hit.second)].cmd;
+                impl->hide_menu();
+                SetForegroundWindow(impl->hwnd);
+                PostMessageW(impl->hwnd, WM_COMMAND, MAKEWPARAM(cmd, 0), 0);
+            }
             return 0;
         }
         default: return DefWindowProcW(h, msg, wp, lp);
@@ -1743,42 +2003,8 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdShare) { copy_text_win32(hwnd, impl->cur_url()); impl->set_toast("SHARE LINK COPIED -> " + impl->cur_url()); }
             else if (id == kIdTheme) impl->navigate("horeyeus://settings/");
             else if (id == kIdMenu) {
-                HMENU hmenu = CreatePopupMenu();
-                AppendMenuW(hmenu, MF_STRING, kIdMenuNewTab, L"New Home Tab");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuReopenTab, L"Reopen closed tab");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuCloseTab, L"Close tab");
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(hmenu, MF_STRING, kIdMenuDl, L"Downloads Manager");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuHistory, L"History");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuBm, L"Bookmarks");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuNotes, L"Detective Notes");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuAccount, L"Project Account");
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(hmenu, MF_STRING, kIdMenuSaveSite, L"Save / Forget Current Site Data");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuPrint, L"Print / Save PDF");
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(hmenu, MF_STRING, kIdMenuIso, L"Toggle Tab Isolation");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuTor, L"Toggle Whole-Browser Tor");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuJs, L"Toggle JS Blocker");
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(hmenu, MF_STRING, kIdMenuThemes, L"Themes && Custom Studio");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuExts, L"Extensions Manager");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuSettings, L"All Settings");
-                AppendMenuW(hmenu, MF_STRING, kIdMenuDevtools, L"DevTools Inspector");
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, L"Reskin");
-                const auto& reskins = beta::presets();
-                for (size_t i = 0; i < reskins.size(); ++i) {
-                    const std::string rid = reskins[i].id;
-                    if (!impl->config.beta.is_installed(rid)) continue;
-                    const bool on = impl->config.beta.preset == rid || (rid == "classic" && !impl->config.beta.active());
-                    AppendMenuW(hmenu, MF_STRING | (on ? MF_CHECKED : MF_UNCHECKED), kIdMenuReskinBase + static_cast<int>(i),
-                                to_wide(reskin::display_name(rid)).c_str());
-                }
-                AppendMenuW(hmenu, MF_STRING, kIdMenuChooseReskins, L"Choose reskins...");
-                RECT br{}; GetWindowRect(GetDlgItem(hwnd, kIdMenu), &br);
-                TrackPopupMenu(hmenu, TPM_RIGHTALIGN | TPM_TOPALIGN, br.right, br.bottom, 0, hwnd, nullptr);
-                DestroyMenu(hmenu);
+                if (impl->menu_wnd && IsWindowVisible(impl->menu_wnd)) impl->hide_menu();
+                else if (GetTickCount64() - impl->menu_closed_at > 250) impl->show_menu();
             }
             else if (id == kIdMenuNewTab) impl->open_tab("horeyeus://home/", true);
             else if (id == kIdMenuReopenTab) impl->reopen_closed_tab();
@@ -1851,6 +2077,7 @@ BrowserApp::~BrowserApp() {
     if (impl_->mono_font) DeleteObject(impl_->mono_font);
     if (impl_->bold_font) DeleteObject(impl_->bold_font);
     if (impl_->icon_font) DeleteObject(impl_->icon_font);
+    if (impl_->url_font) DeleteObject(impl_->url_font);
     if (impl_->br_bg) DeleteObject(impl_->br_bg);
     if (impl_->br_bar) DeleteObject(impl_->br_bar);
     impl_->privacy.shutdown_and_delete_cache();
@@ -1882,13 +2109,21 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     sc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));  // hand
     sc.lpszClassName = L"HoreyeusSuggest";
     RegisterClassW(&sc);
-    impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"HorEYEuS // by roman a. s. arco",
+    WNDCLASSW mc{};
+    mc.lpfnWndProc = horeyeus_menu_proc;
+    mc.hInstance = wc.hInstance;
+    mc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));  // hand
+    mc.lpszClassName = L"HoreyeusMenu";
+    RegisterClassW(&mc);
+    impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prowseir // by roman a. s. arco",
                                   WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1340, 860,
                                   nullptr, nullptr, wc.hInstance, impl_.get());
     impl_->tabbar = CreateWindowExW(0, tc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 30,
                                     impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdTabBar)), wc.hInstance, impl_.get());
     impl_->suggest_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, sc.lpszClassName, L"",
                                          WS_POPUP, 0, 0, 10, 10, impl_->hwnd, nullptr, wc.hInstance, impl_.get());
+    impl_->menu_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, mc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10,
+                                      impl_->hwnd, nullptr, wc.hInstance, impl_.get());
     auto mkBtn = [&](int id, const wchar_t* lbl) {
         HWND b = CreateWindowW(L"BUTTON", lbl, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 40, 28,
                                impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), wc.hInstance, nullptr);
@@ -1911,7 +2146,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     g_old_edit_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(impl_->url_edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(horeyeus_edit_proc)));
     impl_->cmd_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
                                       0, 0, 400, 24, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdCmd)), wc.hInstance, nullptr);
-    impl_->toast_lbl = CreateWindowW(L"STATIC", L"HorEYEuS // 100% Free Native Browser (Privacy Controls Opt-In)",
+    impl_->toast_lbl = CreateWindowW(L"STATIC", L"Prowseir // 100% Free Native Browser (Privacy Controls Opt-In)",
                                      WS_CHILD | WS_VISIBLE, 0, 0, 600, 18, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdToast)), wc.hInstance, nullptr);
     impl_->engine_lbl = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_CENTER, 0, 0, 100, 100,
                                       impl_->hwnd, nullptr, wc.hInstance, nullptr);

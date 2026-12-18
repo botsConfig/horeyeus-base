@@ -11,8 +11,8 @@ android {
         applicationId = "com.horeyeus.udpchat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     // Same release key as the HEYES browser (build_android.sh reads the passwords from ~/.horeyeus/keys/release.env).

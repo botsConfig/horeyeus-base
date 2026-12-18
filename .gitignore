@@ -17,3 +17,4 @@ phone/app/.kotlin/
 phone/.old/
 .hysai/
 phone/.hysai/
+*.handwritten.bak

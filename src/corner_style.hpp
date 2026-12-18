@@ -1,5 +1,5 @@
 #pragma once
-// HorEYEuS corner style (by roman a. s. arco): Themes -> Corners.
+// Prowseir corner style (by roman a. s. arco): Themes -> Corners.
 //   theme   - each theme/reskin keeps its own corners (default; nothing changes)
 //   square  - every corner square
 //   round   - rounded corners

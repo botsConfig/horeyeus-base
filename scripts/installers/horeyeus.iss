@@ -8,10 +8,10 @@
 ;        scripts\installers\horeyeus.iss
 
 #ifndef AppName
-  #define AppName "HOR EYE US"
+  #define AppName "Prowseir"
 #endif
 #ifndef AppVersion
-  #define AppVersion "2.2.5"
+  #define AppVersion "2.3.0"
 #endif
 #ifndef AppExe
   #define AppExe "horeyeus-launcher.exe"
@@ -179,7 +179,7 @@ var
 begin
   CmdLang := Lowercase(ReskinParam('LANG'));
   LangPage := CreateInputOptionPage(wpWelcome, 'Language',
-    'Which language should HOR EYE US use for its own pages?',
+    'Which language should Prowseir use for its own pages?',
     'This sets the language of the start page, Settings and the other built-in pages. Websites are not translated. You can change it any time in Settings.',
     True, False);
   for I := 0 to 5 do

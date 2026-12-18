@@ -58,13 +58,13 @@ cat > "$WORK/scripts/preinstall" <<'SH'
 #!/bin/bash
 pkill -x horeyeus-launcher
 pkill -x horeyeus-base
-rm -rf "/Applications/HOR EYE US.app"
+rm -rf "/Applications/HOR EYE US.app" "/Applications/Prowseir.app"
 user="$(stat -f %Su /dev/console)"
 if [ -n "$user" ] && [ "$user" != root ]; then
   home="$(dscl . -read "/Users/$user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
   if [ -n "$home" ]; then
     data="$home/Library/Application Support/horeyeus-base"
-    rm -rf "$home/Applications/HOR EYE US.app" \
+    rm -rf "$home/Applications/HOR EYE US.app" "$home/Applications/Prowseir.app" \
       "$data/app" "$data/app.staging" "$data/app.backup" "$data/updates" "$data/installed_version.ini"
   fi
 fi

@@ -98,7 +98,7 @@ inline std::string handle_notes_save_file_message(const std::string& body,
 // - Importable images (file picker, drag-drop, Ctrl+V paste, URL) embedded compactly
 // - Collapsible left-side menu for organizing & clicking through every element
 // - Downloadable standalone interactive .html note page, sparse .pnote.json, .md outline, cropped .svg & .png
-// - Native HorEYEuS bridge saves directly to ~/Downloads & persists sparse boards across sessions
+// - Native Prowseir bridge saves directly to ~/Downloads & persists sparse boards across sessions
 // - Undo/Redo, Mini-Map radar, Multi-select, Checklists, Double-click quick note, Web-clip ?clip= support
 //
 // NOTE: Raw string literals are split into <10 KB chunks to satisfy MSVC C2026 limits on Windows.
@@ -113,7 +113,7 @@ inline std::string build_notes_page_html(const UserConfig& cfg,
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>HorEYEuS // Infinite Detective Notes &amp; Mindmap Board</title>
+<title>Prowseir // Infinite Detective Notes &amp; Mindmap Board</title>
 <style>
 :root {
   --ui-bg: #10131a;
@@ -363,11 +363,11 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     <div class="sb-head">
       <div class="sb-brand">
         <div>
-          <span class="sb-brand-title">HorEYEuS NOTES</span>
+          <span class="sb-brand-title">Prowseir NOTES</span>
           <span class="sb-brand-sub">Infinite Detective Board &amp; Mindmap</span>
         </div>
       </div>
-      <a id="btn-home-link" class="btn sm" href="horeyeus://home/" title="Return to HorEYEuS Home">HOME</a>
+      <a id="btn-home-link" class="btn sm" href="horeyeus://home/" title="Return to Prowseir Home">HOME</a>
     </div>
 
     <div class="sb-scroll">
@@ -884,7 +884,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       }
     } catch (_) {}
 
-    // 2. Check native HorEYEuS disk-persisted multi-board store (survives auto-delete cache!)
+    // 2. Check native Prowseir disk-persisted multi-board store (survives auto-delete cache!)
     try {
       const stEl = document.getElementById('horeyeus-notes-store');
       if (stEl && stEl.textContent && stEl.textContent.trim() !== 'null') {
@@ -1716,7 +1716,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 
   function exportMarkdownOutline() {
     const b = board();
-    const lines = ['# ' + (b.name || 'HorEYEuS Detective Notes'), '', '> Sparse coordinates relative to center `(0, 0)`', ''];
+    const lines = ['# ' + (b.name || 'Prowseir Detective Notes'), '', '> Sparse coordinates relative to center `(0, 0)`', ''];
     b.elements.forEach((e) => {
       lines.push(`## [${(e.type || 'note').toUpperCase()}] ${e.title || 'Untitled'} — \`(${Math.round(e.x)}, ${Math.round(e.y)})\``);
       if (e.type === 'checklist' && Array.isArray(e.items)) {

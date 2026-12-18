@@ -198,7 +198,8 @@ enum GtkOrientation : int {
 enum GtkPolicyType : int {
     GTK_POLICY_ALWAYS = 0,
     GTK_POLICY_AUTOMATIC = 1,
-    GTK_POLICY_NEVER = 2
+    GTK_POLICY_NEVER = 2,
+    GTK_POLICY_EXTERNAL = 3  // GTK 3.16+: no scrollbar, and the child's width does not set the minimum
 };
 
 enum GtkAlign : int {

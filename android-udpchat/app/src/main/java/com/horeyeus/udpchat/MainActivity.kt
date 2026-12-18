@@ -12,6 +12,8 @@ import android.view.WindowInsets
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import org.json.JSONArray
@@ -23,6 +25,10 @@ import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
 import org.json.JSONObject
+
+// The chat page's origin; see openApp.
+private const val APP_ORIGIN = "https://app.goudp.invalid/"
+private const val REQUEST_MEDIA = 41
 
 // Driftline: the goudp:// encrypted chat of HOR EYE US as an Android app. One WebView shows either the
 // connect page (assets/connect.html) or a server's chat app inside the same shell the desktop browser uses
@@ -68,10 +74,17 @@ class MainActivity : Activity() {
                 return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             }
         }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) = runOnUiThread { askMedia(request) }
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (pendingMedia === request) pendingMedia = null
+            }
+        }
         web.addJavascriptInterface(Bridge(), "HoreyeusAndroid")
         web.setOnApplyWindowInsetsListener { v, insets -> applyInsets(v, insets) }
         setContentView(web)
         if (!openFromIntent(intent)) showConnect(null)
+        Updater(this).checkInBackground()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -207,9 +220,72 @@ class MainActivity : Activity() {
         }, "driftline-find").start()
     }
 
-    private fun openApp(url: String, dial: String, relay: String?, dm: String) {
+    // Calls: the server ships the chat page, so every microphone/camera use is confirmed by the user.
+    private var pendingMedia: PermissionRequest? = null
+
+    private fun askMedia(request: PermissionRequest) {
+        val wanted = request.resources.filter {
+            it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+        }
+        if (mode != Mode.APP || wanted.isEmpty() || request.origin.toString().trimEnd('/') != APP_ORIGIN.trimEnd('/')) {
+            request.deny(); return
+        }
+        val video = PermissionRequest.RESOURCE_VIDEO_CAPTURE in wanted
+        val audio = PermissionRequest.RESOURCE_AUDIO_CAPTURE in wanted
+        val what = if (audio && video) "your microphone and camera" else if (video) "your camera" else "your microphone"
+        val host = GoUdp.hostPort(appUrl).let { "${it.first}:${it.second}" }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Allow for this call?")
+            .setMessage("The Driftline chat at $host wants to use $what for a call.\n\nAllow only if you just started or answered a call.")
+            .setPositiveButton("Allow") { _, _ ->
+                val perms = buildList {
+                    if (audio) add(android.Manifest.permission.RECORD_AUDIO)
+                    if (video) add(android.Manifest.permission.CAMERA)
+                }.filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+                if (perms.isEmpty()) request.grant(wanted.toTypedArray())
+                else { pendingMedia = request; requestPermissions(perms.toTypedArray(), REQUEST_MEDIA) }
+            }
+            .setNegativeButton("Block") { _, _ -> request.deny() }
+            .setOnCancelListener { request.deny() }
+            .show()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        val request = pendingMedia ?: return
+        if (code != REQUEST_MEDIA) return
+        pendingMedia = null
+        val granted = permissions.zip(results.toList()).filter { it.second == android.content.pm.PackageManager.PERMISSION_GRANTED }.map { it.first }
+        val ok = request.resources.filter {
+            (it == PermissionRequest.RESOURCE_AUDIO_CAPTURE && android.Manifest.permission.RECORD_AUDIO in granted) ||
+                (it == PermissionRequest.RESOURCE_VIDEO_CAPTURE && android.Manifest.permission.CAMERA in granted) ||
+                (it == PermissionRequest.RESOURCE_AUDIO_CAPTURE && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) ||
+                (it == PermissionRequest.RESOURCE_VIDEO_CAPTURE && checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
+        if (ok.isEmpty()) request.deny() else request.grant(ok.toTypedArray())
+    }
+
+    // No server: start the mesh node (a foreground service) and open the chat app on it.
+    private fun startMesh(name: String) {
+        getSharedPreferences("mesh", MODE_PRIVATE).edit().putString("name", name.take(40)).apply()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 42)
+        }
+        MeshService.url?.let { openApp(it, "", null, "", remember = false); return }
+        MeshService.listener = { url ->
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (url != null && mode == Mode.CONNECT) openApp(url, "", null, "", remember = false)
+                else if (url == null && mode == Mode.CONNECT) js("window.showError&&window.showError('The mesh node stopped.')")
+            }
+        }
+        startForegroundService(Intent(this, MeshService::class.java).putExtra(MeshService.EXTRA_NAME, name.take(40)))
+    }
+
+    private fun openApp(url: String, dial: String, relay: String?, dm: String, remember: Boolean = true) {
         stopSession()
-        remember(url)
+        if (remember) remember(url)
         mode = Mode.APP
         appUrl = url
         dialAddress = dial
@@ -217,7 +293,9 @@ class MainActivity : Activity() {
         dmName = dm
         failed = false
         sessionId++
-        web.loadDataWithBaseURL(url, asset("shell.html"), "text/html", "utf-8", null)
+        // An https:// origin makes the page a secure context (calls need getUserMedia). It never loads:
+        // .invalid does not resolve, network loads are blocked and every request is refused above.
+        web.loadDataWithBaseURL(APP_ORIGIN, asset("shell.html"), "text/html", "utf-8", null)
     }
 
     private fun startHelper() {
@@ -270,6 +348,7 @@ class MainActivity : Activity() {
                 message == "loaded" -> connectPageLoaded()
                 message.startsWith("connect ") -> connect(message.substring(8))
                 message.startsWith("find ") -> find(message.substring(5))
+                message.startsWith("mesh ") -> startMesh(message.substring(5))
                 message == "hosted" -> try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://horeyeus.com/#dl-hub")))
                 } catch (_: Exception) {
