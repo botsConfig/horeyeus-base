@@ -11,6 +11,7 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -53,6 +54,15 @@ class Updater(private val activity: Activity) {
     }
 
     private val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private var waitingForPermission: Manifest? = null
+
+    /** Back from the "install unknown apps" screen: continue the update if it was allowed. */
+    fun onResume() {
+        val m = waitingForPermission ?: return
+        if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) return
+        waitingForPermission = null
+        start(m)
+    }
 
     private fun installedCode(): Long {
         val pi = activity.packageManager.getPackageInfo(activity.packageName, 0)
@@ -105,12 +115,14 @@ class Updater(private val activity: Activity) {
         if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
             toast("Allow Driftline to install updates, then come back.")
             prefs.edit().putLong("last", 0).apply()  // check again on the next start
+            waitingForPermission = m
             activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
             return
         }
-        toast("Downloading Driftline ${m.version}…")
+        toast("Downloading Driftline ${m.version}… It installs when the download is done.")
         Thread {
             val apk = download(m)
+            Log.i("DriftlineUpdate", "download ${m.version}: ${apk?.length() ?: "failed"}")
             activity.runOnUiThread {
                 if (apk == null) toast("The update could not be downloaded or did not match. Try again later.")
                 else install(apk)
@@ -142,7 +154,7 @@ class Updater(private val activity: Activity) {
                 }
                 if (hex(md.digest()) != m.sha256 || (m.size > 0 && total != m.size)) { out.delete(); null } else out
             } finally { c.disconnect() }
-        } catch (e: Exception) { out.delete(); null }
+        } catch (e: Exception) { Log.w("DriftlineUpdate", "download: $e"); out.delete(); null }
     }
 
     private fun install(apk: File) {
@@ -155,7 +167,9 @@ class Updater(private val activity: Activity) {
             s.openWrite("driftline.apk", 0, apk.length()).use { o -> apk.inputStream().use { it.copyTo(o) }; s.fsync(o) }
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context, intent: Intent) {
-                    when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+                    val st = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                    Log.i("DriftlineUpdate", "install status $st ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
+                    when (st) {
                         PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                             @Suppress("DEPRECATION")
                             val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)

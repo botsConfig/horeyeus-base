@@ -11,6 +11,7 @@ HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 KEY="${DRIFTLINE_UPDATE_KEY:-$HOME/.horeyeus/keys/driftline-desktop-update.ed25519}"
 SITE="${SITE:-https://horeyeus.com}"
 OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
+mkdir -p "$OUT/node_modules"  # wrangler wants this in its working folder (EACCES otherwise)
 (cd "$HERE/driftline-desktop" && cargo build --release --bin driftline-release >/dev/null)
 "$HERE/driftline-desktop/target/release/driftline-release" sign "$KEY" "$VERSION" "$OUT" "$@"
 live="$(curl -fsS -m 20 "$SITE/driftline/desktop/manifest.json" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])' || echo 0.0.0)"
