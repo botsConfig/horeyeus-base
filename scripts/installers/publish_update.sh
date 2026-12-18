@@ -7,6 +7,7 @@ SRC="$(cd "$1" && pwd)"; VERSION="$2"
 BUCKET=horeyeus-releases
 SITE="${SITE:-https://horeyeus.com}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/node_modules"  # wrangler wants this in its working folder (EACCES otherwise)
 r2() { (cd "$WORK" && npx --yes wrangler@4 r2 object "$@" --remote); }
 live() { curl -fsS -m 30 "$SITE/api/releases?t=$RANDOM" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])'; }
 

@@ -84,7 +84,14 @@ class MainActivity : Activity() {
         web.setOnApplyWindowInsetsListener { v, insets -> applyInsets(v, insets) }
         setContentView(web)
         if (!openFromIntent(intent)) showConnect(null)
-        Updater(this).checkInBackground()
+        updater.checkInBackground()
+    }
+
+    private val updater by lazy { Updater(this) }
+
+    override fun onResume() {
+        super.onResume()
+        updater.onResume()
     }
 
     override fun onNewIntent(intent: Intent) {
