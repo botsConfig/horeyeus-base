@@ -119,6 +119,9 @@ type conn struct {
 	claimPub  []byte
 
 	sentApp bool // read loop only
+
+	media  bucket // call datagrams this connection may still send, see call.go
+	signal bucket // guarded by Server.mu
 }
 
 type Server struct {
@@ -262,7 +265,8 @@ func Start(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
-	qc := &quic.Config{KeepAlivePeriod: wire.KeepAlive, MaxIdleTimeout: wire.IdleTimeout, MaxIncomingStreams: 1, MaxIncomingUniStreams: -1}
+	qc := &quic.Config{KeepAlivePeriod: wire.KeepAlive, MaxIdleTimeout: wire.IdleTimeout, MaxIncomingStreams: 1, MaxIncomingUniStreams: -1,
+		EnableDatagrams: true} // datagrams carry call media, see call.go
 	if cfg.PacketConn != nil {
 		s.udp = cfg.PacketConn
 		qc.InitialPacketSize, qc.DisablePathMTUDiscovery = wire.RelayPacketSize, true // room for the relay header
@@ -388,6 +392,7 @@ func (s *Server) serve(c *conn) {
 		return
 	}
 	go c.write(st)
+	go s.datagrams(c)
 	st.SetReadDeadline(time.Now().Add(10 * time.Second))
 	for first := true; ; first = false {
 		typ, b, err := wire.ReadFrame(st, wire.MaxMessage)
@@ -532,6 +537,8 @@ func (s *Server) handle(c *conn, m chat.Msg) {
 		return
 	}
 	switch m.T {
+	case "signal":
+		s.forwardSignal(c, m)
 	case "join":
 		if !chat.ValidName(m.Room) {
 			return
@@ -625,7 +632,7 @@ func (s *Server) auth(c *conn, m chat.Msg) {
 		old.name = ""
 	}
 	u.conn, c.name = c, name
-	s.sendMsg(c, chat.Msg{T: "welcome", Name: name})
+	s.sendMsg(c, chat.Msg{T: "welcome", Name: name, Caps: []string{CapCall}})
 	var all []chat.UserInfo
 	for n := range s.users {
 		all = append(all, s.info(n))

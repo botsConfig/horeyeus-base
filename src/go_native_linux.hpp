@@ -89,6 +89,55 @@ inline void set_link_hints(WebKitWebView* view, bool enabled) {
     }
 }
 
+// Calls (design/CALLS.md): a goudp:// page may use the microphone and camera, but the server ships
+// that page, so the browser asks the user every time the page wants them; nothing is remembered.
+// enable-media-stream is on only while a view shows a goudp:// page.
+inline void set_media_stream(WebKitWebView* view, bool enabled) {
+    WebKitSettings* settings = view ? webkit_web_view_get_settings(view) : nullptr;
+    if (settings) g_object_set(settings, "enable-media-stream", static_cast<gboolean>(enabled ? 1 : 0), nullptr);
+}
+
+// "permission-request" handler for every view: user media on a goudp:// page asks the user; anything
+// else keeps WebKit's default (deny). GTK and WebKit calls are looked up at run time.
+inline gboolean on_goudp_permission_request(WebKitWebView* view, gpointer request, gpointer) {
+    using GType = gsize;
+    static const auto media_type = reinterpret_cast<GType (*)()>(dlsym(RTLD_DEFAULT, "webkit_user_media_permission_request_get_type"));
+    static const auto is_a = reinterpret_cast<gboolean (*)(gpointer, GType)>(dlsym(RTLD_DEFAULT, "g_type_check_instance_is_a"));
+    static const auto for_audio = reinterpret_cast<gboolean (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_user_media_permission_is_for_audio_device"));
+    static const auto for_video = reinterpret_cast<gboolean (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_user_media_permission_is_for_video_device"));
+    static const auto allow = reinterpret_cast<void (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_permission_request_allow"));
+    static const auto deny = reinterpret_cast<void (*)(gpointer)>(dlsym(RTLD_DEFAULT, "webkit_permission_request_deny"));
+    static const auto toplevel = reinterpret_cast<GtkWidget* (*)(GtkWidget*)>(dlsym(RTLD_DEFAULT, "gtk_widget_get_toplevel"));
+    static const auto dialog_new = reinterpret_cast<GtkWidget* (*)(GtkWindow*, int, int, int, const char*, ...)>(
+        dlsym(RTLD_DEFAULT, "gtk_message_dialog_new"));
+    static const auto run = reinterpret_cast<int (*)(GtkWidget*)>(dlsym(RTLD_DEFAULT, "gtk_dialog_run"));
+    static const auto add_button = reinterpret_cast<GtkWidget* (*)(GtkWidget*, const char*, int)>(dlsym(RTLD_DEFAULT, "gtk_dialog_add_button"));
+    static const auto destroy = reinterpret_cast<void (*)(GtkWidget*)>(dlsym(RTLD_DEFAULT, "gtk_widget_destroy"));
+    if (!media_type || !is_a || !allow || !deny || !is_a(request, media_type())) return 0;  // WebKit default
+    const gchar* uri = webkit_web_view_get_uri(view);
+    if (!uri || !is_goudp_url(uri) || !dialog_new || !run || !add_button || !destroy || !toplevel) {
+        deny(request);
+        return 1;
+    }
+    const bool audio = for_audio && for_audio(request), video = for_video && for_video(request);
+    const std::string what = audio && video ? "your microphone and camera" : video ? "your camera" : "your microphone";
+    std::string host = uri;
+    host = host.substr(host.find("//") == std::string::npos ? 0 : host.find("//") + 2);
+    host = host.substr(0, host.find('/'));
+    const std::string text = "The Driftline chat at " + host + " wants to use " + what +
+                             " for a call.\n\nAllow only if you just started or answered a call.";
+    // GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE
+    GtkWidget* d = dialog_new(reinterpret_cast<GtkWindow*>(toplevel(reinterpret_cast<GtkWidget*>(view))), 1 | 2, 2, 0, "%s",
+                              text.c_str());
+    add_button(d, "Block", 0);
+    add_button(d, "Allow for this call", 1);
+    const int answer = run(d);
+    destroy(d);
+    if (answer == 1) allow(request);
+    else deny(request);
+    return 1;
+}
+
 struct GoUdpSession {
     WebKitWebView* view = nullptr;  // not used once stopped
     std::string url;                // the page's address, set when the helper starts
@@ -175,7 +224,8 @@ inline void go_udp_pump(const GoUdp& s) {
 // "MSG <b64>" or "SAVE <b64>", checked: nothing else ever reaches the helper.
 inline void go_udp_write(const GoUdp& s, const char* command, const std::string& payload) {
     if (s->stopped || s->exited || !s->input) return;
-    std::string line = go_udp_command_for(std::strcmp(command, "SAVE") == 0 ? "save " + payload : "send " + payload, s->queued);
+    const char* prefix = std::strcmp(command, "SAVE") == 0 ? "save " : std::strcmp(command, "DGRAM") == 0 ? "dgram " : "send ";
+    std::string line = go_udp_command_for(prefix + payload, s->queued);
     if (line.empty() || line == "READY") return;
     s->pending.push_back(std::move(line));
     s->queued += s->pending.back().size();

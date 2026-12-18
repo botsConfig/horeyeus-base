@@ -77,6 +77,15 @@ type Client struct {
 	Save         func([]byte)
 	StoreWarning string
 	Elsewhere    bool // this identity signed in from another window
+	// Caps is what the server supports beyond chat ("call1": calls).
+	Caps []string
+	// OnSignal, if set, gets sealed call signals (see internal/call).
+	OnSignal func(from string, box []byte)
+	// OnOffline, if set, learns that a signal could not reach name.
+	OnOffline func(name string)
+	// Mesh (no server, design/MESH.md): display names by username and our contact link.
+	Display map[string]string
+	Link    string
 
 	priv   *ecdh.PrivateKey
 	send   func([]byte)
@@ -329,7 +338,29 @@ func (c *Client) Handle(raw []byte) {
 		}
 		c.put(Msg{T: "auth", Mac: mac})
 		return
+	case "signal":
+		if c.OnSignal != nil && len(m.Box) > 0 {
+			c.OnSignal(m.From, m.Box)
+		}
+		return
+	case "display":
+		if ValidName(m.Name) && m.Text != "" {
+			if c.Display == nil {
+				c.Display = map[string]string{}
+			}
+			c.Display[m.Name] = strings.Map(func(r rune) rune {
+				if r < 0x20 || r == 0x7f {
+					return -1
+				}
+				return r
+			}, m.Text)
+		}
 	case "welcome":
+		c.Caps = m.Caps
+		c.Link = ""
+		if slices.Contains(m.Caps, "mesh1") {
+			c.Link = m.Text
+		}
 		c.Name, c.Ready, c.NeedName, c.Notice = m.Name, true, false, ""
 		clear(c.Rooms)
 		for _, u := range c.Users {
@@ -368,6 +399,12 @@ func (c *Client) Handle(raw []byte) {
 	case "ack":
 		c.settle(m.ID, m.To, false)
 	case "error":
+		if m.Code == "offline" && m.ID == "" {
+			if c.OnOffline != nil {
+				c.OnOffline(m.To)
+			}
+			return
+		}
 		c.settle(m.ID, m.To, true)
 		c.Notice = m.Text
 		switch m.Code {
@@ -462,3 +499,52 @@ func (c *Client) receive(m Msg) {
 	c.seen[key] = true
 	add(&Message{From: m.From, Text: b.Text, Time: time.Unix(b.TS, 0)})
 }
+
+// Priv is the identity key, for the call layer.
+func (c *Client) Priv() *ecdh.PrivateKey { return c.priv }
+
+// PeerKey is the trusted key of a contact, nil if unknown or changed.
+func (c *Client) PeerKey(name string) []byte {
+	u := c.Users[name]
+	if u == nil || u.KeyChanged {
+		return nil
+	}
+	return u.Pub
+}
+
+// CanCall reports whether this server carries calls.
+func (c *Client) CanCall() bool { return c.Ready && slices.Contains(c.Caps, "call1") }
+
+// SendSignal sends a sealed call signal; it reaches to only if they are online.
+func (c *Client) SendSignal(to string, box []byte) { c.put(Msg{T: "signal", To: to, Box: box}) }
+
+// Note adds a line to a direct conversation (missed call, call ended).
+func (c *Client) Note(name, text string) {
+	id := ChatID{Name: name}
+	ch := c.chat(id)
+	ch.Messages = append(ch.Messages, &Message{Text: text, Time: time.Now(), Warning: true})
+	if c.Current != id {
+		ch.Unread++
+	}
+	c.changed()
+}
+
+// Mesh reports whether the app talks to the local mesh node instead of a server.
+func (c *Client) Mesh() bool { return slices.Contains(c.Caps, "mesh1") }
+
+// Label is the name to show: the display name on the mesh, else the username.
+func (c *Client) Label(name string) string {
+	if d := c.Display[name]; d != "" && strings.HasPrefix(name, "dl1") {
+		return d + " (" + name[:9] + ")"
+	}
+	return name
+}
+
+// AddContact adds someone on the mesh from their link or ID.
+func (c *Client) AddContact(link, display string) {
+	c.Notice = ""
+	c.put(Msg{T: "contact", Name: strings.TrimSpace(link), Text: strings.TrimSpace(display)})
+}
+
+// Invite adds a contact to a room on the mesh.
+func (c *Client) Invite(room, to string) { c.put(Msg{T: "invite", Room: room, To: to}) }

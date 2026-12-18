@@ -158,6 +158,12 @@ public:
     // Developer beta layouts (HOREYEUS_DEV=1; see beta_layouts.hpp). Applies tab placement,
     // new-tab button, toolbar arrangement and tab label sizing live; CSS comes from apply_theme_css().
     void apply_beta_layout();
+    // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
+    void fit_homebar_to_window();
+    std::vector<GtkWidget*> homebar_fit_hidden() const;
+    int homebar_fit_tier_ = 0;
+    GtkWidget* home_bar_scroll_ = nullptr;  // lets the window get narrower than the bar's minimum width
+    bool homebar_fit_pending_ = false;
     void run_extension_action(const std::string& ext_id, const std::string& action_id);
 
     // Reskins (beta_layouts.hpp / reskin_runtime.hpp): user-installed whole looks.
@@ -371,7 +377,7 @@ private:
     bool fs_restore_split_ = false;
     bool fs_restore_notebook_ = false;
 
-    // HorEYEuS Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
+    // Prowseir Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
     std::unique_ptr<passkeys::GtkPasskeyBridge> passkeys_;
     // Password vault (vault.hpp); vault_ refers to vault_crypto_, so keep this order.
     std::unique_ptr<passkeys::OpenSslCryptoBackend> vault_crypto_;

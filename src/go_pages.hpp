@@ -170,8 +170,8 @@ const post=W?s=>W.postMessage('goudp '+s):A?s=>A.postMessage(String(s)):s=>windo
 let onmessage=null,onstate=null,missed=null,app=null,connected=false,started=false;
 const queue=[];
 const drain=()=>{while(onmessage&&queue.length){try{onmessage(queue.shift())}catch(e){console.error(e)}}};
-window.horeyeusUDP={identity:'',data:'',openChat:'',
- send:b=>post('send '+b), save:b=>post('save '+b),
+window.horeyeusUDP={identity:'',data:'',openChat:'',ondgram:null,
+ send:b=>post('send '+b), save:b=>post('save '+b), dgram:b=>post('dgram '+b),
  get onmessage(){return onmessage}, set onmessage(f){onmessage=f;setTimeout(drain,0)},
  get onstate(){return onstate}, set onstate(f){onstate=f;setTimeout(()=>{if(onstate&&missed!==null){onstate(missed);missed=null}},0)}};
 const say=t=>{
@@ -198,6 +198,7 @@ window.horeyeusUDPFeed=(kind,value)=>{
   else missed=value;
  }
  else if(kind==='MSG'){queue.push(value);drain()}
+ else if(kind==='DGRAM'){const f=window.horeyeusUDP.ondgram;if(f){try{f(value)}catch(e){}}}
  else if(kind==='ERR')say(value);
 };
 if(W)W.addEventListener('message',e=>{const d=String(e.data),i=d.indexOf(' ');window.horeyeusUDPFeed(i<0?d:d.slice(0,i),i<0?'':d.slice(i+1))});

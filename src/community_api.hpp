@@ -1,8 +1,8 @@
 #pragma once
-// HorEYEuS built-in market & forum: native connection to the project API (by roman a. s. arco).
+// Prowseir built-in market & forum: native connection to the project API (by roman a. s. arco).
 // The built-in pages (horeyeus://market/, horeyeus://forum/) never talk to the network themselves.
 // They call same-origin horeyeus://<page>/__api/<endpoint>?t=<bridge token>..., and the browser makes
-// the request natively (curl, like the updater): it identifies as the HorEYEuS client (the server's
+// the request natively (curl, like the updater): it identifies as the Prowseir client (the server's
 // gate only serves this client), adds the signed-in account token from a private temp header file
 // (never on the command line, never visible to the page), and follows whole-browser Tor when on.
 

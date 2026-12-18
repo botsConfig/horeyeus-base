@@ -1,5 +1,5 @@
 #pragma once
-// HorEYEuS rebindable keyboard shortcuts (by roman a. s. arco).
+// Prowseir rebindable keyboard shortcuts (by roman a. s. arco).
 // Every browser action has default shortcuts; the user can add more (several per action) or remove
 // them in Settings -> Shortcuts. Overrides live in <data_root>/keybinds.ini as "action=combo|combo".
 // A combo is canonical "ctrl+alt+shift+super+<key>" with GDK key names in lower case ("ctrl+t",

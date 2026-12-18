@@ -1,5 +1,5 @@
 #pragma once
-// HorEYEuS per-site tab modes (by roman a. s. arco).
+// Prowseir per-site tab modes (by roman a. s. arco).
 // When a link is entered, the site's saved mode decides how its tab opens:
 //   iso - always in an isolated container    tor - always over Tor (isolated)    std - standard site
 // Sites without a rule trigger a one-time question (unless "don't ask again" turned asking off).

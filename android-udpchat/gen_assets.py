@@ -24,20 +24,24 @@ connect = """<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>""" + css + """
+.dl-gate{position:relative;min-height:100vh;inset:auto;display:block;padding:28px 16px 48px;background:radial-gradient(ellipse at 78% 8%,rgba(168,85,247,.38),transparent 52%),radial-gradient(circle at 15% 18%,rgba(242,231,90,.15),transparent 42%),var(--bg)}
+.dl-card{width:min(480px,100%);margin:0 auto;padding:24px;border-radius:22px;box-shadow:0 22px 60px rgba(8,3,20,.45)}
+.dl-card h1{font-size:34px;letter-spacing:-.04em}.dl-card p{line-height:1.55}.dl-kicker{color:var(--accent);font-size:11px;letter-spacing:.15em;font-weight:700;text-transform:uppercase}
+.dl-card .dl-input,.dl-card .dl-btn{min-height:48px}.dl-card .dl-btn-primary{border-radius:12px}.dl-card details{color:var(--muted);font-size:13px}.dl-card summary{cursor:pointer;color:var(--accent);padding:10px 0}
 .dl-recent{display:flex;flex-direction:column;gap:6px;max-height:40vh;overflow:auto}
 .dl-recent button{text-align:left;padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);
  font:12px/1.3 var(--mono);color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dl-recent button:active{border-color:var(--accent)}
 .dl-error{color:var(--bad);font-size:13px;min-height:1em}
 .dl-note{font-size:12px!important}
-.dl-find{display:flex;gap:8px}.dl-find .dl-input{flex:1;min-width:0}#fh{font-weight:600;color:var(--text)!important}
+.dl-find{display:flex;gap:8px}.dl-find .dl-input{flex:1;min-width:0}#fh,#mh{font-weight:600;color:var(--text)!important}
 .dl-recent .dl-dm{border-color:var(--accent);color:var(--accent)}
 </style></head><body>
 <div class="dl-gate"><form class="dl-card" id="f" autocomplete="off">
-<h1>Driftline</h1>
-<p>Paste the goudp:// address of a chat server. Messages are end-to-end encrypted.</p>
+<span class="dl-kicker">Your space to connect</span><h1>Driftline</h1>
+<p>Stay close with encrypted conversations. Paste a chat address to get started.</p>
 <input class="dl-input" id="u" type="url" inputmode="url" spellcheck="false" autocapitalize="off"
- placeholder="goudp://host:port/fingerprint" aria-label="Server address">
+ placeholder="Paste a chat address" aria-label="Chat address">
 <div class="dl-error" id="e" role="alert"></div>
 <button class="dl-btn dl-btn-primary" type="submit">Connect</button>
 <p id="rh" hidden>Recent servers</p>
@@ -46,12 +50,20 @@ connect = """<!doctype html><html><head><meta charset="utf-8">
 <div class="dl-find"><input class="dl-input" id="fn" type="text" autocapitalize="off" spellcheck="false" maxlength="40"
  placeholder="HorEYEuS account name" aria-label="Account name"><button class="dl-btn" type="button" id="fb">Find</button></div>
 <div class="dl-recent" id="fo" aria-live="polite"></div>
-<button class="dl-btn" type="button" id="hosted">Create free hosted servers</button>
-<p class="dl-note">Chats go through the HorEYEuS relay, so servers never see your IP. The server you connect to supplies the chat app. Use servers you trust and compare safety numbers with your contacts.</p>
+<p id="mh">No server</p>
+<p class="dl-note">Chat and call directly with other Driftline apps over the mesh. Nobody hosts anything; people you talk to can see your IP address. Your phone keeps a node running (with a notification) so friends can reach you.</p>
+<div class="dl-find"><input class="dl-input" id="mn" type="text" spellcheck="false" maxlength="40"
+ placeholder="Your name (shown to contacts)" aria-label="Your name"><button class="dl-btn dl-btn-primary" type="button" id="mb">Start</button></div>
+<details><summary>More about Driftline</summary>
+<button class="dl-btn" type="button" id="hosted">Learn about hosted chats</button>
+<p class="dl-note">Hosted services are still being set up. Connections may be direct if a relay is unavailable. Use servers you trust and compare safety numbers with your contacts.</p>
+</details>
 </form></div>
 <script>
 (()=>{
 const A=window.HoreyeusAndroid, u=document.getElementById('u'), e=document.getElementById('e');
+document.getElementById('mb').addEventListener('click',()=>{e.textContent='Starting the mesh node...';A.postMessage('mesh '+document.getElementById('mn').value.trim())});
+window.showError=t=>{e.textContent=t};
 document.getElementById('f').addEventListener('submit',ev=>{ev.preventDefault();e.textContent='';A.postMessage('connect '+u.value.trim())});
 window.showError=t=>{e.textContent=t};
 window.setAddress=t=>{u.value=t};

@@ -163,13 +163,13 @@ struct UserConfig {
 
     static const std::vector<std::pair<std::string, std::string>>& all_themes() {
         static const std::vector<std::pair<std::string, std::string>> kThemes = {
-            {"obsidian", "Obsidian"},
-            {"oled", "OLED Black"},
-            {"light", "Daylight"},
-            {"cyberpunk", "Cyberpunk"},
-            {"solarized", "Solarized"},
-            {"emerald", "Emerald"},
-            {"crimson", "Crimson Horus"}
+            {"obsidian", "Playful Violet"},
+            {"oled", "Velvet Night"},
+            {"light", "Lavender Day"},
+            {"cyberpunk", "Sunset Pop"},
+            {"solarized", "Ocean Drift"},
+            {"emerald", "Mint Meadow"},
+            {"crimson", "Berry Glow"}
         };
         return kThemes;
     }
@@ -293,38 +293,38 @@ struct UserConfig {
                 [[fallthrough]];
             case ThemeMode::PureBlack:
                 if (theme == ThemeMode::PureBlack)
-                    return {"#000000", "#080808", "#050505", "#000000", "#FFFFFF", "#BBBBBB",
-                            "#444444", "#FFFFFF", "#FFD400", "#000000", "#00FFAA", "#00D4FF", "#FF4444", false};
+                    return {"#08040F", "#130B22", "#1B1030", "#160D28", "#FFFFFF", "#CBBBE0",
+                            "#3C2859", "#A77EE0", "#FFF066", "#160D2B", "#52F7C4", "#C084FC", "#FF6685", false};
                 [[fallthrough]];
             case ThemeMode::HighContrastLight:
                 if (theme == ThemeMode::HighContrastLight)
-                    return {"#F8F9FA", "#FFFFFF", "#F0F2F5", "#FFFFFF", "#0A0A0A", "#444B59",
-                            "#1A1A1A", "#000000", "#B86B00", "#FFFFFF", "#006B4B", "#0055AA", "#C61A1A", true};
+                    return {"#FAF7FF", "#FFFFFF", "#F2EBFF", "#FFFFFF", "#1D1233", "#554473",
+                            "#D5C5F0", "#5E2CA5", "#5E2CA5", "#FFFFFF", "#0B7A5C", "#7C3AED", "#C4284E", true};
                 [[fallthrough]];
             case ThemeMode::CyberpunkNeon:
                 if (theme == ThemeMode::CyberpunkNeon)
-                    return {"#07040F", "#120924", "#0D061A", "#160B2C", "#F4EEFF", "#B8A4E0",
-                            "#3D1F6D", "#00F0FF", "#00F0FF", "#000000", "#00FF9D", "#FF2A85", "#FF2A85", false};
+                    return {"#221036", "#33184F", "#3F1E61", "#381B57", "#FFF6FB", "#E6C5DE",
+                            "#6E3B8F", "#FF85B3", "#FFB84D", "#261038", "#6CF0C8", "#FF85B3", "#FF5E84", false};
                 [[fallthrough]];
             case ThemeMode::SolarizedDark:
                 if (theme == ThemeMode::SolarizedDark)
-                    return {"#002B36", "#073642", "#04232C", "#073642", "#FDF6E3", "#93A1A1",
-                            "#2A5B68", "#EEE8D5", "#B58900", "#000000", "#2AA198", "#268BD2", "#DC322F", false};
+                    return {"#0F1C2E", "#162942", "#1D3454", "#182E4A", "#F5F9FF", "#B8CAE0",
+                            "#31517A", "#7EE8FA", "#7EE8FA", "#0B1929", "#5EF2C2", "#93C5FD", "#FF758F", false};
                 [[fallthrough]];
             case ThemeMode::EmeraldMatrix:
                 if (theme == ThemeMode::EmeraldMatrix)
-                    return {"#040A06", "#09160E", "#061009", "#0B1B11", "#D8FFE4", "#7BC293",
-                            "#1D472B", "#00FF66", "#00FF66", "#000000", "#00E5A8", "#55FFAA", "#FF4D4D", false};
+                    return {"#0E1F1C", "#152E29", "#1C3B35", "#17332D", "#F4FFFB", "#B7DED4",
+                            "#2F5C52", "#6BF5C5", "#F2E75A", "#122621", "#6BF5C5", "#5EEAD4", "#FF758F", false};
                 [[fallthrough]];
             case ThemeMode::CrimsonHorus:
                 if (theme == ThemeMode::CrimsonHorus)
-                    return {"#0D0507", "#180A0E", "#12070A", "#1D0C11", "#FFF5F5", "#D1A3AE",
-                            "#4D1D29", "#FFD400", "#FF3355", "#FFFFFF", "#FFD400", "#FF884D", "#FF3333", false};
+                    return {"#260F21", "#381731", "#471E3F", "#3F1A37", "#FFF7FB", "#E6BFD8",
+                            "#703561", "#FF85B3", "#FFE66D", "#2B1025", "#64F0C4", "#F472B6", "#FF6B8B", false};
                 [[fallthrough]];
             case ThemeMode::DarkObsidian:
             default:
-                return {"#090B10", "#11141C", "#0D1017", "#131722", "#FFFFFF", "#B6BFCC",
-                        "#353E52", "#FFFFFF", "#FFD400", "#000000", "#00E5A8", "#00D4FF", "#FF4D4D", false};
+                return {"#160F26", "#25173D", "#301F4E", "#2A1A45", "#FFFAFF", "#D6CAE7",
+                        "#5E457D", "#B48FE0", "#F2E75A", "#1F1438", "#5EF2C2", "#C084FC", "#FF6B8B", false};
         }
     }
 

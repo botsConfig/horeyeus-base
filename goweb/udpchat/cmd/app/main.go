@@ -145,6 +145,7 @@ func build() {
 		roomGate, client.Notice = true, ""
 		render()
 	})
+	buildMesh(side)
 	list = el(side, "div", "dl-list", "")
 	on(list, "click", func(ev js.Value) {
 		item := closest(ev, ".dl-item")
@@ -175,6 +176,8 @@ func build() {
 	safety = el(title, "span", "dl-safety", "")
 	verified = el(title, "span", "dl-verified", " Verified")
 	verify = button(head, "dl-btn", "Verify", func() { client.Verify(client.Current.Name) })
+	buildCalls(head)
+	buildMeshHead(head)
 	verify.Set("title", "Click once you have compared the safety number with your contact")
 	alert = el(pane, "div", "dl-alert", "")
 	el(alert, "strong", "", "Key changed")
@@ -266,10 +269,14 @@ func item(id chat.ChatID, sub string, classes ...string) {
 	if id.Room {
 		el(e, "span", "dl-avatar is-room", "#")
 	} else {
-		el(el(e, "span", "dl-avatar", initial(id.Name)), "span", "dl-presence", "")
+		el(el(e, "span", "dl-avatar", initial(client.Label(id.Name))), "span", "dl-presence", "")
 	}
 	text := el(e, "span", "dl-item-main", "")
-	el(text, "span", "dl-name", id.Name)
+	label := id.Name
+	if !id.Room {
+		label = client.Label(id.Name)
+	}
+	el(text, "span", "dl-name", label)
 	el(text, "span", "dl-sub", sub)
 	unread := 0
 	if ch := client.Chats[id]; ch != nil {
@@ -367,7 +374,7 @@ func renderChat() {
 		if dm && u.Online {
 			state = " - online"
 		}
-		name.Set("textContent", id.Name+state)
+		name.Set("textContent", client.Label(id.Name)+state)
 		members.Set("textContent", "")
 		safety.Set("textContent", "Safety number "+client.SafetyNumber(id.Name))
 	}
@@ -398,7 +405,7 @@ func renderChat() {
 			b := el(msgs, "div", class("dl-msg", when(m.Mine, "is-mine"), when(m.Failed, "is-failed"), when(!m.Failed && m.Pending > 0, "is-pending")), "")
 			b.Call("setAttribute", "data-i", strconv.Itoa(i))
 			if id.Room && !m.Mine {
-				el(b, "span", "dl-author", m.From)
+				el(b, "span", "dl-author", client.Label(m.From))
 			}
 			el(b, "span", "dl-text", m.Text)
 			at := m.Time.Format("15:04")
@@ -476,6 +483,8 @@ func render() {
 	renderGate()
 	renderList()
 	renderChat()
+	renderCall()
+	renderMesh()
 
 	count := 0
 	if ch := client.Chats[client.Current]; ch != nil {

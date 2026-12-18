@@ -36,7 +36,7 @@ void signal_handler(int) {
 
 void print_help(const char* prog) {
     std::cout
-        << "HorEYEuS (Base) — Free Lightweight High-Contrast No-AI C++ Browser (by roman a. s. arco)\n"
+        << "Prowseir — Free Lightweight High-Contrast No-AI C++ Browser (by roman a. s. arco)\n"
         << "Copyright (c) 2026 Roman A. S. Arco. All Rights Reserved (Freeware License — see LICENSE file).\n"
         << "Platform: " << horeyeus::platform::os_name() << "\n\n"
         << "Usage:\n"

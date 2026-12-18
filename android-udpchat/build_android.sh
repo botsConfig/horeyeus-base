@@ -15,7 +15,13 @@ build() {  # abi goos goarch [goarm]
     mkdir -p "$LIBS/$1"
     (cd "$UDP" && GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS="$2" GOARCH="$3" GOARM="${4:-}" \
         go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$LIBS/$1/libhoreyeusudp.so" ./cmd/horeyeus-udp)
+    # The mesh node (no server, design/MESH.md), run by MeshService.
+    (cd "$UDP" && GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS="$2" GOARCH="$3" GOARM="${4:-}" \
+        go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$LIBS/$1/libdriftlinenode.so" ./cmd/driftline-node)
 }
+# Without a server nobody sends the app: it ships inside the APK.
+(cd "$UDP" && GOPROXY=off GOTOOLCHAIN=local GOOS=js GOARCH=wasm \
+    go build -buildvcs=false -trimpath -ldflags="-s -w" -o "$HERE/app/src/main/assets/app.wasm" ./cmd/app)
 build arm64-v8a android arm64
 build armeabi-v7a linux arm 7
 build x86_64 linux amd64

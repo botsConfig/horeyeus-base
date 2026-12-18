@@ -247,6 +247,15 @@ func (h *helper) session() error {
 	h.setLink(l)
 	defer h.setLink(nil)
 	emit("STATE connected")
+	go func() { // call media, see wire.DatagramCall
+		for {
+			b, err := l.conn.ReceiveDatagram(l.conn.Context())
+			if err != nil {
+				return
+			}
+			emit("DGRAM", base64.StdEncoding.EncodeToString(b))
+		}
+	}()
 	for {
 		typ, b, err := wire.ReadFrame(l.st, wire.MaxMessage)
 		if err != nil {
@@ -288,6 +297,16 @@ func (h *helper) send(msg []byte) {
 	}
 }
 
+// datagram sends call media; it is dropped when there is no connection or the queue is full.
+func (h *helper) datagram(b []byte) {
+	h.mu.Lock()
+	l := h.cur
+	h.mu.Unlock()
+	if l != nil {
+		l.conn.SendDatagram(b)
+	}
+}
+
 // close flushes what was written before giving up the connection.
 func (h *helper) close() {
 	h.mu.Lock()
@@ -318,6 +337,8 @@ func (h *helper) stdin(r io.Reader) {
 			limit = wire.MaxMessage
 		case "SAVE":
 			limit = chat.MaxData
+		case "DGRAM":
+			limit = wire.MaxDatagram
 		default:
 			fatal(errors.New("unknown command on stdin"))
 		}
@@ -327,6 +348,8 @@ func (h *helper) stdin(r io.Reader) {
 		}
 		if cmd == "MSG" {
 			h.send(b)
+		} else if cmd == "DGRAM" {
+			h.datagram(b)
 		} else if err := saveData(h.data, b); err != nil {
 			fatal(err)
 		}
@@ -339,7 +362,8 @@ func (h *helper) stdin(r io.Reader) {
 // dialQUIC connects directly, or through the HorEYEuS relay when HOREYEUS_UDP_RELAY is set: then the
 // chat server sees the relay's address, never the user's. The key pin still decides whom we talk to.
 func (h *helper) dialQUIC(ctx context.Context, tc *tls.Config) (*quic.Conn, error) {
-	qc := &quic.Config{KeepAlivePeriod: wire.KeepAlive, MaxIdleTimeout: wire.IdleTimeout, MaxIncomingStreams: -1, MaxIncomingUniStreams: -1}
+	qc := &quic.Config{KeepAlivePeriod: wire.KeepAlive, MaxIdleTimeout: wire.IdleTimeout, MaxIncomingStreams: -1, MaxIncomingUniStreams: -1,
+		EnableDatagrams: true}
 	if h.relay == "" {
 		return quic.DialAddr(ctx, h.addr, tc, qc)
 	}

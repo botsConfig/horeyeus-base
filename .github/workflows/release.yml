@@ -33,7 +33,7 @@ jobs:
         run: |
           make -j$(nproc)
           make test
-          make test-package VERSION=2.2.5
+          make test-package VERSION=2.3.0
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages
@@ -66,7 +66,7 @@ jobs:
           for bin in horeyeus-base horeyeus-launcher; do
             otool -l "$bin" | grep -q 'minos 12\.0' || { echo "::error::$bin does not support macOS 12"; exit 1; }
           done
-          APP="dist/HOR EYE US.app"
+          APP="dist/Prowseir.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/assets" release-assets
           cp horeyeus-base horeyeus-launcher "$APP/Contents/MacOS/"
           # goudp:// helper, next to the browser binary where it is looked for (Go needs macOS 12, as the app).
@@ -89,18 +89,18 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
-            <key>CFBundleName</key><string>HOR EYE US</string>
+            <key>CFBundleName</key><string>Prowseir</string>
             <key>CFBundleIdentifier</key><string>org.horeyeus.base</string>
             <key>CFBundleExecutable</key><string>horeyeus-launcher</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>2.2.5</string>
+            <key>CFBundleShortVersionString</key><string>2.3.0</string>
             <key>NSHumanReadableCopyright</key><string>Copyright 2026 Roman A. S. Arco (by roman a. s. arco)</string>
           </dict></plist>
           PLIST
           ./scripts/installers/build_macos_pkg.sh \
-            "HOR EYE US" "$APP" "org.horeyeus.base" "2.2.5" \
+            "Prowseir" "$APP" "org.horeyeus.base" "2.3.0" \
             "LICENSE" \
             "release-assets/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg"
           # The launcher's update package: it unpacks a folder with `horeyeus-base` at its root into
@@ -108,7 +108,7 @@ jobs:
           UPD="dist/horeyeus-base-macos-update"
           mkdir -p "$UPD"
           cp -R "$APP" "$UPD/"
-          printf '#!/bin/sh\nexec "$(dirname "$0")/HOR EYE US.app/Contents/MacOS/horeyeus-base" "$@"\n' > "$UPD/horeyeus-base"
+          printf '#!/bin/sh\nexec "$(dirname "$0")/Prowseir.app/Contents/MacOS/horeyeus-base" "$@"\n' > "$UPD/horeyeus-base"
           chmod 755 "$UPD/horeyeus-base"
           tar -czf "release-assets/Horeyeus-Base-macOS-${{ matrix.arch }}.tar.gz" -C dist horeyeus-base-macos-update
       - uses: actions/upload-artifact@v4
@@ -160,7 +160,7 @@ jobs:
           Pop-Location
           Copy-Item assets\* "$stage\assets\" -Recurse
           Copy-Item LICENSE, README.md "$stage\"
-          & $iscc /O"$PWD\dist\installers" /DAppName="HOR EYE US" /DAppVersion="2.2.5" /DAppExe="horeyeus-launcher.exe" `
+          & $iscc /O"$PWD\dist\installers" /DAppName="Prowseir" /DAppVersion="2.3.0" /DAppExe="horeyeus-launcher.exe" `
                '/DAppId={{A1B2C3D4-1001-4B5C-8D9E-000000000001}}' `
                "/DSourceDir=$stage" /DOutputName="Horeyeus-Base-Setup-x64" `
                scripts\installers\horeyeus.iss
@@ -181,7 +181,7 @@ jobs:
           path: built
       - name: Install, run and upgrade the Windows build
         shell: pwsh
-        run: scripts\installers\smoke_windows.ps1 -NewSetup built\Horeyeus-Base-Setup-x64.exe -Version 2.2.5
+        run: scripts\installers\smoke_windows.ps1 -NewSetup built\Horeyeus-Base-Setup-x64.exe -Version 2.3.0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -206,7 +206,7 @@ jobs:
           name: macos-${{ matrix.arch }}-installers
           path: built
       - name: Install, run and upgrade the macOS build
-        run: bash scripts/installers/smoke_macos.sh built/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg built/Horeyeus-Base-macOS-${{ matrix.arch }}.tar.gz ${{ matrix.os }} 2.2.5
+        run: bash scripts/installers/smoke_macos.sh built/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg built/Horeyeus-Base-macOS-${{ matrix.arch }}.tar.gz ${{ matrix.os }} 2.3.0
       - uses: actions/upload-artifact@v4
         if: always()
         with:

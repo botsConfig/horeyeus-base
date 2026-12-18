@@ -2,6 +2,7 @@ package com.horeyeus.udpchat
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,6 +47,9 @@ class GoUdpTest {
         assertEquals("READY", GoUdp.commandFor("ready", 0))
         assertEquals("MSG aGk=\n", GoUdp.commandFor("send aGk=", 0))
         assertEquals("SAVE aGk=\n", GoUdp.commandFor("save aGk=", 0))
+        assertEquals("DGRAM aGk=\n", GoUdp.commandFor("dgram aGk=", 0))
+        assertNull(GoUdp.commandFor("dgram " + "A".repeat(1_540), 0))
+        assertNotNull(GoUdp.filterLine("DGRAM aGk="))
         assertNull(GoUdp.commandFor("send a\nSAVE x", 0))
         assertNull(GoUdp.commandFor("send ", 0))
         assertNull(GoUdp.commandFor("send " + "A".repeat(87_401), 0))

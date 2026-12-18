@@ -35,7 +35,7 @@
 #include <string>
 #include <vector>
 
-// HorEYEuS Passkeys (macOS): Security.framework keys, LocalAuthentication user verification,
+// Prowseir Passkeys (macOS): Security.framework keys, LocalAuthentication user verification,
 // CommonCrypto SHA-256 / PBKDF2. Imported after the portable headers so no Apple macro touches them.
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <Security/Security.h>
@@ -130,7 +130,7 @@ int extract_json_num(const std::string& json, const std::string& key, int fb = 0
 
 } // namespace
 
-// ==================== HorEYEuS Passkeys — macOS glue ====================
+// ==================== Prowseir Passkeys — macOS glue ====================
 //  * Shim: build_passkey_shim_script(token, /*force_install=*/true) as a document-start WKUserScript,
 //    forMainFrameOnly:YES, page world (the native PublicKeyCredential fails without Apple's entitlement).
 //  * Handler "horeyeusPasskey": WKScriptMessageHandlerWithReply on macOS 11+, otherwise a plain
@@ -456,7 +456,7 @@ public:
         open.swap(active_);
         for (auto& kv : open) {
             cancel(kv.second);
-            send_reply(kv.second, error_reply("NotAllowedError", "HorEYEuS Passkeys is shutting down."), false);
+            send_reply(kv.second, error_reply("NotAllowedError", "Prowseir Passkeys is shutting down."), false);
             kv.second->view = nil;
         }
     }
@@ -733,13 +733,13 @@ inline void show_consent_sheet(const std::shared_ptr<MacCeremony>& c, const std:
     if (!req.notice.empty()) info += "\n" + req.notice;
     if (!notice && !consent) info += "\nYou will confirm with Touch ID or your Mac login password.";
     if (req.private_mode && !notice)
-        info += "\n\nThis tab is in Isolation/Tor mode. HorEYEuS Passkeys still works here, and the site will "
+        info += "\n\nThis tab is in Isolation/Tor mode. Prowseir Passkeys still works here, and the site will "
                 "recognise the passkey's account.";
     if (!req.error.empty()) info += "\n\n" + req.error;
 
     NSAlert* alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleInformational;
-    alert.messageText = create ? @"HorEYEuS Passkeys: create a passkey?" : @"HorEYEuS Passkeys: sign in with a passkey?";
+    alert.messageText = create ? @"Prowseir Passkeys: create a passkey?" : @"Prowseir Passkeys: sign in with a passkey?";
     alert.informativeText = ns_utf8(info);
     if (notice) {
         [alert addButtonWithTitle:@"Close"];
@@ -902,7 +902,7 @@ struct BrowserApp::Impl {
     bool in_media_fs = false;
     bool vote_in_flight = false;  // one anonymous reskin vote request at a time
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
-    std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // HorEYEuS Passkeys
+    std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // Prowseir Passkeys
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
@@ -940,7 +940,7 @@ struct BrowserApp::Impl {
         if (top_bar) [top_bar setHidden:(enter ? YES : NO)];
         if (toast_label) [toast_label setHidden:(enter ? YES : NO)];
         if (cmd_field) [cmd_field setHidden:((enter || !config.vim_mode_enabled) ? YES : NO)];
-        if (bar_h) bar_h.constant = enter ? 0 : 38;
+        if (bar_h) bar_h.constant = enter ? 0 : 46;
         if (toast_h) toast_h.constant = enter ? 0 : 18;
         if (cmd_h) cmd_h.constant = (enter || !config.vim_mode_enabled) ? 0 : 26;
         BOOL isWinFs = (([window styleMask] & NSWindowStyleMaskFullScreen) != 0);
@@ -1315,7 +1315,7 @@ struct BrowserApp::Impl {
     if (self.impl && self.impl->passkey_bridge) {
         self.impl->passkey_bridge->on_message(message, replyHandler);
     } else {
-        replyHandler(@"{\"ok\":false,\"name\":\"NotAllowedError\",\"message\":\"HorEYEuS Passkeys is unavailable.\"}", nil);
+        replyHandler(@"{\"ok\":false,\"name\":\"NotAllowedError\",\"message\":\"Prowseir Passkeys is unavailable.\"}", nil);
     }
 }
 @end
@@ -1477,7 +1477,7 @@ struct BrowserApp::Impl {
                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                               forMainFrameOnly:NO];
     [ucc addUserScript:flags];
-    // HorEYEuS Passkeys: forced shim (native WebAuthn needs Apple's browser entitlement), top frame only.
+    // Prowseir Passkeys: forced shim (native WebAuthn needs Apple's browser entitlement), top frame only.
     if (self.passkeyHandler && self.impl->passkey_bridge && !self.impl->passkey_bridge->shim_script().empty()) {
         WKUserScript* pk = [[WKUserScript alloc] initWithSource:horeyeus::passkeys::mac::ns_utf8(self.impl->passkey_bridge->shim_script())
                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
@@ -1667,13 +1667,24 @@ struct BrowserApp::Impl {
     };
     addItem(@"New Tab", @selector(onNewTab:));
     addItem(@"New Isolated Tab [ISO]", @selector(onNewIsoTab:));
+    // Buttons a narrow window detached from the bar stay one click away here.
+    {
+        NSStackView* bar = (NSStackView*)self.impl->top_bar;
+        const auto& bb = self.impl->bar_buttons;
+        auto gone = [&](size_t i) { return i < bb.size() && [bar.detachedViews containsObject:bb[i]]; };
+        bool any = false;
+        if (gone(1)) { addItem(@"Forward", @selector(onFwd:)); any = true; }
+        if (gone(3)) { addItem(@"Home", @selector(onHome:)); any = true; }
+        if (gone(5)) { addItem(@"Share / Copy Link", @selector(onShare:)); any = true; }
+        if (any) [m addItem:[NSMenuItem separatorItem]];
+    }
     [m addItem:[NSMenuItem separatorItem]];
     addItem(@"Downloads Manager", @selector(onDownloads:));
     addItem(@"History", @selector(onHistory:));
     addItem(@"Bookmarks", @selector(onBookmarks:));
     addItem(@"Detective Notes", @selector(onNotes:));
     addItem(@"Project Account", @selector(onAccount:));
-    addItem(@"HorEYEuS Passkeys", @selector(onPasskeys:));
+    addItem(@"Prowseir Passkeys", @selector(onPasskeys:));
     [m addItem:[NSMenuItem separatorItem]];
     addItem(@"Save / Forget Current Site Data", @selector(onSaveSite:));
     addItem(@"Print / Save PDF", @selector(onPrint:));
@@ -1726,11 +1737,13 @@ struct BrowserApp::Impl {
     if (note.object != field || ![field isKindOfClass:[NSComboBox class]]) return;
     NSComboBox* box = (NSComboBox*)field;
     const std::string typed = field.stringValue.UTF8String ?: "";
-    const auto urls = horeyeus::suggest_from_history(self.impl->privacy.history(), typed, 8);
-    NSMutableArray<NSString*>* items = [NSMutableArray arrayWithCapacity:urls.size()];
-    for (const auto& u : urls) {
-        NSString* s = [NSString stringWithUTF8String:u.c_str()];
-        if (s) [items addObject:s];
+    // Visited sites, then similar earlier searches. The combo box puts the chosen row into the field,
+    // so a search row is the plain search words: Enter runs them through the normal search handling.
+    const auto rows = horeyeus::suggest_for_address_bar(self.impl->privacy.history(), typed, 8);
+    NSMutableArray<NSString*>* items = [NSMutableArray arrayWithCapacity:rows.size()];
+    for (const auto& r : rows) {
+        NSString* s = [NSString stringWithUTF8String:r.value.c_str()];
+        if (s && ![items containsObject:s]) [items addObject:s];
     }
     if (items.count == 0) { [self showSuggestions:NO]; return; }
     if ([box.objectValues isEqualToArray:items]) { [self showSuggestions:YES]; return; }
@@ -2016,7 +2029,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
                         backing:NSBackingStoreBuffered
                           defer:NO];
-        win.title = @"HorEYEuS // by roman a. s. arco";
+        win.title = @"Prowseir // by roman a. s. arco";
         win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
         impl_->window = win;
         NSView* root = win.contentView;
@@ -2029,6 +2042,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         auto addBtn = [&](NSString* title, SEL sel) {
             NSButton* b = [NSButton buttonWithTitle:title target:ctrl action:sel];
             b.bezelStyle = NSBezelStyleSmallSquare;
+            b.controlSize = NSControlSizeLarge;  // bigger homebar icons
+            b.font = [NSFont systemFontOfSize:19];
             [b.widthAnchor constraintGreaterThanOrEqualToAnchor:b.heightAnchor].active = YES;
             [bar addArrangedSubview:b];
             impl_->bar_buttons.push_back(b);
@@ -2044,6 +2059,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         urlField.numberOfVisibleItems = 8;
         urlField.delegate = ctrl;
         urlField.target = ctrl; urlField.action = @selector(onUrlEnter:);
+        urlField.controlSize = NSControlSizeLarge;
+        // Address text: rounder, larger face (Comfortaa when installed, else the system font).
+        urlField.font = [NSFont fontWithName:@"Comfortaa-SemiBold" size:16]
+                            ?: [NSFont fontWithName:@"Comfortaa" size:16]
+                            ?: [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
         impl_->url_field = urlField;
         [bar addArrangedSubview:urlField];
         bar.alignment = NSLayoutAttributeCenterY;
@@ -2052,12 +2072,26 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         addBtn(@"+", @selector(onNewTab:));
         addBtn(@"\xE2\x9A\x99", @selector(onSettings:));
         addBtn(@"\xE2\x8B\xAE", @selector(onMenu:));
+        // Narrow windows: the stack view detaches the least-used buttons first (they stay in the ⋮ menu).
+        // Order of bar_buttons: back, forward, reload, home, downloads, share, new tab, settings, menu.
+        bar.detachesHiddenViews = YES;
+        [bar setClippingResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        {
+            auto& bb = impl_->bar_buttons;
+            const float prio[] = {NSStackViewVisibilityPriorityMustHold, 500, NSStackViewVisibilityPriorityMustHold, 300,
+                                  450, 200, 250, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
+            for (size_t i = 0; i < bb.size() && i < sizeof(prio) / sizeof(prio[0]); ++i)
+                [bar setVisibilityPriority:prio[i] forView:bb[i]];
+            [urlField setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                               forOrientation:NSLayoutConstraintOrientationHorizontal];
+            [urlField.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
+        }
         impl_->apply_corner_style();
 
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;
         impl_->tab_view = tv;
-        NSTextField* toast = [NSTextField labelWithString:@"HorEYEuS // 100% Free Native Browser (All Privacy Controls Opt-In)"];
+        NSTextField* toast = [NSTextField labelWithString:@"Prowseir // 100% Free Native Browser (All Privacy Controls Opt-In)"];
         toast.translatesAutoresizingMaskIntoConstraints = NO;
         impl_->toast_label = toast;
         NSTextField* cmd = [[NSTextField alloc] initWithFrame:NSZeroRect];
@@ -2067,7 +2101,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->cmd_field = cmd;
         [cmd setHidden:!impl_->config.vim_mode_enabled];
 
-        impl_->bar_h = [bar.heightAnchor constraintEqualToConstant:38];
+        impl_->bar_h = [bar.heightAnchor constraintEqualToConstant:46];
         impl_->toast_h = [toast.heightAnchor constraintEqualToConstant:18];
         impl_->cmd_h = [cmd.heightAnchor constraintEqualToConstant:(impl_->config.vim_mode_enabled ? 26 : 0)];
         [root addSubview:bar]; [root addSubview:tv]; [root addSubview:toast]; [root addSubview:cmd];

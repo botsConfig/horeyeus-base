@@ -6,7 +6,7 @@
         <item name="android:statusBarColor">@color/panel</item>
         <item name="android:navigationBarColor">@color/bg</item>
     </style>
-    <color name="bg">#0F1218</color>
-    <color name="panel">#161B24</color>
-    <color name="accent">#4FB3A9</color>
+    <color name="bg">#160F26</color>
+    <color name="panel">#25173D</color>
+    <color name="accent">#F2E75A</color>
 </resources>
