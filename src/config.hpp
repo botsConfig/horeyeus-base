@@ -86,7 +86,34 @@ struct ThemePalette {
     std::string info;
     std::string danger;
     bool is_light = false;
+    // Optional tokens (2.4+). Empty means "derive": see with_derived_colors().
+    std::string tor;       // Tor tab / toggle colour (was hardcoded #A855F7)
+    std::string on_ok;     // text on an `ok` background
+    std::string on_danger; // text on a `danger` background
 };
+
+// Perceived luminance test shared by the palette helpers and UserConfig.
+inline bool is_hex_light(const std::string& hex) {
+    if (hex.size() != 7 || hex[0] != '#') return false;
+    auto d = [](char x) -> int {
+        if (x >= '0' && x <= '9') return x - '0';
+        if (x >= 'A' && x <= 'F') return x - 'A' + 10;
+        if (x >= 'a' && x <= 'f') return x - 'a' + 10;
+        return 0;
+    };
+    auto hv = [&](char a, char b) { return d(a) * 16 + d(b); };
+    const int r = hv(hex[1], hex[2]), g = hv(hex[3], hex[4]), b = hv(hex[5], hex[6]);
+    return (r * 299 + g * 587 + b * 114) / 1000 >= 150;
+}
+
+// Fills the optional palette tokens from the required ones so every reskin and every
+// imported PTHEME1/.ptheme (old or new) has usable values.
+inline ThemePalette with_derived_colors(ThemePalette p) {
+    if (p.tor.empty()) p.tor = p.is_light ? "#7C3AED" : "#A855F7";
+    if (p.on_ok.empty()) p.on_ok = is_hex_light(p.ok) ? "#0E0E14" : "#FFFFFF";
+    if (p.on_danger.empty()) p.on_danger = is_hex_light(p.danger) ? "#0E0E14" : "#FFFFFF";
+    return p;
+}
 
 struct UserConfig {
     // Transient per-session capability token (never persisted to config.ini or exposed to external origins)
@@ -194,20 +221,7 @@ struct UserConfig {
         return out;
     }
 
-    static bool is_hex_light(const std::string& hex) {
-        if (hex.size() != 7 || hex[0] != '#') return false;
-        auto hv = [](char a, char b) -> int {
-            auto d = [](char x) -> int {
-                if (x >= '0' && x <= '9') return x - '0';
-                if (x >= 'A' && x <= 'F') return x - 'A' + 10;
-                if (x >= 'a' && x <= 'f') return x - 'a' + 10;
-                return 0;
-            };
-            return d(a) * 16 + d(b);
-        };
-        int r = hv(hex[1], hex[2]), g = hv(hex[3], hex[4]), b = hv(hex[5], hex[6]);
-        return (r * 299 + g * 587 + b * 114) / 1000 >= 150;
-    }
+    static bool is_hex_light(const std::string& hex) { return horeyeus::is_hex_light(hex); }
 
     static std::string sanitize_theme_label(const std::string& raw) {
         std::string out;
@@ -286,7 +300,9 @@ struct UserConfig {
         theme = static_cast<ThemeMode>(next);
     }
 
-    ThemePalette palette() const {
+    ThemePalette palette() const { return with_derived_colors(palette_preset()); }
+
+    ThemePalette palette_preset() const {
         switch (theme) {
             case ThemeMode::CustomShared:
                 if (has_custom_theme) return custom_palette;
@@ -298,8 +314,8 @@ struct UserConfig {
                 [[fallthrough]];
             case ThemeMode::HighContrastLight:
                 if (theme == ThemeMode::HighContrastLight)
-                    return {"#FAF7FF", "#FFFFFF", "#F2EBFF", "#FFFFFF", "#1D1233", "#554473",
-                            "#D5C5F0", "#5E2CA5", "#5E2CA5", "#FFFFFF", "#0B7A5C", "#7C3AED", "#C4284E", true};
+                    return {"#F7F7FA", "#FFFFFF", "#FFFFFF", "#F0F0F5", "#16161C", "#5E5E6E",
+                            "#E2E2EA", "#0E0E14", "#5B5BF0", "#FFFFFF", "#1E9E5A", "#2E7FD9", "#D93A3A", true};
                 [[fallthrough]];
             case ThemeMode::CyberpunkNeon:
                 if (theme == ThemeMode::CyberpunkNeon)
@@ -323,8 +339,8 @@ struct UserConfig {
                 [[fallthrough]];
             case ThemeMode::DarkObsidian:
             default:
-                return {"#160F26", "#25173D", "#301F4E", "#2A1A45", "#FFFAFF", "#D6CAE7",
-                        "#5E457D", "#B48FE0", "#F2E75A", "#1F1438", "#5EF2C2", "#C084FC", "#FF6B8B", false};
+                return {"#121216", "#1A1A20", "#202028", "#26262F", "#ECECF2", "#A0A0B0",
+                        "#30303A", "#F4F4FA", "#8B8BFF", "#0E0E14", "#4ADE80", "#60A5FA", "#F87171", false};
         }
     }
 
@@ -349,6 +365,9 @@ struct UserConfig {
             << "|" << nh(p.info, "#00D4FF")
             << "|" << nh(p.danger, "#FF4D4D")
             << "|" << (p.is_light ? "1" : "0");
+        // 2.4+ optional tokens; old importers ignore extra fields.
+        const ThemePalette d = with_derived_colors(p);
+        out << "|" << nh(d.tor, "#A855F7") << "|" << nh(d.on_ok, "#FFFFFF") << "|" << nh(d.on_danger, "#FFFFFF");
         return out.str();
     }
 
@@ -385,7 +404,10 @@ struct UserConfig {
             << "ok=" << p.ok << "\n"
             << "info=" << p.info << "\n"
             << "danger=" << p.danger << "\n"
-            << "is_light=" << (p.is_light ? "1" : "0") << "\n";
+            << "is_light=" << (p.is_light ? "1" : "0") << "\n"
+            << "tor=" << p.tor << "\n"
+            << "on_ok=" << p.on_ok << "\n"
+            << "on_danger=" << p.on_danger << "\n";
         return out.str();
     }
 
@@ -419,6 +441,10 @@ struct UserConfig {
                 p.info = sanitize_hex_color(parts[12], "#00D4FF");
                 p.danger = sanitize_hex_color(parts[13], "#FF4D4D");
                 p.is_light = (parts[14] == "1" || parts[14] == "true");
+                if (parts.size() >= 16 && !parts[15].empty()) p.tor = sanitize_hex_color(parts[15], "");
+                if (parts.size() >= 17 && !parts[16].empty()) p.on_ok = sanitize_hex_color(parts[16], "");
+                if (parts.size() >= 18 && !parts[17].empty()) p.on_danger = sanitize_hex_color(parts[17], "");
+                p = with_derived_colors(p);
                 custom_theme_label = sanitize_theme_label(url_decode_simple(parts[0]));
                 custom_palette = p;
                 has_custom_theme = true;
@@ -441,6 +467,7 @@ struct UserConfig {
                 p.strong = p.fg;
                 p.accent_fg = is_hex_light(p.accent) ? "#000000" : "#FFFFFF";
                 p.info = p.accent;
+                p = with_derived_colors(p);
                 custom_theme_label = sanitize_theme_label(url_decode_simple(parts[0]));
                 custom_palette = p;
                 has_custom_theme = true;
@@ -502,6 +529,10 @@ struct UserConfig {
         p.ok = sanitize_hex_color(find_kv("ok"), p.is_light ? "#006B4B" : "#00E5A8");
         p.info = sanitize_hex_color(find_kv("info"), p.accent);
         p.danger = sanitize_hex_color(find_kv("danger"), "#FF4D4D");
+        if (!find_kv("tor").empty()) p.tor = sanitize_hex_color(find_kv("tor"), "");
+        if (!find_kv("on_ok").empty()) p.on_ok = sanitize_hex_color(find_kv("on_ok"), "");
+        if (!find_kv("on_danger").empty()) p.on_danger = sanitize_hex_color(find_kv("on_danger"), "");
+        p = with_derived_colors(p);
 
         std::string nm = find_kv("name");
         custom_theme_label = sanitize_theme_label(nm.empty() ? "Custom Shared" : nm);
