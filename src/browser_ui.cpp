@@ -66,7 +66,7 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
     const std::string& accent_fg = pal.accent_fg;
     const std::string& info = pal.info;
     const std::string& ok = pal.ok;
-    const char* tor = "#A855F7";
+    const std::string& tor = pal.tor;
     // Every state selector the classic rules use, so a style fully replaces the classic borders.
     const std::string all_states =
         ".tab-item, .tab-item.tab-active, .tab-item.tab-split, .tab-item.tab-iso, .tab-item.tab-tor";
@@ -187,6 +187,11 @@ std::string build_theme_css(const UserConfig& cfg) {
     const std::string& ok = pal.ok;
     const std::string& info = pal.info;
     const std::string& danger = pal.danger;
+    const std::string& tor = pal.tor;
+    const std::string& on_ok = pal.on_ok;
+    const std::string& on_danger = pal.on_danger;
+    const std::string on_info = is_hex_light(info) ? "#0E0E14" : "#FFFFFF";
+    const std::string on_tor = is_hex_light(tor) ? "#0E0E14" : "#FFFFFF";
 
     std::ostringstream css;
     css << "* { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(13)
@@ -205,12 +210,12 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#split-container { border-left: 2px solid " << accent << "; background-color: " << bg << "; }\n"
         << "#ext-dialog { background-color: " << panel << "; color: " << fg << "; padding: 14px; border: 1px solid " << border << "; }\n"
         << ".tab-item.tab-iso { border-top: 3px solid " << info << "; }\n"
-        << ".tab-item.tab-tor { border-top: 3px solid #A855F7; }\n"
+        << ".tab-item.tab-tor { border-top: 3px solid " << tor << "; }\n"
         << ".tab-btn { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: " << px(5) << "px " << px(8) << "px; min-height: " << px(24) << "px; }\n"
         << ".tab-item.tab-active .tab-btn { color: " << fg << "; font-weight: bold; }\n"
         << ".tab-btn:hover { color: " << fg << "; }\n"
         << ".tab-close { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: " << px(2) << "px " << px(6) << "px; min-width: " << px(20) << "px; min-height: " << px(20) << "px; }\n"
-        << ".tab-close:hover { background-color: " << danger << "; color: #FFFFFF; }\n"
+        << ".tab-close:hover { background-color: " << danger << "; color: " << on_danger << "; }\n"
         << "#home-bar { background-color: " << bg << "; border-bottom: 1px solid " << border << "; padding: " << px(6) << "px " << px(8) << "px; }\n"
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 600; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
@@ -218,7 +223,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#downloads-btn { background-color: transparent; background-image: none; color: " << accent << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(10) << "px; min-height: " << px(28) << "px; font-weight: 600; font-size: " << px(12) << "px; }\n"
         << "#downloads-btn:hover, #downloads-btn.dl-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "#share-btn { background-color: transparent; background-image: none; color: " << info << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; font-weight: 600; font-size: " << px(12) << "px; }\n"
-        << "#share-btn:hover { background-color: " << info << "; color: #000000; border-color: " << info << "; }\n"
+        << "#share-btn:hover { background-color: " << info << "; color: " << on_info << "; border-color: " << info << "; }\n"
         << "#menu-btn { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(10) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: bold; font-size: " << px(14) << "px; }\n"
         << "#menu-btn:hover { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
@@ -226,27 +231,27 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".menu-item-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(6) << "px " << px(12) << "px; min-height: " << px(28) << "px; font-size: " << px(13) << "px; }\n"
         << ".menu-item-btn:hover { background-color: " << card << "; color: " << accent << "; border-color: " << border << "; }\n"
         << ".menu-item-btn.menu-on { border-color: " << ok << "; color: " << ok << "; }\n"
-        << ".menu-item-btn.menu-on:hover { background-color: " << ok << "; color: #000000; }\n"
+        << ".menu-item-btn.menu-on:hover { background-color: " << ok << "; color: " << on_ok << "; }\n"
         << ".bm-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
-        << ".toggle-on { background-color: " << ok << "; color: #000000; border-color: " << ok << "; }\n"
-        << ".toggle-tor { background-color: #A855F7; color: #FFFFFF; border-color: #D8B4FE; }\n"
-        << ".toggle-warn { background-color: " << danger << "; color: #FFFFFF; border-color: " << danger << "; }\n"
+        << ".toggle-on { background-color: " << ok << "; color: " << on_ok << "; border-color: " << ok << "; }\n"
+        << ".toggle-tor { background-color: " << tor << "; color: " << on_tor << "; border-color: " << tor << "; }\n"
+        << ".toggle-warn { background-color: " << danger << "; color: " << on_danger << "; border-color: " << danger << "; }\n"
         << "#sec-badge { font-size: " << px(11) << "px; font-weight: bold; padding: " << px(3) << "px " << px(7) << "px; border: 1px solid " << border << "; background-color: " << bg << "; color: " << muted << "; }\n"
         << ".sec-https { color: " << ok << "; border-color: " << ok << "; }\n"
         << ".sec-local { color: " << accent << "; border-color: " << accent << "; }\n"
         << ".sec-http { color: " << danger << "; border-color: " << danger << "; }\n"
         << "#url-entry { background-color: " << card << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: " << px(16) << "px; padding: " << px(5) << "px " << px(14) << "px; min-height: " << px(28) << "px; }\n"
         << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; }\n"
-        // Address text: rounder, larger face (falls back to the normal UI font if Comfortaa is missing).
-        << "#url-entry { font-family: 'Comfortaa', 'Nunito', 'Quicksand', 'Inter', 'Cantarell', sans-serif; font-size: " << px(16)
-        << "px; font-weight: 600; min-height: " << px(34) << "px; }\n"
+        // Address text: same face as the rest of the chrome, one step larger.
+        << "#url-entry { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(15)
+        << "px; font-weight: 500; min-height: " << px(34) << "px; }\n"
         // Homebar icons (back, forward, reload, home, downloads, share, menu): bigger glyphs and hit areas.
         << "#home-bar .plain-btn, #home-bar .plain-btn label, #downloads-btn, #downloads-btn label, #share-btn, #share-btn label,"
         << " #menu-btn, #menu-btn label { font-size: " << px(20) << "px; }\n"
         << "#home-bar .plain-btn, #downloads-btn, #share-btn, #menu-btn { min-height: " << px(36) << "px; min-width: " << px(34)
         << "px; padding: " << px(0) << "px " << px(3) << "px; }\n"
         << "#privacy-btn { color: " << ok << "; border: 1px solid " << ok << "; background-color: " << bg << "; background-image: none; padding: " << px(3) << "px " << px(8) << "px; font-size: " << px(11) << "px; font-weight: bold; }\n"
-        << "#privacy-btn:hover, #privacy-btn.panel-active { background-color: " << ok << "; color: #000000; }\n"
+        << "#privacy-btn:hover, #privacy-btn.panel-active { background-color: " << ok << "; color: " << on_ok << "; }\n"
         << "#load-bar trough { background-color: " << bg << "; min-height: 3px; border: none; }\n"
         << "#load-bar progress { background-color: " << accent << "; min-height: 3px; }\n"
         << "#privacy-panel { background-color: " << panel << "; border-left: 1px solid " << border << "; padding: " << px(10) << "px; }\n"

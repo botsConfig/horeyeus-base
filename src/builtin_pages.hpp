@@ -136,8 +136,8 @@ inline std::string reskin_display_blurb(const beta::Preset& p) {
 
 // Palette of a reskin: parsed from its PTHEME1 code; Original = the Playful Obsidian palette.
 inline ThemePalette reskin_palette(const beta::Preset& p) {
-    ThemePalette pal{"#160F26", "#25173D", "#301F4E", "#2A1A45", "#FFFAFF", "#D6CAE7",
-                     "#5E457D", "#B48FE0", "#F2E75A", "#1F1438", "#5EF2C2", "#C084FC", "#FF6B8B", false};
+    ThemePalette pal{"#121216", "#1A1A20", "#202028", "#26262F", "#ECECF2", "#A0A0B0",
+                     "#30303A", "#F4F4FA", "#8B8BFF", "#0E0E14", "#4ADE80", "#60A5FA", "#F87171", false};
     const std::string code = p.theme_code;
     if (code.rfind("PTHEME1:", 0) != 0) return pal;
     std::vector<std::string> f;
@@ -154,7 +154,8 @@ inline ThemePalette reskin_palette(const beta::Preset& p) {
     pal.fg = hex(5, pal.fg); pal.muted = hex(6, pal.muted); pal.border = hex(7, pal.border); pal.strong = hex(8, pal.strong);
     pal.accent = hex(9, pal.accent); pal.accent_fg = hex(10, pal.accent_fg); pal.ok = hex(11, pal.ok);
     pal.info = hex(12, pal.info); pal.danger = hex(13, pal.danger);
-    return pal;
+    if (f.size() > 15) pal.tor = hex(15, ""); if (f.size() > 16) pal.on_ok = hex(16, ""); if (f.size() > 17) pal.on_danger = hex(17, "");
+    return with_derived_colors(pal);
 }
 
 inline const char* reskin_preview_css() {

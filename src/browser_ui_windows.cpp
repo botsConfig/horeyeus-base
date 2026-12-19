@@ -429,9 +429,9 @@ struct BrowserApp::Impl {
         HFONT old_mono = mono_font, old_bold = bold_font, old_icon = icon_font, old_url = url_font;
         mono_font = make_ui_font(h, FW_NORMAL);
         bold_font = make_ui_font(h, FW_BOLD);
-        const int big_h = -static_cast<int>(std::lround(16.0 * sc * dpi / 96.0));
+        const int big_h = -static_cast<int>(std::lround(15.0 * sc * dpi / 96.0));
         const int icon_h = -static_cast<int>(std::lround(20.0 * sc * dpi / 96.0));
-        url_font = make_face_font(big_h, FW_SEMIBOLD, {L"Comfortaa", L"Nunito", L"Segoe UI Variable Display", L"Segoe UI"});
+        url_font = make_face_font(big_h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         icon_font = CreateFontW(icon_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Symbol");
         // Icon buttons fall back to a text label when the font cannot draw the glyph.

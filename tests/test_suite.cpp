@@ -876,6 +876,22 @@ int main(int argc, char** argv) {
                   "Imported shared theme should activate custom palette");
             CHECK(horeyeus::UserConfig::sanitize_hex_color("red;}</style><script>", "#090B10") == "#090B10",
                   "Hostile theme color strings must be rejected to prevent CSS/HTML injection");
+            // 2.4 palette tokens: old 15-field PTHEME1 codes still import and derive tor/on_ok/on_danger;
+            // new codes carry them and round-trip.
+            horeyeus::UserConfig old15;
+            CHECK(old15.import_shared_theme("PTHEME1:Old|090B10|11141C|0D1017|131722|FFFFFF|B6BFCC|353E52|FFFFFF|FFD400|000000|00E5A8|00D4FF|FF4D4D|0") &&
+                      old15.palette().tor == "#A855F7" && old15.palette().on_ok == "#0E0E14" && old15.palette().on_danger == "#FFFFFF",
+                  "15-field PTHEME1 (2.3.x) must import and derive the new tokens");
+            horeyeus::UserConfig tokcfg;
+            tokcfg.set_theme_by_name("obsidian");
+            CHECK(tokcfg.palette().tor == "#A855F7" && !tokcfg.palette().on_ok.empty() && !tokcfg.palette().on_danger.empty(),
+                  "Every preset palette carries tor/on_ok/on_danger");
+            std::string new_code = tokcfg.export_theme_share_code();
+            CHECK(std::count(new_code.begin(), new_code.end(), '|') == 17, "New PTHEME1 share code appends the 3 optional tokens");
+            horeyeus::UserConfig new_imp;
+            CHECK(new_imp.import_shared_theme(new_code.substr(0, new_code.find('|', new_code.find('|') + 1)) + new_code.substr(new_code.find('|', new_code.find('|') + 1))) &&
+                      new_imp.palette().bg == tokcfg.palette().bg && new_imp.palette().tor == tokcfg.palette().tor,
+                  "New PTHEME1 share code round-trips with tokens");
             std::string ptheme_txt = imported_theme.export_ptheme_text();
             horeyeus::UserConfig from_ptheme;
             CHECK(from_ptheme.import_shared_theme(ptheme_txt) && from_ptheme.custom_theme_label == "Solar Gold",

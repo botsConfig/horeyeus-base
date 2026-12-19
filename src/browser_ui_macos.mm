@@ -2060,10 +2060,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         urlField.delegate = ctrl;
         urlField.target = ctrl; urlField.action = @selector(onUrlEnter:);
         urlField.controlSize = NSControlSizeLarge;
-        // Address text: rounder, larger face (Comfortaa when installed, else the system font).
-        urlField.font = [NSFont fontWithName:@"Comfortaa-SemiBold" size:16]
-                            ?: [NSFont fontWithName:@"Comfortaa" size:16]
-                            ?: [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold];
+        // Address text: the same face as the rest of the chrome (Inter when installed, else the system font).
+        urlField.font = [NSFont fontWithName:@"Inter-Medium" size:15]
+                            ?: [NSFont fontWithName:@"Inter" size:15]
+                            ?: [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
         impl_->url_field = urlField;
         [bar addArrangedSubview:urlField];
         bar.alignment = NSLayoutAttributeCenterY;
