@@ -255,12 +255,16 @@ inline std::vector<AddressSuggestion> suggest_for_address_bar(const std::vector<
 //   past search: rank(lower-case query, needle); the exact typed search is not repeated back.
 //   page:        rank(url key, url key of needle).
 //   bookmark:    the better of rank(lower-case title, needle) and rank(url key, url key of needle).
-//   recommended: rank(starter query, needle); only used when nothing else matched. If no starter matches
-//                either, all of them are shown, but only for a single word that does not look like an
-//                address (no space, and none of "://", ".", "/", ":"); a multi-word search is left alone.
-//   Within a kind: higher rank first, then most recent first. Kinds are listed Past, Pages, Bookmarks
-//   (Recommended alone). Per-kind share of the 8 rows is 3 / 3 / 2; a share a kind does not use goes to
-//   the next kinds in that order. Nothing here talks to the network: only history and bookmarks are read.
+//   recommended: rank(starter query, needle). Starters that match are mixed into the same list, only
+//                slightly below the user's own data (see Order). If nothing else matched and no starter
+//                matches either, all of them are shown, but only for a single word that does not look like
+//                an address (no space, and none of "://", ".", "/", ":"); a multi-word search is left alone.
+//   Order (one list, no groups): higher rank first; at the same rank past searches, then pages, then
+//   bookmarks, then recommended; then most recent first. So a recommended prefix match beats a history
+//   substring match, but never a history match of the same rank.
+//   Cap: 8 rows. So one kind cannot crowd the rest out, a kind is taken at most 4 / 4 / 3 / 2 times
+//   (past / pages / bookmarks / recommended) on the first pass; rows left over are then filled from what
+//   was skipped, best first. Nothing here talks to the network: only history and bookmarks are read.
 enum class SuggestKind { Past, Page, Bookmark, Recommended };
 
 struct Suggestion {
@@ -408,10 +412,11 @@ inline std::vector<Suggestion> suggest_rank_entries(const std::vector<SuggestEnt
         }
         if (r > 0) by[static_cast<int>(e.kind)].push_back(Hit{r, &e});
     }
-    for (auto& v : by) std::stable_sort(v.begin(), v.end(), [](const Hit& a, const Hit& b) { return a.rank > b.rank; });
+    std::vector<Hit> all;
+    for (auto& v : by) all.insert(all.end(), v.begin(), v.end());
+    const size_t total_real = by[0].size() + by[1].size() + by[2].size();
     std::vector<Suggestion> out;
     auto push = [&](const Hit& h) { out.push_back(Suggestion{h.e->kind, h.e->label, h.e->value}); };
-    const size_t total_real = by[0].size() + by[1].size() + by[2].size();
     if (total_real == 0) {
         if (!by[3].empty()) {
             for (const Hit& h : by[3]) if (out.size() < std::min<size_t>(max, 6)) push(h);
@@ -423,17 +428,24 @@ inline std::vector<Suggestion> suggest_rank_entries(const std::vector<SuggestEnt
         }
         return out;
     }
-    size_t take[3] = {0, 0, 0};
-    const size_t quota[3] = {3, 3, 2};
+    // Best first: rank, then kind (Past, Page, Bookmark, Recommended), then the entries' own order (recency).
+    std::stable_sort(all.begin(), all.end(), [](const Hit& a, const Hit& b) {
+        if (a.rank != b.rank) return a.rank > b.rank;
+        return static_cast<int>(a.e->kind) < static_cast<int>(b.e->kind);
+    });
+    static const size_t cap[4] = {4, 4, 3, 2};
+    size_t taken[4] = {0, 0, 0, 0};
+    std::vector<char> pick(all.size(), 0);
     size_t used = 0;
-    for (int k = 0; k < 3; ++k) { take[k] = std::min(by[k].size(), quota[k]); used += take[k]; }
-    if (used > max) { for (int k = 2; k >= 0 && used > max; --k) { const size_t cut = std::min(take[k], used - max); take[k] -= cut; used -= cut; } }
-    for (int k = 0; k < 3 && used < max; ++k) {
-        const size_t extra = std::min(max - used, by[k].size() - take[k]);
-        take[k] += extra;
-        used += extra;
+    for (size_t i = 0; i < all.size() && used < max; ++i) {
+        const int k = static_cast<int>(all[i].e->kind);
+        if (taken[k] >= cap[k]) continue;
+        ++taken[k];
+        pick[i] = 1;
+        ++used;
     }
-    for (int k = 0; k < 3; ++k) for (size_t i = 0; i < take[k]; ++i) push(by[k][i]);
+    for (size_t i = 0; i < all.size() && used < max; ++i) if (!pick[i]) { pick[i] = 1; ++used; }
+    for (size_t i = 0; i < all.size(); ++i) if (pick[i]) push(all[i]);
     return out;
 }
 

@@ -3,6 +3,7 @@
 #include "bookmarks.hpp"
 #include "config.hpp"
 #include "extensions_manager.hpp"
+#include "history_suggest.hpp"
 #include "privacy_manager.hpp"
 #include "tor_proxy.hpp"
 
@@ -236,7 +237,12 @@ private:
     static GtkWidget* on_create_popup(WebKitWebView* view, WebKitNavigationAction* action, gpointer data);
     static void on_url_activate(GtkEntry* entry, gpointer data);
     static void on_url_changed(GtkEntry* entry, gpointer data);
-    static gboolean on_url_suggestion_picked(GtkEntryCompletion* completion, GtkTreeModel* model, GtkTreeIter* iter, gpointer data);
+    static gboolean on_url_key_press(GtkWidget* widget, GdkEvent* event, gpointer data);
+    static gboolean on_url_focus_out(GtkWidget* widget, GdkEvent* event, gpointer data);
+    void url_suggest_show(const std::vector<Suggestion>& rows);
+    void url_suggest_hide();
+    void url_suggest_select(int index);
+    void url_suggest_pick(size_t index);
     static void on_cmd_activate(GtkEntry* entry, gpointer data);
     static gboolean on_cmd_key_press(GtkWidget* widget, GdkEvent* event, gpointer data);
     static void on_find_changed(GtkEntry* entry, gpointer data);
@@ -292,7 +298,12 @@ private:
     GtkWidget* home_btn_ = nullptr;
     GtkWidget* sec_badge_ = nullptr;
     GtkWidget* url_entry_ = nullptr;
-    GtkListStore* url_suggestions_ = nullptr;  // history recommendations under the address bar
+    // Address-bar suggestions: a non-modal themed popover under the entry (focus stays in the entry).
+    GtkWidget* url_suggest_pop_ = nullptr;
+    GtkWidget* url_suggest_box_ = nullptr;
+    std::vector<std::string> url_suggest_values_;  // value to open per row
+    int url_suggest_sel_ = -1;                     // highlighted row, -1 = none
+    bool url_suggest_quiet_ = false;               // true while we set the entry text ourselves
     std::shared_ptr<LocalChatd> local_chatd_;  // "Run a server on this PC" (Driftline)
     GtkWidget* bookmark_btn_ = nullptr;
     GtkWidget* bookmarks_open_btn_ = nullptr;
@@ -323,8 +334,9 @@ private:
     void rename_tab(BrowserTab* tab);
     void delete_site_data_for_tab(BrowserTab* tab);
     bool tab_alive(BrowserTab* tab) const;
-    // Tab drag: press + move past 8px reorders live (floating copy follows the pointer); letting go well
-    // outside the strip or window opens the tab in a new window. See browser_ui.cpp and tab_drag.hpp.
+    // Tab drag: press + move past 8px. The tab follows the pointer along the strip, neighbours slide into their new
+    // slots live, and on release it eases into its slot. Letting go well outside the strip or window opens the
+    // tab in a new window. See browser_ui.cpp and tab_drag.hpp.
     void tab_drag_press(BrowserTab* tab, GdkEvent* event);
     gboolean tab_drag_motion(BrowserTab* tab, GdkEvent* event);
     void tab_drag_release(BrowserTab* tab, GdkEvent* event);
@@ -339,6 +351,8 @@ private:
     };
     bool tab_drag_pointer(BrowserTab* tab, GdkEvent* event, TabPointer& out) const;
     void tab_drag_move_to(size_t target);
+    void tab_drag_begin_visual(BrowserTab* tab, const TabPointer& p);
+    void tab_drag_follow(const TabPointer& p);
     void open_tab_in_new_window(BrowserTab* tab);
     struct TabDrag {
         BrowserTab* tab = nullptr;
@@ -348,8 +362,35 @@ private:
         bool suppress_click = false;  // swallow the "clicked" that follows the release of a drag
         double press_x = 0, press_y = 0;  // strip coordinates of the press
         int off_x = 0, off_y = 0;         // pointer position inside the tab box at the press
-        GtkWidget* ghost = nullptr;       // floating copy of the tab (X11 only)
+        GtkWidget* ghost = nullptr;       // floating copy of the tab outside the window (X11 only)
+        // Live layout model along the strip axis, in tabs_ order (slots without any visual offset).
+        std::vector<int> starts, sizes;
+        double visual_start = 0;          // where the dragged tab is drawn (strip coordinates, clamped to the strip)
+        int grab = 0;                     // pointer position inside the dragged tab along the axis at the press
     } tab_drag_;
+    // Visual offsets of tabs along the strip axis (CSS margin pair per tab); one frame-clock tick drives them all.
+    struct TabSlide {
+        BrowserTab* tab = nullptr;
+        GtkWidget* box = nullptr;           // referenced while the slide exists
+        GtkCssProvider* provider = nullptr; // per-widget provider carrying the margins; null while the offset is 0
+        double offset = 0;                  // current offset in px
+        double from = 0;                    // offset when the easing started
+        gint64 t0 = 0;                      // easing start, monotonic microseconds
+        int applied = 0;                    // rounded offset currently in the provider
+        int base_start = 0, base_end = 0;   // the tab's normal margins along the axis
+        bool vertical = false;
+        bool driven = false;                // the dragged tab: offset follows the pointer
+        bool easing = false;                // offset eases to 0
+    };
+    std::vector<TabSlide> tab_slides_;
+    guint tab_slide_tick_ = 0;
+    TabSlide* tab_slide_get(BrowserTab* tab, bool vertical);
+    void tab_slide_apply(TabSlide& s, double offset);
+    void tab_slide_ease(TabSlide& s);           // start easing from the current offset to 0
+    void tab_slide_drop(size_t index);          // remove one slide (provider, reference)
+    void tab_slide_clear(BrowserTab* tab);      // drop the slide of `tab` (nullptr: all slides and the tick)
+    void tab_slide_ensure_tick();
+    bool tab_slide_step(gint64 now_us);         // false once nothing is left to animate
     GtkWidget* privacy_btn_ = nullptr;
     GtkWidget* cmd_toggle_btn_ = nullptr;
     GtkWidget* load_bar_ = nullptr;

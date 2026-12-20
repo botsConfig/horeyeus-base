@@ -231,8 +231,8 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".tab-item.tab-iso .tab-dot { background-color: " << info << "; }\n"
         << ".tab-item.tab-tor .tab-dot { background-color: " << tor << "; }\n"
         << ".tab-item.tab-split .tab-dot { background-color: " << ok << "; }\n"
-        // Tab drag: the real tab is dimmed while its floating copy follows the pointer.
-        << ".tab-item.tab-dragging { opacity: 0.4; }\n"
+        // Tab drag: the real tab follows the pointer, lifted: card colour, accent outline, slightly see-through.
+        << ".tab-item.tab-dragging { opacity: 0.85; background-color: " << card << "; border-color: " << accent << "; }\n"
         << "#tab-ghost { background-color: " << card << "; color: " << fg << "; border: 1px solid " << accent << "; border-radius: " << px(8)
         << "px; padding: 0px " << px(14) << "px; font-weight: 600; }\n"
         << "#split-bar { background-color: " << bar << "; border-bottom: 1px solid " << ok << "; border-left: 2px solid " << accent << "; padding: 3px 6px; }\n"
@@ -275,6 +275,11 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".menu-row label { font-size: " << px(13) << "px; font-weight: 400; }\n"
         << ".menu-row .icon { color: " << muted << "; }\n"
         << ".menu-key { color: " << muted << "; font-size: " << px(12) << "px; }\n"
+        // Address-bar suggestions: the menu popover look, a tighter frame, selected row in card colour with an accent icon.
+        << "popover.suggest-popover { padding: " << px(4) << "px; margin: 0px; }\n"
+        << ".suggest-row .icon-sm { color: " << muted << "; }\n"
+        << ".suggest-row.suggest-sel { background-color: " << card << "; }\n"
+        << ".suggest-row.suggest-sel .icon-sm { color: " << accent << "; }\n"
         << ".menu-row switch { min-height: " << px(20) << "px; min-width: " << px(36) << "px; border-radius: 999px; background-color: " << border << "; border: 1px solid " << border << "; }\n"
         << ".menu-row switch:checked { background-color: " << fg << "; border-color: " << fg << "; }\n"
         << ".menu-row switch slider { background-color: " << bg << "; border-radius: 999px; min-width: " << px(16) << "px; min-height: " << px(16) << "px; margin: 1px; border: none; }\n"
@@ -328,7 +333,6 @@ std::string build_theme_css(const UserConfig& cfg) {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
             << " border-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }\n"
             << ".tab-item.tab-new { opacity: 0; }\n"
-            << ".tab-item.tab-snap { opacity: 0.35; }\n"
             << "popover, popover.menu-popover { transition: opacity 160ms ease-out; }\n";
     } else {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover { transition: none; }\n";
@@ -513,7 +517,6 @@ BrowserApp::~BrowserApp() {
     tor_.stop_managed_tor();
     for (const auto& t : tabs_) go_udp_stop(t->udp, t->isolated);
     if (css_provider_) { g_object_unref(css_provider_); css_provider_ = nullptr; }
-    if (url_suggestions_) { g_object_unref(url_suggestions_); url_suggestions_ = nullptr; }
     local_chatd_stop(local_chatd_);
     if (ucm_) { g_object_unref(ucm_); ucm_ = nullptr; }
     if (web_ctx_) { g_object_unref(web_ctx_); web_ctx_ = nullptr; }
@@ -2455,8 +2458,7 @@ void BrowserApp::build_window() {
     gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(url_entry_),
                                    "Search the web or enter an address (?w / ?s / ?b)...");
     horeyeus_signal_connect(url_entry_, "activate", reinterpret_cast<GCallback>(on_url_activate), this);
-    // History recommendations: our "changed" handler fills the list before the completion (connected
-    // after it) filters, so every listed row is shown; picking one opens it.
+    // Suggestions: the "changed" handler rebuilds the themed popover under the entry; picking a row opens it.
     horeyeus_signal_connect(url_entry_, "changed", reinterpret_cast<GCallback>(on_url_changed), this);
     // Right-click on the address bar: "Share page..." joins the standard entry actions (the toolbar button is gone).
     horeyeus_signal_connect(url_entry_, "populate-popup", reinterpret_cast<GCallback>(+[](GtkEntry*, GtkWidget* popup, gpointer d) {
@@ -2473,20 +2475,18 @@ void BrowserApp::build_window() {
         gtk_menu_shell_append(shell, mi);
     }), this);
     {
-        url_suggestions_ = gtk_list_store_new(2, HOREYEUS_G_TYPE_STRING, HOREYEUS_G_TYPE_STRING);  // label, value
-        GtkEntryCompletion* completion = gtk_entry_completion_new();
-        gtk_entry_completion_set_model(completion, reinterpret_cast<GtkTreeModel*>(url_suggestions_));
-        gtk_entry_completion_set_text_column(completion, 0);
-        gtk_entry_completion_set_match_func(
-            completion, +[](GtkEntryCompletion*, const gchar*, GtkTreeIter*, gpointer) -> gboolean { return 1; }, nullptr,
-            nullptr);
-        gtk_entry_completion_set_minimum_key_length(completion, 1);
-        gtk_entry_completion_set_inline_completion(completion, 0);
-        gtk_entry_completion_set_popup_completion(completion, 1);
-        gtk_entry_completion_set_popup_single_match(completion, 1);
-        horeyeus_signal_connect(completion, "match-selected", reinterpret_cast<GCallback>(on_url_suggestion_picked), this);
-        gtk_entry_set_completion(reinterpret_cast<GtkEntry*>(url_entry_), completion);
-        g_object_unref(completion);  // the entry keeps it
+        // Suggestions: our own non-modal popover (same look as the menu popover), never a stock GtkEntryCompletion.
+        url_suggest_pop_ = gtk_popover_new(url_entry_);
+        auto* pop = reinterpret_cast<GtkPopover*>(url_suggest_pop_);
+        GtkStyleContext* pctx = gtk_widget_get_style_context(url_suggest_pop_);
+        gtk_style_context_add_class(pctx, "menu-popover");
+        gtk_style_context_add_class(pctx, "suggest-popover");
+        gtk_popover_set_position(pop, GTK_POS_BOTTOM);
+        gtk_popover_set_modal(pop, 0);  // no grab: the keyboard stays in the entry
+        url_suggest_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(url_suggest_pop_), url_suggest_box_);
+        horeyeus_signal_connect(url_entry_, "key-press-event", reinterpret_cast<GCallback>(on_url_key_press), this);
+        horeyeus_signal_connect(url_entry_, "focus-out-event", reinterpret_cast<GCallback>(on_url_focus_out), this);
     }
 
     bookmark_btn_ = make_plain("bookmark", "Bookmark this page (Ctrl+D)",
@@ -3046,6 +3046,7 @@ void BrowserApp::on_web_process_terminated(WebKitWebView* view, gint, gpointer d
 void BrowserApp::close_tab(BrowserTab* tab) {
     if (!tab) return;
     if (tab_drag_.tab == tab) tab_drag_end(false);
+    tab_slide_clear(tab);  // drops the slide offset (provider + reference) before the tab box goes away
     if (is_html_fullscreen_ && tab->web_view == fullscreen_view_) leave_media_fullscreen(false);
     if (split_tab_ && (tab == split_tab_ || tab == current_tab_)) close_split_screen();
     auto it = std::find_if(tabs_.begin(), tabs_.end(),
@@ -3167,6 +3168,9 @@ void BrowserApp::tab_drag_press(BrowserTab* tab, GdkEvent* event) {
     tab_drag_.press_y = p.across;
     tab_drag_.off_x = p.box_x;
     tab_drag_.off_y = p.box_y;
+    tab_drag_.grab = p.vertical ? p.box_y : p.box_x;
+    tab_drag_.starts.clear();
+    tab_drag_.sizes.clear();
 }
 
 gboolean BrowserApp::tab_drag_motion(BrowserTab* tab, GdkEvent* event) {
@@ -3183,11 +3187,17 @@ gboolean BrowserApp::tab_drag_motion(BrowserTab* tab, GdkEvent* event) {
         if (!tabdrag::exceeds_threshold(p.along - tab_drag_.press_x, p.across - tab_drag_.press_y)) return 0;
         tab_drag_.active = true;
         gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-dragging");
-        // Floating copy: a borderless popup, X11 only (a Wayland client cannot place its own windows).
+        tab_drag_begin_visual(tab, p);
+    }
+    tab_drag_follow(p);
+    const int extent = p.vertical ? gtk_widget_get_allocated_width(tab_strip_) : gtk_widget_get_allocated_height(tab_strip_);
+    tab_drag_.out = p.outside_window || tabdrag::pulled_out(p.across, extent);
+    // Floating copy, only while the pointer is outside the strip/window and only on X11 (a Wayland client cannot
+    // place its own windows). Inside the strip the real tab follows the pointer.
+    if (tab_drag_.out && !tab_drag_.ghost && p.have_root) {
         const char* wl = std::getenv("WAYLAND_DISPLAY");
         const char* be = std::getenv("GDK_BACKEND");
-        const bool can_float = p.have_root && (!wl || !wl[0] || (be && std::strcmp(be, "x11") == 0));
-        if (can_float) {
+        if (!wl || !wl[0] || (be && std::strcmp(be, "x11") == 0)) {
             GtkWidget* ghost = gtk_window_new(GTK_WINDOW_POPUP);
             gtk_widget_set_name(ghost, "tab-ghost");
             GtkWidget* lbl = gtk_label_new(gtk_label_get_text(reinterpret_cast<GtkLabel*>(tab->tab_label)));
@@ -3197,71 +3207,213 @@ gboolean BrowserApp::tab_drag_motion(BrowserTab* tab, GdkEvent* event) {
             gtk_widget_set_size_request(ghost, std::max(60, gtk_widget_get_allocated_width(tab->tab_box)),
                                         std::max(24, gtk_widget_get_allocated_height(tab->tab_box)));
             gtk_widget_set_opacity(ghost, 0.92);
-            gtk_window_move(reinterpret_cast<GtkWindow*>(ghost), static_cast<gint>(std::lround(p.root_x)) - tab_drag_.off_x,
-                            static_cast<gint>(std::lround(p.root_y)) - tab_drag_.off_y);
             gtk_widget_show_all(ghost);
             tab_drag_.ghost = ghost;
         }
+    } else if (!tab_drag_.out && tab_drag_.ghost) {
+        gtk_widget_destroy(tab_drag_.ghost);
+        tab_drag_.ghost = nullptr;
     }
     if (tab_drag_.ghost && p.have_root) {
         gtk_window_move(reinterpret_cast<GtkWindow*>(tab_drag_.ghost), static_cast<gint>(std::lround(p.root_x)) - tab_drag_.off_x,
                         static_cast<gint>(std::lround(p.root_y)) - tab_drag_.off_y);
     }
-    const int extent = p.vertical ? gtk_widget_get_allocated_width(tab_strip_) : gtk_widget_get_allocated_height(tab_strip_);
-    tab_drag_.out = p.outside_window || tabdrag::pulled_out(p.across, extent);
-    if (!tab_drag_.out) {
-        std::vector<int> starts, sizes;
+    if (!tab_drag_.out && tab_drag_.starts.size() == tabs_.size()) {
         size_t dragged = tabs_.size();
-        for (size_t i = 0; i < tabs_.size(); ++i) {
-            GtkWidget* box = tabs_[i]->tab_box;
-            gint bx = 0, by = 0;
-            gtk_widget_translate_coordinates(box, tab_strip_, 0, 0, &bx, &by);
-            starts.push_back(p.vertical ? by : bx);
-            sizes.push_back(p.vertical ? gtk_widget_get_allocated_height(box) : gtk_widget_get_allocated_width(box));
-            if (tabs_[i].get() == tab) dragged = i;
-        }
+        for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { dragged = i; break; }
         if (dragged < tabs_.size()) {
-            const size_t target = tabdrag::target_index(starts, sizes, dragged, p.along);
+            const size_t target = tabdrag::target_index_visual(tab_drag_.starts, tab_drag_.sizes, dragged, tab_drag_.visual_start);
             if (target != dragged) tab_drag_move_to(target);
         }
     }
     return 1;
 }
 
-// Moves the dragged tab to slot `target` in tabs_ and in the strip. The tabs it jumped over (and the tab itself)
-// fade back in over 120ms via .tab-snap; with animations off the move is instant.
+// Captures the slot of every tab (strip coordinates along the axis, without any visual offset) and starts
+// driving the dragged tab from the pointer.
+void BrowserApp::tab_drag_begin_visual(BrowserTab* tab, const TabPointer& p) {
+    tab_drag_.starts.clear();
+    tab_drag_.sizes.clear();
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        GtkWidget* box = tabs_[i]->tab_box;
+        gint bx = 0, by = 0;
+        gtk_widget_translate_coordinates(box, tab_strip_, 0, 0, &bx, &by);
+        int start = p.vertical ? by : bx;
+        for (const auto& s : tab_slides_) if (s.tab == tabs_[i].get()) start -= s.applied;  // still easing from an earlier drag
+        tab_drag_.starts.push_back(start);
+        tab_drag_.sizes.push_back(p.vertical ? gtk_widget_get_allocated_height(box) : gtk_widget_get_allocated_width(box));
+    }
+    TabSlide* s = tab_slide_get(tab, p.vertical);
+    if (!s) return;
+    s->driven = true;
+    s->easing = false;
+    for (size_t i = 0; i < tabs_.size(); ++i)
+        if (tabs_[i].get() == tab) tab_drag_.visual_start = tab_drag_.starts[i] + s->applied;
+    tab_slide_ensure_tick();
+}
+
+// Where the dragged tab is drawn for this pointer position: grabbed point under the pointer, kept inside the strip.
+void BrowserApp::tab_drag_follow(const TabPointer& p) {
+    BrowserTab* tab = tab_drag_.tab;
+    if (!tab) return;
+    if (tab_drag_.starts.size() != tabs_.size()) {  // a tab was opened or closed mid-drag: re-measure
+        tab_drag_begin_visual(tab, p);
+        if (tab_drag_.starts.size() != tabs_.size()) return;
+    }
+    size_t di = tabs_.size();
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { di = i; break; }
+    if (di >= tabs_.size() || tab_drag_.starts.empty()) return;
+    tab_drag_.visual_start = tabdrag::clamp_start(p.along - tab_drag_.grab, tab_drag_.starts.front(),
+                                                  tab_drag_.starts.back() + tab_drag_.sizes.back(), tab_drag_.sizes[di]);
+}
+
+// Moves the dragged tab to slot `target` in tabs_ and in the strip. The slots change at once; every tab whose slot
+// moved keeps its on-screen position (offset = old offset - slot change) and eases to 0, so neighbours slide into
+// place while the dragged tab stays under the pointer. With animations off the neighbours just jump.
 void BrowserApp::tab_drag_move_to(size_t target) {
     BrowserTab* tab = tab_drag_.tab;
     if (!tab || target >= tabs_.size()) return;
     size_t cur = tabs_.size();
     for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { cur = i; break; }
     if (cur >= tabs_.size() || cur == target) return;
-    std::vector<GtkWidget*> faded;
-    if (animations_enabled()) {
-        const size_t lo = std::min(cur, target), hi = std::max(cur, target);
-        for (size_t i = lo; i <= hi; ++i) faded.push_back(tabs_[i]->tab_box);
+    const bool model_ok = tab_drag_.starts.size() == tabs_.size() && tab_drag_.sizes.size() == tabs_.size();
+    const bool vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
+    tabdrag::Reordered r;
+    if (model_ok) r = tabdrag::reorder_layout(tab_drag_.starts, tab_drag_.sizes, cur, target);
+    if (model_ok && animations_enabled()) {
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+            if (i == cur || r.deltas[i] == 0) continue;
+            TabSlide* s = tab_slide_get(tabs_[i].get(), vertical);
+            if (!s) continue;
+            const double off = s->offset - r.deltas[i];
+            s->from = off;
+            s->t0 = g_get_monotonic_time();
+            s->easing = true;
+            tab_slide_apply(*s, off);
+        }
     }
     auto moving = std::move(tabs_[cur]);
     tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(cur));
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(target), std::move(moving));
     gtk_box_reorder_child(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, static_cast<gint>(target));
-    if (faded.empty()) return;
-    struct Snap { std::vector<GtkWidget*> boxes; std::shared_ptr<std::atomic<bool>> alive; };
-    auto* snap = new Snap{faded, app_alive_flag()};
-    for (GtkWidget* b : snap->boxes) {
-        g_object_ref(b);
-        gtk_style_context_add_class(gtk_widget_get_style_context(b), "tab-snap");
-    }
-    g_timeout_add(static_cast<guint>(tabdrag::kSnapFadeMs), +[](gpointer d) -> gboolean {
-        auto* sn = static_cast<Snap*>(d);
-        const bool ok = sn->alive && sn->alive->load();
-        for (GtkWidget* b : sn->boxes) {
-            if (ok && gtk_widget_get_parent(b)) gtk_style_context_remove_class(gtk_widget_get_style_context(b), "tab-snap");
-            g_object_unref(b);
+    if (!model_ok) return;
+    tab_drag_.starts = r.starts;
+    tab_drag_.sizes = r.sizes;
+    // The dragged tab keeps following the pointer from its new slot (applied now so the layout pass of this frame sees it).
+    if (TabSlide* d = tab_slide_get(tab, vertical)) tab_slide_apply(*d, tab_drag_.visual_start - tab_drag_.starts[target]);
+    tab_slide_ensure_tick();
+}
+
+// ---- Tab slide offsets ------------------------------------------------------------------------------------
+// A tab is shifted along the strip by a per-widget CSS provider holding a margin pair (+offset at the start side,
+// -offset at the end side), so its footprint in the strip does not change and the neighbours stay where they are.
+BrowserApp::TabSlide* BrowserApp::tab_slide_get(BrowserTab* tab, bool vertical) {
+    if (!tab || !tab->tab_box) return nullptr;
+    for (auto& s : tab_slides_) if (s.tab == tab) return &s;
+    TabSlide s;
+    s.tab = tab;
+    s.box = tab->tab_box;
+    g_object_ref(s.box);
+    s.vertical = vertical;
+    GtkStyleContext* ctx = gtk_widget_get_style_context(s.box);
+    GtkBorder m{0, 0, 0, 0};
+    gtk_style_context_get_margin(ctx, gtk_style_context_get_state(ctx), &m);
+    s.base_start = vertical ? m.top : m.left;
+    s.base_end = vertical ? m.bottom : m.right;
+    tab_slides_.push_back(s);
+    return &tab_slides_.back();
+}
+
+void BrowserApp::tab_slide_apply(TabSlide& s, double offset) {
+    s.offset = offset;
+    const int off = static_cast<int>(std::lround(offset));
+    if (off == s.applied) return;
+    GtkStyleContext* ctx = gtk_widget_get_style_context(s.box);
+    if (off == 0) {
+        if (s.provider) {
+            gtk_style_context_remove_provider(ctx, reinterpret_cast<GtkStyleProvider*>(s.provider));
+            g_object_unref(s.provider);
+            s.provider = nullptr;
         }
-        delete sn;
+        s.applied = 0;
+        return;
+    }
+    if (!s.provider) {
+        s.provider = gtk_css_provider_new();
+        gtk_style_context_add_provider(ctx, reinterpret_cast<GtkStyleProvider*>(s.provider),
+                                       GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    }
+    const auto m = tabdrag::offset_margins(s.base_start, s.base_end, off);
+    char css[160];
+    std::snprintf(css, sizeof css, ".tab-item { margin-%s: %dpx; margin-%s: %dpx; }", s.vertical ? "top" : "left", m.first,
+                  s.vertical ? "bottom" : "right", m.second);
+    gtk_css_provider_load_from_data(s.provider, css, -1, nullptr);
+    s.applied = off;
+}
+
+void BrowserApp::tab_slide_ease(TabSlide& s) {
+    s.driven = false;
+    s.from = s.offset;
+    s.t0 = g_get_monotonic_time();
+    s.easing = true;
+}
+
+void BrowserApp::tab_slide_drop(size_t index) {
+    if (index >= tab_slides_.size()) return;
+    TabSlide& s = tab_slides_[index];
+    if (s.provider) {
+        gtk_style_context_remove_provider(gtk_widget_get_style_context(s.box), reinterpret_cast<GtkStyleProvider*>(s.provider));
+        g_object_unref(s.provider);
+    }
+    g_object_unref(s.box);
+    tab_slides_.erase(tab_slides_.begin() + static_cast<std::ptrdiff_t>(index));
+}
+
+void BrowserApp::tab_slide_clear(BrowserTab* tab) {
+    for (size_t i = tab_slides_.size(); i-- > 0;)
+        if (!tab || tab_slides_[i].tab == tab) tab_slide_drop(i);
+    if (tab_slides_.empty() && !tab_drag_.active && tab_slide_tick_ && tab_strip_) {
+        const guint id = tab_slide_tick_;
+        tab_slide_tick_ = 0;
+        gtk_widget_remove_tick_callback(tab_strip_, id);
+    }
+}
+
+void BrowserApp::tab_slide_ensure_tick() {
+    if (tab_slide_tick_ || !tab_strip_) return;
+    struct Tick { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
+    tab_slide_tick_ = gtk_widget_add_tick_callback(tab_strip_, +[](GtkWidget*, GdkFrameClock* clock, gpointer d) -> gboolean {
+        auto* t = static_cast<Tick*>(d);
+        if (!t->alive || !t->alive->load()) return 0;
+        if (t->app->tab_slide_step(gdk_frame_clock_get_frame_time(clock))) return 1;
+        t->app->tab_slide_tick_ = 0;
         return 0;
-    }, snap);
+    }, new Tick{this, app_alive_flag()}, +[](gpointer d) { delete static_cast<Tick*>(d); });
+}
+
+// One frame: the dragged tab goes where the pointer wants it, easing tabs advance. True while anything is left.
+bool BrowserApp::tab_slide_step(gint64 now_us) {
+    const bool dragging = tab_drag_.active && tab_drag_.tab;
+    for (size_t i = tab_slides_.size(); i-- > 0;) {
+        TabSlide& s = tab_slides_[i];
+        if (!tab_alive(s.tab)) { tab_slide_drop(i); continue; }
+        if (s.driven) {
+            if (dragging && tab_drag_.tab == s.tab && tab_drag_.starts.size() == tabs_.size()) {
+                for (size_t k = 0; k < tabs_.size(); ++k)
+                    if (tabs_[k].get() == s.tab) { tab_slide_apply(s, tab_drag_.visual_start - tab_drag_.starts[k]); break; }
+                continue;
+            }
+            tab_slide_ease(s);  // the drag ended without releasing this slide
+        }
+        if (s.easing) {
+            const double ms = std::max(0.0, static_cast<double>(now_us - s.t0) / 1000.0);
+            if (ms >= tabdrag::kSlideMs) { tab_slide_drop(i); continue; }
+            tab_slide_apply(s, tabdrag::slide_offset(s.from, ms));
+            continue;
+        }
+        tab_slide_drop(i);
+    }
+    return dragging || !tab_slides_.empty();
 }
 
 void BrowserApp::tab_drag_release(BrowserTab* tab, GdkEvent* event) {
@@ -3300,6 +3452,21 @@ void BrowserApp::tab_drag_end(bool commit_pull_out) {
     tab_drag_.pressed = false;
     tab_drag_.active = false;
     tab_drag_.out = false;
+    tab_drag_.starts.clear();
+    tab_drag_.sizes.clear();
+    // A normal drop: the dragged tab eases from the pointer into its slot (neighbours finish their own slides).
+    // Anything else (pull-out, aborted drag, closed tab): every offset is removed at once.
+    if (commit_pull_out && was_active && !out && tab && tab_alive(tab)) {
+        for (size_t i = 0; i < tab_slides_.size(); ++i) {
+            if (tab_slides_[i].tab != tab) continue;
+            if (animations_enabled()) tab_slide_ease(tab_slides_[i]); else tab_slide_drop(i);
+            break;
+        }
+        if (animations_enabled()) tab_slide_ensure_tick();
+        else tab_slide_clear(nullptr);
+    } else {
+        tab_slide_clear(nullptr);
+    }
     if (!(commit_pull_out && was_active && out && tab)) return;
     struct Out { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
     // Deferred: closing the tab destroys the button whose release event is still being handled.
@@ -4448,6 +4615,9 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
     if(app->toast_source_id_) {g_source_remove(app->toast_source_id_);app->toast_source_id_=0;}
     app->toast_bar_=nullptr;
     if (app->tab_drag_.ghost) { gtk_widget_destroy(app->tab_drag_.ghost); app->tab_drag_.ghost = nullptr; }
+    app->tab_drag_.active = false;
+    app->tab_drag_.tab = nullptr;
+    app->tab_slide_clear(nullptr);
     if(app->shutdown_timer_id_) {g_source_remove(app->shutdown_timer_id_);app->shutdown_timer_id_=0;}
     app->tor_.stop_managed_tor();
     app->privacy_.shutdown_and_delete_cache();
@@ -4757,38 +4927,134 @@ void BrowserApp::on_url_activate(GtkEntry* entry, gpointer data) {
     static_cast<BrowserApp*>(data)->navigate_typed(txt ? txt : "");
 }
 
-// Typing in the address bar: past searches, visited pages, bookmarks, then recommended searches when nothing
-// else matches (suggest_combined in history_suggest.hpp, same rule as the start page).
-// Text the browser sets itself (the entry is not focused then) recommends nothing.
+// Typing in the address bar: past searches, visited pages, bookmarks and recommended searches in one ranked list
+// (suggest_combined in history_suggest.hpp, same rule as the start page), shown in a themed popover under the entry.
+// Text the browser sets itself (the entry is not focused then) shows nothing.
 void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
-    if (!app->url_suggestions_) return;
-    gtk_list_store_clear(app->url_suggestions_);
-    if (!gtk_widget_has_focus(reinterpret_cast<GtkWidget*>(entry))) return;
+    if (!app->url_suggest_pop_) return;
+    if (app->url_suggest_quiet_ || !gtk_widget_has_focus(reinterpret_cast<GtkWidget*>(entry))) { app->url_suggest_hide(); return; }
     const gchar* txt = gtk_entry_get_text(entry);
     std::vector<SuggestBookmark> marks;
     for (const auto& b : app->bookmarks_.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
-    for (const auto& s : suggest_combined(app->privacy_.history(), marks, txt ? txt : "", 8)) {
-        // Marks: ⌕ past search, ★ bookmark, ✦ recommended search; visited pages show their address.
-        const char* mark = s.kind == SuggestKind::Past ? "\xE2\x8C\x95  " : s.kind == SuggestKind::Bookmark ? "\xE2\x98\x85  "
-                           : s.kind == SuggestKind::Recommended ? "\xE2\x9C\xA6  " : "";
-        const std::string label = std::string(mark) + s.label;
-        GtkTreeIter iter{};
-        gtk_list_store_insert_with_values(app->url_suggestions_, &iter, -1, 0, label.c_str(), 1, s.value.c_str(), -1);
-    }
+    const std::vector<Suggestion> rows = suggest_combined(app->privacy_.history(), marks, txt ? txt : "", 8);
+    if (rows.empty()) app->url_suggest_hide();
+    else app->url_suggest_show(rows);
 }
 
-gboolean BrowserApp::on_url_suggestion_picked(GtkEntryCompletion*, GtkTreeModel* model, GtkTreeIter* iter, gpointer data) {
-    gchar* url = nullptr;
-    gtk_tree_model_get(model, iter, 1, &url, -1);  // the value column: URL or search words
-    if (url) {
-        auto* app = static_cast<BrowserApp*>(data);
-        const std::string target = url;
-        g_free(url);
-        gtk_entry_set_text(reinterpret_cast<GtkEntry*>(app->url_entry_), target.c_str());
-        app->navigate_typed(target);
+void BrowserApp::url_suggest_hide() {
+    url_suggest_sel_ = -1;
+    if (url_suggest_pop_ && gtk_widget_is_visible(url_suggest_pop_)) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+}
+
+void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows) {
+    if (!url_suggest_pop_ || !url_suggest_box_) return;
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(url_suggest_box_));
+    for (GList* l = kids; l; l = l->next) gtk_widget_destroy(static_cast<GtkWidget*>(l->data));
+    g_list_free(kids);
+    url_suggest_values_.clear();
+    url_suggest_sel_ = -1;
+    struct Pick { BrowserApp* app; size_t index; };
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const Suggestion& s = rows[i];
+        url_suggest_values_.push_back(s.value);
+        // Visited pages and untitled bookmarks show the address without scheme, "www." and a trailing slash.
+        std::string text = s.label;
+        if ((s.kind == SuggestKind::Page || s.kind == SuggestKind::Bookmark) && is_history_web_url(text)) {
+            text = suggest_url_key(text);
+            if (!text.empty() && text.back() == '/') text.pop_back();
+        }
+        const char* icon = s.kind == SuggestKind::Past ? "clock" : s.kind == SuggestKind::Page ? "globe"
+                           : s.kind == SuggestKind::Bookmark ? "star" : "search";
+        const char* kind = s.kind == SuggestKind::Past ? "Past search" : s.kind == SuggestKind::Page ? "Page"
+                           : s.kind == SuggestKind::Bookmark ? "Bookmark" : "Suggested";
+        GtkWidget* b = gtk_button_new();
+        gtk_widget_set_can_focus(b, 0);  // a click must not pull the keyboard out of the entry
+        gtk_widget_set_focus_on_click(b, 0);
+        GtkStyleContext* bctx = gtk_widget_get_style_context(b);
+        gtk_style_context_add_class(bctx, "menu-row");
+        gtk_style_context_add_class(bctx, "suggest-row");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget* ic = gtk_icons::make(icon, false, 18);
+        gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), ic, 0, 0, 0);
+        GtkWidget* lbl = gtk_label_new(text.c_str());
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);  // end
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 10);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+        GtkWidget* kl = gtk_label_new(kind);
+        gtk_style_context_add_class(gtk_widget_get_style_context(kl), "menu-key");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(kl), 1.0f);
+        gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), kl, 0, 0, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            auto* p = static_cast<Pick*>(d);
+            p->app->url_suggest_pick(p->index);
+        }), new Pick{this, i}, +[](gpointer d, void*) { delete static_cast<Pick*>(d); }, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(url_suggest_box_), b, 0, 1, 0);
     }
-    return 1;
+    // As wide as the entry (popover padding 4px + border 1px on each side, see build_theme_css).
+    const gint w = gtk_widget_get_allocated_width(url_entry_);
+    gtk_widget_set_size_request(url_suggest_box_, w > 260 ? w - 10 : 250, -1);
+    gtk_widget_show_all(url_suggest_box_);
+    gtk_popover_popup(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+}
+
+void BrowserApp::url_suggest_select(int index) {
+    if (!url_suggest_box_) return;
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(url_suggest_box_));
+    int i = 0;
+    for (GList* l = kids; l; l = l->next, ++i) {
+        GtkStyleContext* ctx = gtk_widget_get_style_context(static_cast<GtkWidget*>(l->data));
+        if (i == index) gtk_style_context_add_class(ctx, "suggest-sel");
+        else gtk_style_context_remove_class(ctx, "suggest-sel");
+    }
+    g_list_free(kids);
+    url_suggest_sel_ = index;
+}
+
+void BrowserApp::url_suggest_pick(size_t index) {
+    if (index >= url_suggest_values_.size()) return;
+    const std::string target = url_suggest_values_[index];  // copy: the rows are rebuilt while navigating
+    url_suggest_hide();
+    url_suggest_quiet_ = true;
+    gtk_entry_set_text(reinterpret_cast<GtkEntry*>(url_entry_), target.c_str());
+    url_suggest_quiet_ = false;
+    navigate_typed(target);
+}
+
+// Up/Down move the highlighted row, Enter opens it (or the typed text when none is highlighted), Escape closes.
+// Only while the popover is showing; everything else stays with the entry.
+gboolean BrowserApp::on_url_key_press(GtkWidget*, GdkEvent* event, gpointer data) {
+    auto* app = static_cast<BrowserApp*>(data);
+    if (!app->url_suggest_pop_ || !gtk_widget_is_visible(app->url_suggest_pop_) || app->url_suggest_values_.empty()) return 0;
+    guint keyval = 0, state = 0;
+    gdk_event_get_keyval(event, &keyval);
+    gdk_event_get_state(event, &state);
+    if (state & (GDK_CONTROL_MASK | GDK_MOD1_MASK)) return 0;
+    const int n = static_cast<int>(app->url_suggest_values_.size());
+    if (keyval == GDK_KEY_Down) {
+        app->url_suggest_select(app->url_suggest_sel_ < 0 ? 0 : (app->url_suggest_sel_ + 1) % n);
+        return 1;
+    }
+    if (keyval == GDK_KEY_Up) {
+        app->url_suggest_select(app->url_suggest_sel_ <= 0 ? n - 1 : app->url_suggest_sel_ - 1);
+        return 1;
+    }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        if (app->url_suggest_sel_ >= 0) { app->url_suggest_pick(static_cast<size_t>(app->url_suggest_sel_)); return 1; }
+        app->url_suggest_hide();  // the typed text is opened by the entry's "activate"
+        return 0;
+    }
+    if (keyval == GDK_KEY_Escape) { app->url_suggest_hide(); return 1; }
+    return 0;
+}
+
+gboolean BrowserApp::on_url_focus_out(GtkWidget*, GdkEvent*, gpointer data) {
+    static_cast<BrowserApp*>(data)->url_suggest_hide();
+    return 0;
 }
 
 void BrowserApp::on_cmd_activate(GtkEntry* entry, gpointer data) {

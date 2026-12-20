@@ -659,10 +659,10 @@ int main(int argc, char** argv) {
             return k;
         };
         auto r = suggest_combined(h, bm, "rust");
-        CHECK(kinds(r) == "SSSPPPB", "combined: past searches, pages, bookmarks in that order (" + kinds(r) + ")");
+        CHECK(kinds(r) == "SSPBPSP", "combined: one list, best rank first, then past < page < bookmark (" + kinds(r) + ")");
         CHECK(r.size() >= 3 && r[0].value == "rust async book" && r[1].value == "rust borrow checker",
               "combined: prefix past searches first, most recent first (got " + (r.empty() ? std::string("none") : r[0].value) + ")");
-        CHECK(r.size() >= 4 && r[2].value == "trust issues", "combined: substring past search after prefix ones");
+        CHECK(r.size() >= 6 && r[5].value == "trust issues", "combined: substring past search after the better-ranked rows");
         bool has_bm = false, has_page_prefix = false;
         for (const auto& s : r) {
             if (s.kind == SuggestKind::Bookmark && s.value == "https://crates.io/") has_bm = true;
@@ -676,7 +676,7 @@ int main(int argc, char** argv) {
         CHECK(r.size() <= 8, "combined: at most 8 rows");
         bool rec_shown = false;
         for (const auto& s : r) if (s.kind == SuggestKind::Recommended) rec_shown = true;
-        CHECK(!rec_shown, "combined: no recommended rows when something matches");
+        CHECK(!rec_shown, "combined: no recommended rows when no starter matches the text");
         CHECK([&] { for (const auto& s : suggest_combined(h, bm, "rust async book")) if (s.kind == SuggestKind::Past && s.value == "rust async book") return false; return true; }(),
               "combined: the exact typed search is not repeated");
         CHECK(suggest_combined(h, bm, "cook").size() == 1 && suggest_combined(h, bm, "cook")[0].kind == SuggestKind::Bookmark &&
@@ -685,7 +685,7 @@ int main(int argc, char** argv) {
         CHECK(suggest_combined(h, bm, "https://www.crates")[0].value == "https://crates.io/", "combined: scheme/www ignored for addresses");
         CHECK(suggest_combined(h, bm, "WEATHER").size() == 1 && suggest_combined(h, bm, "WEATHER")[0].kind == SuggestKind::Recommended &&
                   suggest_combined(h, bm, "WEATHER")[0].value == "weather today",
-              "combined: recommended search only when nothing else matches");
+              "combined: recommended search shown when it is the only match");
         auto fallback = suggest_combined(h, bm, "qqzz");
         CHECK(fallback.size() == 6 && kinds(fallback) == "RRRRRR", "combined: starter list when nothing matches at all");
         CHECK(suggest_combined(h, bm, "qqzz.example").empty() && suggest_combined(h, bm, "  ").empty() &&
@@ -699,7 +699,21 @@ int main(int argc, char** argv) {
         std::vector<SuggestBookmark> mbm;
         for (int i = 0; i < 20; ++i) mbm.push_back({"https://b" + std::to_string(i) + ".org/", "alpha " + std::to_string(i)});
         auto capped = suggest_combined(many, mbm, "alpha");
-        CHECK(capped.size() == 8 && kinds(capped) == "SSSPPPBB", "combined: cap of 8 split 3/3/2 (" + kinds(capped) + ")");
+        CHECK(capped.size() == 8 && kinds(capped) == "SSSSBBBP", "combined: cap of 8, per-kind limits 4/4/3/2 on the first pass (" + kinds(capped) + ")");
+        // Recommended starters are mixed in, only slightly below the user's own data.
+        {
+            const std::vector<std::string> wh = {"https://example.org/news/world-clock", "https://duckduckgo.com/?q=world+cup"};
+            auto w = suggest_combined(wh, {}, "world");
+            CHECK(kinds(w) == "SRP" && w[0].value == "world cup" && w[1].value == "world clock",
+                  "combined: same rank, past search beats recommended (" + kinds(w) + ")");
+            CHECK(w.size() == 3 && w[2].value == "https://example.org/news/world-clock",
+                  "combined: better-ranked recommended beats worse-ranked history page");
+            auto w2 = suggest_combined({"https://world.example.org/"}, {}, "world");
+            CHECK(kinds(w2) == "PR", "combined: same rank, page beats recommended (" + kinds(w2) + ")");
+            auto w3 = suggest_combined({"https://duckduckgo.com/?q=reclock+tips"}, {}, "clock");
+            CHECK(kinds(w3) == "RS" && w3[0].value == "world clock",
+                  "combined: recommended word-start match beats a substring past search (" + kinds(w3) + ")");
+        }
         CHECK(capped[0].value == "alpha 19", "combined: most recent past search first");
         // Unused share goes to the next kinds.
         auto only_pages = suggest_combined({"https://a.org/zeta1", "https://a.org/zeta2", "https://a.org/zeta3", "https://a.org/zeta4",
@@ -1391,6 +1405,55 @@ int main(int argc, char** argv) {
         CHECK(!td::outside_window(0, 0, 800, 600) && td::outside_window(-1, 10, 800, 600) && td::outside_window(800, 10, 800, 600) &&
                   td::outside_window(10, 600, 800, 600),
               "pointer outside the window client area counts as leaving the window");
+
+        // Live preview maths: easing, slot changes, clamping, edge-based swap point, margin pair.
+        CHECK(td::ease_out(-1) == 0.0 && td::ease_out(0) == 0.0 && td::ease_out(1) == 1.0 && td::ease_out(7) == 1.0,
+              "tab slide: easing clamps to 0..1");
+        CHECK(td::ease_out(0.5) > 0.5 && td::ease_out(0.25) > td::ease_out(0.1) && td::ease_out(0.9) < 1.0,
+              "tab slide: ease-out is front-loaded and monotonic");
+        CHECK(td::slide_offset(-100, 0) == -100 && td::slide_offset(-100, td::kSlideMs) == 0 && td::slide_offset(-100, td::kSlideMs + 50) == 0 &&
+                  std::fabs(td::slide_offset(80, td::kSlideMs / 2.0)) < 40.0 && td::slide_offset(80, 10, 0) == 0,
+              "tab slide: offset starts at its value, passes half-way early, and ends at exactly 0");
+        CHECK(td::clamp_start(-30, 0, 400, 100) == 0 && td::clamp_start(150, 0, 400, 100) == 150 && td::clamp_start(380, 0, 400, 100) == 300 &&
+                  td::clamp_start(5, 10, 50, 100) == 10,
+              "tab drag: dragged tab is kept inside the strip (and pinned when wider than it)");
+        // Four 100px tabs, slots 0/100/200/300. Dragging tab 0: swaps once its right edge passes the neighbour's mid.
+        CHECK(td::target_index_visual(st, sz, 0, 0) == 0 && td::target_index_visual(st, sz, 0, 49) == 0 && td::target_index_visual(st, sz, 0, 51) == 1 &&
+                  td::target_index_visual(st, sz, 0, 151) == 2 && td::target_index_visual(st, sz, 0, 300) == 3,
+              "tab drag: dragging right swaps after half a tab of overlap, one slot per neighbour");
+        CHECK(td::target_index_visual(st, sz, 3, 300) == 3 && td::target_index_visual(st, sz, 3, 251) == 3 && td::target_index_visual(st, sz, 3, 249) == 2 &&
+                  td::target_index_visual(st, sz, 3, 0) == 0 && td::target_index_visual(st, sz, 9, 0) == 9 && td::target_index_visual(st, {1}, 0, 0) == 0,
+              "tab drag: dragging left swaps when the near edge passes the neighbour's midpoint; bad input is inert");
+        {
+            // No flicker: after tab 0 hops over tab 1 (slots now B 0..100, A 100..200) a pointer-held A at 60 stays put.
+            const auto r = td::reorder_layout(st, sz, 0, 1);
+            CHECK(td::target_index_visual(r.starts, r.sizes, 1, 51) == 1 && td::target_index_visual(r.starts, r.sizes, 1, 49) == 0,
+                  "tab drag: swapping back needs real travel back, no flicker at the swap point");
+        }
+        {
+            const auto r = td::reorder_layout(st, sz, 0, 2);  // A hops over B and C
+            CHECK(r.starts == std::vector<int>({0, 100, 200, 300}) && r.sizes == std::vector<int>({100, 100, 100, 100}) &&
+                      r.deltas == std::vector<int>({200, -100, -100, 0}),
+                  "tab slide: moving a tab right shifts the jumped-over neighbours back by its width and moves it by theirs");
+            const auto l = td::reorder_layout(st, sz, 3, 1);  // D hops left over C and B
+            CHECK(l.deltas == std::vector<int>({0, 100, 100, -200}), "tab slide: moving a tab left shifts the neighbours forward");
+            const auto none = td::reorder_layout(st, sz, 2, 2);
+            const auto bad = td::reorder_layout(st, sz, 9, 1);
+            CHECK(none.deltas == std::vector<int>({0, 0, 0, 0}) && bad.deltas == std::vector<int>({0, 0, 0, 0}) && bad.starts == st,
+                  "tab slide: no move or a bad index changes nothing");
+            // Unequal widths with a 4px gap: the hop keeps the strip's end where it was.
+            const std::vector<int> ws{0, 204, 308}, wz{200, 100, 40};
+            const auto u = td::reorder_layout(ws, wz, 0, 1);
+            CHECK(u.starts == std::vector<int>({0, 104, 308}) && u.sizes == std::vector<int>({100, 200, 40}) && u.deltas == std::vector<int>({104, -204, 0}),
+                  "tab slide: slots stack with the original gap and the rest of the strip stays put");
+        }
+        {
+            const auto m = td::offset_margins(0, 2, -37.4);
+            const auto z = td::offset_margins(6, 2, 0.0);
+            CHECK(m.first == -37 && m.second == 39 && z.first == 6 && z.second == 2 &&
+                      td::offset_margins(2, 2, 12.6).first + td::offset_margins(2, 2, 12.6).second == 4,
+                  "tab slide: margin pair shifts the tab and keeps its total footprint");
+        }
     }
 
     if (run_vault_tests() != 0) return 1;
