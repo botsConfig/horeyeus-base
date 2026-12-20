@@ -3056,6 +3056,12 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     horeyeus_signal_connect(tab->web_view, "load-changed", reinterpret_cast<GCallback>(on_load_changed), this);
     horeyeus_signal_connect(tab->web_view, "load-failed", reinterpret_cast<GCallback>(on_load_failed), this);
     horeyeus_signal_connect(tab->web_view, "notify::title", reinterpret_cast<GCallback>(on_title_notify), this);
+    // Same-document moves (pushState, #hash links) fire no load-changed, so Back stayed greyed out on them.
+    horeyeus_signal_connect(tab->web_view, "notify::uri", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        if (app->current_tab_ && reinterpret_cast<GObject*>(app->current_tab_->web_view) == obj) app->update_nav_buttons();
+    }), this);
     horeyeus_signal_connect(tab->web_view, "notify::estimated-load-progress",
                             reinterpret_cast<GCallback>(on_progress_notify), this);
     horeyeus_signal_connect(tab->web_view, "decide-policy", reinterpret_cast<GCallback>(on_decide_policy), this);
