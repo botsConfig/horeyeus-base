@@ -1,0 +1,3 @@
+Password manager: Prowseir offers to save your sign-ins, fills them in on the right site, and keeps them encrypted on this phone behind your screen lock (Settings, Passwords).
+Search suggestions while you type, and your most visited sites before you type.
+Settings shows a "Set as default" card until Prowseir is your default browser.
