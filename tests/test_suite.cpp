@@ -6,6 +6,7 @@
 #include "../src/bookmarks.hpp"
 #include "../src/builtin_extra_pages.hpp"
 #include "../src/builtin_pages.hpp"
+#include "../src/community_pages.hpp"
 #include "../src/config.hpp"
 #include "../src/debug_log.hpp"
 #include "../src/extensions_manager.hpp"
@@ -28,6 +29,7 @@
 #include "../src/tab_drag.hpp"
 #include "../src/updater.hpp"
 #include "../src/vault.hpp"
+#include "../src/web_suggest.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -455,6 +457,21 @@ int main(int argc, char** argv) {
                       side.find("Privacy and security") != std::string::npos && side.find("Tabs and browsing") != std::string::npos &&
                       side.find("Account and sync") != std::string::npos,
                   "Settings sidebar offers search and the eight sections");
+            CHECK(side.find("id=\"hy-saved\"") != std::string::npos, "Settings page has the Saved confirmation toast");
+            {
+                horeyeus::UserConfig wb;
+                CHECK(wb.linux_window_buttons, "Linux window buttons are on by default");
+#if defined(__linux__) && !defined(__APPLE__)
+                CHECK(horeyeus::build_settings_page_html(wb, horeyeus::ExtensionsManager()).find("cfg_winbtn") != std::string::npos,
+                      "Linux settings offer the window-buttons switch");
+#endif
+            }
+            {
+                horeyeus::UserConfig sa;
+                CHECK(sa.suggestion_animation_enabled, "suggestion_animation_enabled defaults to on");
+                CHECK(horeyeus::build_settings_page_html(sa, horeyeus::ExtensionsManager()).find("cfg_suganim") != std::string::npos,
+                      "Settings offer the Animate suggestions switch on every platform");
+            }
 
             // First-run onboarding: shown only while beta.prompted is false (callers pass !prompted).
             horeyeus::UserConfig fresh;
@@ -831,6 +848,116 @@ int main(int argc, char** argv) {
         CHECK(only_web, "combined: only http(s) pages are suggested");
     }
 
+    // Live search suggestions (web_suggest.hpp): parser, provider address, when to ask, merge. No network here.
+    {
+        using namespace horeyeus;
+        auto p = parse_opensearch_suggestions(R"(["youtub",["youtube","youtube music","youtube kids"]])", 8);
+        CHECK(p.size() == 3 && p[0] == "youtube" && p[2] == "youtube kids", "websug: OpenSearch list is parsed");
+        p = parse_opensearch_suggestions("  [ \"a\" , [ \"x\" , \"y\" ] , [\"\"], [\"https://e.org\"] ]", 8);
+        CHECK(p.size() == 2 && p[1] == "y", "websug: whitespace and the extra Wikipedia lists are accepted");
+        p = parse_opensearch_suggestions(R"(["q",["a \"b\" c","back\\slash","sl\/ash"]])", 8);
+        CHECK(p.size() == 3 && p[0] == "a \"b\" c" && p[1] == "back\\slash" && p[2] == "sl/ash", "websug: string escapes are decoded");
+        p = parse_opensearch_suggestions(R"(["q",["caf\u00e9","\u20ac uro","\ud83d\ude00 smile"]])", 8);
+        CHECK(p.size() == 3 && p[0] == "caf\xC3\xA9" && p[1] == "\xE2\x82\xAC uro" && p[2] == "\xF0\x9F\x98\x80 smile",
+              "websug: \\uXXXX (with surrogate pairs) becomes UTF-8");
+        CHECK(parse_opensearch_suggestions("", 8).empty() && parse_opensearch_suggestions("<html>", 8).empty() &&
+              parse_opensearch_suggestions(R"(["q",["a","b")", 8).empty() && parse_opensearch_suggestions(R"(["q",["a",5]])", 8).empty() &&
+              parse_opensearch_suggestions(R"({"q":["a"]})", 8).empty() && parse_opensearch_suggestions(R"(["q",["a\x"]])", 8).empty() &&
+              parse_opensearch_suggestions(R"(["q",["\ud83d"]])", 8).empty() && parse_opensearch_suggestions(R"(["q",[]])", 8).empty() &&
+              parse_opensearch_suggestions(R"(["q","a"])", 8).empty(),
+              "websug: malformed answers give no rows");
+        p = parse_opensearch_suggestions("[\"q\",[\"ok\",\"" + std::string(201, 'x') + "\",\"\",\"tab\\there\",\"" + std::string(200, 'y') + "\"]]", 8);
+        CHECK(p.size() == 2 && p[0] == "ok" && p[1].size() == 200, "websug: empty, oversized and control-character entries are dropped");
+        p = parse_opensearch_suggestions(R"(["q",["1","2","3","4","5"]])", 3);
+        CHECK(p.size() == 3, "websug: parser keeps at most max rows");
+        CHECK(parse_opensearch_suggestions("[\"q\",[\"" + std::string(70000, 'a') + "\"]]", 8).empty(), "websug: oversized body is refused");
+
+        CHECK(web_suggest_url("ddg", "a%20b") == "https://duckduckgo.com/ac/?type=list&q=a%20b", "websug: DuckDuckGo address");
+        CHECK(web_suggest_url("startpage", "x") == "https://duckduckgo.com/ac/?type=list&q=x" &&
+              web_suggest_url("scholar", "x") == "https://duckduckgo.com/ac/?type=list&q=x" &&
+              web_suggest_url("something-else", "x") == "https://duckduckgo.com/ac/?type=list&q=x",
+              "websug: Startpage, Scholar and unknown engines use DuckDuckGo");
+        CHECK(web_suggest_url("brave", "x") == "https://search.brave.com/api/suggest?q=x", "websug: Brave address");
+        CHECK(web_suggest_url("wikipedia", "x") == "https://en.wikipedia.org/w/api.php?action=opensearch&limit=8&search=x" &&
+              web_suggest_url("wiki", "x") == web_suggest_url("wikipedia", "x"), "websug: Wikipedia address");
+
+        UserConfig wc;
+        CHECK(wc.web_suggestions_enabled, "web_suggestions_enabled defaults to on");
+        CHECK(web_suggest_wanted(wc, "youtub") && web_suggest_wanted(wc, "  Rust async "), "websug: asked for ordinary typed text");
+        CHECK(!web_suggest_wanted(wc, "y") && !web_suggest_wanted(wc, "   ") && !web_suggest_wanted(wc, std::string(257, 'a')),
+              "websug: not asked for under 2 or over 256 bytes");
+        CHECK(!web_suggest_wanted(wc, "horeyeus://settings") && !web_suggest_wanted(wc, "goudp://host/room") &&
+              !web_suggest_wanted(wc, "go://x") && !web_suggest_wanted(wc, "file:///etc/hosts") && !web_suggest_wanted(wc, "about:blank") &&
+              !web_suggest_wanted(wc, "HOREYEUS://home"),
+              "websug: the browser's own schemes are never sent");
+        CHECK(!web_suggest_wanted(wc, "?w cats") && !web_suggest_wanted(wc, "?s cats") && !web_suggest_wanted(wc, "?b cats"),
+              "websug: ?w / ?s / ?b prefixes are never sent");
+        UserConfig tor_on;
+        tor_on.tor_whole_browser = true;
+        CHECK(tor_on.web_suggestions_enabled && !web_suggest_wanted(tor_on, "youtub"), "websug: Tor mode on + setting on => never asked");
+        CHECK(!web_suggest_wanted(wc, "youtub", true), "websug: a Tor tab never asks either");
+        UserConfig off;
+        off.web_suggestions_enabled = false;
+        CHECK(!web_suggest_wanted(off, "youtub"), "websug: setting off => never asked");
+        {
+            const fs::path dir = horeyeus::platform::temp_root_dir() / ("horeyeus-websug-test-" + UserConfig::new_bridge_token().substr(0, 12));
+            std::error_code wec;
+            fs::create_directories(dir, wec);
+            const std::string ini = (dir / "config.ini").string();
+            off.save(ini);
+            UserConfig back;
+            back.load(ini);
+            CHECK(!back.web_suggestions_enabled, "web_suggestions_enabled=off survives save/load");
+            wc.save(ini);
+            UserConfig back_on;
+            back_on.web_suggestions_enabled = false;
+            back_on.load(ini);
+            CHECK(back_on.web_suggestions_enabled, "web_suggestions_enabled=on survives save/load");
+            fs::remove_all(dir, wec);
+        }
+        const std::string settings_html = build_settings_page_html(wc, ExtensionsManager());
+        CHECK(settings_html.find("cfg_websug") != std::string::npos && settings_html.find("Live search suggestions") != std::string::npos &&
+              settings_html.find("Off while Tor mode is on.") != std::string::npos,
+              "Settings offer the Live search suggestions switch with its Tor note");
+
+        const std::vector<Suggestion> starters = {{SuggestKind::Recommended, "weather today", "weather today"},
+                                                  {SuggestKind::Recommended, "latest news", "latest news"}};
+        auto m = suggest_merge_web(starters, {"youtube", "youtube music"}, "youtub");
+        CHECK(m.size() == 2 && m[0].kind == SuggestKind::Recommended && m[0].label == "youtube" && m[0].value == "youtube" &&
+              m[1].value == "youtube music", "websug merge: starters are dropped when web rows exist");
+        m = suggest_merge_web(starters, {}, "youtub");
+        CHECK(m.size() == 2 && m[0].value == "weather today", "websug merge: unchanged with no web rows");
+        m = suggest_merge_web(starters, {"YouTub", " youtub "}, "youtub");
+        CHECK(m.size() == 2 && m[0].value == "weather today", "websug merge: unchanged when every web row is the typed text");
+        std::vector<Suggestion> local;
+        for (int i = 0; i < 6; ++i) local.push_back({i % 2 ? SuggestKind::Page : SuggestKind::Past, "local " + std::to_string(i), "local " + std::to_string(i)});
+        local.push_back({SuggestKind::Bookmark, "Rust Book", "https://doc.rust-lang.org/book/"});
+        local.push_back({SuggestKind::Recommended, "world clock", "world clock"});
+        m = suggest_merge_web(local, {"w1", "RUST", "Local 1", "w1", "rust", "w2", "w3", "w4", "w5", "w6"}, "rust");
+        bool order_ok = m.size() == 8;
+        for (size_t i = 0; order_ok && i < 4; ++i) order_ok = m[i].value == "local " + std::to_string(i) && m[i].kind != SuggestKind::Recommended;
+        CHECK(order_ok, "websug merge: local rows first, at most 4, 8 rows in all");
+        CHECK(m.size() == 8 && m[4].value == "w1" && m[5].value == "w2" && m[6].value == "w3" && m[7].value == "w4",
+              "websug merge: typed text and duplicates (also of local rows) are skipped");
+        m = suggest_merge_web({{SuggestKind::Bookmark, "YouTube", "https://www.youtube.com/"}}, {"youtube", "youtube music"}, "youtub");
+        CHECK(m.size() == 2 && m[0].kind == SuggestKind::Bookmark && m[1].value == "youtube music", "websug merge: a web row equal to a local label is skipped");
+        m = suggest_merge_web(local, {"a", "b", "c"}, "rust", 5);
+        CHECK(m.size() == 5 && m[4].value == "a", "websug merge: max is respected");
+
+        const std::string reply = home_web_suggest_reply_js("you\"tub", {"a</script>", "b"});
+        CHECK(reply.find("</script>") == std::string::npos && reply.find("window.hyWebSug(\"you\\\"tub\",[") != std::string::npos,
+              "websug: the start page answer is an escaped JS call");
+        UserConfig hc;
+        const std::string home_on = build_home_page_html(BookmarkManager(), hc);
+        CHECK(home_on.find("const WEB_SUG=true;") != std::string::npos && home_on.find("post('websug:'") != std::string::npos &&
+              home_on.find("window.hyWebSug=") != std::string::npos, "websug: the start page asks through the bridge");
+        hc.tor_whole_browser = true;
+        CHECK(build_home_page_html(BookmarkManager(), hc).find("const WEB_SUG=false;") != std::string::npos, "websug: the start page does not ask in Tor mode");
+        hc.tor_whole_browser = false;
+        hc.web_suggestions_enabled = false;
+        CHECK(build_home_page_html(BookmarkManager(), hc).find("const WEB_SUG=false;") != std::string::npos, "websug: the start page does not ask when the setting is off");
+    }
+
     // Start page: suggestion dropdown and embedded data in the classic and beta layouts.
     {
         horeyeus::UserConfig sc;
@@ -1171,6 +1298,12 @@ int main(int argc, char** argv) {
             tokcfg.set_theme_by_name("obsidian");
             CHECK(tokcfg.palette().tor == "#A855F7" && !tokcfg.palette().on_ok.empty() && !tokcfg.palette().on_danger.empty(),
                   "Every preset palette carries tor/on_ok/on_danger");
+            horeyeus::UserConfig lightcfg; lightcfg.set_theme_by_name("light");
+            CHECK(lightcfg.palette().on_ok == "#0E0E14", "Light theme: text on ok picks the higher-contrast colour (>=4.5:1)");
+            CHECK(horeyeus::page_base_css(lightcfg.palette()).find("font:400 14px/1.5") != std::string::npos, "Built-in pages use the 14px body token");
+            CHECK(horeyeus::build_tor_blocked_page_html(lightcfg).find("--bg:") != std::string::npos, "Tor blocked page uses the palette tokens");
+            CHECK(horeyeus::build_market_page_html(lightcfg).find("class=\"segmented\" role=\"group\" aria-label=\"Category\"") != std::string::npos,
+                  "Market category switch uses the shared segmented control");
             std::string new_code = tokcfg.export_theme_share_code();
             CHECK(std::count(new_code.begin(), new_code.end(), '|') == 17, "New PTHEME1 share code appends the 3 optional tokens");
             horeyeus::UserConfig new_imp;
@@ -1344,7 +1477,7 @@ int main(int argc, char** argv) {
             std::ofstream bf(upd_data / "app" / expected_bin_name, std::ios::binary | std::ios::trunc);
             bf << "stub";
         }
-        CHECK(horeyeus::updater::write_installed_version(upd_data.string(), "2.4.0", parsed.sha256),
+        CHECK(horeyeus::updater::write_installed_version(upd_data.string(), "2.5.1", parsed.sha256),
               "write_installed_version should record staged version metadata");
         CHECK(horeyeus::updater::resolve_browser_binary(bin_dir, upd_data.string()) ==
                   (upd_data / "app" / expected_bin_name),
@@ -1377,9 +1510,9 @@ int main(int argc, char** argv) {
                   "read_installed_sha256 must ignore sha256 recorded for versions older than kHorEyeUsVersion");
 
             const fs::path rec_dir = tmp_hyu / "rec_ver_data";
-            CHECK(horeyeus::updater::write_installed_version(rec_dir.string(), "2.4.0", new_sha),
+            CHECK(horeyeus::updater::write_installed_version(rec_dir.string(), "2.5.1", new_sha),
                   "write_installed_version should persist newer version fixture");
-            CHECK(horeyeus::updater::read_installed_version(rec_dir.string()) == "2.4.0" &&
+            CHECK(horeyeus::updater::read_installed_version(rec_dir.string()) == "2.5.1" &&
                       horeyeus::updater::read_installed_sha256(rec_dir.string()) == new_sha,
                   "read_installed_version and read_installed_sha256 must return recorded newer metadata");
         }

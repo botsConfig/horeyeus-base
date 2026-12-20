@@ -17,6 +17,7 @@
 #include "corner_style.hpp"
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
+#include "web_suggest.hpp"
 #include "tab_drag.hpp"
 #include "updater.hpp"
 
@@ -993,6 +994,9 @@ struct BrowserApp::Impl {
     NSButton* privacy_btn = nil;         // shield + tracker count
     NSStackView* tab_strip = nil;        // pill tab strip (the NSTabView only holds the pages)
     NSLayoutConstraint* strip_h = nil;
+    NSView* strip_line = nil;            // 1pt separator under the tab strip (apply_toolbar_colors)
+    NSView* bar_line = nil;              // 1pt separator under the toolbar
+    NSView* url_box = nil;               // 36pt pill around the address field (apply_url_box_style)
     std::function<void()> refresh_tabs;  // rebuilds the tab strip (set in init_ui)
     NSTextField* cmd_field = nil;
     NSTextField* toast_label = nil;
@@ -1005,6 +1009,8 @@ struct BrowserApp::Impl {
     std::vector<std::string> pending_tor_urls;
     bool in_media_fs = false;
     bool vote_in_flight = false;  // one anonymous reskin vote request at a time
+    unsigned long long suggest_gen = 0;      // bumped on every address-bar change; an older web answer is dropped
+    std::vector<Suggestion> suggest_local;   // local rows of the text now typed (web rows are merged into these)
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
     std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // Prowseir Passkeys
     // AI companion (ai_bridge.hpp). Secrets use the encrypted-file store; declared last so they are destroyed first.
@@ -1099,7 +1105,7 @@ struct BrowserApp::Impl {
         if (strip_h) strip_h.constant = enter ? 0 : 44;
         if (toast_label) [toast_label setHidden:(enter ? YES : NO)];
         if (cmd_field) [cmd_field setHidden:((enter || !config.vim_mode_enabled) ? YES : NO)];
-        if (bar_h) bar_h.constant = enter ? 0 : 46;
+        if (bar_h) bar_h.constant = enter ? 0 : 52;
         if (toast_h) toast_h.constant = enter ? 0 : 18;
         if (cmd_h) cmd_h.constant = (enter || !config.vim_mode_enabled) ? 0 : 26;
         BOOL isWinFs = (([window styleMask] & NSWindowStyleMaskFullScreen) != 0);
@@ -1152,6 +1158,7 @@ struct BrowserApp::Impl {
         if (window) {
             if (@available(macOS 10.14, *))
                 window.appearance = [NSAppearance appearanceNamed:(p.is_light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua)];
+            window.backgroundColor = hy_color(p.bar);
         }
         if (top_bar) {
             top_bar.wantsLayer = YES;
@@ -1161,6 +1168,9 @@ struct BrowserApp::Impl {
             tab_strip.wantsLayer = YES;
             tab_strip.layer.backgroundColor = hy_color(p.bar).CGColor;
         }
+        if (strip_line) { strip_line.wantsLayer = YES; strip_line.layer.backgroundColor = hy_color(p.border).CGColor; }
+        if (bar_line) { bar_line.wantsLayer = YES; bar_line.layer.backgroundColor = hy_color(p.border).CGColor; }
+        apply_url_box_style(false);
         NSColor* fg = hy_color(p.fg);
         for (NSButton* b : bar_buttons) b.contentTintColor = fg;
         if (refresh_tabs) refresh_tabs();
@@ -1220,6 +1230,20 @@ struct BrowserApp::Impl {
             url_field.bezeled = YES;
             url_field.bezelStyle = round ? NSTextFieldRoundedBezel : NSTextFieldSquareBezel;
         }
+        apply_url_box_style(false);
+    }
+
+    // Address field box: palette bg fill, 1pt border (2pt accent while focused), 36pt pill. Main thread only.
+    void apply_url_box_style(bool focused) {
+        const ThemePalette p = config.palette();
+        if (url_box) {
+            url_box.wantsLayer = YES;
+            url_box.layer.backgroundColor = hy_color(p.bg).CGColor;
+            url_box.layer.borderColor = hy_color(focused ? p.accent : p.border).CGColor;
+            url_box.layer.borderWidth = focused ? 2 : 1;
+            url_box.layer.cornerRadius = horeyeus::corners::native_radius(config.corner_style, 36);
+        }
+        if (url_field) url_field.textColor = hy_color(p.fg);
     }
 
     // Every tab but goudp:// apps: browser scripts and extensions never reach an app.
@@ -1762,6 +1786,10 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 // that session ended on this window's own strip (then the tab was only reordered).
 @property (nonatomic, strong) WKWebView* dragView;
 @property (nonatomic, assign) BOOL dragDroppedHere;
+// New-tab animation: the tab created last and when (rebuildTabStrip grows its pill in over 180ms; a rebuild
+// during that time continues the motion from where it is). Not set for the first tab or under reduced motion.
+@property (nonatomic, weak) WKWebView* animateInView;
+@property (nonatomic, assign) NSTimeInterval animateInStart;
 - (void)trackTabPress:(NSButton*)button event:(NSEvent*)down;
 - (BOOL)acceptTabDrop:(id<NSDraggingInfo>)info;
 @end
@@ -1775,6 +1803,43 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     id t = self.target;
     if ([t isKindOfClass:[HoreyeusBaseMacController class]]) [(HoreyeusBaseMacController*)t trackTabPress:self event:event];
     else [super mouseDown:event];
+}
+@end
+
+// Address field: reports focus as soon as it is gained (click or Cmd+L), so the box shows its accent
+// border before the first keystroke. Blur is still reported by controlTextDidEndEditing:.
+@interface HoreyeusUrlCombo : NSComboBox
+@property (nonatomic, copy) void (^onFocus)(BOOL focused);
+@end
+
+@implementation HoreyeusUrlCombo
+- (BOOL)becomeFirstResponder {
+    const BOOL ok = [super becomeFirstResponder];
+    if (ok && self.onFocus) self.onFocus(YES);
+    return ok;
+}
+@end
+
+// A tab pill's card: a non-active tab fills with the card colour while the pointer is over it.
+@interface HoreyeusTabHoverView : NSView
+@property (nonatomic, assign) BOOL activeTab;
+@property (nonatomic, strong) NSColor* hoverColor;
+@end
+
+@implementation HoreyeusTabHoverView
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea* area in self.trackingAreas) [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                       options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect)
+                                                         owner:self
+                                                      userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent*)event {
+    if (!self.activeTab) self.layer.backgroundColor = self.hoverColor.CGColor;
+}
+- (void)mouseExited:(NSEvent*)event {
+    if (!self.activeTab) self.layer.backgroundColor = [NSColor clearColor].CGColor;
 }
 @end
 
@@ -1907,10 +1972,12 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     minW.active = YES;
 
     // Visible card: 36pt tall inside the 44pt hit area.
-    NSView* card = [[NSView alloc] initWithFrame:NSZeroRect];
+    HoreyeusTabHoverView* card = [[HoreyeusTabHoverView alloc] initWithFrame:NSZeroRect];
+    card.activeTab = active;
+    card.hoverColor = horeyeus::hy_color(p.card);
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.wantsLayer = YES;
-    card.layer.cornerRadius = std::min(horeyeus::corners::native_radius(impl->config.corner_style, 36), 18);
+    card.layer.cornerRadius = std::min(horeyeus::corners::native_radius(impl->config.corner_style, 36), 8);
     card.layer.backgroundColor = active ? horeyeus::hy_color(p.card).CGColor : [NSColor clearColor].CGColor;
     [pill addSubview:card];
     [NSLayoutConstraint activateConstraints:@[
@@ -1975,8 +2042,11 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     tb.alignment = NSTextAlignmentLeft;
     tb.lineBreakMode = NSLineBreakByTruncatingTail;
     tb.toolTip = title;
+    NSFont* tab_font = active
+        ? ([NSFont fontWithName:@"Inter-SemiBold" size:13] ?: [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold])
+        : ([NSFont fontWithName:@"Inter-Medium" size:13] ?: [NSFont systemFontOfSize:13 weight:NSFontWeightMedium]);
     tb.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
-        NSFontAttributeName: horeyeus::hy_ui_font(13),
+        NSFontAttributeName: tab_font,
         NSForegroundColorAttributeName: fg,
         NSParagraphStyleAttributeName: ps}];
     [tb setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -2014,6 +2084,54 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     const size_t active = impl->active_index();
     for (size_t i = 0; i < impl->tabs.size(); ++i)
         [strip addArrangedSubview:[self makeTabPillAt:i active:(i == active) palette:p]];
+    NSImage* plusImg = horeyeus::hy_symbol(@"plus", @"New tab", 18);
+    NSButton* plus = plusImg ? [NSButton buttonWithImage:plusImg target:self action:@selector(onNewTab:)]
+                             : [NSButton buttonWithTitle:@"+" target:self action:@selector(onNewTab:)];
+    plus.identifier = @"hy-new-tab";
+    plus.bordered = NO;
+    if (plusImg) plus.imagePosition = NSImageOnly;
+    plus.contentTintColor = horeyeus::hy_color(p.muted);
+    plus.toolTip = @"New tab (\xE2\x8C\x98T)";
+    [plus.widthAnchor constraintEqualToConstant:44].active = YES;
+    [plus.heightAnchor constraintEqualToConstant:44].active = YES;
+    [strip addArrangedSubview:plus];
+
+    // A newly created tab grows to its width while fading in (180ms). The pill sits at its index from the
+    // start, so drag slots and clicks stay right; the temporary width constraint is removed at the end.
+    WKWebView* animWv = self.animateInView;
+    if (animWv) {
+        const NSTimeInterval kDur = 0.18;
+        const NSTimeInterval el = [NSDate timeIntervalSinceReferenceDate] - self.animateInStart;
+        NSUInteger idx = NSNotFound;
+        for (size_t i = 0; i < impl->tabs.size(); ++i)
+            if (impl->tabs[i] == animWv) { idx = static_cast<NSUInteger>(i); break; }
+        if (el < 0 || el >= kDur || idx == NSNotFound || idx >= strip.arrangedSubviews.count) {
+            self.animateInView = nil;
+        } else {
+            NSView* pill = strip.arrangedSubviews[idx];
+            [strip layoutSubtreeIfNeeded];
+            const CGFloat target = NSWidth(pill.frame);
+            if (target > 1) {
+                const double t = el / kDur;
+                const double from = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);  // where an earlier rebuild left it
+                NSLayoutConstraint* w = [pill.widthAnchor constraintEqualToConstant:target * from];
+                w.priority = NSLayoutPriorityRequired - 1;  // the pill's own content minimum still wins
+                w.active = YES;
+                pill.alphaValue = from;
+                [strip layoutSubtreeIfNeeded];
+                [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context) {
+                    context.duration = kDur - el;
+                    context.allowsImplicitAnimation = YES;
+                    w.animator.constant = target;
+                    pill.animator.alphaValue = 1.0;
+                    [strip layoutSubtreeIfNeeded];
+                } completionHandler:^{
+                    w.active = NO;  // back to the pill's own sizing (the same width)
+                    pill.alphaValue = 1.0;
+                }];
+            }
+        }
+    }
 }
 
 - (void)selectTabAtIndex:(NSInteger)idx {
@@ -2036,6 +2154,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     NSStackView* strip = self.impl->tab_strip;
     [strip layoutSubtreeIfNeeded];
     for (NSView* v in strip.arrangedSubviews) {
+        if ([v.identifier isEqualToString:@"hy-new-tab"]) continue;
         starts.push_back(static_cast<int>(std::lround(NSMinX(v.frame))));
         sizes.push_back(static_cast<int>(std::lround(NSWidth(v.frame))));
     }
@@ -2278,6 +2397,11 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     self.impl->tab_tor.push_back(useTor);
     self.impl->pending_tor_urls.push_back("");
     self.impl->tab_goudp.push_back(nil);
+    // Animate every tab but the first one (the start-up tab) unless the user asked macOS to reduce motion.
+    if (self.impl->tabs.size() > 1 && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.animateInView = wv;
+        self.animateInStart = [NSDate timeIntervalSinceReferenceDate];
+    }
     [self rebuildTabStrip];
 
     const std::string first = urlStr ? std::string(urlStr.UTF8String ?: "") : std::string("horeyeus://home/");
@@ -2454,6 +2578,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 - (void)onMenu:(NSButton*)sender {
     NSMenu* m = [[NSMenu alloc] initWithTitle:@"Options"];
     m.autoenablesItems = NO;
+    m.font = [NSFont fontWithName:@"Inter" size:13] ?: [NSFont systemFontOfSize:13];
     auto header = [&](NSString* title) {
         NSMenuItem* h = nil;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
@@ -2489,7 +2614,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     const std::string cur_host = horeyeus::PrivacyManager::extract_site_host(cur_url);
 
     header(@"New");
-    addItem(@"New tab", @"plus", @selector(onNewTab:), -1);
+    addItem(@"New tab    \xE2\x8C\x98T", @"plus", @selector(onNewTab:), -1);
     addItem(@"New isolated tab", @"shield", @selector(onNewIsoTab:), -1);
     addItem(@"New Tor tab", @"globe", @selector(onNewTorTab:), -1);
 
@@ -2573,6 +2698,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     auto* impl = self.impl;
     NSMenu* m = [[NSMenu alloc] initWithTitle:@"Extensions"];
     m.autoenablesItems = NO;
+    m.font = [NSFont fontWithName:@"Inter" size:13] ?: [NSFont systemFontOfSize:13];
     NSMenuItem* head = [[NSMenuItem alloc] initWithTitle:@"Extensions" action:nil keyEquivalent:@""];
     head.enabled = NO;
     [m addItem:head];
@@ -2648,6 +2774,9 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         NSString* s = [NSString stringWithUTF8String:r.value.c_str()];
         if (s && ![items containsObject:s]) [items addObject:s];
     }
+    self.impl->suggest_local = rows;
+    const unsigned long long gen = ++self.impl->suggest_gen;
+    [self startWebSuggestions:typed generation:gen];
     if (items.count == 0) { [self showSuggestions:NO]; return; }
     if ([box.objectValues isEqualToArray:items]) { [self showSuggestions:YES]; return; }
     [self showSuggestions:NO];  // the open list does not follow item changes: close, refill, reopen
@@ -2655,8 +2784,49 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     [self showSuggestions:YES];
 }
 
+// Live suggestions from the search provider (setting on, never in Tor mode): fetched off the main thread and
+// merged in (suggest_merge_web) only if this is still the newest text and the field is still being edited.
+- (void)startWebSuggestions:(const std::string&)typedRef generation:(unsigned long long)gen {
+    const size_t ai = self.impl->tabs.empty() ? 0 : self.impl->active_index();
+    const bool tabTor = ai < self.impl->tab_tor.size() && self.impl->tab_tor[ai];
+    if (!horeyeus::web_suggest_wanted(self.impl->config, typedRef, tabTor)) return;
+    const std::string typed = typedRef, engine = self.impl->config.search_engine;
+    auto guard = self.impl->alive;
+    __weak __typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const std::vector<std::string> web = horeyeus::fetch_web_suggestions(engine, typed, 8);
+        if (web.empty()) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!guard || !guard->load()) return;
+            __strong __typeof(weakSelf) me = weakSelf;
+            if (!me || !me.impl || gen != me.impl->suggest_gen) return;
+            NSTextField* field = me.impl->url_field;
+            if (![field isKindOfClass:[NSComboBox class]] || field.currentEditor == nil) return;  // no longer focused
+            NSComboBox* box = (NSComboBox*)field;
+            if (typed != std::string(field.stringValue.UTF8String ?: "")) return;
+            if (box.indexOfSelectedItem >= 0) return;  // a row is highlighted: do not move the list under it
+            const size_t idx = me.impl->tabs.empty() ? 0 : me.impl->active_index();
+            if (!horeyeus::web_suggest_wanted(me.impl->config, typed, idx < me.impl->tab_tor.size() && me.impl->tab_tor[idx])) return;
+            const auto merged = horeyeus::suggest_merge_web(me.impl->suggest_local, web, typed, 8);
+            NSMutableArray<NSString*>* items = [NSMutableArray arrayWithCapacity:merged.size()];
+            for (const auto& r : merged) {
+                NSString* str = [NSString stringWithUTF8String:r.value.c_str()];
+                if (str && ![items containsObject:str]) [items addObject:str];
+            }
+            if (items.count == 0 || [box.objectValues isEqualToArray:items]) return;
+            [me showSuggestions:NO];
+            [box addItemsWithObjectValues:items];
+            [me showSuggestions:YES];
+        });
+    });
+}
+
+- (void)controlTextDidBeginEditing:(NSNotification*)note {
+    if (note.object == self.impl->url_field) self.impl->apply_url_box_style(true);
+}
 - (void)controlTextDidEndEditing:(NSNotification*)note {
-    if (note.object == self.impl->url_field) [self showSuggestions:NO];
+    if (note.object == self.impl->url_field) { ++self.impl->suggest_gen; [self showSuggestions:NO]; }
+    self.impl->apply_url_box_style(false);
 }
 - (void)onCmdEnter:(NSTextField*)sender {
     std::string raw([[sender stringValue] UTF8String]);
@@ -2770,6 +2940,39 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         if(self.impl->ai_bridge) self.impl->ai_bridge->set_debug_logs(msg.substr(14)=="1");
     } else if(msg.rfind("cfg_engage:",0)==0) {
         self.impl->config.engagement_badges_enabled=msg.substr(11)=="1";self.impl->config.save();
+    } else if(msg.rfind("cfg_suganim:",0)==0) {
+        self.impl->config.suggestion_animation_enabled=msg.substr(12)=="1";self.impl->config.save();
+    } else if(msg.rfind("cfg_websug:",0)==0) {
+        self.impl->config.web_suggestions_enabled=msg.substr(11)=="1";self.impl->config.save();
+    } else if(msg.rfind("websug:",0)==0) {
+        // Start page search box: same live suggestions as the address bar. Trusted horeyeus:// page with the
+        // bridge token only (checked above); refused when the setting is off or Tor mode is on.
+        if(!trusted)return;
+        WKWebView* page=message.webView;
+        auto it=std::find(self.impl->tabs.begin(),self.impl->tabs.end(),page);
+        if(!page || it==self.impl->tabs.end())return;
+        const size_t ti=static_cast<size_t>(it-self.impl->tabs.begin());
+        const std::string typed=msg.substr(7), engine=self.impl->config.search_engine;
+        if(!horeyeus::web_suggest_wanted(self.impl->config,typed,ti<self.impl->tab_tor.size()&&self.impl->tab_tor[ti]))return;
+        auto guard=self.impl->alive;
+        __weak __typeof(self) weakSelf=self;
+        __weak WKWebView* weakPage=page;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            const std::vector<std::string> web=horeyeus::fetch_web_suggestions(engine,typed,8);
+            if(web.empty())return;
+            dispatch_async(dispatch_get_main_queue(),^{
+                if(!guard||!guard->load())return;
+                __strong __typeof(weakSelf) me=weakSelf;
+                WKWebView* wv=weakPage;
+                if(!me||!me.impl||!wv)return;
+                auto at=std::find(me.impl->tabs.begin(),me.impl->tabs.end(),wv);
+                if(at==me.impl->tabs.end()||![wv.URL.scheme isEqualToString:@"horeyeus"])return;
+                const size_t wi=static_cast<size_t>(at-me.impl->tabs.begin());
+                if(!horeyeus::web_suggest_wanted(me.impl->config,typed,wi<me.impl->tab_tor.size()&&me.impl->tab_tor[wi]))return;
+                NSString* js=[NSString stringWithUTF8String:horeyeus::home_web_suggest_reply_js(typed,web).c_str()];
+                if(js)[wv evaluateJavaScript:js completionHandler:nil];
+            });
+        });
     } else if(msg.rfind("cfg_tor_port:",0)==0) {
         try{int port=std::stoi(msg.substr(13));if(port>0&&port<=65535){self.impl->config.tor_socks_port=port;self.impl->config.save();}}catch(...) {}
     } else if(msg.rfind("cfg_vim_mode:",0)==0) {
@@ -2953,6 +3156,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                         backing:NSBackingStoreBuffered
                           defer:NO];
         win.title = @"Prowseir // by roman a. s. arco";
+        win.titlebarAppearsTransparent = YES; win.titleVisibility = NSWindowTitleHidden;
         win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
         impl_->window = win;
         NSView* root = win.contentView;
@@ -2984,47 +3188,79 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         addBtn(@"arrow.right", @"Forward", @"\xE2\x86\x92", @selector(onFwd:));
         addBtn(@"arrow.clockwise", @"Reload", @"\xE2\x86\xBB", @selector(onReload:));
         addBtn(@"house", @"Home", @"\xE2\x8C\x82", @selector(onHome:));
-        NSComboBox* urlField = [[NSComboBox alloc] initWithFrame:NSZeroRect];
+        HoreyeusUrlCombo* urlField = [[HoreyeusUrlCombo alloc] initWithFrame:NSZeroRect];
+        urlField.onFocus = ^(BOOL focused) {  // ctrl is a static local: referenced, not captured
+            if (ctrl.impl) ctrl.impl->apply_url_box_style(focused);
+        };
         urlField.usesDataSource = NO;
         urlField.completes = NO;
         urlField.hasVerticalScroller = NO;
         urlField.numberOfVisibleItems = 8;
         urlField.delegate = ctrl;
         urlField.target = ctrl; urlField.action = @selector(onUrlEnter:);
-        urlField.controlSize = NSControlSizeLarge;
+        urlField.translatesAutoresizingMaskIntoConstraints = NO;
+        urlField.controlSize = NSControlSizeRegular;
+        urlField.bezeled = NO;
+        urlField.drawsBackground = NO;
+        urlField.buttonBordered = NO;
+        urlField.focusRingType = NSFocusRingTypeNone;
         // Address text: the same face as the rest of the chrome (Inter when installed, else the system font).
         urlField.font = [NSFont fontWithName:@"Inter-Medium" size:15]
                             ?: [NSFont fontWithName:@"Inter" size:15]
                             ?: [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
         impl_->url_field = urlField;
-        [bar addArrangedSubview:urlField];
+        // Address field box: the combo sits inside a 36pt pill (fill and border from apply_url_box_style).
+        NSView* urlBox = [[NSView alloc] initWithFrame:NSZeroRect];
+        urlBox.wantsLayer = YES;
+        urlBox.translatesAutoresizingMaskIntoConstraints = NO;
+        [urlBox addSubview:urlField];
+        [NSLayoutConstraint activateConstraints:@[
+            [urlBox.heightAnchor constraintEqualToConstant:36],
+            [urlField.leadingAnchor constraintEqualToAnchor:urlBox.leadingAnchor constant:12],
+            [urlField.trailingAnchor constraintEqualToAnchor:urlBox.trailingAnchor constant:-8],
+            [urlField.centerYAnchor constraintEqualToAnchor:urlBox.centerYAnchor],
+        ]];
+        impl_->url_box = urlBox;
+        [bar addArrangedSubview:urlBox];
         bar.alignment = NSLayoutAttributeCenterY;
         impl_->bookmark_btn = addBtn(@"star", @"Add bookmark", @"\xE2\x98\x86", @selector(onToggleBookmark:));
         impl_->privacy_btn = addBtn(@"shield", @"Privacy", @"\xE2\x98\xA5", @selector(onPrivacy:));
         impl_->privacy_btn.imagePosition = NSImageLeft;  // shield + tracker count
         impl_->downloads_btn = addBtn(@"arrow.down.circle", @"Downloads", @"\xE2\x86\x93", @selector(onDownloads:));
         impl_->downloads_btn.hidden = YES;               // shown once a download exists (update_toolbar_state)
-        addBtn(@"plus", @"New tab", @"+", @selector(onNewTab:));
         addBtn(@"puzzlepiece", @"Extensions", @"Ext", @selector(onExtensionsMenu:));
         addBtn(@"sparkles", @"Prowseir AI", @"AI", @selector(onAi:));
         addBtn(@"gearshape", @"Settings", @"\xE2\x9A\x99", @selector(onSettings:));
         addBtn(@"ellipsis", @"Menu", @"\xE2\x8B\xAE", @selector(onMenu:));
         // Narrow windows: the stack view detaches the least-used buttons first (they stay in the ⋮ menu).
-        // Order of bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, new tab, extensions, settings, menu.
+        // Order of bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, extensions, settings, menu.
         // (Share lives in the menu; onMenu's detached-button check uses indices 1 = forward, 3 = home.)
         bar.detachesHiddenViews = YES;
         [bar setClippingResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         {
             auto& bb = impl_->bar_buttons;
             const float prio[] = {NSStackViewVisibilityPriorityMustHold, 500, NSStackViewVisibilityPriorityMustHold, 300,
-                                  400, 350, 450, 250, 200, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
+                                  400, 350, 450, 200, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
             for (size_t i = 0; i < bb.size() && i < sizeof(prio) / sizeof(prio[0]); ++i)
                 [bar setVisibilityPriority:prio[i] forView:bb[i]];
+            [urlBox setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                             forOrientation:NSLayoutConstraintOrientationHorizontal];
+            // urlBox has no intrinsic width; the combo inside does, so it must give way too, and the box
+            // must not hug, or the field would keep its width and the stack view would drop buttons first.
+            [urlBox setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
             [urlField setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                                forOrientation:NSLayoutConstraintOrientationHorizontal];
-            [urlField.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
+            [urlBox.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
         }
         impl_->apply_corner_style();
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent*(NSEvent* e) {
+            const NSEventModifierFlags mods = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
+            if (mods == NSEventModifierFlagCommand && [e.charactersIgnoringModifiers caseInsensitiveCompare:@"t"] == NSOrderedSame) {
+                [NSApp sendAction:@selector(onNewTab:) to:ctrl from:nil];
+                return nil;
+            }
+            return e;
+        }];
 
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;
@@ -3051,20 +3287,40 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->cmd_field = cmd;
         [cmd setHidden:!impl_->config.vim_mode_enabled];
 
-        impl_->bar_h = [bar.heightAnchor constraintEqualToConstant:46];
+        impl_->bar_h = [bar.heightAnchor constraintEqualToConstant:52];
         impl_->toast_h = [toast.heightAnchor constraintEqualToConstant:18];
         impl_->cmd_h = [cmd.heightAnchor constraintEqualToConstant:(impl_->config.vim_mode_enabled ? 26 : 0)];
         [root addSubview:bar]; [root addSubview:strip]; [root addSubview:tv]; [root addSubview:toast]; [root addSubview:cmd];
+        // 1pt separators: under the tab strip and under the toolbar (colour from apply_toolbar_colors).
+        NSView* strip_sep = [[NSView alloc] initWithFrame:NSZeroRect];
+        NSView* bar_sep = [[NSView alloc] initWithFrame:NSZeroRect];
+        for (NSView* line in @[strip_sep, bar_sep]) {
+            line.wantsLayer = YES;
+            line.translatesAutoresizingMaskIntoConstraints = NO;
+        }
+        impl_->strip_line = strip_sep;
+        impl_->bar_line = bar_sep;
+        [root addSubview:strip_sep]; [root addSubview:bar_sep];
         [NSLayoutConstraint activateConstraints:@[
-            [bar.topAnchor constraintEqualToAnchor:root.topAnchor],
+            [strip_sep.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+            [strip_sep.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+            [strip_sep.bottomAnchor constraintEqualToAnchor:strip.bottomAnchor],
+            [strip_sep.heightAnchor constraintEqualToConstant:1],
+            [bar_sep.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+            [bar_sep.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+            [bar_sep.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
+            [bar_sep.heightAnchor constraintEqualToConstant:1],
+        ]];
+        [NSLayoutConstraint activateConstraints:@[
+            [bar.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
             [bar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [bar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             impl_->bar_h,
-            [strip.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
+            [strip.topAnchor constraintEqualToAnchor:root.topAnchor],
             [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             impl_->strip_h,
-            [tv.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
+            [tv.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
             [tv.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [tv.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             [tv.bottomAnchor constraintEqualToAnchor:toast.topAnchor],

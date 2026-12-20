@@ -1,6 +1,7 @@
 #include <csignal>
 #include "go_native_linux.hpp"
 #include "history_suggest.hpp"
+#include "web_suggest.hpp"
 #include "navigation.hpp"
 #include "browser_ui.hpp"
 
@@ -227,7 +228,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#tab-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         // Default tab look: a 32px pill row; the active tab gets the card colour and a 2px accent indicator.
         << ".tab-item { background-color: transparent; background-image: none; border: 1px solid transparent; border-radius: " << px(8)
-        << "px; margin: " << px(2) << "px " << px(2) << "px " << px(2) << "px 0px; min-height: " << px(32) << "px; }\n"
+        << "px; margin: 0px " << px(2) << "px 0px 0px; min-height: " << px(36) << "px; }\n"
         << ".tab-item:hover { background-color: " << card << "; }\n"
         << ".tab-item.tab-active { background-color: " << card << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
         // Status dot instead of a coloured border: isolated (info), Tor, split screen (ok).
@@ -245,15 +246,15 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#split-container { border-left: 2px solid " << accent << "; background-color: " << bg << "; }\n"
         << "#ext-dialog { background-color: " << panel << "; color: " << fg << "; padding: 14px; border: 1px solid " << border << "; }\n"
         << ".tab-btn { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: 0px " << px(8)
-        << "px; min-height: " << px(30) << "px; font-weight: 500; }\n"
+        << "px; min-height: " << px(34) << "px; font-weight: 500; }\n"
         << ".tab-item.tab-active .tab-btn { color: " << fg << "; font-weight: 600; }\n"
         << ".tab-btn:hover { color: " << fg << "; }\n"
         // Close button: always laid out (44px wide target), visible on hover and on the active tab.
         << ".tab-close { background-color: transparent; background-image: none; color: " << muted << "; border: none; border-radius: " << px(8)
-        << "px; padding: 0px; min-width: " << px(44) << "px; min-height: " << px(30) << "px; opacity: 0; }\n"
+        << "px; padding: 0px; min-width: " << px(44) << "px; min-height: " << px(34) << "px; opacity: 0; }\n"
         << ".tab-item:hover .tab-close, .tab-item.tab-active .tab-close { opacity: 1; }\n"
         << ".tab-close:hover { background-color: " << border << "; color: " << fg << "; }\n"
-        << "#home-bar { background-color: " << bg << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
+        << "#home-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
         << ".plain-btn:disabled { color: " << border << "; border-color: transparent; background-color: transparent; }\n"
@@ -263,17 +264,18 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".icon-btn:hover { background-color: " << card << "; }\n"
         << ".icon-btn:active, .icon-btn.panel-active, .icon-btn.dl-active { background-color: " << card << "; }\n"
         << ".icon-btn:disabled { color: " << border << "; background-color: transparent; }\n"
-        << "#tab-bar .icon-btn { min-height: " << px(32) << "px; }\n"
+        << "#tab-bar .icon-btn { min-height: " << px(36) << "px; }\n"
+        << "#new-tab-btn { min-width: " << px(36) << "px; min-height: " << px(36) << "px; padding: 0px; margin: 0px; }\n"
         << ".icon { min-width: " << px(20) << "px; min-height: " << px(20) << "px; }\n"
         << ".icon-sm { min-width: " << px(18) << "px; min-height: " << px(18) << "px; }\n"
         // Small count pill (privacy shield, downloads).
-        << ".badge { background-color: " << border << "; color: " << fg << "; border-radius: 999px; font-size: " << px(11) << "px; font-weight: 600; padding: 0px "
+        << ".badge { background-color: " << border << "; color: " << fg << "; border-radius: 999px; font-size: " << px(12) << "px; font-weight: 600; padding: 0px "
         << px(6) << "px; min-height: " << px(16) << "px; min-width: " << px(16) << "px; margin: 0px 0px 0px " << px(2) << "px; }\n"
         << ".bm-on { color: " << fg << "; }\n"
         << ".bm-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
         // Three-dots menu: one scrollable list of grouped rows (icon, label, shortcut or switch).
-        << ".menu-group-lbl { color: " << muted << "; font-size: " << px(11) << "px; font-weight: 600; padding: " << px(10) << "px " << px(10) << "px " << px(4) << "px " << px(10) << "px; }\n"
+        << ".menu-group-lbl { color: " << muted << "; font-size: " << px(12) << "px; font-weight: 600; padding: " << px(10) << "px " << px(10) << "px " << px(4) << "px " << px(10) << "px; }\n"
         << ".menu-row { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; border-radius: " << px(8)
         << "px; padding: 0px " << px(10) << "px; min-height: " << px(36) << "px; }\n"
         << ".menu-row:hover { background-color: " << card << "; }\n"
@@ -291,13 +293,13 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".toggle-on { background-color: " << ok << "; color: " << on_ok << "; border-color: " << ok << "; }\n"
         << ".toggle-tor { background-color: " << tor << "; color: " << on_tor << "; border-color: " << tor << "; }\n"
         << ".toggle-warn { background-color: " << danger << "; color: " << on_danger << "; border-color: " << danger << "; }\n"
-        << "#sec-badge { font-size: " << px(11) << "px; font-weight: 600; padding: " << px(2) << "px " << px(8) << "px; border: 1px solid transparent; border-radius: 999px; background-color: " << card << "; color: " << muted << "; }\n"
+        << "#sec-badge { font-size: " << px(12) << "px; font-weight: 600; padding: " << px(2) << "px " << px(8) << "px; border: 1px solid transparent; border-radius: 999px; background-color: " << card << "; color: " << muted << "; }\n"
         << ".sec-https { color: " << muted << "; }\n"
         << ".sec-local { color: " << muted << "; }\n"
         << ".sec-http { color: " << on_danger << "; background-color: " << danger << "; }\n"
-        << "#url-entry { background-color: " << card << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: 999px; padding: " << px(5) << "px " << px(16) << "px; min-height: " << px(36) << "px; }\n"
+        << "#url-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: 999px; padding: " << px(5) << "px " << px(16) << "px; min-height: " << px(36) << "px; }\n"
         // Focus ring: the one accent on the address bar.
-        << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; box-shadow: 0px 0px 0px " << px(3) << "px alpha(" << accent << ", 0.25); }\n"
+        << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; box-shadow: inset 0px 0px 0px 1px " << accent << "; }\n"
         // Address text: Inter 15/500 (the chrome face, one step larger).
         << "#url-entry { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(15)
         << "px; font-weight: 500; min-height: " << px(36) << "px; }\n"
@@ -311,12 +313,12 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".panel-title { color: " << accent << "; font-weight: bold; font-size: " << px(13) << "px; }\n"
         << ".panel-summary { color: " << fg << "; background-color: " << card << "; border: 1px solid " << border << "; padding: " << px(8) << "px; font-size: " << px(12) << "px; }\n"
         << ".panel-meta { color: " << muted << "; font-size: " << px(12) << "px; }\n"
-        << ".theme-pill { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; font-size: " << px(11) << "px; font-weight: bold; }\n"
+        << ".theme-pill { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; font-size: " << px(12) << "px; font-weight: bold; }\n"
         << ".theme-pill:hover, .theme-pill.theme-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "#find-bar { background-color: " << bar << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#find-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(3) << "px " << px(8) << "px; }\n"
         << "menu.tab-menu, .tab-menu menu { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; border-radius: " << px(12) << "px; padding: " << px(4) << "px; }\n"
-        << ".tab-menu menuitem { padding: " << px(6) << "px " << px(12) << "px; border-radius: " << px(8) << "px; }\n"
+        << ".tab-menu menuitem { padding: 0px " << px(12) << "px; min-height: " << px(36) << "px; border-radius: " << px(8) << "px; }\n"
         << ".tab-menu menuitem:hover { background-color: " << card << "; color: " << fg << "; }\n"
         << "#tab-switcher { background-color: " << panel << "; border: 1px solid " << border << "; padding: " << px(14) << "px; }\n"
         << "#switch-title { color: " << accent << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
@@ -324,23 +326,43 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".switch-card.switch-sel, .switch-card:hover { border-color: " << accent << "; }\n"
         << "#site-bar { background-color: " << card << "; border-bottom: 2px solid " << accent << "; padding: " << px(5) << "px " << px(8) << "px; }\n"
         << "#site-bar-lbl { color: " << fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
-        << "#site-bar-noask { color: " << muted << "; font-size: " << px(11) << "px; }\n"
+        << "#site-bar-noask { color: " << muted << "; font-size: " << px(12) << "px; }\n"
         << "#cmd-bar { background-color: " << bg << "; border-top: 2px solid " << accent << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#cmd-prefix { color: " << accent << "; font-weight: bold; font-size: " << px(15) << "px; padding-right: 4px; }\n"
         << "#cmd-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: none; padding: 2px 4px; font-weight: bold; }\n"
-        << "#cmd-hint { color: " << muted << "; font-size: " << px(11) << "px; }\n"
+        << "#cmd-hint { color: " << muted << "; font-size: " << px(12) << "px; }\n"
         << "#toast-bar { background-color: " << accent << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(10) << "px; }\n"
         << "#toast-lbl { color: " << accent_fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "scrollbar slider { background-color: " << border << "; min-width: 6px; min-height: 6px; }\n"
         << "scrollbar { background-color: transparent; border: none; }\n";
+    css << "#win-row { background-color: " << bar << "; min-height: " << px(28) << "px; padding: 0px " << px(12) << "px; }\n"
+        << "#win-btns .traffic { min-width: " << px(12) << "px; min-height: " << px(12) << "px; padding: 0px; margin: 0px " << px(4) << "px; border-radius: 999px; border: 1px solid alpha(#000000, 0.12); background-image: none; box-shadow: none; }\n"
+        << "#win-btns .traffic-close { background-color: " << kTrafficClose << "; }\n"
+        << "#win-btns .traffic-min { background-color: " << kTrafficMin << "; }\n"
+        << "#win-btns .traffic-zoom { background-color: " << kTrafficZoom << "; }\n"
+        << "#win-btns .traffic label { color: transparent; font-size: " << px(9) << "px; font-weight: 700; }\n"
+        << "#win-btns:hover .traffic label { color: alpha(#000000, 0.55); }\n"
+        << "#win-btns .traffic:active { opacity: 0.7; }\n"
+        << "#win-btns .traffic:backdrop { background-color: " << border << "; border-color: " << border << "; }\n";
     // Motion: 120ms ease-out on controls, 160ms on popovers; none at all when the user reduces motion.
     if (animations_enabled()) {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
             << " border-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }\n"
+            // New tab: the opacity fade runs with the 180ms revealer slide (open_tab).
+            << ".tab-item { transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out,"
+            << " box-shadow 120ms ease-out, opacity 180ms ease-out; }\n"
             << ".tab-item.tab-new { opacity: 0; }\n"
-            << "popover, popover.menu-popover { transition: opacity 160ms ease-out; }\n";
+            << "popover, popover.menu-popover { transition: opacity 160ms ease-out; }\n"
+            << "#win-btns .traffic, #win-btns .traffic label { transition: background-color 120ms ease-out, color 120ms ease-out, opacity 120ms ease-out; }\n";
+        if (cfg.suggestion_animation_enabled) {
+            css << ".suggest-row { transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out, opacity 160ms ease-out; }\n"
+                << ".suggest-row.suggest-new { opacity: 0; }\n";
+        } else {
+            css << "popover.suggest-popover, .suggest-row { transition: none; }\n";
+        }
     } else {
-        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover { transition: none; }\n";
+        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover,"
+            << " #win-btns .traffic, #win-btns .traffic label, .suggest-row { transition: none; }\n";
     }
     if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
     css << corners::gtk_css(cfg.corner_style, cfg.ui_scale);
@@ -654,6 +676,8 @@ void BrowserApp::apply_beta_layout() {
     } else if (pos == "left") {
         beta_move_into_box(tab_bar_, content_row_, 0, false, 0);
     }  // "inline" is placed by arrange_toolbar() between the nav buttons and the address bar.
+    // The window-button row always stays the first row, above the tabs.
+    if (win_row_) gtk_box_reorder_child(reinterpret_cast<GtkBox*>(root_box_), win_row_, 0);
 
     // ---- New-tab button ----
     if (newtab == "start") beta_move_into_box(new_tab_btn_, tab_row_, 0, false, 2);
@@ -669,7 +693,10 @@ void BrowserApp::apply_beta_layout() {
     // ---- Tab labels (width + bracket caps) ----
     const int chars = tab_label_chars();
     for (const auto& t : tabs_) {
-        if (t->tab_label) gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), chars);
+        if (t->tab_label) {
+            gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), chars);
+            gtk_label_set_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), vertical ? -1 : chars);  // as in open_tab
+        }
         update_tab_label(t.get());
     }
 }
@@ -1107,6 +1134,7 @@ void BrowserApp::enter_media_fullscreen(WebKitWebView* view, bool from_auto_medi
     fullscreen_view_ = view;
 
     if (tab_bar_) gtk_widget_hide(tab_bar_);
+    if (win_row_) gtk_widget_hide(win_row_);
     if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
     if (load_bar_) gtk_widget_hide(load_bar_);
     if (find_bar_) gtk_widget_hide(find_bar_);
@@ -1141,6 +1169,7 @@ void BrowserApp::leave_media_fullscreen(bool notify_js) {
     }
     if (!is_window_fullscreen_) {
         if (tab_bar_) gtk_widget_show(tab_bar_);
+        if (win_row_) gtk_widget_show(win_row_);
         if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
         if (window_) gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(window_));
     }
@@ -1179,6 +1208,7 @@ void BrowserApp::toggle_browser_fullscreen() {
     is_window_fullscreen_ = !is_window_fullscreen_;
     if (is_window_fullscreen_) {
         if (tab_bar_) gtk_widget_hide(tab_bar_);
+        if (win_row_) gtk_widget_hide(win_row_);
         if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
         gtk_style_context_add_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_fullscreen(reinterpret_cast<GtkWindow*>(window_));
@@ -1187,6 +1217,7 @@ void BrowserApp::toggle_browser_fullscreen() {
         gtk_style_context_remove_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(window_));
         if (tab_bar_) gtk_widget_show(tab_bar_);
+        if (win_row_) gtk_widget_show(win_row_);
         if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
     }
 }
@@ -1712,6 +1743,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     const bool is_reader = current_tab_ && current_tab_->reader_mode;
     add(menu_entry("Reader mode", "", "book-open", "s"), is_reader, [this]() { toggle_reader_mode(); });
     add(menu_entry("Find in page", key("find"), "search"), false, [this]() { open_find_bar(); });
+    add(menu_entry("Full screen", "F11"), false, [this]() { toggle_browser_fullscreen(); });
     add(menu_entry("Zoom in", key("zoom_in"), "zoom-in"), false, [this]() { adjust_zoom(0.1, false); });
     add(menu_entry("Zoom out", key("zoom_out")), false, [this]() { adjust_zoom(-0.1, false); });
     add(menu_entry("Reset zoom", key("zoom_reset")), false, [this]() { adjust_zoom(0.0, true); });
@@ -1969,6 +2001,7 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
     auto submenu = [&](const std::string& label) {
         GtkWidget* mi = gtk_menu_item_new_with_label(label.c_str());
         GtkWidget* sub = gtk_menu_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(sub), "tab-menu");
         gtk_menu_item_set_submenu(reinterpret_cast<GtkMenuItem*>(mi), sub);
         gtk_menu_shell_append(reinterpret_cast<GtkMenuShell*>(menu), mi);
         return sub;
@@ -2517,6 +2550,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
 void BrowserApp::build_window() {
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_decorated(reinterpret_cast<GtkWindow*>(window_), 0);  // no system title bar; the thin win-row below replaces it
     gtk_widget_set_name(window_, "horeyeus-window");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "Prowseir");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window_), 1360, 860);
@@ -2553,6 +2587,8 @@ void BrowserApp::build_window() {
     horeyeus_signal_connect(window_, "destroy", reinterpret_cast<GCallback>(on_window_destroy), this);
     horeyeus_signal_connect(window_, "key-press-event", reinterpret_cast<GCallback>(on_window_key_press), this);
     horeyeus_signal_connect(window_, "key-release-event", reinterpret_cast<GCallback>(on_window_key_release), this);
+    gtk_widget_add_events(window_, GDK_BUTTON_PRESS_MASK);
+    horeyeus_signal_connect(window_, "button-press-event", reinterpret_cast<GCallback>(on_window_bar_press), this);
 
     root_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(window_), root_box_);
@@ -2578,7 +2614,10 @@ void BrowserApp::build_window() {
         gtk_widget_set_no_show_all(ncap, 1);
         gtk_box_pack_start(reinterpret_cast<GtkBox*>(nbox), ncap, 0, 0, 0);
         g_object_set_data(new_tab_btn_, "caption", ncap);
+        gtk_widget_set_halign(nbox, GTK_ALIGN_CENTER);
         gtk_container_add(reinterpret_cast<GtkContainer*>(new_tab_btn_), nbox);
+        gtk_widget_set_name(new_tab_btn_, "new-tab-btn");
+        gtk_widget_set_halign(new_tab_btn_, GTK_ALIGN_START);
     }
     gtk_widget_set_tooltip_text(new_tab_btn_, "New Tab (Ctrl+T)");
     horeyeus_signal_connect(new_tab_btn_, "clicked", reinterpret_cast<GCallback>(on_new_tab_clicked), this);
@@ -2586,6 +2625,37 @@ void BrowserApp::build_window() {
 
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll_), tab_row_);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_bar_), tab_scroll_, 1, 1, 0);
+
+    // Thin row above the tabs (always present, so the window can be dragged and maximized by its
+    // double-click). The three window buttons inside it only when linux_window_buttons is on.
+    win_row_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_name(win_row_, "win-row");
+    if (config_.linux_window_buttons) {
+        win_btns_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_set_name(win_btns_, "win-btns");
+        gtk_widget_set_valign(win_btns_, GTK_ALIGN_CENTER);
+        auto make_traffic = [this](const char* cls, const char* glyph, const char* tip, GCallback cb) {
+            GtkWidget* b = gtk_button_new();
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "traffic");
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), cls);
+            gtk_container_add(reinterpret_cast<GtkContainer*>(b), gtk_label_new(glyph));
+            gtk_widget_set_tooltip_text(b, tip);
+            horeyeus_signal_connect(b, "clicked", cb, window_);
+            gtk_box_pack_start(reinterpret_cast<GtkBox*>(win_btns_), b, 0, 0, 0);
+        };
+        make_traffic("traffic-close", "×", "Close", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer d) {
+            gtk_window_close(static_cast<GtkWindow*>(d));
+        }));
+        make_traffic("traffic-min", "−", "Minimize", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer d) {
+            gtk_window_iconify(static_cast<GtkWindow*>(d));
+        }));
+        make_traffic("traffic-zoom", "+", "Maximize", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer d) {
+            auto* w = static_cast<GtkWindow*>(d);
+            if (gtk_window_is_maximized(w)) gtk_window_unmaximize(w); else gtk_window_maximize(w);
+        }));
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(win_row_), win_btns_, 0, 0, 0);
+    }
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), win_row_, 0, 1, 0);
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), tab_bar_, 0, 1, 0);
     setup_tab_drop_target();
@@ -3105,16 +3175,25 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
 
     tab->tab_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-item");
+    // tab_box (the strip child: drag, reorder, CSS) > revealer (new-tab slide-in) > row with dot, title, close.
+    GtkWidget* tab_reveal = gtk_revealer_new();
+    GtkWidget* tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(tab_reveal), tab_row);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab_reveal, 1, 1, 0);
     // Status dot (isolated / Tor / split); coloured by the tab-iso / tab-tor / tab-split classes in CSS.
     GtkWidget* tab_dot = gtk_label_new("");
     gtk_style_context_add_class(gtk_widget_get_style_context(tab_dot), "tab-dot");
     gtk_widget_set_valign(tab_dot, GTK_ALIGN_CENTER);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab_dot, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab_dot, 0, 0, 0);
     tab->tab_btn = gtk_button_new();
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_btn), "tab-btn");
     tab->tab_label = gtk_label_new("New Tab");
     gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(tab->tab_label), 3);
     gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), tab_label_chars());
+    // Fixed title width on horizontal strips: the tab is final-size from the start and does not grow when
+    // the page title replaces "New Tab". Vertical tabs take the column width instead.
+    const bool vertical_tabs = config_.beta.get(beta::kTabPosition) == "left";
+    gtk_label_set_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), vertical_tabs ? -1 : tab_label_chars());
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(tab->tab_label), 0.0f);
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_label);
 
@@ -3127,24 +3206,34 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     }
     gtk_widget_set_tooltip_text(tab->close_btn, "Close tab");
 
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab->tab_btn, 1, 1, 0);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab->close_btn, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->tab_btn, 1, 1, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->close_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, 0, 0, 0);
-    // New tabs fade in: start transparent (.tab-new), then drop the class after the first frame so the
-    // 120ms opacity transition runs. GTK3 CSS cannot animate width. Skipped when animations are off.
-    const bool fade_in = ui_ready_ && animations_enabled();
-    if (fade_in) {
-        gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-new");
-        g_object_ref(tab->tab_box);
-    }
+    // New tabs open in one motion: the revealer grows from zero to the final width (fixed above) over 180ms
+    // while .tab-new fades the opacity in over the same 180ms. Tabs restored at startup and reduced motion
+    // show at once (the revealer also skips its animation when gtk-enable-animations is off).
+    const bool animate_in = ui_ready_ && animations_enabled();
+    auto* rv = reinterpret_cast<GtkRevealer*>(tab_reveal);
+    gtk_revealer_set_transition_type(rv, !animate_in ? GTK_REVEALER_TRANSITION_TYPE_NONE
+                                         : vertical_tabs ? GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN
+                                                         : GTK_REVEALER_TRANSITION_TYPE_SLIDE_RIGHT);
+    gtk_revealer_set_transition_duration(rv, animate_in ? 180 : 0);
+    gtk_revealer_set_reveal_child(rv, animate_in ? 0 : 1);
+    if (animate_in) gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-new");
     gtk_widget_show_all(tab->tab_box);
-    if (fade_in) {
-        g_idle_add(+[](gpointer d) -> gboolean {
-            GtkWidget* box = static_cast<GtkWidget*>(d);
-            gtk_style_context_remove_class(gtk_widget_get_style_context(box), "tab-new");
-            g_object_unref(box);
+    if (animate_in) {
+        struct RevealIn { GtkWidget* box; GtkWidget* reveal; };
+        g_object_ref(tab->tab_box);
+        g_object_ref(tab_reveal);
+        g_idle_add(+[](gpointer d) -> gboolean {  // after the first layout at zero width: slide and fade together
+            auto* r = static_cast<RevealIn*>(d);
+            gtk_revealer_set_reveal_child(reinterpret_cast<GtkRevealer*>(r->reveal), 1);
+            gtk_style_context_remove_class(gtk_widget_get_style_context(r->box), "tab-new");
+            g_object_unref(r->reveal);
+            g_object_unref(r->box);
+            delete r;
             return 0;
-        }, tab->tab_box);
+        }, new RevealIn{tab->tab_box, tab_reveal});
     }
 
     BrowserTab* raw = tab.get();
@@ -4715,6 +4804,41 @@ std::vector<std::string> BrowserApp::all_open_urls() const {
 
 // ==================== STATIC SIGNAL CALLBACKS ====================
 
+gboolean BrowserApp::on_window_bar_press(GtkWidget* w, GdkEvent* ev, gpointer data) {
+    auto* app = static_cast<BrowserApp*>(data);
+    guint button = 0; gdk_event_get_button(ev, &button);
+    if (button != 1) return 0;
+    double rx = 0, ry = 0; gdk_event_get_root_coords(ev, &rx, &ry);
+    int ox = 0, oy = 0; gdk_window_get_origin(gtk_widget_get_window(w), &ox, &oy);
+    auto* win = reinterpret_cast<GtkWindow*>(w);
+    // Undecorated window: a press within 6px of an edge or corner resizes it. Only presses that reach the
+    // toplevel count (chrome gaps, the win-row); the WebKit view and buttons keep their own presses.
+    if (!gtk_window_is_maximized(win) && !app->is_window_fullscreen_ && !app->is_html_fullscreen_ &&
+        gdk_event_get_event_type(ev) != GDK_2BUTTON_PRESS) {
+        GtkAllocation wa{}; gtk_widget_get_allocation(w, &wa);
+        constexpr double kGrip = 6;
+        const double px = rx - ox, py = ry - oy;
+        const bool l = px < kGrip, r = px >= wa.width - kGrip, t = py < kGrip, b = py >= wa.height - kGrip;
+        if (l || r || t || b) {
+            const gint edge = t ? (l ? GDK_WINDOW_EDGE_NORTH_WEST : r ? GDK_WINDOW_EDGE_NORTH_EAST : GDK_WINDOW_EDGE_NORTH)
+                            : b ? (l ? GDK_WINDOW_EDGE_SOUTH_WEST : r ? GDK_WINDOW_EDGE_SOUTH_EAST : GDK_WINDOW_EDGE_SOUTH)
+                                : (l ? GDK_WINDOW_EDGE_WEST : GDK_WINDOW_EDGE_EAST);
+            gtk_window_begin_resize_drag(win, edge, 1, static_cast<int>(rx), static_cast<int>(ry), gdk_event_get_time(ev));
+            return 1;
+        }
+    }
+    if (!app->win_row_ || !gtk_widget_get_visible(app->win_row_)) return 0;
+    GtkAllocation a{}; gtk_widget_get_allocation(app->win_row_, &a);
+    const double y = ry - oy;
+    if (y < a.y || y >= a.y + a.height) return 0;
+    if (gdk_event_get_event_type(ev) == GDK_2BUTTON_PRESS) {
+        if (gtk_window_is_maximized(win)) gtk_window_unmaximize(win); else gtk_window_maximize(win);
+        return 1;
+    }
+    gtk_window_begin_move_drag(win, 1, static_cast<int>(rx), static_cast<int>(ry), gdk_event_get_time(ev));
+    return 1;
+}
+
 gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     guint keyval = 0, state = 0;
@@ -4773,6 +4897,7 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
         bool in_wv = (app->current_tab_ && focused == reinterpret_cast<GtkWidget*>(app->current_tab_->web_view));
         if (!in_entry && !in_wv) { app->open_command_prompt(); return 1; }
     }
+    if (keyval == GDK_KEY_F11 && !ctrl && !alt) { app->toggle_browser_fullscreen(); return 1; }
     if (keyval == GDK_KEY_Escape && !ctrl && !alt) {
         if (app->menu_popover_ && gtk_widget_is_visible(app->menu_popover_)) {
             gtk_popover_popdown(reinterpret_cast<GtkPopover*>(app->menu_popover_));
@@ -5348,19 +5473,50 @@ void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     if (!app->url_suggest_pop_) return;
     if (app->url_suggest_quiet_ || !gtk_widget_has_focus(reinterpret_cast<GtkWidget*>(entry))) { app->url_suggest_hide(); return; }
     const gchar* txt = gtk_entry_get_text(entry);
+    const std::string typed = txt ? txt : "";
     std::vector<SuggestBookmark> marks;
     for (const auto& b : app->bookmarks_.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
-    const std::vector<Suggestion> rows = suggest_combined(app->privacy_.history(), marks, txt ? txt : "", 8);
+    const std::vector<Suggestion> rows = suggest_combined(app->privacy_.history(), marks, typed, 8);
     if (rows.empty()) app->url_suggest_hide();
     else app->url_suggest_show(rows);
+    app->url_suggest_local_ = rows;
+    const unsigned long long gen = ++app->url_suggest_gen_;
+    // Live suggestions from the search provider (setting on, never in Tor mode): fetched off the UI thread and
+    // merged in only if this is still the newest text, the entry still has focus and no row is highlighted.
+    if (!web_suggest_wanted(app->config_, typed, app->current_tab_ && app->current_tab_->tor_enabled)) return;
+    struct WebMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; unsigned long long gen; std::string typed; std::vector<std::string> web; };
+    auto alive = app_alive_flag();
+    const std::string engine = app->config_.search_engine;
+    std::thread([app, alive, gen, typed, engine]() {
+        std::vector<std::string> web = fetch_web_suggestions(engine, typed, 8);
+        if (web.empty()) return;
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<WebMsg> m(static_cast<WebMsg*>(d));
+            if (!m->alive || !m->alive->load()) return 0;
+            BrowserApp* a = m->app;
+            if (m->gen != a->url_suggest_gen_ || a->url_suggest_quiet_ || a->url_suggest_sel_ >= 0 || !a->url_entry_ ||
+                !gtk_widget_has_focus(a->url_entry_)) return 0;
+            const gchar* now = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(a->url_entry_));
+            if (m->typed != (now ? now : "")) return 0;
+            if (!web_suggest_wanted(a->config_, m->typed, a->current_tab_ && a->current_tab_->tor_enabled)) return 0;
+            const std::vector<Suggestion> merged = suggest_merge_web(a->url_suggest_local_, m->web, m->typed, 8);
+            if (!merged.empty()) a->url_suggest_show(merged, false);  // no fade replay: rows must not flicker per key
+            return 0;
+        }, new WebMsg{app, alive, gen, typed, std::move(web)});
+    }).detach();
 }
 
 void BrowserApp::url_suggest_hide() {
     url_suggest_sel_ = -1;
-    if (url_suggest_pop_ && gtk_widget_is_visible(url_suggest_pop_)) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+    ++url_suggest_gen_;  // a web answer still on its way must not reopen the list
+    if (!url_suggest_pop_ || !gtk_widget_is_visible(url_suggest_pop_)) return;
+    if (suggest_animated()) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+    else gtk_widget_hide(url_suggest_pop_);  // no popover transition
 }
 
-void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows) {
+bool BrowserApp::suggest_animated() const { return config_.suggestion_animation_enabled && animations_enabled(); }
+
+void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows, bool animate_rows) {
     if (!url_suggest_pop_ || !url_suggest_box_) return;
     GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(url_suggest_box_));
     for (GList* l = kids; l; l = l->next) gtk_widget_destroy(static_cast<GtkWidget*>(l->data));
@@ -5411,8 +5567,31 @@ void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows) {
     // As wide as the entry (popover padding 4px + border 1px on each side, see build_theme_css).
     const gint w = gtk_widget_get_allocated_width(url_entry_);
     gtk_widget_set_size_request(url_suggest_box_, w > 260 ? w - 10 : 250, -1);
+    // Animated (setting on, motion allowed): rows start see-through (.suggest-new) and fade in over 160ms once
+    // the class drops after the first frame; the popover itself uses GTK's popup transition. Otherwise instant.
+    const bool animate = animate_rows && suggest_animated();
+    if (animate) {
+        GList* rows_now = gtk_container_get_children(reinterpret_cast<GtkContainer*>(url_suggest_box_));
+        for (GList* l = rows_now; l; l = l->next)
+            gtk_style_context_add_class(gtk_widget_get_style_context(static_cast<GtkWidget*>(l->data)), "suggest-new");
+        g_list_free(rows_now);
+    }
     gtk_widget_show_all(url_suggest_box_);
-    gtk_popover_popup(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+    if (animate) {
+        gtk_popover_popup(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+        g_object_ref(url_suggest_box_);
+        g_idle_add(+[](gpointer d) -> gboolean {
+            auto* box = static_cast<GtkWidget*>(d);
+            GList* rows_now = gtk_container_get_children(reinterpret_cast<GtkContainer*>(box));
+            for (GList* l = rows_now; l; l = l->next)
+                gtk_style_context_remove_class(gtk_widget_get_style_context(static_cast<GtkWidget*>(l->data)), "suggest-new");
+            g_list_free(rows_now);
+            g_object_unref(box);
+            return 0;
+        }, url_suggest_box_);
+    } else {
+        gtk_widget_show(url_suggest_pop_);
+    }
 }
 
 void BrowserApp::url_suggest_select(int index) {
@@ -5703,6 +5882,49 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->show_status_toast(std::string("HOME PROGRESS AND BADGES -> ") + (app->config_.engagement_badges_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_debuglogs:", 0) == 0) {
         if (app->ai_bridge_) app->ai_bridge_->set_debug_logs(msg.substr(14) == "1");
+    } else if (msg.rfind("cfg_suganim:",0)==0) {
+        app->config_.suggestion_animation_enabled=msg.substr(12)=="1";app->config_.save();
+        app->apply_theme_css();  // the suggestion-row fade lives in the theme CSS
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
+        app->show_status_toast(std::string("ANIMATE SUGGESTIONS -> ") + (app->config_.suggestion_animation_enabled ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_websug:",0)==0) {
+        app->config_.web_suggestions_enabled=msg.substr(11)=="1";app->config_.save();
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
+        app->show_status_toast(std::string("LIVE SEARCH SUGGESTIONS -> ") + (app->config_.web_suggestions_enabled ? "ON" : "OFF"));
+    } else if (msg.rfind("websug:",0)==0) {
+        // Start page search box: same live suggestions as the address bar (trusted horeyeus:// page with the
+        // bridge token only; refused when the setting is off or Tor mode is on).
+        const std::string typed = msg.substr(7);
+        if (!web_suggest_wanted(app->config_, typed, sender->tor_enabled)) return;
+        struct WebMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; BrowserTab* tab; std::string typed; std::vector<std::string> web; };
+        auto alive = app_alive_flag();
+        const std::string engine = app->config_.search_engine;
+        BrowserTab* tab = sender;
+        std::thread([app, alive, tab, typed, engine]() {
+            std::vector<std::string> web = fetch_web_suggestions(engine, typed, 8);
+            if (web.empty()) return;
+            g_idle_add(+[](gpointer d) -> gboolean {
+                std::unique_ptr<WebMsg> m(static_cast<WebMsg*>(d));
+                if (!m->alive || !m->alive->load()) return 0;
+                for (const auto& t : m->app->tabs_) {  // the tab may be closed by now: only compare the pointer
+                    if (t.get() != m->tab) continue;
+                    const char* uri = t->web_view ? webkit_web_view_get_uri(t->web_view) : nullptr;
+                    if (!uri || std::string(uri).rfind("horeyeus://", 0) != 0 || t->udp) return 0;
+                    if (!web_suggest_wanted(m->app->config_, m->typed, t->tor_enabled)) return 0;
+                    const std::string js = home_web_suggest_reply_js(m->typed, m->web);
+                    webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+                    return 0;
+                }
+                return 0;
+            }, new WebMsg{app, alive, tab, typed, std::move(web)});
+        }).detach();
+    } else if (msg.rfind("cfg_winbtn:",0)==0) {
+        app->config_.linux_window_buttons=msg.substr(11)=="1";app->config_.save();
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
+        app->show_status_toast(std::string("WINDOW BUTTONS -> ") + (app->config_.linux_window_buttons ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_autofs:", 0) == 0) {
         app->config_.auto_fullscreen_videos = (msg.substr(11) == "1");
         app->config_.save();

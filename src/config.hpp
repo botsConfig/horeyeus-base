@@ -27,6 +27,11 @@ inline constexpr const char* kLegacyOrigin = "https://prowseir.prowseir.workers.
 inline constexpr const char* kLegacyDataDirName = "prowseir-base";
 inline constexpr const char* kLegacyScheme = "prowseir://";
 
+// Linux window buttons (close / minimize / maximize) colours, macOS traffic-light palette.
+inline constexpr const char* kTrafficClose = "#FF5F57";
+inline constexpr const char* kTrafficMin = "#FEBC2E";
+inline constexpr const char* kTrafficZoom = "#28C840";
+
 // Rewrites a saved URL from a legacy build (old origin / old internal scheme) to the current one.
 inline std::string migrate_legacy_url(std::string v) {
     const std::string legacy_origin(kLegacyOrigin);
@@ -106,11 +111,23 @@ inline bool is_hex_light(const std::string& hex) {
     return (r * 299 + g * 587 + b * 114) / 1000 >= 150;
 }
 
+inline double hex_rel_luminance(const std::string& hex) {
+    if (hex.size() != 7 || hex[0] != '#') return 0.0;
+    auto d = [](char x) -> int { if (x >= '0' && x <= '9') return x - '0'; if (x >= 'A' && x <= 'F') return x - 'A' + 10; if (x >= 'a' && x <= 'f') return x - 'a' + 10; return 0; };
+    auto ch = [&](size_t i) { const double v = (d(hex[i]) * 16 + d(hex[i + 1])) / 255.0; return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5);
+}
+// Text colour with the higher WCAG contrast on bg: near-black #0E0E14 or white.
+inline std::string best_text_on(const std::string& bg) {
+    const double l = hex_rel_luminance(bg);
+    return (l + 0.05) / (0.0045 + 0.05) >= 1.05 / (l + 0.05) ? "#0E0E14" : "#FFFFFF";
+}
+
 // Fills the optional palette tokens from the required ones so every reskin and every
 // imported PTHEME1/.ptheme (old or new) has usable values.
 inline ThemePalette with_derived_colors(ThemePalette p) {
     if (p.tor.empty()) p.tor = p.is_light ? "#7C3AED" : "#A855F7";
-    if (p.on_ok.empty()) p.on_ok = is_hex_light(p.ok) ? "#0E0E14" : "#FFFFFF";
+    if (p.on_ok.empty()) p.on_ok = best_text_on(p.ok);
     if (p.on_danger.empty()) p.on_danger = is_hex_light(p.danger) ? "#0E0E14" : "#FFFFFF";
     return p;
 }
@@ -158,6 +175,9 @@ struct UserConfig {
     std::string ai_local_model;         // "" = auto (largest tier that fits), else a tier model tag
     int ai_idle_unload_min = 10;        // local model unload after N idle minutes (1..240)
     bool debug_logs_enabled = false;    // opt-in: redacted debug log + upload triggers
+    bool suggestion_animation_enabled = true; // suggestion lists fade in (off, or reduced motion: instant)
+    bool web_suggestions_enabled = true;  // live suggestions from the search provider while typing (never in Tor mode)
+    bool linux_window_buttons = true;      // Linux: macOS-style close/min/max buttons in the thin row above the tabs (on by default; off in Settings)
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
     std::string corner_style = "round"; // square | round | angle-s | angle-l (Appearance -> Corners)
     std::string ui_language = "en"; // en | fr | de | ru | es | zh (built-in pages only)
@@ -620,11 +640,17 @@ struct UserConfig {
             } else if (k == "ai_onboarded_version") {
                 ai_onboarded_version = v.substr(0, 32);
             } else if (k == "ai_local_model") {
-                ai_local_model = (v == "qwen2.5:1.5b" || v == "qwen2.5:7b" || v == "qwen2.5:14b") ? v : "";
+                ai_local_model = (v == "qwen2.5:1.5b" || v == "qwen2.5:3b" || v == "qwen2.5:7b" || v == "qwen2.5:14b") ? v : "";
             } else if (k == "ai_idle_unload_min") {
                 try { ai_idle_unload_min = std::clamp(std::stoi(v), 1, 240); } catch (...) {}
             } else if (k == "debug_logs_enabled") {
                 debug_logs_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "suggestion_animation_enabled") {
+                suggestion_animation_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "web_suggestions_enabled") {
+                web_suggestions_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "linux_window_buttons") {
+                linux_window_buttons = (v == "1" || v == "true" || v == "on");
             } else if (k == "auto_update_enabled") {
                 auto_update_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "update_manifest_url" && !v.empty()) {
@@ -672,6 +698,9 @@ struct UserConfig {
             << "ai_local_model=" << ai_local_model << "\n"
             << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
             << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
+            << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
+            << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
+            << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
@@ -730,6 +759,9 @@ struct UserConfig {
             << "ai_local_model=" << ai_local_model << "\n"
             << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
             << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
+            << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
+            << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
+            << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"

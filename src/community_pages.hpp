@@ -36,7 +36,7 @@ inline std::string community_page_head(const UserConfig& cfg, const std::string&
       << ".wrap{max-width:1180px}.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px}"
       << ".btn.pri{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}"
       << ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}"
-      << ".card{display:flex;flex-direction:column;gap:8px;margin-bottom:0}.card h2,.card h3{margin:0;font-size:15px}.desc{flex:1;font-size:13px}"
+      << ".card{display:flex;flex-direction:column;gap:8px;margin-bottom:0}.card h2,.card h3{margin:0;font-size:16px}.desc{flex:1;font-size:14px}"
       << ".meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}.acts{display:flex;gap:8px;flex-wrap:wrap}"
       << "pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-ctl);padding:8px;font-size:12px;max-height:240px;overflow:auto;margin:0}"
       << ".msg{padding:12px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--panel);margin:12px 0}.err{border-color:var(--danger);color:var(--danger)}"
@@ -67,7 +67,7 @@ inline std::string build_market_page_html(const UserConfig& cfg) {
       << "<div class=\"muted\">Built into the browser. Every extension's full source is shown before you install it.</div></div>"
       << "<div class=\"acts\"><a class=\"btn\" href=\"horeyeus://settings/?tab=extensions\">Installed extensions</a>"
       << "<a class=\"btn\" href=\"horeyeus://settings/?tab=themes\">Themes &amp; corners</a><a class=\"btn\" href=\"horeyeus://forum/\">Forum</a></div></header>"
-      << "<div class=\"bar\"><button class=\"btn on\" data-cat=\"extension\">Extensions</button><button class=\"btn\" data-cat=\"theme\">Themes</button>"
+      << "<div class=\"bar\"><div class=\"segmented\" role=\"group\" aria-label=\"Category\"><button type=\"button\" class=\"on\" aria-pressed=\"true\" data-cat=\"extension\">Extensions</button><button type=\"button\" aria-pressed=\"false\" data-cat=\"theme\">Themes</button></div>"
       << "<input id=\"q\" type=\"search\" placeholder=\"Search name, author or site\" style=\"flex:1;min-width:200px\">"
       << "<select id=\"sort\"><option value=\"downloads\">Most downloaded</option><option value=\"rating\">Top rated</option><option value=\"newest\">Newest</option></select></div>"
       << "<div id=\"status\" class=\"msg\">Loading&hellip;</div><div id=\"list\" class=\"grid\"></div>"
@@ -80,7 +80,7 @@ function load(){
   api('extensions',p).then(({status,data})=>{
     const list=$('#list');list.textContent='';
     if(status!==200||!Array.isArray(data.extensions)){st.className='msg err';st.textContent=data.error||data.message||('Could not load the market (HTTP '+status+').');return;}
-    if(!data.extensions.length){st.textContent='Nothing here yet.';return;}
+    if(!data.extensions.length){st.textContent='Nothing here yet. Try another search or category.';return;}
     st.hidden=true;
     data.extensions.forEach(x=>list.appendChild(card(x)));
   });
@@ -112,7 +112,7 @@ function card(x){
   a.appendChild(go);a.appendChild(view);c.appendChild(a);c.appendChild(code);
   return c;
 }
-document.querySelectorAll('[data-cat]').forEach(b=>b.onclick=()=>{cat=b.dataset.cat;document.querySelectorAll('[data-cat]').forEach(x=>x.classList.toggle('on',x===b));load();});
+document.querySelectorAll('[data-cat]').forEach(b=>b.onclick=()=>{cat=b.dataset.cat;document.querySelectorAll('[data-cat]').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',x===b?'true':'false');});load();});
 $('#sort').onchange=load;
 $('#q').oninput=()=>{clearTimeout(timer);timer=setTimeout(load,300);};
 load();
