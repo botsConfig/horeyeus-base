@@ -116,7 +116,7 @@ inline std::string build_notes_page_html(const UserConfig& cfg,
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Prowseir // Infinite Detective Notes &amp; Mindmap Board</title>
 <style>
-)N1" << page_vars_css(p) << R"N1(
+)N1" << page_vars_css(p) << page_motion_css() << R"N1(
 :root {
   --ui-bg: var(--bg);
   --ui-panel: var(--bar);

@@ -35,6 +35,25 @@ inline std::string page_vars_css(const ThemePalette& in) {
     return c;
 }
 
+// Motion for every built-in page: page enter, section fade, 120ms hover/press transitions, 160ms switch knob.
+// Wrapped in prefers-reduced-motion:no-preference so reduced-motion users get none. Pages with their own
+// dense layout (Notes) append it after page_vars_css.
+inline const char* page_motion_css() {
+    return R"CSS(
+@media (prefers-reduced-motion:no-preference){
+@keyframes hy-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+body{animation:hy-in 180ms ease-out}
+.sec.active{animation:hy-in 160ms ease-out}
+@keyframes hy-fade{from{opacity:0}to{opacity:1}}
+.dlp:not([hidden]){animation:hy-fade 160ms ease-out}
+.dlp:not([hidden]) .dlp-card{animation:hy-in 160ms ease-out}
+.btn,.btn-sm,.tile,.tile-icon,.tile-label,.card,.row,.item,.navlink,.theme-tile,.ext-item,.segmented>*,.pill,.badge,input,select,textarea,.switch .track{transition:background-color 120ms ease-out,color 120ms ease-out,border-color 120ms ease-out,transform 120ms ease-out,box-shadow 120ms ease-out,opacity 120ms ease-out}
+.switch .track::after{transition:transform 160ms ease-out,background-color 120ms ease-out}
+.btn:active,.tile:active{transform:scale(.98)}
+}
+)CSS";
+}
+
 inline std::string page_base_css(const ThemePalette& pal) {
     std::string css = page_vars_css(pal);
     css += R"CSS(
@@ -74,9 +93,9 @@ details.card[open]>summary{margin-bottom:12px}
 .switch{position:relative;display:inline-block;width:40px;height:22px;flex:none;vertical-align:middle}
 .switch input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer;z-index:1}
 .switch .track{position:absolute;inset:0;border-radius:999px;background:var(--strong);border:1px solid var(--border)}
-.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--bg)}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--bg);transform:translateX(0)}
 .switch input:checked+.track{background:var(--accent);border-color:var(--accent)}
-.switch input:checked+.track::after{left:20px;background:var(--accent-fg)}
+.switch input:checked+.track::after{transform:translateX(18px);background:var(--accent-fg)}
 .switch input:focus-visible+.track{outline:2px solid var(--accent);outline-offset:2px}
 .switch input:disabled{cursor:not-allowed}.switch input:disabled+.track{opacity:.5}
 .segmented{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border:1px solid var(--border);border-radius:999px;background:var(--bar)}
@@ -115,10 +134,8 @@ input[type=color]{width:36px;height:36px;padding:2px;border:1px solid var(--bord
 footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;color:var(--muted)}
 .creator-arch{height:auto;opacity:.75}
 @media(max-width:640px){.page,.wrap{padding:16px}}
-@media (prefers-reduced-motion:no-preference){
-.btn,.tile-icon,.switch .track,.switch .track::after,.segmented>*,.row,input,select,textarea{transition:background-color var(--ease-hover) ease-out,border-color var(--ease-hover) ease-out,color var(--ease-hover) ease-out,box-shadow var(--ease-hover) ease-out,left var(--ease-hover) ease-out}
-}
 )CSS";
+    css += page_motion_css();
     return css;
 }
 

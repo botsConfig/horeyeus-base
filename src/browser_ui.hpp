@@ -51,6 +51,7 @@ struct BrowserTab {
     bool reader_mode = false;
     std::string custom_title;       // set from the tab's right-click menu ("" = page title)
     GdkPixbuf* thumb = nullptr;     // last preview for the tab switcher
+    std::chrono::steady_clock::time_point last_thumb{};  // when a preview was last requested (throttle)
     ~BrowserTab() { if (thumb) g_object_unref(thumb); }
 };
 
@@ -107,6 +108,7 @@ public:
     void open_pdf_dialog();
     void handle_vault_message(const std::string& msg);
     void open_three_dots_menu();
+    void open_extensions_popover();  // puzzle-piece button: installed extensions with on/off switches
     void rebuild_three_dots_menu();
     void update_downloads_button();
     void copy_text_to_clipboard(const std::string& text);
@@ -200,7 +202,7 @@ private:
     std::string kb_recording_;
     std::string tap_pending_;
     guint tap_time_ = 0;
-    void capture_tab_thumb(BrowserTab* tab);
+    void capture_tab_thumb(BrowserTab* tab, bool force = false);
     static void on_web_process_terminated(WebKitWebView* view, gint reason, gpointer data);
     void open_tab_switcher();
     void close_tab_switcher(bool activate);
@@ -228,6 +230,7 @@ private:
     static void on_downloads_btn_clicked(GtkButton* btn, gpointer data);
     static void on_share_btn_clicked(GtkButton* btn, gpointer data);
     static void on_menu_btn_clicked(GtkButton* btn, gpointer data);
+    static void on_extensions_btn_clicked(GtkButton* btn, gpointer data);
     static void on_download_started(WebKitWebContext* ctx, WebKitDownload* download, gpointer data);
     static void on_cmd_btn_clicked(GtkButton* btn, gpointer data);
     static GtkWidget* on_create_popup(WebKitWebView* view, WebKitNavigationAction* action, gpointer data);
@@ -302,6 +305,8 @@ private:
     GtkWidget* share_btn_ = nullptr;
     GtkWidget* passwords_btn_ = nullptr;
     GtkWidget* settings_btn_ = nullptr;
+    GtkWidget* extensions_btn_ = nullptr;
+    GtkWidget* extensions_popover_ = nullptr;
     GtkWidget* menu_btn_ = nullptr;
     GtkWidget* menu_popover_ = nullptr;
     GtkWidget* menu_box_ = nullptr;

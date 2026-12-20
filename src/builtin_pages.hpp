@@ -1048,7 +1048,7 @@ inline std::string build_beta_home_html(const std::string& layout,
         << "--bg:" << pal.bg << ";--bar:" << pal.bar << ";--panel:" << pal.panel << ";--card:" << pal.card << ";--fg:" << pal.fg
         << ";--muted:" << pal.muted << ";--accent:" << pal.accent << ";--accent-fg:" << pal.accent_fg
         << ";--border:" << pal.border << ";--strong:" << pal.strong << ";--ok:" << pal.ok << ";--info:" << pal.info << ";}"
-        << beta_home_css_base();
+        << beta_home_css_base() << page_motion_css();
     if (layout == "dock") out << beta_home_css_dock();
     else if (layout == "centered") out << beta_home_css_centered();
     else if (layout == "cards") out << beta_home_css_cards();
