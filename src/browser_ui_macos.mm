@@ -895,11 +895,11 @@ public:
     std::string provider() const override { return "keychain"; }
     bool available() override { return true; }
 
-    bool store(const std::string& id, const Bytes& secret) override {
-        if (id.empty() || secret.empty()) return false;
+    bool store(const std::string& key_id, const Bytes& secret) override {
+        if (key_id.empty() || secret.empty()) return false;
         @autoreleasepool {
             NSData* data = [NSData dataWithBytes:secret.data() length:secret.size()];
-            NSDictionary* query = base_query(id);
+            NSDictionary* query = base_query(key_id);
             OSStatus st = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)@{(__bridge id)kSecValueData: data});
             if (st == errSecItemNotFound) {
                 NSMutableDictionary* add = [query mutableCopy];
@@ -911,12 +911,12 @@ public:
         }
     }
 
-    bool load(const std::string& id, Bytes& secret) override {
+    bool load(const std::string& key_id, Bytes& secret) override {
         secure_wipe(secret);
         secret.clear();
-        if (id.empty()) return false;
+        if (key_id.empty()) return false;
         @autoreleasepool {
-            NSMutableDictionary* q = [base_query(id) mutableCopy];
+            NSMutableDictionary* q = [base_query(key_id) mutableCopy];
             q[(__bridge id)kSecReturnData] = @YES;
             q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
             CFTypeRef out = nullptr;
@@ -929,10 +929,10 @@ public:
     }
 
 private:
-    static NSDictionary* base_query(const std::string& id) {
+    static NSDictionary* base_query(const std::string& key_id) {
         return @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
                  (__bridge id)kSecAttrService: @"org.horeyeus.ai",
-                 (__bridge id)kSecAttrAccount: [NSString stringWithUTF8String:id.c_str()]};
+                 (__bridge id)kSecAttrAccount: [NSString stringWithUTF8String:key_id.c_str()]};
     }
 };
 
@@ -1014,7 +1014,7 @@ struct BrowserApp::Impl {
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
     std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // Prowseir Passkeys
     // AI companion (ai_bridge.hpp). Secrets use the encrypted-file store; declared last so they are destroyed first.
-    passkeys::MacCryptoBackend ai_crypto;  // AES-GCM is not implemented there; the keychain store holds the secrets
+    passkeys::mac::MacCryptoBackend ai_crypto;  // AES-GCM is not implemented there; the keychain store holds the secrets
     passkeys::MacKeychainSecretStore ai_keychain;
     std::unique_ptr<ai::SecretStore> ai_secrets;
     std::unique_ptr<ai::AiService> ai_service;
