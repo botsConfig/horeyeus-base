@@ -24,6 +24,14 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <unistd.h>
+#else
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 namespace horeyeus::debuglog {
@@ -136,7 +144,15 @@ public:
         installed_ = true;
         return true;
 #else
-        return false;
+        std::lock_guard<std::mutex> g(m_);
+        if (!enabled_ || data_dir_.empty()) return false;
+        const std::string path = (std::filesystem::path(data_dir_) / "debug-crash.log").string();
+        if (path.size() >= sizeof(crash_path_)) return false;
+        std::memcpy(crash_path_, path.c_str(), path.size() + 1);
+        refresh_tail();
+        SetUnhandledExceptionFilter(&DebugLog::on_exception);
+        installed_ = true;
+        return true;
 #endif
     }
     bool crash_trigger_installed() const { std::lock_guard<std::mutex> g(m_); return installed_; }
@@ -198,6 +214,21 @@ private:
             }
         }
         ::raise(sig);
+    }
+#else
+    // Windows: a crash (unhandled exception) writes the log tail with plain file calls, then lets Windows continue.
+    static LONG WINAPI on_exception(EXCEPTION_POINTERS*) {
+        if (crash_path_[0]) {
+            HANDLE h = CreateFileA(crash_path_, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                const char head[] = "crash exception\n";
+                DWORD w = 0;
+                WriteFile(h, head, sizeof(head) - 1, &w, nullptr);
+                WriteFile(h, tail_, static_cast<DWORD>(tail_len_), &w, nullptr);
+                CloseHandle(h);
+            }
+        }
+        return EXCEPTION_CONTINUE_SEARCH;
     }
 #endif
 };

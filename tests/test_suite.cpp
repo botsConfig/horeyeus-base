@@ -1,3 +1,4 @@
+#include "../src/ai_bridge.hpp"
 #include "../src/ai_agent.hpp"
 #include "../src/ai_core.hpp"
 #include "../src/ai_secrets.hpp"
@@ -48,6 +49,7 @@ static int run_ai_net_tests();
 static int run_debug_log_tests();
 static int run_ai_service_tests();
 static int run_ai_page_tests();
+static int run_ai_bridge_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -1594,6 +1596,7 @@ int main(int argc, char** argv) {
     if (run_debug_log_tests() != 0) return 1;
     if (run_ai_service_tests() != 0) return 1;
     if (run_ai_page_tests() != 0) return 1;
+    if (run_ai_bridge_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
 
@@ -2930,5 +2933,69 @@ static int run_ai_page_tests() {
     const std::string settings = horeyeus::build_settings_page_html(cfg, em, "privacy");
     CHECK((settings.find("cfg_debuglogs") != std::string::npos) == horeyeus::kAiCompanionAvailable, "debug log switch is shown only where it works");
     CHECK((settings.find("horeyeus://ai/") != std::string::npos) == horeyeus::kAiCompanionAvailable, "AI link is shown only where the AI page exists");
+    return 0;
+}
+
+// The shared page-to-native bridge that all three UIs use (ai_bridge.hpp).
+static int run_ai_bridge_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-bridge-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    std::error_code ec;
+    pk::OpenSslCryptoBackend crypto;
+    ai::SecretStore secrets(crypto, nullptr, base / "sec");
+    ai::HttpFn offline = [](const ai::HttpRequest&) { ai::HttpResult r; r.error = "offline"; return r; };
+    ai::AiService svc(secrets, base, offline);
+    horeyeus::UserConfig cfg;
+    horeyeus::AccountSession acc;
+    std::vector<std::string> toasts, tabs;
+    std::string folder;
+    int saved = 0;
+    ai::BridgeHost h;
+    h.toast = [&](const std::string& t) { toasts.push_back(t); };
+    h.open_tab = [&](const std::string& u) { tabs.push_back(u); };
+    h.open_folder = [&](const std::string& p) { folder = p; };
+    h.run_on_ui = [](std::function<void()> f) { f(); };
+    h.save_config = [&]() { ++saved; };
+    h.last_page = []() { return std::string(); };
+    {
+        ai::AiBridge br(cfg, acc, svc, secrets, h);
+        CHECK(ai::AiBridge::wants("ai_status", "horeyeus://ai/") && !ai::AiBridge::wants("ai_status", "https://evil.example/") &&
+                  !ai::AiBridge::wants("vault_unlock:x", "horeyeus://ai/"),
+              "only ai_ messages from the AI page reach the bridge");
+        const std::string st = br.handle("ai_status:d");
+        CHECK(st.rfind("if(window.__aiUpdate)window.__aiUpdate({", 0) == 0, "status comes back as a page script");
+        CHECK(br.handle("ai_set_mode:bogus").empty() && cfg.ai_mode == "off", "an unknown mode is refused");
+        CHECK(!br.handle("ai_set_mode:byok").empty() && cfg.ai_mode == "byok" && saved == 1, "a valid mode is saved");
+        toasts.clear();
+        br.handle("ai_save_key:not-a-key");
+        CHECK(!secrets.has("byok_key") && !toasts.empty() && toasts.back().find("does not look") != std::string::npos, "a wrong key is refused");
+        const std::string js = br.handle("ai_save_key:sk-ant-api03-BRIDGEKEYBRIDGEKEY123");
+        CHECK(secrets.has("byok_key") && js.find("BRIDGEKEY") == std::string::npos && js.find("\"has_key\":true") != std::string::npos,
+              "a good key is stored and never echoed to the page");
+        br.handle("ai_remove_key");
+        CHECK(!secrets.has("byok_key") && cfg.ai_mode == "off", "removing the key turns the mode off");
+        CHECK(ai::needs_onboarding(cfg.ai_onboarded_version), "onboarding is pending at first");
+        br.handle("ai_onboard_done");
+        CHECK(!ai::needs_onboarding(cfg.ai_onboarded_version), "onboarding is remembered");
+        br.handle("ai_set_local_model:qwen2.5%3A7b");
+        CHECK(cfg.ai_local_model == "qwen2.5:7b", "a known model is accepted");
+        br.handle("ai_set_local_model:evil%3Amodel");
+        CHECK(cfg.ai_local_model == "qwen2.5:7b", "an unknown model is refused");
+        br.handle("ai_idle:9999");
+        CHECK(cfg.ai_idle_unload_min == 240, "idle minutes are clamped");
+        br.handle("ai_open_folder");
+        CHECK(folder == svc.sandbox_path().string(), "the sandbox folder is opened");
+        br.handle("ai_open_checkout");
+        CHECK(!tabs.empty() && tabs.back().size() > 14 && tabs.back().find("/prowseir-ai") != std::string::npos, "subscribe opens the site page");
+        toasts.clear();
+        br.handle("ai_link_sub");
+        CHECK(!toasts.empty() && toasts.back().find("Sign in") != std::string::npos, "linking without an account asks to sign in");
+        toasts.clear();
+        br.handle("ai_send_page:hello");
+        CHECK(!toasts.empty() && toasts.back().find("Open a web page") != std::string::npos, "research needs a page");
+        CHECK(br.handle("ai_nonsense:1").empty(), "an unknown command is ignored");
+    }
+    fs::remove_all(base, ec);
     return 0;
 }

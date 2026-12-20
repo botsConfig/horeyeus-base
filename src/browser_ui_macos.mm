@@ -5,6 +5,8 @@
 #import <WebKit/WebKit.h>
 
 #include "browser_ui.hpp"
+#include "ai_bridge.hpp"
+#include "ai_service.hpp"
 #include "builtin_pages.hpp"
 #include "extensions_manager.hpp"
 #include "js_payloads.hpp"
@@ -873,6 +875,54 @@ inline bool MacPromptUi::prompt(const PromptRequest& request, PromptResult& resu
 }
 
 }  // namespace mac
+
+// The AI companion keeps its secrets (own Anthropic key, gateway token) as generic passwords in the login keychain.
+class MacKeychainSecretStore final : public OsSecretStore {
+public:
+    std::string provider() const override { return "keychain"; }
+    bool available() override { return true; }
+
+    bool store(const std::string& id, const Bytes& secret) override {
+        if (id.empty() || secret.empty()) return false;
+        @autoreleasepool {
+            NSData* data = [NSData dataWithBytes:secret.data() length:secret.size()];
+            NSDictionary* query = base_query(id);
+            OSStatus st = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)@{(__bridge id)kSecValueData: data});
+            if (st == errSecItemNotFound) {
+                NSMutableDictionary* add = [query mutableCopy];
+                add[(__bridge id)kSecValueData] = data;
+                add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+                st = SecItemAdd((__bridge CFDictionaryRef)add, nullptr);
+            }
+            return st == errSecSuccess;
+        }
+    }
+
+    bool load(const std::string& id, Bytes& secret) override {
+        secure_wipe(secret);
+        secret.clear();
+        if (id.empty()) return false;
+        @autoreleasepool {
+            NSMutableDictionary* q = [base_query(id) mutableCopy];
+            q[(__bridge id)kSecReturnData] = @YES;
+            q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+            CFTypeRef out = nullptr;
+            if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) != errSecSuccess || !out) return false;
+            NSData* data = (__bridge_transfer NSData*)out;
+            const uint8_t* p = static_cast<const uint8_t*>(data.bytes);
+            secret.assign(p, p + data.length);
+            return !secret.empty();
+        }
+    }
+
+private:
+    static NSDictionary* base_query(const std::string& id) {
+        return @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                 (__bridge id)kSecAttrService: @"org.horeyeus.ai",
+                 (__bridge id)kSecAttrAccount: [NSString stringWithUTF8String:id.c_str()]};
+    }
+};
+
 }  // namespace passkeys
 
 // ---- Toolbar and tab-strip helpers: theme palette -> AppKit (redesign step 5) ----
@@ -945,6 +995,38 @@ struct BrowserApp::Impl {
     bool vote_in_flight = false;  // one anonymous reskin vote request at a time
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
     std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // Prowseir Passkeys
+    // AI companion (ai_bridge.hpp). Secrets use the encrypted-file store; declared last so they are destroyed first.
+    passkeys::MacCryptoBackend ai_crypto;  // AES-GCM is not implemented there; the keychain store holds the secrets
+    passkeys::MacKeychainSecretStore ai_keychain;
+    std::unique_ptr<ai::SecretStore> ai_secrets;
+    std::unique_ptr<ai::AiService> ai_service;
+    std::unique_ptr<ai::AiBridge> ai_bridge;
+
+    void init_ai() {
+        ai_secrets = std::make_unique<ai::SecretStore>(ai_crypto, &ai_keychain, config.data_root_dir());
+        ai_service = std::make_unique<ai::AiService>(*ai_secrets, config.data_root_dir());
+        ai::BridgeHost h;
+        h.toast = [this](const std::string& t) { show_toast(t); };
+        h.open_tab = [this](const std::string& u) { if (create_tab) create_tab(u, false, false); };
+        h.open_folder = [](const std::string& path) {
+            NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
+            if (url) [[NSWorkspace sharedWorkspace] openURL:url];
+        };
+        h.run_on_ui = [](std::function<void()> fn) {
+            auto shared = std::make_shared<std::function<void()>>(std::move(fn));
+            dispatch_async(dispatch_get_main_queue(), ^{ (*shared)(); });
+        };
+        h.save_config = [this]() { config.save(); };
+        h.last_page = [this]() -> std::string {
+            for (auto it = tabs.rbegin(); it != tabs.rend(); ++it) {  // newest web page the user has open
+                NSString* scheme = (*it).URL.scheme;
+                if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
+                    return std::string((*it).URL.absoluteString.UTF8String ?: "");
+            }
+            return std::string();
+        };
+        ai_bridge = std::make_unique<ai::AiBridge>(config, account, *ai_service, *ai_secrets, std::move(h));
+    }
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
@@ -1355,6 +1437,7 @@ struct BrowserApp::Impl {
     else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
     else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
     else if (host == "notes") { body = horeyeus::build_notes_page_html(self.impl->config); }
+    else if (host == "ai") { body = horeyeus::build_ai_page_html(self.impl->config); }
     else if (host == "reskins") { body = horeyeus::build_reskins_page_html(self.impl->config, !self.impl->config.beta.prompted); }
     else if (host == "passkeys") {
         std::string err;
@@ -2313,6 +2396,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     addPage(@"History", @"clock", @"horeyeus://history/");
     addPage(@"Downloads", @"arrow.down.circle", @"horeyeus://downloads/");
     addPage(@"Notes", @"doc.text", @"horeyeus://notes/");
+    addPage(@"Prowseir AI", @"sparkles", @"horeyeus://ai/");
     addPage(@"Extensions", @"square.grid.2x2", @"horeyeus://extensions/");
     addPage(@"Passkeys", @"key", @"horeyeus://passkeys/");
     addSettings(impl->account.is_signed_in()
@@ -2512,6 +2596,13 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     else if(msg.rfind("theme_install:",0)==0 && msg.size()<=65536 && [source hasPrefix:@"https://"]) {}
     else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && horeyeus::origin_of(srcStr)==allowedProj) {}
     else return;
+    if(trusted && horeyeus::ai::AiBridge::wants(msg, srcStr)) {  // AI page: all logic is in ai_bridge.hpp
+        if(self.impl->ai_bridge) {
+            const std::string js = self.impl->ai_bridge->handle(std::move(msg));
+            if(!js.empty()) [message.webView evaluateJavaScript:[NSString stringWithUTF8String:js.c_str()] completionHandler:nil];
+        }
+        return;
+    }
     if(msg=="tor_retry") {self.impl->show_toast("Tor still blocked: no verified WKWebView SOCKS routing in this build");return;}
     if(msg=="tor_direct") {
         auto it=std::find(self.impl->tabs.begin(),self.impl->tabs.end(),message.webView);
@@ -2550,6 +2641,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         self.impl->config.smooth_media_playback=msg.substr(17)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();self.impl->navigate("horeyeus://settings/");
     } else if(msg.rfind("cfg_cleantrack:",0)==0) {
         self.impl->config.strip_tracking_params=msg.substr(15)=="1";self.impl->config.save();
+    } else if(msg.rfind("cfg_debuglogs:",0)==0) {
+        if(self.impl->ai_bridge) self.impl->ai_bridge->set_debug_logs(msg.substr(14)=="1");
     } else if(msg.rfind("cfg_engage:",0)==0) {
         self.impl->config.engagement_badges_enabled=msg.substr(11)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_tor_port:",0)==0) {
@@ -2643,11 +2736,13 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         if (!u.empty() && !tok.empty()) {
             self.impl->account.username = u; self.impl->account.token = tok; self.impl->account.karma = k;
             horeyeus::save_account_session(self.impl->account, horeyeus::UserConfig::data_root_dir());
+            if (self.impl->ai_bridge) self.impl->ai_bridge->apply();
             if ([source hasPrefix:@"horeyeus://"]) self.impl->navigate("horeyeus://account/");
             self.impl->show_toast("Signed in unified account -> @" + u);
         }
     } else if (msg == "account_signout:") {
         self.impl->account = horeyeus::AccountSession{};
+        if (self.impl->ai_bridge) self.impl->ai_bridge->apply();
         horeyeus::clear_account_session(horeyeus::UserConfig::data_root_dir());
         if ([source hasPrefix:@"horeyeus://"]) self.impl->navigate("horeyeus://account/");
         self.impl->show_toast("Signed out of unified account");
@@ -2708,6 +2803,9 @@ BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, User
 BrowserApp::~BrowserApp() {
     if (impl_->alive) impl_->alive->store(false);
     impl_->passkey_bridge.reset();  // answers any open passkey request, closes its sheet
+    impl_->ai_bridge.reset();       // then the AI service (joins its threads) and its secret store
+    impl_->ai_service.reset();
+    impl_->ai_secrets.reset();
     impl_->privacy.shutdown_and_delete_cache();
 }
 
@@ -2864,6 +2962,9 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
         // First run (fresh install, or first launch after updating from a build without reskins).
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
+        impl_->init_ai();
+        // The AI choice is offered once per options revision; it never blocks the first tab.
+        if (horeyeus::ai::needs_onboarding(impl_->config.ai_onboarded_version)) [ctrl createTabWithUrl:@"horeyeus://ai/" isolated:NO tor:NO];
         impl_->apply_toolbar_colors();  // palette tint + tab strip (needs the first tab)
         impl_->update_toolbar_state();
         [win makeKeyAndOrderFront:nil];
