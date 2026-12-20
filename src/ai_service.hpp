@@ -53,6 +53,7 @@ public:
     ~AiService() {
         cancel_.store(true);
         cancel_pull_.store(true);
+        cancel_aux_.store(true);
         {
             std::lock_guard<std::mutex> g(m_);
             stop_ = true;
@@ -80,7 +81,6 @@ public:
     // ---- chat --------------------------------------------------------------------------------------------
     bool send(const std::string& text, const std::string& page_url) {
         if (text.empty()) return false;
-        join_worker(); // a finished worker is joined; busy_ guards a running one
         AiSettings s;
         {
             std::lock_guard<std::mutex> g(m_);
@@ -91,6 +91,9 @@ public:
             cancel_.store(false);
             chat_.push_back({"user", redact(text).substr(0, 4000)});
         }
+        // busy_ was false, so the previous worker has finished its work (it clears busy_ last) and only has to exit.
+        // Join it before reusing the handle: assigning over a joinable std::thread would call std::terminate.
+        if (worker_.joinable()) worker_.join();
         worker_ = std::thread([this, text, page_url, s] { run(text, page_url, s); });
         return true;
     }
@@ -211,12 +214,18 @@ public:
         return good;
     }
     void link_subscription_async(AccountSession acc) {
-        if (aux_busy_.exchange(true)) return;
+        if (aux_busy_.exchange(true)) {
+            std::lock_guard<std::mutex> g(m_);
+            chat_.push_back({"info", "Another subscription request is still running. Try again in a moment."});
+            return;
+        }
         if (aux_.joinable()) aux_.join();
+        cancel_aux_.store(false);
         aux_ = std::thread([this, acc] {
-            tl_cancel = &cancel_;
+            tl_cancel = &cancel_aux_;
             std::string err;
             const bool ok = link_subscription(acc, err);
+            if (cancel_aux_.load()) { aux_busy_ = false; return; } // signed out meanwhile: stay quiet
             {
                 std::lock_guard<std::mutex> g(m_);
                 secret_check_ = 0;
@@ -227,11 +236,14 @@ public:
             aux_busy_ = false;
         });
     }
+    // Always runs: a link that is still in flight is cancelled and joined first, so it cannot store a token after sign-out.
     void sign_out_subscription_async(std::string origin) {
-        if (aux_busy_.exchange(true)) return;
+        cancel_aux_.store(true);
         if (aux_.joinable()) aux_.join();
+        cancel_aux_.store(false);
+        aux_busy_ = true;
         aux_ = std::thread([this, origin] {
-            tl_cancel = &cancel_;
+            tl_cancel = &cancel_aux_;
             sign_out_subscription(origin);
             {
                 std::lock_guard<std::mutex> g(m_);
@@ -335,6 +347,7 @@ private:
     std::condition_variable cv_;
     std::thread worker_, puller_, reaper_, aux_;
     std::atomic<bool> aux_busy_{false};
+    std::atomic<bool> cancel_aux_{false};
     std::atomic<bool> cancel_{false};
     bool stop_ = false, busy_ = false, pulling_ = false;
     std::atomic<bool> cancel_pull_{false};
@@ -349,7 +362,6 @@ private:
 
     static long long now_s() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 
-    void join_worker() { if (worker_.joinable() && !busy_snapshot()) worker_.join(); }
     void join_pull() { if (puller_.joinable()) puller_.join(); }
     bool busy_snapshot() { std::lock_guard<std::mutex> g(m_); return busy_; }
 
