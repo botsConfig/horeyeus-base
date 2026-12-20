@@ -1,3 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- The Tor library ships 27 MB of GeoIP tables that Prowseir never reads. -->
-<resources xmlns:tools="http://schemas.android.com/tools" tools:discard="@raw/geoip,@raw/geoip6" />

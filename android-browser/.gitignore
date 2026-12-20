@@ -1,9 +1,0 @@
-.gradle/
-.gradle-home/
-.kotlin/
-.scratch/
-build/
-app/build/
-dist/
-local.properties
-*.apk
