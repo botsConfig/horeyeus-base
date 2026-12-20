@@ -61,6 +61,15 @@ namespace fs = std::filesystem;
 - (void)stop;
 @end
 
+// Invisible page loader for the AI companion's browse_page tool (never shown, private session). Global scope: ObjC.
+@interface HoreyeusHiddenLoader : NSObject <WKNavigationDelegate>
+@property (nonatomic, strong) WKWebView* view;
+@property (nonatomic, copy) void (^done)(BOOL ok, NSString* text, NSString* err);
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL loaded;
+- (void)startWithURL:(NSString*)url userAgent:(NSString*)ua;
+@end
+
 namespace horeyeus {
 
 namespace {
@@ -1026,6 +1035,26 @@ struct BrowserApp::Impl {
             return std::string();
         };
         ai_bridge = std::make_unique<ai::AiBridge>(config, account, *ai_service, *ai_secrets, std::move(h));
+        ai_service->set_renderer([this](const std::string& url, std::string& text, std::string& err) -> bool {
+            struct State { std::mutex m; std::condition_variable cv; bool done = false, ok = false; std::string text, err; };
+            auto st = std::make_shared<State>();
+            const std::string ua = build_user_agent();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                HoreyeusHiddenLoader* loader = [[HoreyeusHiddenLoader alloc] init];
+                loader.done = ^(BOOL ok, NSString* t, NSString* e) {
+                    { std::lock_guard<std::mutex> lk(st->m);
+                      st->done = true; st->ok = ok;
+                      st->text = t ? std::string(t.UTF8String ?: "") : std::string();
+                      st->err = e ? std::string(e.UTF8String ?: "") : std::string(); }
+                    st->cv.notify_all();
+                };
+                [loader startWithURL:[NSString stringWithUTF8String:url.c_str()] userAgent:[NSString stringWithUTF8String:ua.c_str()]];
+            });
+            std::unique_lock<std::mutex> lk(st->m);
+            if (!st->cv.wait_for(lk, std::chrono::seconds(35), [&] { return st->done; })) { err = "the page took too long"; return false; }
+            text = st->text; err = st->err;
+            return st->ok;
+        });
     }
 
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
@@ -1410,6 +1439,63 @@ struct BrowserApp::Impl {
 };
 
 } // namespace horeyeus
+
+@implementation HoreyeusHiddenLoader
+static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKWebView holds its delegate weakly)
+- (void)startWithURL:(NSString*)url userAgent:(NSString*)ua {
+    if (!gHiddenLoaders) gHiddenLoaders = [NSMutableSet set];
+    [gHiddenLoaders addObject:self];
+    WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
+    cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];  // no cookies or logins of the user's tabs
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    self.view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800) configuration:cfg];
+    self.view.navigationDelegate = self;
+    self.view.customUserAgent = ua;
+    NSURL* u = [NSURL URLWithString:url];
+    if (!u) { [self finishOk:NO text:nil err:@"bad address"]; return; }
+    [self.view loadRequest:[NSURLRequest requestWithURL:u]];
+    __weak HoreyeusHiddenLoader* weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [weakSelf finishOk:NO text:nil err:@"the page took too long"];
+    });
+}
+- (void)finishOk:(BOOL)ok text:(NSString*)t err:(NSString*)e {
+    if (self.finished) return;
+    self.finished = YES;
+    self.view.navigationDelegate = nil;
+    [self.view stopLoading];
+    self.view = nil;
+    if (self.done) self.done(ok, t, e);
+    self.done = nil;
+    [gHiddenLoaders removeObject:self];
+}
+- (void)webView:(WKWebView*)wv decidePolicyForNavigationAction:(WKNavigationAction*)action decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
+    NSString* scheme = action.request.URL.scheme.lowercaseString;
+    handler(([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView*)wv didFinishNavigation:(WKNavigation*)nav {
+    if (self.loaded || self.finished) return;
+    self.loaded = YES;
+    __weak HoreyeusHiddenLoader* weakSelf = self;
+    // Let the page's own scripts build the content before reading it.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        HoreyeusHiddenLoader* me = weakSelf;
+        if (!me || me.finished || !me.view) return;
+        const std::string finalUrl = std::string(me.view.URL.absoluteString.UTF8String ?: "");
+        if (!horeyeus::ai::is_public_http_url(finalUrl, false)) { [me finishOk:NO text:nil err:@"the page redirected to a blocked address"]; return; }
+        [me.view evaluateJavaScript:@"(function(){try{return document.body?document.body.innerText:'';}catch(_){return '';}})()"
+                  completionHandler:^(id result, NSError* error) {
+            [me finishOk:YES text:([result isKindOfClass:[NSString class]] ? result : @"") err:nil];
+        }];
+    });
+}
+- (void)webView:(WKWebView*)wv didFailNavigation:(WKNavigation*)nav withError:(NSError*)error {
+    [self finishOk:NO text:nil err:@"the page could not be loaded"];
+}
+- (void)webView:(WKWebView*)wv didFailProvisionalNavigation:(WKNavigation*)nav withError:(NSError*)error {
+    [self finishOk:NO text:nil err:@"the page could not be loaded"];
+}
+@end
 
 @interface HoreyeusBaseSchemeHandler : NSObject <WKURLSchemeHandler>
 @property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;

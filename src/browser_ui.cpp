@@ -903,6 +903,94 @@ void BrowserApp::send_reskin_vote(const std::string& payload) {
     }).detach();
 }
 
+// ---- Invisible browser window for the AI companion (browse_page tool) ----
+// A WebKit view that is never shown: private (ephemeral) session, no popups, loads one page with its scripts and hands
+// back the visible text. Everything WebKit-related runs on the GTK thread; the agent thread only waits (with a timeout).
+namespace {
+struct HiddenJob {
+    std::mutex m;
+    std::condition_variable cv;
+    bool done = false, ok = false, loaded = false;
+    std::string text, err;
+    std::string url, ua;
+    WebKitWebView* view = nullptr;
+    guint t_total = 0, t_read = 0;
+    std::shared_ptr<std::atomic<bool>> alive;
+};
+std::mutex g_hidden_mu;
+std::map<uintptr_t, std::shared_ptr<HiddenJob>> g_hidden_jobs;
+
+std::shared_ptr<HiddenJob> hidden_find(gpointer id) {
+    std::lock_guard<std::mutex> lk(g_hidden_mu);
+    auto it = g_hidden_jobs.find(reinterpret_cast<uintptr_t>(id));
+    return it == g_hidden_jobs.end() ? nullptr : it->second;
+}
+// GTK thread. Tears the view down once and wakes the waiting agent thread.
+void hidden_finish(const std::shared_ptr<HiddenJob>& job, uintptr_t id, bool ok, std::string text, std::string err) {
+    {
+        std::lock_guard<std::mutex> lk(job->m);
+        if (job->done) return;
+        job->done = true; job->ok = ok; job->text = std::move(text); job->err = std::move(err);
+    }
+    if (job->t_total) { g_source_remove(job->t_total); job->t_total = 0; }
+    if (job->t_read) { g_source_remove(job->t_read); job->t_read = 0; }
+    if (job->view) { gtk_widget_destroy(reinterpret_cast<GtkWidget*>(job->view)); job->view = nullptr; }
+    { std::lock_guard<std::mutex> lk(g_hidden_mu); g_hidden_jobs.erase(id); }
+    job->cv.notify_all();
+}
+void hidden_start(const std::shared_ptr<HiddenJob>& job, uintptr_t id) {
+    WebKitWebContext* ctx = webkit_web_context_new_with_website_data_manager(webkit_website_data_manager_new_ephemeral());
+    job->view = reinterpret_cast<WebKitWebView*>(g_object_new(webkit_web_view_get_type(), "web-context", ctx, nullptr));
+    g_object_unref(ctx);
+    if (WebKitSettings* st = webkit_web_view_get_settings(job->view)) {
+        webkit_settings_set_user_agent(st, job->ua.c_str());
+        webkit_settings_set_javascript_can_open_windows_automatically(st, 0);
+    }
+    horeyeus_signal_connect(job->view, "load-changed", reinterpret_cast<GCallback>(+[](WebKitWebView*, WebKitLoadEvent ev, gpointer p) {
+        auto j = hidden_find(p);
+        if (!j || ev != WEBKIT_LOAD_FINISHED || j->loaded) return;
+        j->loaded = true;
+        // Let the page's own scripts build the content before reading it.
+        j->t_read = g_timeout_add(1800, +[](gpointer p2) -> gboolean {
+            auto j2 = hidden_find(p2);
+            if (!j2 || !j2->view) return 0;
+            j2->t_read = 0;
+            const gchar* uri = webkit_web_view_get_uri(j2->view);
+            if (!ai::is_public_http_url(uri ? uri : "", false)) {
+                hidden_finish(j2, reinterpret_cast<uintptr_t>(p2), false, "", "the page redirected to a blocked address");
+                return 0;
+            }
+            webkit_web_view_evaluate_javascript(
+                j2->view, "(function(){try{return document.body?document.body.innerText:'';}catch(_){return '';}})()", -1,
+                nullptr, nullptr, nullptr,
+                +[](GObject* src, GAsyncResult* res, gpointer p3) {
+                    auto j3 = hidden_find(p3);
+                    GError* err = nullptr;
+                    JSCValue* val = webkit_web_view_evaluate_javascript_finish(reinterpret_cast<WebKitWebView*>(src), res, &err);
+                    if (err) g_error_free(err);
+                    std::string txt;
+                    if (val && jsc_value_is_string(val)) {
+                        gchar* c = jsc_value_to_string(val);
+                        if (c) { txt = c; g_free(c); }
+                    }
+                    if (j3) hidden_finish(j3, reinterpret_cast<uintptr_t>(p3), true, std::move(txt), "");
+                },
+                p2);
+            return 0;
+        }, p);
+    }), reinterpret_cast<gpointer>(id));
+    horeyeus_signal_connect(job->view, "load-failed", reinterpret_cast<GCallback>(+[](WebKitWebView*, WebKitLoadEvent, gchar*, GError*, gpointer p) -> gboolean {
+        if (auto j = hidden_find(p)) hidden_finish(j, reinterpret_cast<uintptr_t>(p), false, "", "the page could not be loaded");
+        return 1;
+    }), reinterpret_cast<gpointer>(id));
+    job->t_total = g_timeout_add(25000, +[](gpointer p) -> gboolean {
+        if (auto j = hidden_find(p)) { j->t_total = 0; hidden_finish(j, reinterpret_cast<uintptr_t>(p), false, "", "the page took too long"); }
+        return 0;
+    }, reinterpret_cast<gpointer>(id));
+    webkit_web_view_load_uri(job->view, job->url.c_str());
+}
+}  // namespace
+
 std::string BrowserApp::build_user_agent() const {
     return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Horeyeus/" +
            std::string(updater::kHorEyeUsVersion) + " (Theme/" + config_.theme_name() + ")";
@@ -2328,6 +2416,29 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         h.last_page = [this]() { return ai_last_page_; };
         ai_bridge_ = std::make_unique<ai::AiBridge>(config_, account_, *ai_, *ai_secrets_, std::move(h));
     }
+    ai_->set_renderer([this](const std::string& url, std::string& text, std::string& err) -> bool {
+        static std::atomic<uintptr_t> next_id{1};
+        auto job = std::make_shared<HiddenJob>();
+        job->url = url;
+        job->alive = app_alive_flag();
+        const uintptr_t id = next_id++;
+        struct Start { BrowserApp* app; std::shared_ptr<HiddenJob> job; uintptr_t id; };
+        { std::lock_guard<std::mutex> lk(g_hidden_mu); g_hidden_jobs[id] = job; }
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<Start> st(static_cast<Start*>(d));
+            if (!st->job->alive->load()) { hidden_finish(st->job, st->id, false, "", "the browser is closing"); return 0; }
+            st->job->ua = st->app->build_user_agent();
+            hidden_start(st->job, st->id);
+            return 0;
+        }, new Start{this, job, id});
+        std::unique_lock<std::mutex> lk(job->m);
+        if (!job->cv.wait_for(lk, std::chrono::seconds(35), [&] { return job->done; })) {
+            err = "the page took too long";
+            return false;
+        }
+        text = job->text; err = job->err;
+        return job->ok;
+    });
 
     passkeys_ = std::make_unique<passkeys::GtkPasskeyBridge>(
         [this](WebKitUserContentManager* manager) {

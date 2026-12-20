@@ -50,6 +50,7 @@ static int run_debug_log_tests();
 static int run_ai_service_tests();
 static int run_ai_page_tests();
 static int run_ai_bridge_tests();
+static int run_ai_browse_notes_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -1597,6 +1598,7 @@ int main(int argc, char** argv) {
     if (run_ai_service_tests() != 0) return 1;
     if (run_ai_page_tests() != 0) return 1;
     if (run_ai_bridge_tests() != 0) return 1;
+    if (run_ai_browse_notes_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
 
@@ -2996,6 +2998,80 @@ static int run_ai_bridge_tests() {
         CHECK(!toasts.empty() && toasts.back().find("Open a web page") != std::string::npos, "research needs a page");
         CHECK(br.handle("ai_nonsense:1").empty(), "an unknown command is ignored");
     }
+    fs::remove_all(base, ec);
+    return 0;
+}
+
+// Hidden-browser and Notes-board tools of the agent.
+static int run_ai_browse_notes_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-notes-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    const fs::path store = base / "notes_boards.json";
+    CHECK(ai::add_note_to_board(store, "First", "body one", "https://example.com/a").empty(), "a card is added to a new board file");
+    CHECK(ai::add_note_to_board(store, "Second", "body two", "").empty(), "a second card is added");
+    const std::string raw = horeyeus::load_notes_store_json(store);
+    pk::Json j;
+    CHECK(pk::json_parse(raw, j) && j.find("boards") && j.find("boards")->items.size() == 1, "one AI board exists");
+    const pk::Json& els = *j.find("boards")->items[0].find("elements");
+    CHECK(els.items.size() == 2 && els.items[0].get_string("type") == "clip" && els.items[1].get_string("type") == "note" &&
+              els.items[0].get_string("url") == "https://example.com/a" && els.items[1].find("url") == nullptr,
+          "link cards are clips, plain ones are notes");
+    CHECK(els.items[0].get_string("id") != els.items[1].get_string("id"), "card ids are unique");
+    // an existing user board is kept
+    fs::remove(store, ec);
+    {
+        std::ofstream o(store, std::ios::binary);
+        o << R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","elements":[{"id":"e1","type":"note","title":"keep"}],"links":[]}]})";
+    }
+    CHECK(ai::add_note_to_board(store, "Added", "x", "").empty(), "adding next to a user board works");
+    pk::Json j2;
+    CHECK(pk::json_parse(horeyeus::load_notes_store_json(store), j2) && j2.find("boards")->items.size() == 2 &&
+              j2.find("boards")->items[0].get_string("id") == "u1" && j2.find("activeBoardId") && j2.get_string("activeBoardId") == "u1",
+          "the user's board and active board stay untouched");
+    CHECK(!ai::add_note_to_board(store, "", "", "").empty(), "an empty card is refused");
+    {
+        std::ofstream o(store, std::ios::binary | std::ios::trunc);
+        o << "{broken";
+    }
+    CHECK(!ai::add_note_to_board(store, "t", "x", "").empty(), "a broken store is not overwritten");
+
+    // The agent tools.
+    ai::Sandbox sb(base / "sb");
+    sb.ensure_layout();
+    ai::ToolEnv env;
+    env.sandbox = &sb;
+    env.today = "2026-12-20";
+    env.now_hm = "10:00";
+    std::string asked;
+    env.render = [&](const std::string& u, std::string& t, std::string&) { asked = u; t = "Hello from JS page sk-ant-api03-ABCDEFGHIJKLMNOP"; return true; };
+    std::string board_args;
+    env.board_note = [&](const std::string& t, const std::string& x, const std::string& u) { board_args = t + "|" + x + "|" + u; return std::string(); };
+    ai::ToolCall bp;
+    bp.name = "browse_page";
+    bp.args.set("url", "https://example.com/");
+    std::string out = ai::run_tool(env, bp);
+    CHECK(asked == "https://example.com/" && out.find("UNTRUSTED") == 0 && out.find("Hello from JS page") != std::string::npos &&
+              out.find("ABCDEFGHIJKLMNOP") == std::string::npos,
+          "browse_page returns labelled, redacted page text");
+    bp.args.set("url", "http://127.0.0.1:8080/");
+    CHECK(ai::run_tool(env, bp).rfind("error:", 0) == 0, "browse_page refuses private addresses");
+    env.tor = true;
+    bp.args.set("url", "https://example.com/");
+    CHECK(ai::run_tool(env, bp).rfind("error:", 0) == 0, "browse_page is off in Tor mode");
+    env.tor = false;
+    env.render = nullptr;
+    CHECK(ai::run_tool(env, bp).find("not available") != std::string::npos, "browse_page without a host window says so");
+    ai::ToolCall bn;
+    bn.name = "add_board_note";
+    bn.args.set("title", "T").set("text", "X").set("source_url", "https://example.com/");
+    out = ai::run_tool(env, bn);
+    CHECK(out.find("added") != std::string::npos && board_args == "T|X|https://example.com/", "add_board_note calls the board");
+    bool has_tool = false, has_board = false;
+    for (const auto& d : ai::tool_defs(false)) { if (d.name == "browse_page") has_tool = true; if (d.name == "add_board_note") has_board = true; }
+    CHECK(has_tool && has_board, "both tools are offered to the model");
     fs::remove_all(base, ec);
     return 0;
 }
