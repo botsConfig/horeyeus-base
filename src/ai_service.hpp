@@ -10,6 +10,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <ctime>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -58,8 +59,13 @@ public:
         }
         cv_.notify_all();
         if (reaper_.joinable()) reaper_.join();
-        join_worker();
+        if (worker_.joinable()) worker_.join();
+        if (puller_.joinable()) puller_.join();
+        if (aux_.joinable()) aux_.join();
     }
+
+    // Called (outside any lock, on a worker thread) when a task, download or link fails. Used for debug-log triggers.
+    std::function<void(const std::string&)> on_error;
     AiService(const AiService&) = delete;
     AiService& operator=(const AiService&) = delete;
 
@@ -89,6 +95,29 @@ public:
         return true;
     }
     void cancel() { cancel_.store(true); }
+    bool busy() { std::lock_guard<std::mutex> g(m_); return busy_; }
+    // Deletes everything the AI made (not while a task runs).
+    bool clear_sandbox() {
+        std::lock_guard<std::mutex> g(m_);
+        if (busy_) return false;
+        history_.clear();
+        chat_.clear();
+        return sandbox_.clear();
+    }
+    // Copies the sandbox (without the hidden .ai bookkeeping) to dest, which must not exist yet.
+    bool export_sandbox(const fs::path& dest, std::string& error) {
+        std::lock_guard<std::mutex> g(m_);
+        std::error_code ec;
+        if (fs::exists(dest, ec)) { error = "Export folder already exists"; return false; }
+        fs::create_directories(dest, ec);
+        if (ec) { error = "Could not create the export folder"; return false; }
+        for (const auto& e : fs::directory_iterator(sandbox_.root(), ec)) {
+            if (e.path().filename() == ".ai") continue;
+            fs::copy(e.path(), dest / e.path().filename(), fs::copy_options::recursive | fs::copy_options::skip_symlinks, ec);
+            if (ec) { error = "Copy failed"; return false; }
+        }
+        return true;
+    }
     void clear_chat() {
         std::lock_guard<std::mutex> g(m_);
         if (busy_) return;
@@ -181,6 +210,38 @@ public:
         if (!good) error = "The service returned no valid token";
         return good;
     }
+    void link_subscription_async(AccountSession acc) {
+        if (aux_busy_.exchange(true)) return;
+        if (aux_.joinable()) aux_.join();
+        aux_ = std::thread([this, acc] {
+            tl_cancel = &cancel_;
+            std::string err;
+            const bool ok = link_subscription(acc, err);
+            {
+                std::lock_guard<std::mutex> g(m_);
+                secret_check_ = 0;
+                chat_.push_back({ok ? "info" : "error", ok ? "Subscription linked. Choose Subscription mode to use it." : err});
+                if (!ok) error_ = err;
+            }
+            if (!ok) notify_error("subscription link failed");
+            aux_busy_ = false;
+        });
+    }
+    void sign_out_subscription_async(std::string origin) {
+        if (aux_busy_.exchange(true)) return;
+        if (aux_.joinable()) aux_.join();
+        aux_ = std::thread([this, origin] {
+            tl_cancel = &cancel_;
+            sign_out_subscription(origin);
+            {
+                std::lock_guard<std::mutex> g(m_);
+                secret_check_ = 0;
+                chat_.push_back({"info", "Signed out of the subscription on this device."});
+            }
+            aux_busy_ = false;
+        });
+    }
+
     // Deletes the token locally and asks the server to revoke it.
     void sign_out_subscription(const std::string& origin) {
         std::string tok;
@@ -213,6 +274,7 @@ public:
         j.set("onboard", needs_onboarding(cfg.ai_onboarded_version));
         j.set("idle_min", s.idle_unload_min);
         j.set("debug", cfg.debug_logs_enabled);
+        j.set("local_model", cfg.ai_local_model);
         j.set("sandbox", sandbox_.root().string());
         {
             // keyring lookups can be slow or prompt the user, so they are cached for 30 s
@@ -271,7 +333,8 @@ private:
     AiSettings settings_;
     mutable std::mutex m_;
     std::condition_variable cv_;
-    std::thread worker_, puller_, reaper_;
+    std::thread worker_, puller_, reaper_, aux_;
+    std::atomic<bool> aux_busy_{false};
     std::atomic<bool> cancel_{false};
     bool stop_ = false, busy_ = false, pulling_ = false;
     std::atomic<bool> cancel_pull_{false};
@@ -297,12 +360,19 @@ private:
         if (!ok && !err.empty()) { error_ = err; debuglog::log("ai", "model download failed: " + err); }
     }
 
+    void notify_error(const std::string& what) {
+        debuglog::log("ai", "error: " + what);
+        if (on_error) on_error(what);
+    }
+
     void fail(const std::string& msg) {
-        std::lock_guard<std::mutex> g(m_);
-        error_ = msg;
-        chat_.push_back({"error", msg});
-        busy_ = false;
-        debuglog::log("ai", "error: " + msg);
+        {
+            std::lock_guard<std::mutex> g(m_);
+            error_ = msg;
+            chat_.push_back({"error", msg});
+            busy_ = false;
+        }
+        notify_error(msg);
     }
 
     void run(const std::string& text, const std::string& page_url, AiSettings s) {
@@ -365,6 +435,8 @@ private:
             history = history_;
         }
         RunResult rr = run_task(chat, sandbox_, env, history, text, small, page_url, &cancel_);
+        std::string failure;
+        {
         std::lock_guard<std::mutex> g(m_);
         history_ = history;
         if (rr.quota.known) quota_ = rr.quota;
@@ -373,9 +445,11 @@ private:
         if (!rr.ok) {
             error_ = rr.cap_hit ? "Usage limit reached. It resets at the time shown in the meter; on desktop you can switch to the free local AI." : rr.error;
             chat_.push_back({"error", error_});
-            debuglog::log("ai", "task failed: " + rr.error);
+            if (!rr.cancelled) failure = rr.cap_hit ? "usage cap reached" : "task failed: " + rr.error;
         }
         busy_ = false;
+        }
+        if (!failure.empty()) notify_error(failure);
     }
 
     // Frees the local model's RAM after the idle time.

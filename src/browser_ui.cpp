@@ -9,6 +9,10 @@
 #include "passkeys_gtk.hpp"
 #include "passkeys_openssl.hpp"
 #include "vault.hpp"
+#include "ai_service.hpp"
+#include "ai_secrets.hpp"
+#include "debug_log.hpp"
+#include "passkeys_libsecret.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
@@ -510,6 +514,7 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
 BrowserApp::~BrowserApp() {
     if (app_alive_flag()) app_alive_flag()->store(false);
     passkeys_.reset();  // cancels open passkey ceremonies and joins their worker threads
+    ai_.reset();        // joins the AI worker, download and reaper threads before the secret store goes
     privacy_.shutdown_and_delete_cache();
     if (toast_source_id_) g_source_remove(toast_source_id_);
     if (shutdown_timer_id_) g_source_remove(shutdown_timer_id_);
@@ -672,7 +677,7 @@ void BrowserApp::apply_beta_layout() {
 std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
     std::vector<GtkWidget*> out;
     if (homebar_fit_tier_ >= 1) out.insert(out.end(), {share_btn_, sec_badge_});
-    if (homebar_fit_tier_ >= 2) out.insert(out.end(), {forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_});
+    if (homebar_fit_tier_ >= 2) out.insert(out.end(), {forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_});
     if (homebar_fit_tier_ >= 3) out.insert(out.end(), {home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_});
     return out;
 }
@@ -713,9 +718,9 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     if (toolbar == "centered") {
         for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
         address(true);
-        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, extensions_btn_, menu_btn_}) add(w);
+        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, ai_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, extensions_btn_, menu_btn_}) add(w);
     } else if (toolbar == "split") {
-        for (GtkWidget* w : {settings_btn_, extensions_btn_, menu_btn_, privacy_btn_, downloads_btn_, share_btn_, passwords_btn_, cmd_toggle_btn_}) add(w);
+        for (GtkWidget* w : {settings_btn_, extensions_btn_, menu_btn_, privacy_btn_, downloads_btn_, share_btn_, passwords_btn_, ai_btn_, cmd_toggle_btn_}) add(w);
         address(true);
         for (GtkWidget* w : {bookmark_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
     } else if (toolbar == "minimal") {
@@ -724,17 +729,17 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
         add(extensions_btn_);
         add(menu_btn_);
         // Everything hidden here stays reachable from the three-dots menu (see rebuild_three_dots_menu).
-        hidden = {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_,
+        hidden = {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, ai_btn_, privacy_btn_,
                   cmd_toggle_btn_, settings_btn_, extensions_btn_};  // Extensions: Library > Extensions in the menu
     } else if (toolbar == "cockpit") {
         for (GtkWidget* w : {privacy_btn_, downloads_btn_, sec_badge_}) add(w);
         address(false);
-        for (GtkWidget* w : {bookmark_btn_, share_btn_, passwords_btn_, cmd_toggle_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_,
+        for (GtkWidget* w : {bookmark_btn_, share_btn_, passwords_btn_, ai_btn_, cmd_toggle_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_,
                              settings_btn_, extensions_btn_, menu_btn_}) add(w);
     } else {  // classic
         for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
         address(true);
-        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, extensions_btn_, menu_btn_}) add(w);
+        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, ai_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, extensions_btn_, menu_btn_}) add(w);
     }
 
     for (size_t i = 0; i < order.size(); ++i) {
@@ -747,7 +752,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : 8);
     gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
 
-    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, privacy_btn_, settings_btn_, extensions_btn_}) {
+    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, ai_btn_, privacy_btn_, settings_btn_, extensions_btn_}) {
         if (w) gtk_widget_show(w);
     }
     if (cmd_toggle_btn_) {
@@ -1349,6 +1354,7 @@ void BrowserApp::check_for_updates_now() {
 #endif
     std::error_code ec;
     if (!fs::exists(launcher, ec)) {
+        debuglog::log("update", "launcher binary not found");
         show_status_toast("Check for updates on https://horeyeus.com (launcher binary not colocated).", 6000);
         return;
     }
@@ -1619,6 +1625,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Extensions", "", "layout-grid"), false, [this]() { open_tab("horeyeus://extensions/", true); });
     add(menu_entry("Extensions and themes market"), false, [this]() { open_tab("horeyeus://market/", true); });
     add(menu_entry("Forum"), false, [this]() { open_tab("horeyeus://forum/", true); });
+    add(menu_entry("Prowseir AI", "", "sparkles"), false, [this]() { open_ai_page(); });
     add(menu_entry("Passkeys", "", "key"), false, [this]() { open_tab("horeyeus://passkeys/", true); });
     if (config_.password_manager_enabled)
         add(menu_entry("Passwords", "", "lock"), false, [this]() { open_tab("horeyeus://passwords/", true); });
@@ -2286,6 +2293,21 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     vault_ = std::make_unique<Vault>(*vault_crypto_);
     vault_->set_enabled(config_.password_manager_enabled);
 
+    // AI companion: secrets live in the system keyring when there is one, else in an encrypted file.
+    ai_os_secret_ = std::make_unique<passkeys::LibsecretOsSecretStore>();
+    ai_secrets_ = std::make_unique<ai::SecretStore>(*vault_crypto_, ai_os_secret_.get(), config_.data_root_dir());
+    ai_ = std::make_unique<ai::AiService>(*ai_secrets_, config_.data_root_dir());
+    ai_->on_error = [this](const std::string&) {
+        // Worker thread: only touches the thread-safe debug log. The upload itself runs on its own thread.
+        auto alive = app_alive_flag();
+        std::thread([this, alive] {
+            if (!alive || !alive->load()) return;
+            debuglog::DebugLog::instance().upload(ai::http_curl, account_.api_origin, "ai-error", config_.ai_mode, false);
+        }).detach();
+    };
+    apply_ai_settings();
+    refresh_debug_log(true);
+
     passkeys_ = std::make_unique<passkeys::GtkPasskeyBridge>(
         [this](WebKitUserContentManager* manager) {
             passkeys::GtkPasskeyBridge::Sender s;
@@ -2325,6 +2347,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     } else {
         open_tab(config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
     }
+    // The AI choice is offered once per options revision; it never blocks the first tab.
+    if (ai::needs_onboarding(config_.ai_onboarded_version)) open_tab("horeyeus://ai/", false);
     // First run (fresh install, or first launch after updating from a build without reskins).
     if (!config_.beta.prompted) open_tab("horeyeus://reskins/", true);
     update_privacy_badge();
@@ -2509,6 +2533,8 @@ void BrowserApp::build_window() {
     passwords_btn_ = make_plain("key", "Password manager",
                                 reinterpret_cast<GCallback>(on_passwords_btn_clicked), this);
 
+    ai_btn_ = make_plain("sparkles", "Prowseir AI", reinterpret_cast<GCallback>(on_ai_btn_clicked), this);
+
     privacy_btn_ = make_icon_badge_btn("shield", "privacy-btn", "Privacy shield: trackers 0, cookies 0",
                                        reinterpret_cast<GCallback>(on_privacy_btn_clicked), this);
 
@@ -2544,6 +2570,7 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), downloads_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), share_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), passwords_btn_, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), ai_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), privacy_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), cmd_toggle_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), settings_btn_, 0, 0, 0);
@@ -3807,6 +3834,183 @@ void BrowserApp::open_pdf_dialog() {
     }
     g_object_unref(dlg);
     if (!path.empty()) open_tab(path_to_file_uri(path), true);
+}
+
+// ---- AI companion ---------------------------------------------------------------------------------------
+void BrowserApp::on_ai_btn_clicked(GtkButton*, gpointer data) {
+    static_cast<BrowserApp*>(data)->open_ai_page();
+}
+
+void BrowserApp::open_ai_page() {
+    if (current_tab_ && current_tab_->uri.rfind("http", 0) == 0) ai_last_page_ = current_tab_->uri;
+    for (const auto& t : tabs_) {
+        if (t->uri.rfind("horeyeus://ai", 0) == 0) { select_tab(t.get()); return; }
+    }
+    open_tab("horeyeus://ai/", true);
+}
+
+void BrowserApp::apply_ai_settings() {
+    if (!ai_) return;
+    ai_->apply_settings(ai::settings_from(config_, account_));
+}
+
+// Debug logs are strictly opt-in. Turning the setting on installs the crash trigger; turning it off empties the log.
+void BrowserApp::refresh_debug_log(bool at_startup) {
+    auto& dl = debuglog::DebugLog::instance();
+    const char* home = std::getenv("HOME");
+    dl.configure(config_.debug_logs_enabled, config_.data_root_dir(), home ? home : "", updater::kHorEyeUsVersion,
+#if defined(__APPLE__)
+                 "macos"
+#elif defined(_WIN32)
+                 "windows"
+#else
+                 "linux"
+#endif
+    );
+    if (!config_.debug_logs_enabled) return;
+    dl.install_crash_trigger();
+    dl.log("app", at_startup ? "start" : "debug logs enabled");
+    if (at_startup && dl.collect_previous_crash()) {
+        auto alive = app_alive_flag();
+        const std::string origin = account_.api_origin;
+        const std::string mode = config_.ai_mode;
+        std::thread([alive, origin, mode] {
+            if (alive && alive->load()) debuglog::DebugLog::instance().upload(ai::http_curl, origin, "crash", mode, false);
+        }).detach();
+    }
+}
+
+void BrowserApp::push_ai_status(BrowserTab* tab, bool detailed) {
+    if (!ai_ || !tab || !tab->web_view) return;
+    const std::string js = "if(window.__aiUpdate)window.__aiUpdate(" + ai_->status_json(config_, detailed) + ");";
+    webkit_web_view_evaluate_javascript(tab->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+}
+
+// Messages from horeyeus://ai/ only (checked by the caller: token + horeyeus:// origin). Text after the first ':'
+// is percent-encoded by the page. Secrets arrive here once and are wiped; they never go back to the page.
+void BrowserApp::handle_ai_message(BrowserTab* sender, std::string msg) {
+    if (!ai_ || msg.size() > 20000) { passkeys::secure_wipe(msg); return; }
+    const size_t colon = msg.find(':');
+    const std::string cmd = msg.substr(0, colon);
+    std::string arg = colon == std::string::npos ? std::string() : ai::url_decode(msg.substr(colon + 1));
+    passkeys::secure_wipe(msg);
+    struct Wipe { std::string& s; ~Wipe() { passkeys::secure_wipe(s); } } wipe{arg};
+
+    auto toast = [this](const std::string& t) { show_status_toast(t, 5000); };
+    bool changed = false;
+    if (cmd == "ai_status") {
+        push_ai_status(sender, arg == "d");
+        return;
+    } else if (cmd == "ai_send" || cmd == "ai_send_page") {
+        const std::string page = cmd == "ai_send_page" ? ai_last_page_ : std::string();
+        if (cmd == "ai_send_page" && page.empty()) { toast("Open a web page first, then press Research this page."); return; }
+        ai_->send(arg.substr(0, 4000), page);
+    } else if (cmd == "ai_cancel") {
+        ai_->cancel();
+    } else if (cmd == "ai_clear") {
+        ai_->clear_chat();
+    } else if (cmd == "ai_undo") {
+        std::string what;
+        if (!ai_->undo_last(what)) toast("Nothing to undo: " + what);
+    } else if (cmd == "ai_set_mode") {
+        static const char* kModes[] = {"off", "local", "sub", "byok"};
+        bool valid = false;
+        for (const char* m : kModes) valid = valid || arg == m;
+        if (!valid) return;
+        if (arg == "local") {
+            const auto choice = ai_->local_choice(ai::settings_from(config_, account_));
+            if (!choice.ok) { toast("Free local AI is not available on this computer: " + choice.reason); return; }
+        }
+        config_.ai_mode = arg;
+        changed = true;
+        if (arg == "sub" && account_.is_signed_in()) ai_->link_subscription_async(account_);
+    } else if (cmd == "ai_set_local_model") {
+        bool valid = arg.empty();
+        for (const auto& t : ai::tiers()) valid = valid || t.model == arg;
+        if (!valid) return;
+        config_.ai_local_model = arg;
+        changed = true;
+    } else if (cmd == "ai_idle") {
+        try { config_.ai_idle_unload_min = std::clamp(std::stoi(arg), 1, 240); changed = true; } catch (...) { return; }
+    } else if (cmd == "ai_download_model") {
+        ai_->download_model();
+    } else if (cmd == "ai_cancel_download") {
+        ai_->cancel_pull();
+    } else if (cmd == "ai_unload") {
+        ai_->unload_model();
+    } else if (cmd == "ai_save_key") {
+        std::string key = arg;
+        key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char c) { return std::isspace(c) != 0; }), key.end());
+        if (key.rfind("sk-ant-", 0) != 0 || key.size() < 20 || key.size() > 400) {
+            toast("That does not look like an Anthropic key (it starts with sk-ant-).");
+        } else if (ai_secrets_->set("byok_key", key)) {
+            toast("Key saved.");
+            config_.ai_mode = "byok";
+            changed = true;
+        } else {
+            toast("Could not save the key.");
+        }
+        passkeys::secure_wipe(key);
+    } else if (cmd == "ai_remove_key") {
+        ai_secrets_->remove("byok_key");
+        if (config_.ai_mode == "byok") { config_.ai_mode = "off"; changed = true; }
+        toast("Key removed.");
+    } else if (cmd == "ai_link_sub") {
+        if (!account_.is_signed_in()) { toast("Sign in to your Prowseir account first."); open_tab(account_.api_origin + "/", true); }
+        else ai_->link_subscription_async(account_);
+    } else if (cmd == "ai_signout_sub") {
+        ai_->sign_out_subscription_async(account_.api_origin);
+        if (config_.ai_mode == "sub") { config_.ai_mode = "off"; changed = true; }
+    } else if (cmd == "ai_open_checkout") {
+        open_tab(account_.api_origin + "/prowseir-ai", true);
+    } else if (cmd == "ai_onboard_done") {
+        config_.ai_onboarded_version = ai::onboarding_done_value();
+        changed = true;
+    } else if (cmd == "ai_debug") {
+        config_.debug_logs_enabled = (arg == "1");
+        changed = true;
+        refresh_debug_log(false);
+    } else if (cmd == "ai_debug_send") {
+        if (!config_.debug_logs_enabled) { toast("Turn on debug logs first."); return; }
+        auto alive = app_alive_flag();
+        const std::string origin = account_.api_origin, mode = config_.ai_mode;
+        std::thread([alive, origin, mode] {
+            const bool ok = alive && alive->load() &&
+                            debuglog::DebugLog::instance().upload(ai::http_curl, origin, "manual", mode, true);
+            (void)ok;
+        }).detach();
+        toast("Debug log sent.");
+    } else if (cmd == "ai_open_folder") {
+        const std::string path = ai_->sandbox_path().string();
+#if !defined(_WIN32) && !defined(__APPLE__)
+        const pid_t child = ::fork();
+        if (child == 0) {
+            ::setsid();
+            if (::fork() != 0) ::_exit(0);
+            char* argv[] = {const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
+            ::execvp("xdg-open", argv);
+            ::_exit(127);
+        } else if (child > 0) {
+            int st = 0;
+            ::waitpid(child, &st, 0);
+        }
+#endif
+        toast("AI folder: " + path);
+    } else if (cmd == "ai_export") {
+        std::string err;
+        const std::time_t now = std::time(nullptr);
+        const fs::path dest = platform::downloads_dir() / ("Prowseir-AI-export-" + std::to_string(static_cast<long long>(now)));
+        toast(ai_->export_sandbox(dest, err) ? "Exported to " + dest.string() : "Export failed: " + err);
+    } else if (cmd == "ai_clear_sandbox") {
+        toast(ai_->clear_sandbox() ? "AI folder cleared." : "Wait for the AI to finish first.");
+    } else {
+        return;
+    }
+    if (changed) {
+        config_.save();
+        apply_ai_settings();
+    }
+    push_ai_status(sender, true);
 }
 
 void BrowserApp::on_passwords_btn_clicked(GtkButton*, gpointer data) {
@@ -5401,6 +5605,8 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         bool ok = !cred_id.empty() && cred_id.size() <= 200 && app->passkeys_ && app->passkeys_->remove(cred_id, &err);
         app->show_status_toast(ok ? "PASSKEY DELETED" : ("PASSKEY NOT DELETED: " + (err.empty() ? std::string("unknown error") : err)));
         app->load_uri_in_tab(sender, "horeyeus://passkeys/");
+    } else if (trusted && msg.rfind("ai_", 0) == 0 && source_uri.rfind("horeyeus://ai", 0) == 0) {
+        app->handle_ai_message(sender, std::move(msg));
     } else if (trusted && msg.rfind("vault_", 0) == 0 && source_uri.rfind("horeyeus://passwords", 0) == 0) {
         app->handle_vault_message(msg);
         Vault::wipe(msg);
@@ -5475,6 +5681,11 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("HOME PROGRESS AND BADGES -> ") + (app->config_.engagement_badges_enabled ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_debuglogs:", 0) == 0) {
+        app->config_.debug_logs_enabled = (msg.substr(14) == "1");
+        app->config_.save();
+        app->refresh_debug_log(false);
+        app->show_status_toast(std::string("DEBUG LOGS -> ") + (app->config_.debug_logs_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_autofs:", 0) == 0) {
         app->config_.auto_fullscreen_videos = (msg.substr(11) == "1");
         app->config_.save();
@@ -5985,6 +6196,7 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
     std::string uri = failing_uri ? failing_uri : "";
     std::string msg = (error && error->message) ? error->message : "Load failed";
     if (msg.find("Load request cancelled") != std::string::npos) return 0;
+    if (error) debuglog::log("load", "load failed, code " + std::to_string(error->code));
     // An action that reloads its page interrupts the horeyeus://act/ load. Its URL carries the action
     // data (including vault passwords), so it must never be shown on an error page.
     if (uri.rfind("horeyeus://act", 0) == 0) return 1;
@@ -6171,6 +6383,10 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         if (app->passkeys_) entries = app->passkeys_->list(&err);
         else err = "Prowseir Passkeys is not available.";
         send_html(build_passkeys_page_html(entries, app->config_, err));
+        return;
+    }
+    if (host == "ai") {
+        send_html(build_ai_page_html(app->config_));
         return;
     }
     if (host == "passwords") {
