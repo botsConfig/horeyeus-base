@@ -14,8 +14,6 @@ class Onboarding(private val act: MainActivity, start: Int = 0) : FrameLayout(ac
     var page = start
         private set
     private val p get() = T.p
-    private val holder = FrameLayout(act)
-    private val dots = LinearLayout(act)
 
     init {
         isClickable = true
@@ -27,16 +25,15 @@ class Onboarding(private val act: MainActivity, start: Int = 0) : FrameLayout(ac
         setBackgroundColor(p.bg)
         val col = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(16), dp(24), dp(24)) }
         col.addView(Ui.button(act, "Skip", Btn.GHOST, p) { act.finishOnboarding() }, lin(WRAP, WRAP, gravity = Gravity.END))
-        holder.removeAllViews()
+        // Every rebuild gets its own containers: a view can only ever sit in one parent.
+        val holder = FrameLayout(act)
         col.addView(holder, lin(MATCH, 0, 1f))
-        dots.orientation = LinearLayout.HORIZONTAL
-        dots.gravity = Gravity.CENTER
+        val dots = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         col.addView(dots, lin(MATCH, dp(24)))
         col.addView(Ui.button(act, if (page == 2) "Start browsing" else "Continue", Btn.PRIMARY, p) {
             if (page == 2) act.finishOnboarding() else { page++; build() }
         }, lin(MATCH, dp(48), t = dp(16)))
         addView(col, frame(MATCH, MATCH))
-        dots.removeAllViews()
         for (i in 0..2) dots.addView(View(act).apply { background = Ui.rect(if (i == page) p.accent else p.border, context.dpf(4f)) },
             lin(dp(if (i == page) 20 else 8), dp(8), l = dp(4), r = dp(4)))
         val v = when (page) { 0 -> brand(); 1 -> themes(); else -> shield() }
