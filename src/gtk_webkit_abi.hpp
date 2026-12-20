@@ -742,4 +742,56 @@ constexpr guint GDK_KEY_Up = 0xff52;
 constexpr guint GDK_KEY_Down = 0xff54;
 constexpr guint GDK_KEY_KP_Enter = 0xff8d;
 
+// ==================== Redesign: cairo-drawn icons, switch, settings, scrolled menu (by roman a. s. arco) ====================
+struct cairo_t;
+struct GtkSettings;
+struct GtkSwitch;
+struct GdkRGBA {
+    double red;
+    double green;
+    double blue;
+    double alpha;
+};
+typedef gboolean (*GtkDrawCallback)(GtkWidget* widget, cairo_t* cr, gpointer user_data);
+void cairo_save(cairo_t* cr);
+void cairo_restore(cairo_t* cr);
+void cairo_translate(cairo_t* cr, double tx, double ty);
+void cairo_scale(cairo_t* cr, double sx, double sy);
+void cairo_new_path(cairo_t* cr);
+void cairo_move_to(cairo_t* cr, double x, double y);
+void cairo_line_to(cairo_t* cr, double x, double y);
+void cairo_curve_to(cairo_t* cr, double x1, double y1, double x2, double y2, double x3, double y3);
+void cairo_close_path(cairo_t* cr);
+void cairo_set_line_width(cairo_t* cr, double width);
+void cairo_set_line_cap(cairo_t* cr, int line_cap);
+void cairo_set_line_join(cairo_t* cr, int line_join);
+void cairo_set_source_rgba(cairo_t* cr, double red, double green, double blue, double alpha);
+void cairo_fill_preserve(cairo_t* cr);
+void cairo_stroke(cairo_t* cr);
+constexpr int CAIRO_LINE_CAP_ROUND = 1;
+constexpr int CAIRO_LINE_JOIN_ROUND = 1;
+GtkWidget* gtk_drawing_area_new(void);
+void gtk_widget_queue_draw(GtkWidget* widget);
+gint gtk_widget_get_allocated_height(GtkWidget* widget);
+void gtk_widget_set_valign(GtkWidget* widget, GtkAlign align);
+guint gtk_style_context_get_state(GtkStyleContext* context);
+void gtk_style_context_get_color(GtkStyleContext* context, guint state, GdkRGBA* color);
+void g_object_get(gpointer object, const gchar* first_property_name, ...);
+void g_object_set_data(gpointer object, const gchar* key, gpointer data);
+gpointer g_object_get_data(gpointer object, const gchar* key);
+GtkSettings* gtk_settings_get_default(void);
+GtkWidget* gtk_switch_new(void);
+void gtk_switch_set_active(GtkSwitch* sw, gboolean is_active);
+gboolean gtk_switch_get_active(GtkSwitch* sw);
+void gtk_scrolled_window_set_min_content_height(GtkScrolledWindow* sw, gint height);
+void gtk_scrolled_window_set_max_content_height(GtkScrolledWindow* sw, gint height);
+void gtk_scrolled_window_set_min_content_width(GtkScrolledWindow* sw, gint width);
+void gtk_scrolled_window_set_propagate_natural_height(GtkScrolledWindow* sw, gboolean propagate);
+void gtk_button_set_relief(GtkButton* button, int newstyle);
+constexpr int GTK_RELIEF_NONE = 2;
+void gtk_widget_set_opacity(GtkWidget* widget, double opacity);
+GType gtk_menu_shell_get_type(void);
+gboolean g_type_check_instance_is_a(gpointer instance, GType iface_type);
+void gtk_widget_set_no_show_all(GtkWidget* widget, gboolean no_show_all);
+
 } // extern "C"

@@ -9,7 +9,11 @@
 #include "extensions_manager.hpp"
 #include "notes_page.hpp"
 #include "navigation.hpp"
+#include "page_style.hpp"
 
+#include <algorithm>
+#include <ctime>
+#include <cctype>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
@@ -31,6 +35,23 @@ inline std::string html_escape(const std::string& s) {
             default: out.push_back(c); break;
         }
     }
+    return out;
+}
+
+// First letter of a title or address (UTF-8 aware, upper-cased for ASCII) for favicon-style tiles.
+inline std::string favicon_letter(const std::string& text) {
+    size_t i = 0;
+    for (const char* skip : {"https://", "http://"}) {
+        const size_t n = std::char_traits<char>::length(skip);
+        if (text.compare(0, n, skip) == 0) { i = n; break; }
+    }
+    if (text.compare(i, 4, "www.") == 0) i += 4;
+    while (i < text.size() && !std::isalnum(static_cast<unsigned char>(text[i])) && static_cast<unsigned char>(text[i]) < 0x80) ++i;
+    if (i >= text.size()) return "?";
+    size_t n = 1;
+    while (i + n < text.size() && (static_cast<unsigned char>(text[i + n]) & 0xC0) == 0x80) ++n;
+    std::string out = text.substr(i, n);
+    if (n == 1) out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
     return out;
 }
 
@@ -294,7 +315,153 @@ inline std::string reskin_last_favourite(const UserConfig& cfg) {
     return v.substr(0, v.find('|'));
 }
 
+// First-run onboarding: four skippable steps (welcome, look, search engine, privacy).
+// Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps).
+// Same bridge calls and first-run flag (beta.prompted, set by reskins_install / reskins_done) as the old chooser.
+inline std::string build_onboarding_page_html(const UserConfig& cfg) {
+    const ThemePalette pal = cfg.palette();
+    std::string use = cfg.beta.preset;
+    if (!beta::find_preset(use) || !cfg.beta.is_installed(use)) use = "classic";
+    auto pal_json = [](const ThemePalette& tp) {
+        return "{\"bg\":\"" + tp.bg + "\",\"bar\":\"" + tp.bar + "\",\"panel\":\"" + tp.panel + "\",\"card\":\"" + tp.card + "\",\"fg\":\"" + tp.fg +
+               "\",\"muted\":\"" + tp.muted + "\",\"border\":\"" + tp.border + "\",\"strong\":\"" + tp.strong + "\",\"accent\":\"" + tp.accent +
+               "\",\"accent-fg\":\"" + tp.accent_fg + "\",\"ok\":\"" + tp.ok + "\"}";
+    };
+    UserConfig light_cfg = cfg;
+    light_cfg.set_theme_by_name("light");
+    UserConfig dark_cfg = cfg;
+    dark_cfg.set_theme_by_name("obsidian");
+    const bool is_light = cfg.theme_name() == "light";
+    const std::string engine = cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine;
+    struct Eng { const char* key; const char* label; const char* note; };
+    const std::vector<Eng> engines = {{"ddg", "DuckDuckGo", "Private by default"},
+                                      {"brave", "Brave Search", "Independent search index"},
+                                      {"startpage", "Startpage", "Web results without tracking"},
+                                      {"wikipedia", "Wikipedia", "Search the encyclopedia directly"},
+                                      {"scholar", "Google Scholar", "Papers and academic sources"}};
+    std::string installed_csv;  // every installed reskin; "classic" always included
+    for (const auto& p : beta::presets()) {
+        if (!cfg.beta.is_installed(p.id) && std::string(p.id) != "classic") continue;
+        installed_csv += (installed_csv.empty() ? "" : ",") + std::string(p.id);
+    }
+    std::ostringstream o;
+    o << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+      << "<title>Welcome // Prowseir</title><style>" << page_base_css(pal) << reskin_preview_css()
+      << ".onb{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 16px;gap:24px}"
+      << ".onb-card{width:min(640px,100%);background:var(--panel);border:1px solid var(--border);border-radius:var(--r-card);padding:40px 40px 28px}"
+      << ".dots{display:flex;gap:8px;justify-content:center;list-style:none;margin:0;padding:0}"
+      << ".dots li{width:8px;height:8px;border-radius:999px;background:var(--border)}.dots li.on{background:var(--accent);width:24px}.dots li.past{background:var(--accent);opacity:.5}"
+      << ".step{display:none}.step.active{display:block}.step h1{font:600 28px/1.2 var(--font);margin:0 0 8px;outline:0}"
+      << ".step .lead{color:var(--muted);font-size:15px;margin:0 0 24px}"
+      << ".hero{display:flex;justify-content:center;margin-bottom:24px}"
+      << ".choices{display:grid;gap:8px;margin:0 0 8px;padding:0;border:0;min-width:0}"
+      << ".choice{display:flex;align-items:center;gap:12px;padding:12px 16px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--card);cursor:pointer;min-height:56px}"
+      << ".choice:hover{border-color:var(--strong)}.choice:has(input:checked){border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}"
+      << ".choice:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}"
+      << ".choice input{accent-color:var(--accent);width:16px;height:16px;margin:0}.choice b{font-weight:600}.choice small{display:block;color:var(--muted);font-size:12px}"
+      << ".modes{display:flex;justify-content:center;margin:0 0 20px}"
+      << ".looks{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin:0}.looks .choice{flex-direction:column;align-items:stretch}"
+      << ".looks .rp{height:110px}.hint{color:var(--muted);font-size:12px;margin:12px 0 0}"
+      << ".facts{list-style:none;margin:0 0 8px;padding:0;display:grid;gap:12px}"
+      << ".facts li{display:flex;gap:12px;align-items:flex-start;padding:12px 16px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--card)}"
+      << ".facts b{display:block;font-weight:600}.facts span{color:var(--muted);font-size:13px}"
+      << ".onb-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:28px}.onb-actions .right{display:flex;gap:8px;margin-left:auto}"
+      << ".onb-foot{color:var(--muted);font-size:12px}"
+      << "@media (max-width:520px){.onb-card{padding:28px 20px 20px}}"
+      << "</style></head><body><main class=\"onb\"><div class=\"onb-card\">"
+      << "<ol class=\"dots\" aria-label=\"Setup progress\"><li></li><li></li><li></li><li></li></ol><div style=\"height:24px\"></div>";
+
+    // Step 1: welcome. No import button: Prowseir has no bookmark-import bridge action yet.
+    o << "<section class=\"step active\" data-step=\"1\" aria-labelledby=\"h1\"><div class=\"hero\">" << build_horeyeus_mark_svg(72) << "</div>"
+      << "<h1 id=\"h1\" tabindex=\"-1\" style=\"text-align:center\">Welcome to Prowseir</h1>"
+      << "<p class=\"lead\" style=\"text-align:center\">A fast browser that keeps you in control. Four quick steps, and you can skip any of them. Everything can be changed later in Settings.</p>"
+      << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>"
+      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-primary\" data-next>Get started</button></div></div></section>";
+
+    // Step 2: look. Light/Dark/System plus the installed reskins (first run: just Original).
+    o << "<section class=\"step\" data-step=\"2\" aria-labelledby=\"h2\"><h1 id=\"h2\" tabindex=\"-1\">Choose your look</h1>"
+      << "<p class=\"lead\">Pick a colour mode. You can fine-tune themes, corners and layouts in Settings.</p>"
+      << "<div class=\"modes\"><div class=\"segmented\" role=\"radiogroup\" aria-label=\"Colour mode\">"
+      << "<label><input type=\"radio\" name=\"mode\" value=\"light\"" << (is_light ? " checked" : "") << ">Light</label>"
+      << "<label><input type=\"radio\" name=\"mode\" value=\"dark\"" << (!is_light ? " checked" : "") << ">Dark</label>"
+      << "<label><input type=\"radio\" name=\"mode\" value=\"system\">System</label></div></div>"
+      << "<fieldset class=\"looks\"><legend class=\"sr-only\">Layout</legend>";
+    for (const auto& p : beta::presets()) {
+        const std::string id = p.id;
+        if (!cfg.beta.is_installed(id)) continue;
+        o << "<label class=\"choice\"><span>" << reskin_preview_html(p) << "</span><span><input type=\"radio\" name=\"use\" value=\"" << id << "\" data-use=\"" << id << "\""
+          << (id == use ? " checked" : "") << "> <b>" << html_escape(reskin_display_name(id)) << "</b><small>" << html_escape(reskin_display_blurb(p)) << "</small></span></label>";
+    }
+    o << "</fieldset><p class=\"hint\">More reskins can be installed later in Settings, under Appearance.</p>"
+      << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
+      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+
+    // Step 3: search engine.
+    o << "<section class=\"step\" data-step=\"3\" aria-labelledby=\"h3\"><h1 id=\"h3\" tabindex=\"-1\">Pick a search engine</h1>"
+      << "<p class=\"lead\">Used by the address bar and the start page. Change it any time in Settings.</p>"
+      << "<fieldset class=\"choices\"><legend class=\"sr-only\">Search engine</legend>";
+    for (const auto& e : engines) {
+        o << "<label class=\"choice\"><input type=\"radio\" name=\"engine\" value=\"" << e.key << "\"" << (engine == e.key ? " checked" : "") << "><span><b>"
+          << e.label << "</b><small>" << e.note << "</small></span></label>";
+    }
+    o << "</fieldset><div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
+      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+
+    // Step 4: privacy. Truthful about defaults; changes no setting.
+    o << "<section class=\"step\" data-step=\"4\" aria-labelledby=\"h4\"><h1 id=\"h4\" tabindex=\"-1\">Your privacy</h1>"
+      << "<p class=\"lead\">Here is what Prowseir does by default. Nothing here changes unless you choose it.</p>"
+      << "<ul class=\"facts\">"
+      << "<li><div><b>The privacy shield shows what it sees</b><span>Trackers on the page you are viewing are counted and listed, so you can see who is watching.</span></div></li>"
+      << "<li><div><b>The cache is cleared when you close the browser</b><span>Temporary files do not pile up between sessions.</span></div></li>"
+      << "<li><div><b>Stronger protection is yours to switch on</b><span>Strict tracker blocking, tab isolation, Tor and the JavaScript blocker are all off by default. "
+         "Find them in Settings, under Privacy and security.</span></div></li></ul>"
+      << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
+      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-primary\" data-finish>Start browsing</button></div></div></section>"
+      << "</div><div class=\"onb-foot\">Prowseir // by roman a. s. arco</div></main><script>"
+      << "const PAL_LIGHT=" << pal_json(light_cfg.palette()) << ",PAL_DARK=" << pal_json(dark_cfg.palette()) << ";"
+      << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
+      << "const START_MODE=" << (is_light ? "'light'" : "'dark'") << ",START_ENGINE=" << ExtensionsManager::js_string_literal(engine)
+      << ",START_USE=" << ExtensionsManager::js_string_literal(use) << ",INSTALLED=" << ExtensionsManager::js_string_literal(installed_csv) << ";"
+      << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+      << R"JS(
+const $=s=>document.querySelector(s),$$=s=>Array.from(document.querySelectorAll(s));
+const LAST=4;let cur=1,modeTouched=false,engineTouched=false,useTouched=false;
+function show(n){cur=Math.max(1,Math.min(LAST,n));
+ $$('.step').forEach(s=>s.classList.toggle('active',+s.dataset.step===cur));
+ $$('.dots li').forEach((d,i)=>{d.classList.toggle('on',i+1===cur);d.classList.toggle('past',i+1<cur);});
+ const h=$('.step.active h1');if(h)h.focus({preventScroll:true});}
+function modeValue(){const r=$('input[name=mode]:checked');return r?r.value:START_MODE;}
+function resolvedMode(){const m=modeValue();if(m==='system'){return(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';}return m;}
+function preview(){const pal=resolvedMode()==='light'?PAL_LIGHT:PAL_DARK;for(const k in pal)document.documentElement.style.setProperty('--'+k,pal[k]);}
+function finish(){
+ // Only touched choices are sent. Order matters: the reskin switch first, so a colour mode chosen here is the last word.
+ const use=(($('input[name=use]:checked')||{}).value)||START_USE;
+ post('reskins_install:'+INSTALLED);
+ post('reskin_switch:'+use);
+ if(modeTouched)post('cfg_theme:'+(resolvedMode()==='light'?'light':'obsidian'));
+ if(engineTouched){const e=$('input[name=engine]:checked');if(e)post('cfg_engine:'+e.value);}
+ post('reskins_done');}
+document.addEventListener('change',e=>{const t=e.target;if(!t||!t.name)return;
+ if(t.name==='mode'){modeTouched=true;preview();}
+ if(t.name==='engine')engineTouched=true;
+ if(t.name==='use')useTouched=true;});
+document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('button'):null;if(!b)return;
+ if(b.hasAttribute('data-next')||b.hasAttribute('data-skip')){
+  if(b.hasAttribute('data-skip')){// a skipped step keeps what it had
+   if(cur===2){modeTouched=false;useTouched=false;const r=$('input[name=mode][value='+START_MODE+']');if(r)r.checked=true;const u=$('input[name=use][value='+START_USE+']');if(u)u.checked=true;preview();}
+   if(cur===3){engineTouched=false;}}
+  show(cur+1);}
+ else if(b.hasAttribute('data-back'))show(cur-1);
+ else if(b.hasAttribute('data-finish'))finish();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&cur>1)show(cur-1);});
+show(1);
+)JS"
+      << "</script></body></html>";
+    return o.str();
+}
+
 inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run) {
+    if (first_run) return build_onboarding_page_html(cfg);  // the first-run chooser is now the 4-step onboarding
     const ThemePalette pal = cfg.palette();
     std::string use = cfg.beta.preset;
     if (!beta::find_preset(use) || !cfg.beta.is_installed(use)) use = "classic";
@@ -531,7 +698,7 @@ inline std::string beta_home_rail_note_html(const AccountSession& acc, size_t sa
 // Driftline: the goudp:// encrypted chat. A start-page button opens this panel; "Open chat" follows a
 // real link (each port opens goudp:// only from a user's click) and the Android app is linked below.
 inline std::string driftline_button_html() {
-    return "<button type=\"button\" class=\"theme-link\" onclick=\"showDriftline()\" aria-haspopup=\"dialog\">DRIFTLINE CHAT</button>";
+    return "<button type=\"button\" class=\"theme-link\" onclick=\"showDriftline()\" aria-haspopup=\"dialog\">Driftline chat</button>";
 }
 
 inline std::string driftline_panel_html() {
@@ -554,12 +721,14 @@ inline std::string driftline_panel_html() {
 <a href="https://horeyeus.com/#docs">Docs &rarr;</a></details><a id="dlp-link" hidden></a>
 </form></div>
 <style>button.theme-link{background:transparent;cursor:pointer;font-family:inherit}.dlp{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:rgba(0,0,0,.6)}.dlp[hidden]{display:none}
-.dlp-card{width:min(460px,92vw);max-height:90vh;overflow-y:auto;background:var(--panel);color:var(--fg);border:1px solid var(--border);padding:22px;display:flex;flex-direction:column;gap:10px}
-.dlp-card h2{margin:0;font-size:20px}.dlp-card p{margin:0;font-size:13px;color:var(--muted)}.dlp-card a{color:var(--accent)}
-.dlp-card input{background:var(--bg);color:var(--fg);border:1px solid var(--border);padding:12px;font:13px monospace}
-.dlp-row{display:flex;gap:8px}.dlp-row button{padding:10px 14px;border:1px solid var(--border);background:var(--bg);color:var(--fg)}
-.dlp-row input{flex:1;min-width:0}.dlp-h{margin:8px 0 0;font-size:14px}#dlp-found a{display:block;margin:4px 0}#dlp-found .dlp-dm{font-weight:700}
-.dlp-row .dlp-go{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:700}.dlp-err{color:#ff6b6b!important;min-height:1em}</style>
+.dlp-card{width:min(460px,92vw);max-height:90vh;overflow-y:auto;background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:12px;padding:24px;display:flex;flex-direction:column;gap:12px;font:400 13px/1.5 Inter,Cantarell,'Noto Sans','DejaVu Sans',system-ui,sans-serif}
+.dlp-card h2{margin:0;font-size:18px;font-weight:600}.dlp-card p{margin:0;font-size:13px;color:var(--muted)}.dlp-card a{color:var(--accent)}
+.dlp-card input{background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;min-height:36px;padding:8px 12px;font:400 13px ui-monospace,'DejaVu Sans Mono',monospace}
+.dlp-card input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 30%,transparent)}
+.dlp-row{display:flex;gap:8px}.dlp-row button{min-height:36px;padding:0 16px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--fg);font:500 13px Inter,Cantarell,'Noto Sans','DejaVu Sans',system-ui,sans-serif;cursor:pointer}
+.dlp-row input{flex:1;min-width:0}.dlp-h{margin:8px 0 0;font-size:15px;font-weight:600}#dlp-found a{display:block;margin:4px 0}#dlp-found .dlp-dm{font-weight:600}
+.dlp-row .dlp-go{background:var(--accent);color:var(--accent-fg);border-color:var(--accent);font-weight:600}.dlp-err{color:var(--danger,#ff6b6b)!important;min-height:1em}
+.dlp-note{font-size:12px!important}.dlp-card summary{cursor:pointer;font-weight:500}.dlp-card :focus-visible{outline:2px solid var(--accent);outline-offset:2px}</style>
 <script>
 function showDriftline(){const d=document.getElementById('driftline');d.hidden=false;document.getElementById('dlp-err').textContent='';document.getElementById('dlp-url').focus();}
 function hideDriftline(){document.getElementById('driftline').hidden=true;}
@@ -943,98 +1112,135 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
         if (beta_home != "classic") return build_beta_home_html(beta_home, bm, cfg, pm, acc, exts);
     }
     const auto pal = cfg.palette();
-    const size_t saved_sites_cnt = pm ? pm->saved_sites().size() : 0;
     const size_t hist_cnt = pm ? pm->history().size() : 0;
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Workspace</title><style>:root{"
-        << "--bg:" << pal.bg << ";--panel:" << pal.bar << ";--fg:" << pal.fg
-        << ";--muted:" << pal.muted << ";--accent:" << pal.accent << ";--accent-fg:" << pal.accent_fg
-        << ";--border:" << pal.border << ";--strong:" << pal.strong << ";--ok:" << pal.ok << ";--info:" << pal.info << ";}"
+        << "<title>Prowseir // Workspace</title><style>" << page_base_css(pal)
         << R"HOME(
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font-family:'DejaVu Sans',system-ui,sans-serif;line-height:1.5}
-a{color:inherit;text-decoration:none}button,input{font:inherit}button,a,input{touch-action:manipulation}button{cursor:pointer}
-:focus-visible{outline:2px solid var(--accent);outline-offset:4px}button{color:inherit}button:hover,a:hover{border-color:var(--accent)}
-.shell{display:grid;grid-template-columns:214px minmax(0,1fr);max-width:1560px;min-height:100vh;margin:auto}
-.rail{padding:32px 22px;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:34px;background:var(--panel)}
-.brand{display:flex;gap:11px;align-items:center;letter-spacing:2px;font-size:14px;font-weight:800}.brand img{width:38px;height:38px;background:transparent}.edition{display:block;font:10px monospace;letter-spacing:1.2px;color:var(--muted);margin-top:2px}
-.eyebrow{font:11px monospace;letter-spacing:1.8px;text-transform:uppercase;color:var(--muted)}nav{display:grid;gap:7px}nav a{padding:11px 12px;font-size:13px;border:1px solid transparent}nav a[aria-current]{border-color:var(--border);background:var(--bg);color:var(--accent)}nav a:hover{background:var(--bg)}nav a span{display:inline-block;width:23px;font:12px monospace;color:var(--muted)}
-.rail-note{margin-top:auto;padding-top:18px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}.rail-note strong{color:var(--fg);display:block;margin-bottom:6px}.status-dot{display:inline-block;width:6px;height:6px;background:var(--ok);margin-right:7px}.creator-arch{display:block;width:160px;height:auto;margin-top:17px}
-main{min-width:0;padding:30px clamp(22px,4vw,64px)}.topline{display:flex;gap:14px;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:18px}.theme-link{font:11px monospace;color:var(--muted);border:1px solid var(--border);padding:6px 10px}
-.hero{padding:48px 0 30px;max-width:850px}.hero h1{font-size:clamp(34px,4.5vw,58px);font-weight:600;letter-spacing:-2px;line-height:1.1;margin:14px 0 18px}.hero h1 span{color:var(--accent)}.hero p{font-size:14px;color:var(--muted);max-width:570px;margin:0}
-.search-panel{border:1px solid var(--strong);padding:9px;background:var(--panel)}.search-box{display:flex;gap:8px}.search-box input{min-width:0;flex:1;background:var(--bg);border:1px solid var(--border);color:var(--fg);padding:16px;font-size:15px}.go{padding:12px 24px;background:var(--accent);color:var(--accent-fg);border:1px solid var(--accent);font-weight:700}.engines{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:9px}.engines>span{font:11px monospace;color:var(--muted);padding:4px 7px}.pill{background:transparent;border:1px solid transparent;padding:6px 8px;font-size:11px;color:var(--muted)}.pill.active{color:var(--accent);border-color:var(--border)}.search-hint{font:11px monospace;color:var(--muted);margin:10px 0 28px}
-kbd{font:11px monospace;border:1px solid var(--border);padding:1px 5px;color:var(--fg)}.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:28px 0 12px}.section-head h2{font-size:14px;margin:0;font-weight:600}.section-head a,.count{font:11px monospace;color:var(--muted)}
-.workspace-grid{display:grid;grid-template-columns:1.3fr 1fr;gap:12px}.workspace-card{border:1px solid var(--border);background:var(--panel);padding:22px;display:block;min-width:0}.workspace-card .number{font:11px monospace;color:var(--accent)}.workspace-card h3{font-size:19px;letter-spacing:-.5px;margin:16px 0 8px}.workspace-card p{font-size:12px;color:var(--muted);margin:0;max-width:340px}.workspace-card .cta{display:block;margin-top:22px;font:11px monospace;color:var(--accent)}
-.library{border:1px solid var(--border)}.library-tools{padding:12px;background:var(--panel);display:flex;gap:12px;align-items:center}.library-tools input{min-width:0;flex:1;background:var(--bg);color:var(--fg);border:1px solid var(--border);padding:10px 12px;font-size:12px}.bookmark-row{display:flex;align-items:center;gap:14px;padding:14px 16px;border-top:1px solid var(--border);min-width:0}.bookmark-row[hidden]{display:none}.bookmark-mark{font:11px monospace;color:var(--muted);width:22px;flex-shrink:0}.bookmark-copy{min-width:0;flex:1}.bookmark-title{font-size:13px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bookmark-url{font:10px monospace;color:var(--muted);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.arrow{color:var(--accent);font-size:17px}.empty{padding:23px 16px;color:var(--muted);font-size:12px}.empty[hidden]{display:none}
-.shortcuts{margin:28px 0;display:flex;flex-wrap:wrap;gap:12px 20px;font-size:11px;color:var(--muted)}footer{border-top:1px solid var(--border);padding:20px 0 4px;font:10px monospace;color:var(--muted);display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-@media(min-width:1500px){.shell{border-left:1px solid var(--border);border-right:1px solid var(--border)}}
-@media(max-width:760px){.shell{grid-template-columns:1fr}.rail{padding:16px 20px;border-right:0;border-bottom:1px solid var(--border);gap:15px}.rail nav{display:flex;flex-wrap:wrap;gap:4px}.rail nav a{padding:6px 8px;font-size:11px}.rail nav a span,.rail-note{display:none}main{padding:20px}.hero{padding:30px 0 24px}.hero h1{letter-spacing:-1px}.workspace-grid{grid-template-columns:1fr}.workspace-card{padding:18px}.go{padding:12px 15px}.search-box input{padding:12px;font-size:13px}.search-hint{line-height:1.9}.topline{align-items:flex-start}}
-body{background-image:radial-gradient(920px 440px at 78% 12%,color-mix(in srgb,var(--info) 22%,transparent),transparent 65%),radial-gradient(640px 320px at 14% 0%,color-mix(in srgb,var(--accent) 11%,transparent),transparent 60%)}
-.hero{background:transparent}
-.hero h1{font-weight:700;letter-spacing:-.05em}.hero .eyebrow{color:var(--accent)}
-.workspace-card,.library,.search-panel{border-radius:18px;overflow:hidden}.workspace-card{transition:transform .2s ease,border-color .2s ease}.workspace-card:hover{transform:translateY(-3px)}
-.search-box input,.go,.theme-link,nav a,.pill{border-radius:999px}.creator-arch{width:112px;opacity:.75}
-.dlp-card{border-radius:20px}.dlp-card input,.dlp-row button{border-radius:10px}
-@media(prefers-reduced-motion:reduce){.workspace-card{transition:none}.workspace-card:hover{transform:none}}
-</style><script>
+.home{min-height:100vh;display:flex;flex-direction:column}
+.home-top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:16px 32px}
+.home-brand{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;color:var(--fg);text-decoration:none}
+.home-nav{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+.home-main{flex:1;width:100%;max-width:960px;margin:0 auto;padding:0 32px 32px}
+.hero{padding-top:max(32px,calc(30vh - 80px));text-align:center}
+.hero h1{font-size:40px;line-height:1.15;font-weight:600;letter-spacing:-.02em}
+.searchpill{position:relative;display:flex;align-items:center;gap:8px;height:56px;max-width:640px;margin:24px auto 0;padding:0 8px;border:1px solid var(--border);border-radius:999px;background:var(--panel)}
+.searchpill:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 30%,transparent)}
+.searchpill input{flex:1;min-width:0;height:40px;min-height:0;padding:0 8px;border:0;border-radius:0;background:transparent;box-shadow:none;font-size:15px;color:var(--fg)}
+.searchpill input:focus{border:0;box-shadow:none;outline:0}
+.eng{position:static}
+.eng-badge{list-style:none;display:inline-flex;align-items:center;height:40px;padding:0 16px;border-radius:999px;background:var(--bar);color:var(--muted);font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}
+.eng-badge::-webkit-details-marker{display:none}
+.eng[open] .eng-badge{color:var(--fg)}
+.eng-menu{position:absolute;left:8px;top:calc(100% + 8px);z-index:10;min-width:200px;padding:8px;display:grid;gap:2px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:0 8px 24px rgba(0,0,0,.28);text-align:left}
+.eng-opt{display:flex;justify-content:space-between;align-items:center;min-height:36px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--fg);font:500 13px var(--font);cursor:pointer}
+.eng-opt:hover{background:var(--bar)}.eng-opt.active{color:var(--accent)}.eng-opt.active::after{content:"\2713"}
+.go{flex:none;display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:999px;background:var(--accent);color:var(--accent-fg);font-size:18px;cursor:pointer}
+.go:hover{filter:brightness(1.08)}
+.hint{margin:12px 0 0;font-size:12px;color:var(--muted)}
+.tiles{display:flex;flex-wrap:wrap;justify-content:center;gap:16px;max-width:720px;margin:32px auto 0}
+.home-cards{display:grid;grid-template-columns:1fr;gap:16px;margin-top:40px;align-items:start}
+@media(min-width:960px){.home-cards{grid-template-columns:1fr 1fr}}
+.home-cards .card{margin:0}
+.home-link{color:var(--fg);text-decoration:none;cursor:pointer}
+.home-link:hover .row-title{color:var(--accent)}
+.home-link .go-arrow{color:var(--muted);font-size:15px}
+.home-foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;max-width:960px;width:100%;margin:0 auto;padding:16px 32px 32px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}
+.home-foot .creator-arch{width:112px}
+@media(max-width:640px){.home-top,.home-main,.home-foot{padding-left:16px;padding-right:16px}.hero h1{font-size:28px}}
+@media (prefers-reduced-motion:no-preference){.eng-menu{animation:eng-in var(--ease-pop) ease-out}@keyframes eng-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}.eng-opt,.go,.eng-badge{transition:background-color var(--ease-hover) ease-out,color var(--ease-hover) ease-out,filter var(--ease-hover) ease-out}}
 )HOME"
+        << "</style><script>"
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
-        << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";";
-    out << home_page_script_body() << R"HOME(</script></head><body><div class="shell"><aside class="rail"><a class="brand" href="horeyeus://home/" aria-label="Prowseir home">)HOME"
-        << build_horeyeus_mark_svg(44)
-        << R"HOME(<div>Prowseir<span class="edition">BASE &middot; FREE &middot; NO AI</span></div></a><nav aria-label="Workspace">
-<a aria-current="page" href="horeyeus://home/"><span>01</span> Start page</a><a href="horeyeus://downloads/"><span>02</span> Downloads</a><a href="horeyeus://history/"><span>03</span> History ()HOME"
-        << hist_cnt
-        << R"HOME()</a><a href="horeyeus://bookmarks/"><span>04</span> Bookmarks</a><a href="horeyeus://notes/"><span>05</span> Notes &amp; mindmap</a><a href="horeyeus://account/"><span>06</span> )HOME"
-        << (acc.is_signed_in() ? ("@" + html_escape(acc.username)) : std::string("Project Account"))
-        << R"HOME(</a><a href="horeyeus://extensions/"><span>07</span> Extensions</a><a href="horeyeus://settings/"><span>08</span> Settings</a>
-</nav><div class="rail-note"><strong><i class="status-dot" aria-hidden="true"></i>100% Free &amp; Built-In Privacy.</strong>Choose what works for you in Settings. Saved sites ()HOME"
-        << saved_sites_cnt << R"HOME().<a href="horeyeus://account/" style="display:block;margin-top:10px;font:11px monospace;color:var(--accent);">)HOME"
-        << (acc.is_signed_in() ? ("Signed in as @" + html_escape(acc.username) + " &rarr;") : "Sign in to your account &rarr;")
-        << R"HOME(</a>
-)HOME"
+        << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
+        << home_page_script_body()
+        << R"HOME(
+function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
+document.addEventListener('click',e=>{const d=document.getElementById('eng');if(d&&d.open&&!d.contains(e.target))d.open=false;});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.getElementById('eng');if(d&&d.open){d.open=false;document.getElementById('q').focus();}}});
+</script></head><body><div class="home"><header class="home-top"><a class="home-brand" href="horeyeus://home/" aria-label="Prowseir home">)HOME"
+        << build_horeyeus_mark_svg(32)
+        << R"HOME(<span>Prowseir</span></a><nav class="home-nav" aria-label="Workspace"><a class="btn btn-ghost btn-sm" href="horeyeus://bookmarks/">Bookmarks</a><a class="btn btn-ghost btn-sm" href="horeyeus://history/">History</a><a class="btn btn-ghost btn-sm" href="horeyeus://downloads/">Downloads</a><a class="btn btn-ghost btn-sm" href="horeyeus://account/">)HOME"
+        << (acc.is_signed_in() ? ("@" + html_escape(acc.username)) : std::string("Sign in"))
+        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://settings/">Settings</a></nav></header>
+<main class="home-main"><section class="hero" aria-labelledby="greet">)HOME";
+    {
+        std::time_t now = std::time(nullptr);
+        std::tm lt{};
+#if defined(_WIN32)
+        localtime_s(&lt, &now);
+#else
+        localtime_r(&now, &lt);
+#endif
+        const char* greeting = lt.tm_hour < 5 ? "Good evening" : lt.tm_hour < 12 ? "Good morning" : lt.tm_hour < 18 ? "Good afternoon" : "Good evening";
+        out << "<h1 id=\"greet\">" << greeting << "</h1>";
+    }
+    std::string engine_label = "DuckDuckGo";
+    const std::string cur_engine = cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine;
+    const std::vector<std::pair<std::string, std::string>> engines = {
+        {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"}};
+    for (const auto& [k, l] : engines) if (k == cur_engine) engine_label = l;
+    out << "<form class=\"searchpill\" role=\"search\" onsubmit=\"return goSearch();\">"
+        << "<details class=\"eng\" id=\"eng\"><summary class=\"eng-badge\" id=\"eng-badge\" aria-label=\"Search engine\">" << engine_label << "</summary><div class=\"eng-menu\" role=\"group\" aria-label=\"Search with\">";
+    for (const auto& [key, label] : engines) {
+        const bool active = cur_engine == key;
+        out << "<button type=\"button\" class=\"eng-opt" << (active ? " active" : "") << "\" data-eng=\"" << key
+            << "\" aria-pressed=\"" << (active ? "true" : "false") << "\" onclick=\"pickEngine('" << key << "','" << label << "')\">" << label << "</button>";
+    }
+    out << "</div></details>"
+        << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
+        << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Search or enter a web address\">"
+        << "<button class=\"go\" type=\"submit\" aria-label=\"Search\">&rarr;</button></form>"
+        << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>";
+
+    // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).
+    {
+        std::ostringstream tiles;
+        size_t n = 0;
+        std::vector<std::string> seen;
+        auto add_tile = [&](const std::string& url, const std::string& label) {
+            // Bookmarks and history are user data: never turn executable schemes into links.
+            const std::string target = normalize_browser_input(url, cfg);
+            tiles << "<a class=\"tile\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"><span class=\"tile-icon\" aria-hidden=\"true\">"
+                  << html_escape(favicon_letter(label)) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span></a>";
+            ++n;
+        };
+        for (const auto& page : bm.page_bookmarks()) {
+            if (n >= 8) break;
+            const std::string label = page.title.empty() ? page.url : page.title;
+            seen.push_back(PrivacyManager::extract_site_host(page.url));
+            add_tile(page.url, label);
+        }
+        if (pm) {
+            const auto& hist = pm->history();
+            for (auto it = hist.rbegin(); it != hist.rend() && n < 8; ++it) {
+                const std::string host = PrivacyManager::extract_site_host(*it);
+                if (host.empty() || std::find(seen.begin(), seen.end(), host) != seen.end()) continue;
+                seen.push_back(host);
+                add_tile(*it, host);
+            }
+        }
+        if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << "</nav>";
+    }
+
+    out << "<div class=\"home-cards\">"
+        << "<details class=\"card\" open><summary>Workspace tools</summary>"
+        << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><div><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, images and red-string connections on an infinite canvas.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"horeyeus://bookmarks/\"><div><span class=\"row-title\">Bookmarks</span><span class=\"row-desc\">" << bm.page_bookmarks().size() << " saved pages</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"horeyeus://history/\"><div><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << " pages this session</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"horeyeus://downloads/\"><div><span class=\"row-title\">Downloads</span><span class=\"row-desc\">Files saved from this session.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "</details>"
+        << "<details class=\"card\" open><summary>Driftline</summary>"
+        << "<div class=\"row\"><div><span class=\"row-title\">Private chat</span><span class=\"row-desc\">End-to-end encrypted conversations over goudp://. Paste a chat address, find a friend or run your own server.</span></div>"
+        << "<div class=\"row-ctl\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"showDriftline()\" aria-haspopup=\"dialog\">Driftline chat</button></div></div>"
+        << "<div class=\"row\"><div><span class=\"row-title\">Learn more</span><span class=\"row-desc\">Hosted servers, the Android app and docs.</span></div>"
+        << "<div class=\"row-ctl\"><a class=\"btn\" href=\"https://horeyeus.com/#dl-hub\">horeyeus.com</a></div></div>"
+        << "</details></div></main>"
+        << "<footer class=\"home-foot\"><span>Prowseir &middot; Free desktop browser &middot; no built-in AI</span>"
         << build_creator_arch_svg(pal.fg)
-        << "</div></aside><main><header class=\"topline\"><span class=\"eyebrow\">Prowseir &middot; Your Space</span>"
-        << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;align-items:center;\">"
-        << "<a class=\"theme-link\" href=\"horeyeus://account/\">"
-        << (acc.is_signed_in() ? ("@" + html_escape(acc.username) + " &middot; Karma " + std::to_string(acc.karma)) : "SIGN IN / ACCOUNT")
-        << "</a>"
-        << "<a class=\"theme-link\" href=\"horeyeus://settings/?tab=themes\">THEME / " << html_escape(cfg.theme_display_label()) << "</a>"
-        << driftline_button_html() << "</div></header>"
-        << R"HOME(<section class="hero" aria-labelledby="welcome"><span class="eyebrow">YOUR SPACE ON THE WEB</span><h1 id="welcome">The web looks<br><span>good on you.</span></h1><p>Find your favorite places, gather your ideas, and make every day a little more colorful.</p></section>
-<section aria-label="Web search"><div class="search-panel"><form class="search-box" onsubmit="return goSearch();"><label class="sr-only" for="q">Search the web or enter a web address</label><input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Search or enter a web address"><button class="go" type="submit">Go &rarr;</button></form><div class="engines"><span>SEARCH WITH</span>
-)HOME";
-    for (const auto& [key, label] : std::vector<std::pair<std::string, std::string>>{
-             {"ddg", "DuckDuckGo"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
-             {"brave", "Brave"}, {"startpage", "Startpage"}}) {
-        const bool active = cfg.search_engine == key || (key == "wikipedia" && cfg.search_engine == "wiki");
-        out << "<button type=\"button\" class=\"pill" << (active ? " active" : "") << "\" data-eng=\"" << key
-            << "\" aria-pressed=\"" << (active ? "true" : "false") << "\" onclick=\"setEngine('" << key << "')\">" << label << "</button>";
-    }
-    out << R"HOME(</div></div><p class="search-hint"><kbd>/</kbd> Focus search &nbsp; &middot; &nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>
-<div class="section-head"><h2>Make room for your ideas</h2><span class="count">BUILT IN</span></div><section class="workspace-grid" aria-label="Workspace tools"><a class="workspace-card" href="horeyeus://notes/"><span class="number">01 / THINK IT THROUGH</span><h3>Connect the dots.</h3><p>Notes, images, and red-string connections on an infinite canvas. Keep it local or export your board.</p><span class="cta">OPEN NOTES &amp; MINDMAP &rarr;</span></a><a class="workspace-card" href="horeyeus://extensions/"><span class="number">02 / MAKE IT YOURS</span><h3>Your browser, your tools.</h3><p>Manage your extensions and choose which websites they run on.</p><span class="cta">MANAGE EXTENSIONS &rarr;</span></a></section>
-<div class="section-head"><h2>Saved for later</h2><a href="horeyeus://bookmarks/">Open library &rarr;</a></div><section class="library" aria-label="Saved bookmarks"><div class="library-tools"><label class="sr-only" for="bookmark-filter">Filter bookmarks by title or address</label><input id="bookmark-filter" type="search" placeholder="Find a bookmark by title or address" oninput="filterBookmarks()" onkeydown="if(event.key==='Escape'){this.value='';filterBookmarks();}"><span class="count" id="bookmark-count" role="status" aria-live="polite">)HOME"
-        << bm.page_bookmarks().size() << " saved</span></div>";
-    size_t index = 0;
-    for (const auto& page : bm.page_bookmarks()) {
-        // Bookmarks are user-supplied data: never turn executable schemes into links.
-        const auto target = normalize_browser_input(page.url, cfg);
-        out << "<a data-bookmark class=\"bookmark-row\" href=\"" << html_escape(target) << "\"><span class=\"bookmark-mark\">"
-            << std::setw(2) << std::setfill('0') << ++index << "</span><span class=\"bookmark-copy\"><span class=\"bookmark-title\">"
-            << html_escape(page.title.empty() ? page.url : page.title) << "</span><span class=\"bookmark-url\">" << html_escape(page.url)
-            << "</span></span><span class=\"arrow\" aria-hidden=\"true\">&nearr;</span></a>";
-    }
-    out << "<p class=\"empty\" id=\"no-matches\"" << (index ? " hidden" : "") << ">"
-        << (index ? "No matching bookmarks. Try another title or address." : "Your library starts here. Press Ctrl+D on a page to save your first bookmark.")
-        << "</p></section><div class=\"shortcuts\" aria-label=\"Keyboard shortcuts\"><span><kbd>Ctrl+L</kbd> Address bar</span>"
-        << "<span><kbd>Ctrl+D</kbd> Save page</span><span><kbd>Ctrl+F</kbd> Find in page</span>"
-        << "<span><kbd>Ctrl+J</kbd> Downloads</span><span><kbd>Ctrl+H</kbd> History</span>"
-        << "<span><kbd>Ctrl+M</kbd> Mute tab</span><a href=\"horeyeus://settings/\"><kbd>Ctrl+,</kbd> Settings &rarr;</a>";
-    out << "</div><footer><span>Prowseir &middot; 100% FREE DESKTOP BROWSER &middot; NO BUILT-IN AI</span>"
-        << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All Rights Reserved</span>"
-        << "</footer></main></div>" << driftline_panel_html() << "</body></html>";
+        << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All Rights Reserved</span></footer></div>"
+        << driftline_panel_html() << "</body></html>";
     return out.str();
 }
 
@@ -1043,29 +1249,33 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Bookmarks</title><style>:root{--bg:" << pal.bg << ";--panel:" << pal.bar
-        << ";--fg:" << pal.fg << ";--muted:" << pal.muted << ";--accent:" << pal.accent << ";--border:" << pal.border << ";--danger:" << pal.danger << ";--info:" << pal.info << ";}"
+        << "<title>Prowseir // Bookmarks</title><style>" << page_base_css(pal)
         << R"LIBRARY(
-*{box-sizing:border-box}body{background:var(--bg);background-image:radial-gradient(820px 380px at 85% 0%,color-mix(in srgb,var(--info) 18%,transparent),transparent 65%);color:var(--fg);font-family:'DejaVu Sans',system-ui,sans-serif;padding:30px 22px;margin:0;line-height:1.5}.wrap{max-width:1050px;margin:auto}a{color:inherit;text-decoration:none}button,input,select{font:inherit}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:20px;border-bottom:1px solid var(--border);padding-bottom:24px;margin-bottom:30px}.eyebrow{font:11px monospace;color:var(--accent);letter-spacing:1.5px}h1{font-size:clamp(28px,4vw,42px);letter-spacing:-1px;margin:10px 0}h2{font-size:15px;margin:0 0 16px}.sub{font-size:13px;color:var(--muted);margin:0}.top-actions{display:flex;gap:8px;flex-wrap:wrap}.btn{background:var(--panel);color:var(--fg);border:1px solid var(--border);padding:9px 15px;font:12px system-ui,sans-serif;font-weight:700;cursor:pointer;display:inline-block;border-radius:999px}.btn:hover{border-color:var(--accent);color:var(--accent)}.btn-del{color:var(--danger)}
-.tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:14px;background:var(--panel);border:1px solid var(--border);border-radius:16px;margin:0 0 20px}.tools label{font:11px monospace;color:var(--muted)}input,select{color:var(--fg);background:var(--bg);border:1px solid var(--border);padding:10px 12px;border-radius:10px;max-width:100%;min-width:0}input{flex:1;min-width:180px;font-size:13px}select{font-size:12px}.item{border:1px solid var(--border);border-radius:16px;padding:18px;margin-bottom:10px;background:var(--panel)}.item[hidden]{display:none}.row{display:flex;justify-content:space-between;align-items:center;gap:14px}.copy{min-width:0}.link{font-weight:600;overflow-wrap:anywhere;font-size:14px}.link:hover{color:var(--accent)}.url{font:11px monospace;color:var(--muted);overflow-wrap:anywhere;margin:6px 0}.meta{font:10px monospace;color:var(--muted)}.empty{padding:30px 20px;border:1px dashed var(--border);border-radius:16px;color:var(--muted);font-size:13px}.empty[hidden]{display:none}footer{margin-top:35px;border-top:1px solid var(--border);padding-top:18px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:15px;color:var(--muted);font:10px monospace}.creator-arch{width:136px;height:auto;opacity:.75}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(max-width:500px){body{padding:20px 16px}.tools{align-items:stretch}.tools input{flex-basis:100%}.item{padding:14px}.row{align-items:flex-start}.btn-del{padding:8px}}
-</style><script>
+.tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.tools input[type=search]{flex:1;min-width:200px}.tools select{width:auto}
+.item{display:flex;align-items:center;gap:16px;margin-bottom:8px;padding:12px 16px}.item[hidden]{display:none}
+.item .tile-icon{width:40px;height:40px;font-size:15px;flex:none;border-radius:var(--r-ctl)}
+.copy{min-width:0;flex:1}.link{display:block;font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);text-decoration:none}.link:hover{color:var(--accent)}
+.url{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}.meta{font-size:12px;color:var(--muted)}
+.empty{padding:32px 16px;border:1px dashed var(--border);border-radius:var(--r-card);color:var(--muted);font-size:13px;text-align:center}
 )LIBRARY"
+        << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << R"LIBRARY(
 function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
 function updateLibrary(){const q=document.getElementById('library-search').value.trim().toLocaleLowerCase();const mode=document.getElementById('library-sort').value;const rows=Array.from(document.querySelectorAll('[data-saved-page]'));rows.sort((a,b)=>mode==='title'?a.querySelector('.link').textContent.localeCompare(b.querySelector('.link').textContent):mode==='address'?a.querySelector('.url').textContent.localeCompare(b.querySelector('.url').textContent):Number(a.dataset.order)-Number(b.dataset.order));let shown=0;const list=document.getElementById('saved-pages');rows.forEach(row=>{list.appendChild(row);row.hidden=!row.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);if(!row.hidden)shown++;});document.getElementById('library-status').textContent=shown+' of '+rows.length+' bookmarks';document.getElementById('library-empty').hidden=shown!==0;}
-</script></head><body><main class="wrap"><header class="top"><div><span class="eyebrow">YOUR LOCAL LIBRARY</span><h1>SAVED BOOKMARKS</h1><p class="sub">The pages you want to come back to. Search by title or web address.</p></div><div class="top-actions"><a class="btn" href="horeyeus://home/">&larr; START PAGE</a><button class="btn" onclick="post('bm_export')">EXPORT .TXT</button></div></header>
-<section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label for="library-sort">SORT BY</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="sub" id="library-status" role="status" aria-live="polite">)LIBRARY"
-        << bm.page_bookmarks().size() << " bookmarks</p></section><section id=\"saved-pages\" aria-label=\"Saved pages\" style=\"margin-top:16px\">";
+</script></head><body><main class="page"><header class="page-head"><div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div><div class="actions"><a class="btn" href="horeyeus://home/">&larr; Start page</a><button class="btn" onclick="post('bm_export')">Export .txt</button></div></header>
+<section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
+        << bm.page_bookmarks().size() << " bookmarks</p></section><section id=\"saved-pages\" aria-label=\"Saved pages\">";
     size_t order = 0;
     for (const auto& page : bm.page_bookmarks()) {
-        out << "<article class=\"item\" data-saved-page data-order=\"" << order++ << "\"><div class=\"row\"><div class=\"copy\">"
+        const std::string shown = page.title.empty() ? page.url : page.title;
+        out << "<article class=\"card item\" data-saved-page data-order=\"" << order++ << "\"><span class=\"tile-icon\" aria-hidden=\"true\">" << html_escape(favicon_letter(shown)) << "</span><div class=\"copy\">"
             << "<a class=\"link\" href=\"" << html_escape(normalize_browser_input(page.url, cfg)) << "\">"
-            << html_escape(page.title.empty() ? page.url : page.title) << "</a><p class=\"url\">" << html_escape(page.url)
+            << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
             << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span></div>"
-            << "<button class=\"btn btn-del\" aria-label=\"Remove bookmark: " << html_escape(page.title.empty() ? page.url : page.title)
-            << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">REMOVE</button></div></article>";
+            << "<button class=\"btn btn-del btn-sm\" aria-label=\"Remove bookmark: " << html_escape(shown)
+            << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></article>";
     }
     out << "</section><p class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
         << (order ? "No bookmarks match your search. Try a different title or address." : "No bookmarks yet. Press Ctrl+D or click the bookmark button while viewing a page to save it here.")
@@ -1074,26 +1284,25 @@ function updateLibrary(){const q=document.getElementById('library-search').value
     return out.str();
 }
 
-
 inline const char* beta_settings_css() {
     return R"CSS(
-.bt-intro{margin:0 0 14px}
+.bt-intro{margin:0 0 12px}
 .bt-presets{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
-.bt-card{border:1px solid var(--bt-border);background:var(--bt-bg);padding:14px;display:flex;flex-direction:column;gap:10px;border-radius:4px}
-.bt-card.active{border-color:var(--bt-accent);border-width:2px;padding:13px}
-.bt-card h3{margin:0;font-size:14px}.bt-card p{margin:0;font-size:12px;flex:1}
-.bt-sw{display:flex;height:16px;border:1px solid var(--bt-border)}.bt-sw i{flex:1}
-.bt-badge{font-size:11px;font-weight:bold;letter-spacing:1px;text-transform:uppercase}
-.bt-group{padding:12px 0;border-bottom:1px solid var(--bt-border)}.bt-group:last-child{border-bottom:0}
-.bt-group fieldset{border:0;margin:0;padding:0;min-width:0}.bt-group legend{padding:0;font-weight:bold;margin-bottom:8px}
-.bt-seg{display:flex;flex-wrap:wrap;gap:6px}
-.bt-seg label{display:flex;flex-direction:column;gap:2px;border:1px solid var(--bt-border);padding:7px 11px;cursor:pointer;min-width:120px;flex:1 1 150px;max-width:260px;position:relative;border-radius:4px}
-.bt-seg label:hover{border-color:var(--bt-accent)}
+.bt-card{border:1px solid var(--border);background:var(--bg);padding:12px;display:flex;flex-direction:column;gap:8px;border-radius:var(--r-card)}
+.bt-card.active{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.bt-card h3{margin:0;font-size:15px}.bt-card p{margin:0;font-size:12px;flex:1}
+.bt-sw{display:flex;height:16px;border:1px solid var(--border);border-radius:999px;overflow:hidden}.bt-sw i{flex:1}
+.bt-badge{font-size:12px;font-weight:600;color:var(--accent)}
+.bt-group{padding:12px 0;border-bottom:1px solid var(--border)}.bt-group:last-child{border-bottom:0}
+.bt-group fieldset{border:0;margin:0;padding:0;min-width:0}.bt-group legend{padding:0;font-weight:500;margin-bottom:8px}
+.bt-seg{display:flex;flex-wrap:wrap;gap:8px}
+.bt-seg label{display:flex;flex-direction:column;gap:2px;border:1px solid var(--border);padding:8px 12px;cursor:pointer;min-width:120px;flex:1 1 150px;max-width:260px;position:relative;border-radius:var(--r-ctl)}
+.bt-seg label:hover{border-color:var(--accent)}
 .bt-seg input{position:absolute;opacity:0;pointer-events:none}
-.bt-seg label:has(input:checked){border-color:var(--bt-accent);background:var(--bt-accent);color:var(--bt-accent-fg)}
+.bt-seg label:has(input:checked){border-color:var(--accent);background:var(--accent);color:var(--accent-fg)}
 .bt-seg label:has(input:checked) .muted{color:inherit}
-.bt-seg label:has(input:focus-visible){outline:2px solid var(--bt-accent);outline-offset:2px}
-.bt-seg b{font-size:12px}
+.bt-seg label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.bt-seg b{font-size:12px;font-weight:600}
 )CSS";
 }
 
@@ -1118,12 +1327,12 @@ inline std::vector<std::string> beta_theme_swatches(const std::string& code, con
     return sw;
 }
 
-inline std::string build_beta_settings_pane_html(const UserConfig& cfg, bool active) {
+// Developer beta cards (HOREYEUS_DEV=1 only). Returned without a wrapper: the Advanced section hosts them.
+inline std::string build_beta_settings_pane_html(const UserConfig& cfg) {
     const ThemePalette pal = cfg.palette();
     std::ostringstream o;
-    o << "<div id=\"pane-beta\" class=\"pane" << (active ? " active" : "") << "\" style=\"--bt-border:" << pal.border << ";--bt-bg:" << pal.bg
-      << ";--bt-accent:" << pal.accent << ";--bt-accent-fg:" << pal.accent_fg << "\">"
-      << "<div class=\"card\"><h2>Developer beta</h2><p class=\"muted bt-intro\">A dev-only playground (HOREYEUS_DEV=1): try whole-browser layouts here before they are adopted into the default UI. "
+    o << "<style>" << beta_settings_css() << "</style>"
+      << "<div class=\"card\" id=\"pane-beta\" data-keywords=\"developer beta layouts\"><h2>Developer beta</h2><p class=\"muted bt-intro\">A dev-only playground (HOREYEUS_DEV=1): try whole-browser layouts here before they are adopted into the default UI. "
       << "Pick a preset, or mix every option by hand. Classic restores today&rsquo;s layout.</p>"
       << "<div class=\"bt-presets\" role=\"group\" aria-label=\"Layout presets\">";
     for (const auto& p : beta::presets()) {
@@ -1132,11 +1341,11 @@ inline std::string build_beta_settings_pane_html(const UserConfig& cfg, bool act
         for (const auto& c : beta_theme_swatches(p.theme_code, pal)) o << "<i style=\"background:" << c << "\"></i>";
         o << "</div><p class=\"muted\">" << html_escape(p.blurb) << "</p>";
         if (is_active) o << "<span class=\"bt-badge\">Active</span>";
-        o << "<button type=\"button\" class=\"btn" << (is_active ? "" : " btn-accent") << "\" onclick=\"betaPreset('" << p.id << "')\""
-          << (is_active ? " aria-pressed=\"true\"" : "") << ">" << (is_active ? "APPLIED" : "APPLY") << "</button></div>";
+        o << "<button type=\"button\" class=\"btn" << (is_active ? "" : " btn-primary") << "\" onclick=\"betaPreset('" << p.id << "')\""
+          << (is_active ? " aria-pressed=\"true\"" : "") << ">" << (is_active ? "Applied" : "Apply") << "</button></div>";
     }
     o << "</div>";
-    if (cfg.beta.preset == "custom") o << "<p class=\"bt-badge\" style=\"margin:14px 0 0\">Current: Custom mix</p>";
+    if (cfg.beta.preset == "custom") o << "<p class=\"bt-badge\">Current: Custom mix</p>";
     o << "</div><div class=\"card\"><h2>Mix options</h2>";
     for (const auto& opt : beta::options()) {
         const std::string cur = cfg.beta.stored(opt.key);
@@ -1148,38 +1357,114 @@ inline std::string build_beta_settings_pane_html(const UserConfig& cfg, bool act
         }
         o << "</div></fieldset></div>";
     }
-    o << "</div></div>";
+    o << "</div>";
     return o.str();
 }
 
-inline std::string build_reskins_settings_pane_html(const UserConfig& cfg, bool active) {
-    const ThemePalette pal = cfg.palette();
+// Installed reskins: previews and "Use" buttons (cards only; the Appearance section hosts them).
+inline std::string build_reskins_settings_pane_html(const UserConfig& cfg) {
     const std::string use = cfg.beta.active() ? cfg.beta.preset : std::string("classic");
     std::ostringstream o;
-    o << "<div id=\"pane-reskins\" class=\"pane" << (active ? " active" : "") << "\" style=\"--bt-border:" << pal.border << ";--bt-bg:" << pal.bg << ";--bt-accent:" << pal.accent << ";--bt-accent-fg:" << pal.accent_fg << "\">"
-      << "<div class=\"card\"><h2>Reskins</h2><p class=\"muted bt-intro\">Each reskin is a complete look: colours, tab style and placement, toolbar and start page. Switch between the ones you installed.</p>"
+    o << "<div class=\"card\" id=\"reskins\" data-keywords=\"reskins skins layout tabs toolbar start page original\"><h2>Reskins</h2>"
+      << "<p class=\"muted bt-intro\">Each reskin is a complete look: colours, tab style and placement, toolbar and start page.</p>"
 #if defined(__APPLE__) || defined(_WIN32)
       << "<p class=\"muted bt-intro\">Tab and toolbar arrangements are Linux-only for now; colours, start page and extension looks apply everywhere.</p>"
 #endif
-      << "<div class=\"bt-presets\" role=\"group\" aria-label=\"Installed reskins\">";
+      << "<div class=\"skin-grid\" role=\"group\" aria-label=\"Installed reskins\">";
     for (const auto& p : beta::presets()) {
         const std::string id = p.id;
         if (!cfg.beta.is_installed(id)) continue;
         const bool is_use = id == use;
         const std::string name = html_escape(reskin_display_name(id));
-        o << "<div class=\"bt-card" << (is_use ? " active" : "") << "\"><h3>" << name << "</h3>" << reskin_preview_html(p) << reskin_strip_html(p)
-          << "<p class=\"muted\">" << html_escape(reskin_display_blurb(p)) << "</p>";
-        if (is_use) o << "<span class=\"bt-badge\">In use</span>";
-        o << "<button type=\"button\" class=\"btn" << (is_use ? "" : " btn-accent") << "\" data-reskin-use=\"" << id << "\"" << (is_use ? " disabled aria-pressed=\"true\"" : "")
-          << ">" << (is_use ? "IN USE" : "USE") << "<span class=\"sr-only\"> " << name << "</span></button></div>";
+        o << "<div class=\"skin-card" << (is_use ? " on" : "") << "\"><h3>" << name << "</h3>" << reskin_preview_html(p) << reskin_strip_html(p)
+          << "<p class=\"muted\">" << html_escape(reskin_display_blurb(p)) << "</p>"
+          << "<button type=\"button\" class=\"btn" << (is_use ? "" : " btn-primary") << "\" data-reskin-use=\"" << id << "\"" << (is_use ? " disabled aria-pressed=\"true\"" : "")
+          << ">" << (is_use ? "In use" : "Use") << "<span class=\"sr-only\"> " << name << "</span></button></div>";
     }
-    o << "</div><div class=\"row\" style=\"margin-top:12px\"><div><b>Installed reskins</b><div class=\"muted\">" << cfg.beta.installed.size() << " of " << beta::presets().size()
-      << " installed. Original is always included.</div></div><a class=\"btn\" href=\"horeyeus://reskins/\">CHOOSE INSTALLED RESKINS</a></div>"
-      << "<div class=\"row\"><div><b>Anonymous vote</b><div class=\"muted\">";
+    o << "</div>"
+      << "<div class=\"row\"><div><span class=\"row-title\">Installed reskins</span><span class=\"row-desc\">" << cfg.beta.installed.size() << " of " << beta::presets().size()
+      << " installed. Original is always included.</span></div><a class=\"btn\" href=\"horeyeus://reskins/\">Choose installed reskins</a></div>"
+      << "<div class=\"row\"><div><span class=\"row-title\">Anonymous vote</span><span class=\"row-desc\">";
     if (cfg.beta.voted.empty()) o << "You have not voted. Voting is optional and sends nothing unless you confirm it.";
     else o << "Your last vote: " << html_escape(reskin_display_name(reskin_last_favourite(cfg))) << ".";
-    o << "</div></div><a class=\"btn\" href=\"horeyeus://reskins/#vote\">VOTE</a></div></div></div>";
+    o << "</span></div><a class=\"btn\" href=\"horeyeus://reskins/#vote\">Vote</a></div></div>";
     return o.str();
+}
+
+// Old tab ids (and the new section ids) -> the section that shows them.
+inline std::string settings_section_for_tab(const std::string& tab) {
+    if (tab == "general" || tab == "appearance" || tab == "privacy" || tab == "browsing" || tab == "account" ||
+        tab == "extensions" || tab == "shortcuts" || tab == "advanced")
+        return tab;
+    if (tab == "themes" || tab == "reskins" || tab == "corners") return "appearance";
+    if (tab == "site-modes" || tab == "security") return "privacy";
+    if (tab == "tabs") return "browsing";
+    if (tab == "beta") return beta::dev_enabled() ? "advanced" : "general";
+    return "general";
+}
+
+// ---- Settings page building blocks (all text is plain English; ui_i18n translates it at load) ----
+inline std::string settings_row(const std::string& title, const std::string& desc, const std::string& keywords, const std::string& ctl) {
+    return "<div class=\"row\" data-keywords=\"" + html_escape(keywords) + "\"><div><span class=\"row-title\">" + title + "</span>" +
+           (desc.empty() ? std::string() : "<span class=\"row-desc\">" + desc + "</span>") + "</div><div class=\"row-ctl\">" + ctl + "</div></div>";
+}
+
+// Toggle posting "<key>:1|0" (cfg_* bridge messages).
+inline std::string settings_switch(const std::string& key, bool on, const std::string& label) {
+    return "<label class=\"switch\"><span class=\"sr-only\">" + label + "</span><input type=\"checkbox\" role=\"switch\" data-post=\"" + key + "\"" +
+           (on ? " checked" : "") + " onchange=\"toggle(this)\"><span class=\"track\"></span></label>";
+}
+
+// Toggle posting a plain message ("priv_isolate_toggle"); reloads the page unless reload is false.
+inline std::string settings_msg_switch(const std::string& msg, bool on, const std::string& label, bool reload = true) {
+    return "<label class=\"switch\"><span class=\"sr-only\">" + label + "</span><input type=\"checkbox\" role=\"switch\" data-msg=\"" + msg + "\"" +
+           (reload ? "" : " data-reload=\"0\"") + (on ? " checked" : "") + " onchange=\"toggle(this)\"><span class=\"track\"></span></label>";
+}
+
+inline const char* settings_page_css() {
+    return R"CSS(
+.settings{display:grid;grid-template-columns:220px minmax(0,1fr);gap:32px;max-width:1120px;margin:0 auto;padding:32px}
+.side{position:sticky;top:16px;align-self:start;display:flex;flex-direction:column;gap:16px}
+.side-head{display:flex;align-items:center;gap:8px;font-size:18px;font-weight:600}
+.side nav{display:flex;flex-direction:column;gap:2px}
+.navlink{display:flex;align-items:center;min-height:36px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--fg);font:500 13px var(--font);text-align:left;cursor:pointer}
+.navlink:hover{background:var(--bar)}
+.navlink[aria-current=page]{background:var(--accent);color:var(--accent-fg)}
+.side-links{display:flex;flex-wrap:wrap;gap:4px}
+.side .creator-arch{width:132px}
+.main{min-width:0}
+.sec{display:none}.sec.active{display:block}
+.nores{padding:32px 16px;text-align:center;color:var(--muted)}
+.ctl-wide{width:min(240px,100%)}.ctl-mid{width:180px}.ctl-short{width:120px}
+.theme-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:12px;margin-bottom:16px}
+.theme-tile{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg);cursor:pointer}
+.theme-tile:hover{border-color:var(--strong)}
+.theme-tile.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.theme-tile-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.theme-tile-name{font-size:13px;font-weight:500}
+.swatches{display:flex;height:14px;border-radius:999px;overflow:hidden;border:1px solid var(--border)}.swatches i{flex:1}
+.theme-tile-foot{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.theme-preview{display:grid;grid-template-rows:auto auto 1fr;min-height:132px;max-width:420px;margin-bottom:16px;border:1px solid var(--pv-border);border-radius:var(--r-card);overflow:hidden;background:var(--pv-bg);color:var(--pv-fg)}
+.pv-tabs{display:flex;gap:4px;padding:8px 8px 0;background:var(--pv-bar)}.pv-tabs i{display:block;width:64px;height:12px;border-radius:6px 6px 0 0;background:var(--pv-card)}.pv-tabs i.on{background:var(--pv-bg)}
+.pv-bar{display:flex;align-items:center;gap:8px;padding:8px;background:var(--pv-bg);border-bottom:1px solid var(--pv-border)}.pv-bar span{flex:1;height:12px;border-radius:999px;background:var(--pv-card);border:1px solid var(--pv-border)}.pv-bar b{width:8px;height:8px;border-radius:50%;background:var(--pv-muted)}
+.pv-page{display:flex;flex-direction:column;gap:6px;padding:12px}.pv-page strong{font-size:13px;font-weight:600}.pv-page em{display:block;width:70%;height:6px;border-radius:3px;background:var(--pv-muted);opacity:.5}.pv-page u{display:block;width:72px;height:20px;border-radius:8px;background:var(--pv-accent)}
+.skin-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px;margin-bottom:12px}
+.skin-card{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg)}.skin-card.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.skin-card h3{margin:0;font-size:15px}.skin-card p{margin:0;flex:1}
+.rk-sw{display:flex;height:14px;border:1px solid var(--border);border-radius:999px;overflow:hidden}.rk-sw i{flex:1}
+.studio{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;margin-bottom:12px}.studio label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:12px}.field>span{font-size:12px;color:var(--muted)}
+.btn-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.ext-item{border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg);padding:12px;margin-bottom:12px}
+.ext-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.ext-edit{margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+.ext-edit .row-ctl{justify-content:flex-start;margin-bottom:8px}
+.kb-list{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
+.kb-chip{display:inline-flex;gap:4px;align-items:center}.kb-chip .btn{min-height:20px;padding:0 4px;font-size:12px}
+.file-btn input{display:none}
+.config-note{align-self:center}
+@media(max-width:900px){.settings{grid-template-columns:1fr;gap:16px;padding:16px}.side{position:static}.side nav{flex-direction:row;flex-wrap:wrap}}
+)CSS";
 }
 
 inline std::string build_settings_page_html(const UserConfig& cfg,
@@ -1188,76 +1473,41 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
                                             const PrivacyManager* pm = nullptr,
                                             const AccountSession& acc = AccountSession(),
                                             bool builtin_passwords = false) {  // platforms with a vault
-    ThemePalette pal = cfg.palette();
-    int zoom_pct = static_cast<int>(std::round(cfg.default_zoom * 100.0));
-    std::string cfg_export_text = cfg.export_config_text();
-    std::string active_tab = initial_tab;
-    if (active_tab != "general" && active_tab != "privacy" && active_tab != "account" &&
-        active_tab != "themes" && active_tab != "extensions" && active_tab != "advanced" && active_tab != "reskins" &&
-        !(active_tab == "beta" && beta::dev_enabled())) {
-        active_tab = "general";
-    }
+    const ThemePalette pal = cfg.palette();
+    const int zoom_pct = static_cast<int>(std::round(cfg.default_zoom * 100.0));
+    const std::string cfg_export_text = cfg.export_config_text();
+    const std::string active_sec = settings_section_for_tab(initial_tab);
+    auto sec_open = [&](const std::string& id, const std::string& title) {
+        return "<section id=\"sec-" + id + "\" class=\"sec" + (active_sec == id ? " active" : "") + "\" data-title=\"" + title + "\">";
+    };
+    auto pal_json = [](const ThemePalette& tp) {
+        return "{\"bg\":\"" + tp.bg + "\",\"bar\":\"" + tp.bar + "\",\"card\":\"" + tp.card + "\",\"fg\":\"" + tp.fg + "\",\"muted\":\"" + tp.muted +
+               "\",\"border\":\"" + tp.border + "\",\"accent\":\"" + tp.accent + "\",\"afg\":\"" + tp.accent_fg + "\"}";
+    };
+    struct Nav { const char* id; const char* label; };
+    const std::vector<Nav> nav = {{"general", "General"}, {"appearance", "Appearance"}, {"privacy", "Privacy and security"},
+                                  {"browsing", "Tabs and browsing"}, {"account", "Account and sync"}, {"extensions", "Extensions"},
+                                  {"shortcuts", "Shortcuts"}, {"advanced", "Advanced"}};
+    std::string active_title = "General";
+    for (const auto& n : nav) if (active_sec == n.id) active_title = n.label;
 
     std::ostringstream out;
-    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         << "<title>Prowseir // Settings, Privacy, Account &amp; Extensions</title><style>"
-        << "*{box-sizing:border-box;}"
-        << "body{margin:0;background:" << pal.bg << ";color:" << pal.fg
-        << ";font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;padding:24px 22px;line-height:1.5;}"
-        << ".wrap{max-width:1040px;margin:0 auto;}"
-        << ".top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;"
-        << "border-bottom:3px solid " << pal.strong << ";padding-bottom:12px;margin-bottom:16px;}"
-        << "h1{margin:0;font-size:22px;letter-spacing:2px;}"
-        << ".tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px;border-bottom:2px solid " << pal.border << ";padding-bottom:10px;}"
-        << ".tab-btn{background:" << pal.bar << ";color:" << pal.fg << ";border:1px solid " << pal.border
-        << ";padding:8px 16px;font-family:inherit;font-size:13px;font-weight:bold;cursor:pointer;}"
-        << ".tab-btn.active,.tab-btn:hover{background:" << pal.accent << ";color:" << pal.accent_fg << ";border-color:" << pal.accent << ";}"
-        << ".pane{display:none;} .pane.active{display:block;}"
-        << ".card{background:" << pal.bar << ";border:1px solid " << pal.border << ";border-top:3px solid " << pal.strong
-        << ";padding:16px;margin-bottom:16px;}"
-        << ".card h2{margin:0 0 10px;font-size:14px;color:" << pal.accent << ";text-transform:uppercase;letter-spacing:1.2px;}"
-        << ".row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;"
-        << "padding:10px 0;border-bottom:1px solid " << pal.border << ";}"
-        << ".row:last-child{border-bottom:none;}"
-        << ".muted{color:" << pal.muted << ";font-size:12px;}"
-        << ".btn{background:" << pal.bg << ";color:" << pal.fg << ";border:1px solid " << pal.strong
-        << ";padding:6px 12px;font-family:inherit;font-size:12px;font-weight:bold;cursor:pointer;text-decoration:none;display:inline-block;}"
-        << ".btn:hover{background:" << pal.strong << ";color:" << pal.bg << ";}"
-        << ".btn-ok{border-color:" << pal.ok << ";color:" << pal.ok << ";}"
-        << ".btn-ok:hover,.btn-ok.on{background:" << pal.ok << ";color:#000;}"
-        << ".btn-accent{background:" << pal.accent << ";color:" << pal.accent_fg << ";border-color:" << pal.accent << ";}"
-        << ".btn-del{border-color:" << pal.danger << ";color:" << pal.danger << ";}"
-        << ".btn-del:hover{background:" << pal.danger << ";color:#fff;}"
-        << "input[type=text],select,textarea{width:100%;background:" << pal.bg << ";color:" << pal.fg
-        << ";border:1px solid " << pal.border << ";padding:8px 10px;font-family:inherit;font-size:12px;}"
-        << "textarea{min-height:92px;resize:vertical;}"
-        << ".theme-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;}"
-        << ".theme-card{border:2px solid " << pal.border << ";padding:12px;background:" << pal.bg << ";cursor:pointer;}"
-        << ".theme-card.active{border-color:" << pal.accent << ";}"
-        << ".swatch-row{display:flex;gap:4px;margin:8px 0;}"
-        << ".swatch{height:14px;flex:1;border:1px solid rgba(255,255,255,0.2);}"
-        << ".ext-item{border:1px solid " << pal.border << ";background:" << pal.bg << ";padding:12px;margin-bottom:10px;}"
-        << ".badge{display:inline-block;padding:2px 7px;border:1px solid " << pal.border << ";font-size:11px;font-weight:bold;}"
-        << ".badge-ok{border-color:" << pal.ok << ";color:" << pal.ok << ";}"
-        << ".badge-acc{border-color:" << pal.accent << ";color:" << pal.accent << ";}"
-        << ".grid-2{display:grid;grid-template-columns:1fr 1fr;gap:10px;}"
-        << beta_settings_css() << reskin_preview_css()
-        << ".bt-card .rp{height:150px}.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.rk-sw{display:flex;height:14px;border:1px solid " << pal.border << "}.rk-sw i{flex:1}"
-        << ".btn:disabled{cursor:default;opacity:.7}.tab-btn:focus-visible,.btn:focus-visible{outline:2px solid " << pal.accent << ";outline-offset:2px}"
-        << "body{font-family:system-ui,'DejaVu Sans',sans-serif;background-image:radial-gradient(880px 420px at 85% 0%,color-mix(in srgb," << pal.info << " 18%,transparent),transparent 65%)}"
-        << ".top{border-bottom-width:1px;padding-bottom:20px;margin-bottom:24px}"
-        << ".top .creator-arch{width:118px;height:auto;opacity:.75}"
-        << "h1{font-size:30px;letter-spacing:-1px}.card{border-top-width:1px;border-radius:18px;padding:24px}.card h2{text-transform:none;letter-spacing:0;font-size:18px}"
-        << "details.card>summary{cursor:pointer;font-weight:700;color:" << pal.accent << ";font-size:16px}"
-        << ".btn,.tab-btn{border-radius:999px;padding:9px 16px}input[type=text],select,textarea,.theme-card,.ext-item,.bt-card{border-radius:12px}"
+        << page_base_css(pal) << reskin_preview_css() << settings_page_css()
+        << ".rp{height:150px}"
         << "</style><script>"
+        << "const SETTINGS_INITIAL=" << ExtensionsManager::js_string_literal(active_sec) << ";"
         << "const BRIDGE_PREFIX = " << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
-        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        << "let CUR_SEC=SETTINGS_INITIAL;"
+        // Remember the section so a bridge call that reloads this page returns to it.
+        << "function post(m){try{sessionStorage.setItem('hy_sec',JSON.stringify({s:CUR_SEC,t:Date.now()}));}catch(_){}try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        << "function toggle(el){if(el.dataset.msg){post(el.dataset.msg);if(el.dataset.reload!=='0')setTimeout(()=>location.reload(),150);}else post(el.dataset.post+':'+(el.checked?'1':'0'));}"
         << "const EXT_LIST = " << exts.export_all_json() << ";"
         << "const ACTIVE_THEME_SHARE = " << ExtensionsManager::js_string_literal(cfg.export_theme_share_code()) << ";"
         << "const ACTIVE_PTHEME_TEXT = " << ExtensionsManager::js_string_literal(cfg.export_ptheme_text()) << ";"
         << "const STORE_URL = " << ExtensionsManager::js_string_literal(cfg.extensions_store_url) << ";"
-        << "function copyThemeCode(code,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(code);}else{const t=document.createElement('textarea');t.value=code;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove();}if(btn){const o=btn.textContent;btn.textContent='COPIED!';setTimeout(()=>{btn.textContent=o;},1400);}}catch(_){}}"
+        << "function copyThemeCode(code,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(code);}else{const t=document.createElement('textarea');t.value=code;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove();}if(btn){const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>{btn.textContent=o;},1400);}}catch(_){}}"
         << "function exportPthemeFile(){post('notes_save:utf8:horeyeus-theme.ptheme\\n'+ACTIVE_PTHEME_TEXT);const b=new Blob([ACTIVE_PTHEME_TEXT],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='horeyeus-theme.ptheme';a.click();}"
         << "function exportThemeJsonFile(){const j=JSON.stringify({name:" << ExtensionsManager::js_string_literal(cfg.theme_display_label()) << ",share_code:ACTIVE_THEME_SHARE,bg:" << ExtensionsManager::js_string_literal(pal.bg) << ",bar:" << ExtensionsManager::js_string_literal(pal.bar) << ",fg:" << ExtensionsManager::js_string_literal(pal.fg) << ",accent:" << ExtensionsManager::js_string_literal(pal.accent) << ",ok:" << ExtensionsManager::js_string_literal(pal.ok) << ",danger:" << ExtensionsManager::js_string_literal(pal.danger) << ",border:" << ExtensionsManager::js_string_literal(pal.border) << "},null,2);post('notes_save:utf8:horeyeus-theme.json\\n'+j);const b=new Blob([j],{type:'application/json;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='horeyeus-theme.json';a.click();}"
         << "function loadConfigIniFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{document.getElementById('cfg-export-box').value=String(r.result||'');importConfigIni();};r.readAsText(f);}"
@@ -1272,10 +1522,6 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "function shareThemeToStore(){location.href=STORE_URL+(STORE_URL.includes('?')?'&':'?')+'share_theme='+encodeURIComponent(ACTIVE_THEME_SHARE);}"
         << (beta::dev_enabled() ? "function betaSet(k,v){post('cfg_beta:'+k+'='+v);setTimeout(()=>location.reload(),150);}function betaPreset(id){post('cfg_beta_preset:'+id);setTimeout(()=>location.reload(),150);}" : "")
         << "document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('[data-reskin-use]'):null;if(!b||b.disabled)return;const id=b.dataset.reskinUse||'';if(!['classic','terracotta','ultraviolet','sage','avionics','abyss'].includes(id))return;post('reskin_switch:'+id);setTimeout(()=>location.reload(),150);});"
-        << "function showTab(name){"
-        << "  document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('active',p.id==='pane-'+name));"
-        << "  document.querySelectorAll('.tab-btn').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));"
-        << "}"
         << "function downloadConfigIni(){"
         << "  post('cfg_export');"
         << "  const txt=document.getElementById('cfg-export-box').value;"
@@ -1310,414 +1556,371 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "  };"
         << "  post('ext_save:'+JSON.stringify(updated));"
         << "}"
-        << "</script></head><body><div class=\"wrap\">"
-        << "<div class=\"top\"><div style=\"display:flex;align-items:center;gap:14px;\">" << build_horeyeus_mark_svg(56)
-        << "<div><h1>Settings</h1>"
-        << "<div class=\"muted\">Make Prowseir feel right for you.</div></div></div>"
-        << "<div style=\"display:flex;align-items:center;gap:10px;flex-wrap:wrap;\">"
-        << build_creator_arch_svg(pal.fg)
-        << "<a class=\"btn\" href=\"horeyeus://downloads/\">&#8595; DOWNLOADS</a>"
-        << "<a class=\"btn\" href=\"horeyeus://history/\">HISTORY</a>"
-        << "<a class=\"btn\" href=\"https://horeyeus.com/#docs\">DOCS</a>"
-        << "<a class=\"btn\" href=\"horeyeus://home/\">&#8962; HOME</a>"
-        << "</div></div>"
-        << "<div class=\"tabs\">"
-        << "<button class=\"tab-btn" << (active_tab == "general" ? " active" : "") << "\" data-tab=\"general\" onclick=\"showTab('general')\">GENERAL</button>"
-        << "<button class=\"tab-btn" << (active_tab == "privacy" ? " active" : "") << "\" data-tab=\"privacy\" onclick=\"showTab('privacy')\">PRIVACY</button>"
-        << "<button class=\"tab-btn" << (active_tab == "account" ? " active" : "") << "\" data-tab=\"account\" onclick=\"showTab('account')\">ACCOUNT"
-        << (acc.is_signed_in() ? (" (@" + html_escape(acc.username) + ")") : "") << "</button>"
-        << "<button class=\"tab-btn" << (active_tab == "themes" ? " active" : "") << "\" data-tab=\"themes\" onclick=\"showTab('themes')\">THEMES (7)</button>"
-        << "<button class=\"tab-btn" << (active_tab == "extensions" ? " active" : "") << "\" data-tab=\"extensions\" onclick=\"showTab('extensions')\">EXTENSIONS (" << exts.all().size() + (builtin_passwords ? 1 : 0) << ")</button>"
-        << "<button class=\"tab-btn" << (active_tab == "reskins" ? " active" : "") << "\" data-tab=\"reskins\" onclick=\"showTab('reskins')\">RESKINS</button>"
-        << "<button class=\"tab-btn" << (active_tab == "shortcuts" ? " active" : "") << "\" data-tab=\"shortcuts\" onclick=\"showTab('shortcuts')\">SHORTCUTS</button>"
-        << "<button class=\"tab-btn" << (active_tab == "advanced" ? " active" : "") << "\" data-tab=\"advanced\" onclick=\"showTab('advanced')\">ADVANCED</button>"
-        << (beta::dev_enabled() ? std::string("<button class=\"tab-btn") + (active_tab == "beta" ? " active" : "") + "\" data-tab=\"beta\" onclick=\"showTab('beta')\">DEVELOPER BETA</button>" : std::string())
-        << "</div>";
-
-    // === PANE 1: GENERAL & MEDIA ===
-    out << "<div id=\"pane-general\" class=\"pane" << (active_tab == "general" ? " active" : "") << "\">"
-        << "<div class=\"card\"><h2>Browser preferences</h2>"
-        << "<div class=\"row\"><div><strong>Default Search Engine</strong><div class=\"muted\">Used by the address bar and Home page search box</div></div>"
-        << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">";
-    for (const auto& [ek, el] : std::vector<std::pair<std::string, std::string>>{
-             {"ddg", "DuckDuckGo"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
-             {"brave", "Brave"}, {"startpage", "Startpage"}}) {
-        out << "<button class=\"btn" << (cfg.search_engine == ek ? " btn-accent" : "")
-            << "\" onclick=\"post('cfg_engine:" << ek << "');setTimeout(()=>location.reload(),120);\">" << el << "</button>";
+        << R"JS(
+function setSection(id){
+ CUR_SEC=id;
+ document.querySelectorAll('.sec').forEach(s=>{s.classList.toggle('active',s.id==='sec-'+id);s.hidden=false;});
+ document.querySelectorAll('.navlink').forEach(b=>{if(b.dataset.sec===id)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+ const t=document.getElementById('sec-title'),s=document.getElementById('sec-'+id);if(t&&s)t.textContent=s.dataset.title;
+ const q=document.getElementById('s-q');if(q&&q.value){q.value='';filterSettings('');}
+ window.scrollTo(0,0);
+}
+function filterSettings(raw){
+ const q=raw.trim().toLowerCase();const secs=Array.from(document.querySelectorAll('.sec'));const nr=document.getElementById('no-results');
+ if(!q){secs.forEach(s=>{s.hidden=false;s.classList.toggle('active',s.id==='sec-'+CUR_SEC);s.querySelectorAll('.row,.card').forEach(x=>x.hidden=false);});nr.hidden=true;
+  const t=document.getElementById('sec-title'),c=document.getElementById('sec-'+CUR_SEC);if(t&&c)t.textContent=c.dataset.title;return;}
+ let total=0;
+ secs.forEach(s=>{
+  let any=0;
+  s.querySelectorAll('.row').forEach(r=>{const tt=r.querySelector('.row-title');const hit=((tt?tt.textContent:'')+' '+(r.dataset.keywords||'')).toLowerCase().includes(q);r.hidden=!hit;if(hit)any++;});
+  s.querySelectorAll('.card').forEach(c=>{
+   const rows=c.querySelectorAll('.row');let vis;
+   if(rows.length)vis=Array.from(rows).some(r=>!r.hidden);
+   else{const h=c.querySelector('h2,summary');vis=((h?h.textContent:'')+' '+(c.dataset.keywords||'')).toLowerCase().includes(q);}
+   c.hidden=!vis;if(vis&&!rows.length)any++;});
+  s.hidden=!any;s.classList.toggle('active',any>0);total+=any;});
+ nr.hidden=total>0;
+ const t=document.getElementById('sec-title');if(t)t.textContent='Search results';
+}
+function previewTheme(el){const pv=document.getElementById('theme-preview');if(!pv)return;let p;try{p=JSON.parse(el.dataset.pal||pv.dataset.active);}catch(_){return;}
+ for(const k of ['bg','bar','card','fg','muted','border','accent'])pv.style.setProperty('--pv-'+k,p[k]);}
+document.addEventListener('DOMContentLoaded',()=>{
+ try{const o=JSON.parse(sessionStorage.getItem('hy_sec')||'null');sessionStorage.removeItem('hy_sec');
+  if(o&&SETTINGS_INITIAL==='general'&&Date.now()-o.t<5000&&document.getElementById('sec-'+o.s))setSection(o.s);}catch(_){}
+ document.querySelectorAll('.navlink').forEach(b=>b.addEventListener('click',()=>setSection(b.dataset.sec)));
+ const q=document.getElementById('s-q');if(q){q.addEventListener('input',()=>filterSettings(q.value));q.addEventListener('keydown',e=>{if(e.key==='Escape'){q.value='';filterSettings('');}});}
+ document.querySelectorAll('.theme-tile').forEach(t=>{t.addEventListener('mouseenter',()=>previewTheme(t));t.addEventListener('focus',()=>previewTheme(t));
+  t.addEventListener('mouseleave',()=>{const pv=document.getElementById('theme-preview');if(pv)previewTheme(pv);});
+  t.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target===t){e.preventDefault();t.click();}});});
+});
+)JS"
+        << "</script></head><body><div class=\"settings\"><aside class=\"side\" aria-label=\"Settings sections\">"
+        << "<div class=\"side-head\">" << build_horeyeus_mark_svg(32) << "<span>Settings</span></div>"
+        << "<div><label class=\"sr-only\" for=\"s-q\">Search settings</label><input id=\"s-q\" class=\"input\" type=\"search\" autocomplete=\"off\" placeholder=\"Search settings\"></div>"
+        << "<nav aria-label=\"Sections\">";
+    for (const auto& n : nav) {
+        out << "<button type=\"button\" class=\"navlink\" data-sec=\"" << n.id << "\"" << (active_sec == n.id ? " aria-current=\"page\"" : "") << ">" << n.label;
+        if (std::string(n.id) == "account" && acc.is_signed_in()) out << " (@" << html_escape(acc.username) << ")";
+        out << "</button>";
     }
-    out << "</div></div>"
-        << "<div class=\"row\"><div><strong>Allow Pop-up Windows</strong><div class=\"muted\">Allow websites (window.open / target=_blank popups) to open native popup windows</div></div>"
-        << "<button class=\"btn btn-ok" << (cfg.allow_popups ? " on" : "")
-        << "\" onclick=\"post('cfg_popups:" << (cfg.allow_popups ? "0" : "1") << "')\">"
-        << (cfg.allow_popups ? "POP-UPS: ALLOWED (ON)" : "POP-UPS: BLOCKED (OFF)") << "</button></div>"
-        << "<div class=\"row\"><div><strong>Split-Screen Tabs</strong><div class=\"muted\">View two browser tabs side-by-side inside the workspace (shortcut: Ctrl+\\)</div></div>"
-        << "<button class=\"btn btn-accent\" onclick=\"post('split_toggle')\">TOGGLE SPLIT-SCREEN</button></div>"
-        << "<div class=\"row\"><div><strong>Downloads &amp; History Managers</strong><div class=\"muted\">Inspect saved files or browse/clear session history anytime</div></div>"
-        << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
-        << "<a class=\"btn btn-ok\" href=\"horeyeus://downloads/\">OPEN DOWNLOADS (Ctrl+J)</a>"
-        << "<a class=\"btn\" href=\"horeyeus://history/\">OPEN HISTORY (Ctrl+H)</a>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">SHARE CURRENT URL</button>"
-        << "</div></div>"
-        << "<div class=\"row\"><div><strong>GPU Hardware Acceleration</strong><div class=\"muted\">Force always-on WebKit GPU compositing &amp; DMA-BUF renderer across every page (applies to new tabs &amp; next launch)</div></div>"
-        << "<button class=\"btn btn-ok" << (cfg.hardware_acceleration ? " on" : "")
-        << "\" onclick=\"post('cfg_hardware:" << (cfg.hardware_acceleration ? "0" : "1") << "')\">"
-        << (cfg.hardware_acceleration ? "HARDWARE ACCEL: ON" : "HARDWARE ACCEL: OFF (DEFAULT)") << "</button></div>"
-        << "<div class=\"row\"><div><strong>Auto Full-Screen Videos</strong><div class=\"muted\">OFF by default so videos play inline cleanly and never auto-fullscreen. Toggle ON only if you want playing videos to expand automatically.</div></div>"
-        << "<button class=\"btn btn-ok" << (cfg.auto_fullscreen_videos ? " on" : "")
-        << "\" onclick=\"post('cfg_autofs:" << (cfg.auto_fullscreen_videos ? "0" : "1") << "')\">"
-        << (cfg.auto_fullscreen_videos ? "AUTO FULL-SCREEN VIDEOS: ON" : "AUTO FULL-SCREEN VIDEOS: OFF (DEFAULT)") << "</button></div>"
-        << "<div class=\"row\"><div><strong>Smooth Media Playback &amp; Video Acceleration</strong><div class=\"muted\">Enables on-demand GPU video compositing, MediaSource (MSE), MediaCapabilities, WebAudio, WebGL, accelerated 2D canvas &amp; smooth scrolling</div></div>"
-        << "<button class=\"btn btn-ok" << (cfg.smooth_media_playback ? " on" : "")
-        << "\" onclick=\"post('cfg_smooth_media:" << (cfg.smooth_media_playback ? "0" : "1") << "')\">"
-        << (cfg.smooth_media_playback ? "SMOOTH MEDIA PLAYBACK: ON" : "SMOOTH MEDIA PLAYBACK: OFF") << "</button></div>"
-        << "<div class=\"row\"><div><strong>Auto-Updating Launcher</strong><div class=\"muted\">Automatically verify SHA-256 and update Prowseir when launched via the desktop launcher</div></div>"
-        << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
-        << "<button class=\"btn btn-ok" << (cfg.auto_update_enabled ? " on" : "")
-        << "\" onclick=\"post('cfg_auto_update:" << (cfg.auto_update_enabled ? "0" : "1") << "')\">"
-        << (cfg.auto_update_enabled ? "AUTO-UPDATE: ON" : "AUTO-UPDATE: OFF") << "</button>"
-        << "<button class=\"btn\" onclick=\"post('check_updates')\">CHECK FOR UPDATES NOW</button>"
-        << "</div></div>"
-        << "<div class=\"row\"><div><strong>Web Inspector / DevTools</strong><div class=\"muted\">Inspect DOM, network, and console on the active tab (shortcut: F12 or Ctrl+Shift+I)</div></div>"
-        << "<button class=\"btn btn-accent\" onclick=\"post('devtools')\">OPEN DEVTOOLS (F12)</button></div>"
-        << "<div class=\"row\"><div><strong>Default Page Zoom (" << zoom_pct << "%)</strong><div class=\"muted\">Applied to new tabs</div></div>"
-        << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">";
-    for (int z : {80, 90, 100, 110, 125, 150}) {
-        out << "<button class=\"btn" << (zoom_pct == z ? " btn-accent" : "")
-            << "\" onclick=\"post('cfg_zoom:" << z << "')\">" << z << "%</button>";
-    }
-    out << "</div></div>"
-        << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\"><strong>Homepage URL</strong>"
-        << "<input id=\"cfg-home\" type=\"text\" value=\"" << html_escape(cfg.homepage) << "\" style=\"margin-top:6px;\"></div>"
-        << "<button class=\"btn\" onclick=\"post('cfg_homepage:'+document.getElementById('cfg-home').value)\">SAVE HOMEPAGE</button></div>"
-        << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\"><strong>Extensions Store URL</strong>"
-        << "<input id=\"cfg-store-url\" type=\"text\" value=\"" << html_escape(cfg.extensions_store_url) << "\" style=\"margin-top:6px;\"></div>"
-        << "<button class=\"btn\" onclick=\"post('cfg_store_url:'+document.getElementById('cfg-store-url').value)\">SAVE STORE URL</button></div>"
-        << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\"><strong>Community Forum URL</strong>"
-        << "<input id=\"cfg-forum-url\" type=\"text\" value=\"" << html_escape(cfg.forum_url) << "\" style=\"margin-top:6px;\"></div>"
-        << "<button class=\"btn\" onclick=\"post('cfg_forum_url:'+document.getElementById('cfg-forum-url').value)\">SAVE FORUM URL</button></div>"
-        << "</div></div>";
+    out << "</nav><div class=\"side-links\"><a class=\"btn btn-ghost btn-sm\" href=\"horeyeus://home/\">Home</a>"
+        << "<a class=\"btn btn-ghost btn-sm\" href=\"horeyeus://downloads/\">Downloads</a><a class=\"btn btn-ghost btn-sm\" href=\"horeyeus://history/\">History</a>"
+        << "<a class=\"btn btn-ghost btn-sm\" href=\"https://horeyeus.com/#docs\">Docs</a></div>"
+        << build_creator_arch_svg(pal.fg) << "</aside><main class=\"main\">"
+        << "<header class=\"page-head\"><div><h1 id=\"sec-title\">" << active_title << "</h1><p>Make Prowseir feel right for you.</p></div></header>"
+        << "<p class=\"nores\" id=\"no-results\" hidden>No settings match your search.</p>";
 
-    // === PANE 2: PRIVACY & SITE DATA ===
-    out << "<div id=\"pane-privacy\" class=\"pane" << (active_tab == "privacy" ? " active" : "") << "\">"
-        << build_saved_sites_settings_section(pm)
-        << "<div class=\"card\"><h2>Privacy controls (off by default)</h2>"
-        << "<div class=\"row\"><div><strong>Privacy Controls</strong><div class=\"muted\">1-click Tab Isolation ([ISO]), Tor Routing ([TOR]) &amp; JS Blocker ([JS])</div></div>"
-        << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
-        << "<button class=\"btn btn-ok" << (cfg.isolate_tabs ? " on" : "") << "\" onclick=\"post('priv_isolate_toggle');setTimeout(()=>location.reload(),150);\">ISOLATE TABS: " << (cfg.isolate_tabs ? "ON" : "OFF") << "</button>"
-        << "<button class=\"btn btn-ok" << (cfg.tor_whole_browser ? " on" : "") << "\" onclick=\"post('priv_tor_browser_toggle');setTimeout(()=>location.reload(),150);\">TOR BROWSER: " << (cfg.tor_whole_browser ? "ON" : "OFF") << "</button>"
-        << "<button class=\"btn btn-del\" onclick=\"post('priv_js_toggle');setTimeout(()=>location.reload(),150);\">JS BLOCKER: " << (cfg.js_blocker_enabled ? "BLOCKING" : "OFF") << "</button>"
-        << "</div></div>"
-        << "<div class=\"row\"><div><strong>Strict 3rd-Party Tracker Blocking on Start</strong><div class=\"muted\">Automatically enable ITP &amp; no-3P cookies on browser launch</div></div>"
-        << "<button class=\"btn btn-ok" << (cfg.strict_tracker_block_on_start ? " on" : "")
-        << "\" onclick=\"post('cfg_strict_trk:" << (cfg.strict_tracker_block_on_start ? "0" : "1") << "')\">"
-        << (cfg.strict_tracker_block_on_start ? "STRICT BLOCK: ON" : "STRICT BLOCK: OFF") << "</button></div>"
-        << "<div class=\"row\"><div><strong>Strip URL Tracking Parameters</strong><div class=\"muted\">Automatically strip utm_*, fbclid, gclid, msclkid, igshid, yclid, and mc_* query tags on navigation</div></div>"
-        << "<button class=\"btn btn-ok" << (cfg.strip_tracking_params ? " on" : "")
-        << "\" onclick=\"post('cfg_cleantrack:" << (cfg.strip_tracking_params ? "0" : "1") << "')\">"
-        << (cfg.strip_tracking_params ? "STRIP TRACKING PARAMS: ON" : "STRIP TRACKING PARAMS: OFF (DEFAULT)") << "</button></div>"
-        << "<div class=\"row\"><div style=\"flex:1;min-width:220px;\"><strong>Tor SOCKS5 Port (" << cfg.tor_socks_port << ")</strong><div class=\"muted\">9050 = System Tor daemon &middot; 9150 = Tor Browser</div>"
-        << "<input id=\"cfg-tor-port\" type=\"text\" value=\"" << cfg.tor_socks_port << "\" style=\"margin-top:6px;max-width:160px;\"></div>"
-        << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
-        << "<button class=\"btn" << (cfg.tor_socks_port == 9050 ? " btn-accent" : "") << "\" onclick=\"post('cfg_tor_port:9050')\">9050</button>"
-        << "<button class=\"btn" << (cfg.tor_socks_port == 9150 ? " btn-accent" : "") << "\" onclick=\"post('cfg_tor_port:9150')\">9150</button>"
-        << "<button class=\"btn\" onclick=\"post('cfg_tor_port:'+document.getElementById('cfg-tor-port').value)\">SAVE PORT</button>"
-        << "</div></div>"
-        << "<div class=\"row\"><div><strong>Window Scale (" << static_cast<int>(std::round(cfg.ui_scale * 100.0)) << "%)</strong><div class=\"muted\">UI &amp; viewport scale (75%&ndash;200%)</div></div><div style=\"display:flex;gap:6px;flex-wrap:wrap;\">";
+    // ===== General =====
+    out << sec_open("general", "General")
+        << "<div class=\"card\"><h2>Search and startup</h2>";
+    {
+        std::string seg = "<div class=\"segmented\" role=\"group\" aria-label=\"Search engine\">";
+        for (const auto& [ek, el] : std::vector<std::pair<std::string, std::string>>{
+                 {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"}}) {
+            const bool on = cfg.search_engine == ek || (ek == "wikipedia" && cfg.search_engine == "wiki");
+            seg += "<button type=\"button\"" + std::string(on ? " class=\"on\"" : "") + " aria-pressed=\"" + (on ? "true" : "false") +
+                   "\" onclick=\"post('cfg_engine:" + ek + "');setTimeout(()=>location.reload(),120);\">" + el + "</button>";
+        }
+        seg += "</div>";
+        out << settings_row("Search engine", "Used by the address bar and the start page search box", "search engine duckduckgo brave startpage wikipedia scholar default", seg)
+            << settings_row("Home page", "The page new windows open on",
+                            "homepage startup start page url",
+                            "<input id=\"cfg-home\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.homepage) + "\" aria-label=\"Home page address\">"
+                            "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_homepage:'+document.getElementById('cfg-home').value)\">Save</button>")
+            << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
+                            "<div data-lang-picker></div>");
+    }
+    out << "</div><div class=\"card\"><h2>Downloads and history</h2>"
+        << settings_row("Downloads", "See saved files and progress (Ctrl+J)", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
+        << settings_row("History", "Browse or clear this session&rsquo;s history (Ctrl+H)", "history clear session", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
+        << settings_row("Share the current page", "Copy the address of the page you are viewing", "share url link copy", "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">Share current URL</button>")
+        << "</div><div class=\"card\"><h2>Updates</h2>"
+        << settings_row("Update automatically", "Verify the SHA-256 checksum and update Prowseir when started from the desktop launcher",
+                        "auto update launcher check updates version",
+                        settings_switch("cfg_auto_update", cfg.auto_update_enabled, "Update automatically") +
+                            "<button type=\"button\" class=\"btn\" onclick=\"post('check_updates')\">Check for updates now</button>")
+        << "</div></section>";
+
+    // ===== Appearance =====
+    out << sec_open("appearance", "Appearance")
+        << "<div class=\"card\" id=\"themes\" data-keywords=\"theme colours colors dark light palette preview\"><h2>Theme</h2>"
+        << "<p class=\"muted\">Click a theme to apply it live. Hover to preview it here.</p>"
+        << "<div class=\"theme-preview\" id=\"theme-preview\" data-active='" << pal_json(pal) << "' style=\"--pv-bg:" << pal.bg << ";--pv-bar:" << pal.bar << ";--pv-card:" << pal.card
+        << ";--pv-fg:" << pal.fg << ";--pv-muted:" << pal.muted << ";--pv-border:" << pal.border << ";--pv-accent:" << pal.accent << "\" aria-hidden=\"true\">"
+        << "<div class=\"pv-tabs\"><i class=\"on\"></i><i></i><i></i></div><div class=\"pv-bar\"><b></b><b></b><span></span></div>"
+        << "<div class=\"pv-page\"><strong>Live preview</strong><em></em><em></em><u></u></div></div>"
+        << "<div class=\"theme-grid\">";
+    if (cfg.beta.active() && !beta::preset_theme_code(cfg.beta.preset).empty()) {
+        out << "<div class=\"theme-tile" << (cfg.theme_follows_reskin ? " on" : "") << "\" role=\"button\" tabindex=\"0\" data-pal='" << pal_json(pal)
+            << "' onclick=\"post('cfg_theme:reskin')\"><div class=\"theme-tile-head\"><span class=\"theme-tile-name\">Reskin&rsquo;s own colours</span>"
+            << (cfg.theme_follows_reskin ? "<span class=\"pill accent\">Active</span>" : "") << "</div>"
+            << "<span class=\"muted\">Colours that come with " << html_escape(reskin_display_name(cfg.beta.preset)) << ". Picking any other theme keeps it when you switch reskins.</span></div>";
+    }
+    auto theme_tile = [&](const std::string& key, const std::string& label, const ThemePalette& tp, bool active, const std::string& share_code) {
+        out << "<div class=\"theme-tile" << (active ? " on" : "") << "\" role=\"button\" tabindex=\"0\" data-pal='" << pal_json(tp) << "' onclick=\"post('cfg_theme:" << key << "')\""
+            << (active ? " aria-pressed=\"true\"" : "") << "><div class=\"theme-tile-head\"><span class=\"theme-tile-name\">" << html_escape(label) << "</span>"
+            << (active ? "<span class=\"pill accent\">Active</span>" : "") << "</div><div class=\"swatches\" aria-hidden=\"true\">";
+        for (const std::string& c : {tp.bg, tp.bar, tp.fg, tp.accent, tp.ok, tp.danger}) out << "<i style=\"background:" << c << "\"></i>";
+        out << "</div><div class=\"theme-tile-foot\"><span class=\"muted\">" << html_escape(key) << "</span>"
+            << "<button type=\"button\" class=\"btn btn-sm\" data-share=\"" << html_escape(share_code)
+            << "\" onclick=\"event.stopPropagation();copyThemeCode(this.dataset.share,this)\">Copy code</button></div></div>";
+    };
+    for (const auto& [tk, tl] : UserConfig::all_themes()) {
+        UserConfig tmp = cfg;
+        tmp.set_theme_by_name(tk);
+        theme_tile(tk, tl, tmp.palette(), cfg.theme_name() == tk, cfg.export_preset_share_code(tk));
+    }
+    if (cfg.has_custom_theme) theme_tile("custom", cfg.custom_theme_label, with_derived_colors(cfg.custom_palette), cfg.theme_name() == "custom", cfg.export_custom_theme_share_code());
+    out << "</div></div>"
+        << build_reskins_settings_pane_html(cfg)
+        << "<div class=\"card\" id=\"corners\" data-keywords=\"corners square round angled shape\"><h2>Corners</h2>"
+        << "<p class=\"muted\">Shape of every corner in the browser: tabs, buttons, the address bar, menus and these pages. Theme default keeps each theme&rsquo;s own corners.</p>"
+        << "<div class=\"segmented\" role=\"group\" aria-label=\"Corner style\">";
+    for (const auto& [ck, cl] : corners::styles()) {
+        const bool on = (cfg.corner_style == ck);
+        out << "<a" << (on ? " class=\"on\" aria-current=\"true\"" : "") << " href=\"horeyeus://settings/?tab=themes&amp;corners=" << ck << "#corners\">" << html_escape(cl) << "</a>";
+    }
+    out << "</div></div><div class=\"card\"><h2>Display</h2>"
+        << "<div class=\"row\" data-keywords=\"window scale size ui zoom interface\"><div><span class=\"row-title\">Window scale (" << static_cast<int>(std::round(cfg.ui_scale * 100.0)) << "%)</span>"
+        << "<span class=\"row-desc\">Size of the browser interface, 75% to 200%</span></div><div class=\"row-ctl\"><div class=\"segmented\" role=\"group\" aria-label=\"Window scale\">";
     for (int spct : {75, 85, 100, 125, 150, 175, 200}) {
-        out << "<button class=\"btn" << (static_cast<int>(std::round(cfg.ui_scale * 100.0)) == spct ? " btn-accent" : "") << "\" onclick=\"post('priv_scale:" << spct << "')\">" << spct << "%</button>";
+        const bool on = static_cast<int>(std::round(cfg.ui_scale * 100.0)) == spct;
+        out << "<button type=\"button\"" << (on ? " class=\"on\"" : "") << " aria-pressed=\"" << (on ? "true" : "false") << "\" onclick=\"post('priv_scale:" << spct << "')\">" << spct << "%</button>";
     }
-    out << "</div></div></div>";
+    out << "</div></div></div></div>"
+        << "<div class=\"card\" data-keywords=\"custom theme studio create colours\"><h2>Custom theme studio</h2>"
+        << "<div class=\"field\"><span>Theme name</span><input id=\"ct-name\" class=\"ctl-wide\" type=\"text\" value=\"" << html_escape(cfg.has_custom_theme ? cfg.custom_theme_label : "Midnight Gold") << "\"></div>"
+        << "<div class=\"studio\">"
+        << "<label>Background <input id=\"ct-bg\" type=\"color\" value=\"" << pal.bg << "\"></label>"
+        << "<label>Bar <input id=\"ct-bar\" type=\"color\" value=\"" << pal.bar << "\"></label>"
+        << "<label>Text <input id=\"ct-fg\" type=\"color\" value=\"" << pal.fg << "\"></label>"
+        << "<label>Accent <input id=\"ct-acc\" type=\"color\" value=\"" << pal.accent << "\"></label>"
+        << "<label>OK <input id=\"ct-ok\" type=\"color\" value=\"" << pal.ok << "\"></label>"
+        << "<label>Warning <input id=\"ct-danger\" type=\"color\" value=\"" << pal.danger << "\"></label>"
+        << "<label>Border <input id=\"ct-border\" type=\"color\" value=\"" << pal.border << "\"></label></div>"
+        << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"saveCustomTheme()\">Save and apply custom theme</button></div>"
+        << "<div class=\"card\" data-keywords=\"share import export ptheme theme code market publish\"><h2>Share or import a theme</h2>"
+        << "<p class=\"muted\">Share code for the active theme (<strong>" << html_escape(cfg.theme_display_label()) << "</strong>). Paste it in chat, the forum or the market.</p>"
+        << "<div class=\"field\"><input id=\"theme-share-active\" type=\"text\" readonly aria-label=\"Share code\" value=\"" << html_escape(cfg.export_theme_share_code()) << "\"></div>"
+        << "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-ok\" onclick=\"copyThemeCode(ACTIVE_THEME_SHARE,this)\">Copy share code</button>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"exportPthemeFile()\">Export .ptheme file</button>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"exportThemeJsonFile()\">Export .json theme</button>"
+        << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"shareThemeToStore()\">Publish theme to the market</button></div>"
+        << "<div class=\"field\" style=\"margin-top:16px\"><span>Paste a PTHEME1 code or load a .ptheme file to apply it immediately</span>"
+        << "<input id=\"theme-share-in\" type=\"text\" placeholder=\"PTHEME1:...\"></div>"
+        << "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"applySharedThemeInput()\">Install from code</button>"
+        << "<label class=\"btn file-btn\">Load .ptheme<input type=\"file\" accept=\".ptheme,.txt,.json\" onchange=\"loadPthemeFile(this)\"></label></div></div>"
+        << "</section>";
+
+    // ===== Privacy and security =====
+    out << sec_open("privacy", "Privacy and security")
+        << "<div class=\"card\"><h2>Tracking protection</h2>"
+        << settings_row("Strict third-party tracker blocking", "Turn on ITP and block third-party cookies every time the browser starts (off by default)",
+                        "tracker blocking strict itp cookies shield third party",
+                        settings_switch("cfg_strict_trk", cfg.strict_tracker_block_on_start, "Strict third-party tracker blocking"))
+        << settings_row("Strip tracking parameters from links", "Remove utm_*, fbclid, gclid, msclkid, igshid, yclid and mc_* tags when you navigate (off by default)",
+                        "strip tracking parameters utm fbclid gclid clean urls",
+                        settings_switch("cfg_cleantrack", cfg.strip_tracking_params, "Strip tracking parameters from links"))
+        << "</div><div class=\"card\"><h2>Privacy suite (all off by default)</h2>"
+        << settings_row("Isolate tabs", "Open each tab in its own isolated session", "isolation isolate tabs iso sessions",
+                        settings_msg_switch("priv_isolate_toggle", cfg.isolate_tabs, "Isolate tabs"))
+        << settings_row("Route the whole browser through Tor", "Needs a Tor daemon or Tor Browser on the SOCKS5 port below", "tor onion proxy socks whole browser",
+                        settings_msg_switch("priv_tor_browser_toggle", cfg.tor_whole_browser, "Route the whole browser through Tor"))
+        << settings_row("Block JavaScript", "Stop scripts on web pages (many sites will not work)", "javascript js blocker scripts",
+                        settings_msg_switch("priv_js_toggle", cfg.js_blocker_enabled, "Block JavaScript"))
+        << settings_row("Tor SOCKS5 port (" + std::to_string(cfg.tor_socks_port) + ")", "9050 for the system Tor daemon, 9150 for Tor Browser", "tor port socks 9050 9150",
+                        "<input id=\"cfg-tor-port\" class=\"ctl-short\" type=\"text\" value=\"" + std::to_string(cfg.tor_socks_port) + "\" aria-label=\"Tor SOCKS5 port\">"
+                        "<button type=\"button\" class=\"btn" + std::string(cfg.tor_socks_port == 9050 ? " btn-primary" : "") + "\" onclick=\"post('cfg_tor_port:9050')\">9050</button>"
+                        "<button type=\"button\" class=\"btn" + std::string(cfg.tor_socks_port == 9150 ? " btn-primary" : "") + "\" onclick=\"post('cfg_tor_port:9150')\">9150</button>"
+                        "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_tor_port:'+document.getElementById('cfg-tor-port').value)\">Save port</button>")
+        << "</div>";
     {
         // Site modes: how typed links to each site open (isolated / Tor / standard).
         site_modes::Rules rules;
         rules.load(UserConfig::data_root_dir());
-        out << "<div class=\"card\" id=\"site-modes\"><h2>Site modes</h2>"
-            << "<div class=\"muted\" style=\"margin-bottom:10px;\">When you type a link, a site with a mode opens that way automatically. "
-            << "Sites you have never visited can ask first (isolated, Tor or standard).</div>"
-            << "<div class=\"row\"><div><strong>Ask for new sites</strong><div class=\"muted\">Only for typed links to sites you have never visited</div></div>"
-            << "<button class=\"btn" << (rules.ask ? " btn-accent" : "") << "\" onclick=\"post('site_ask:" << (rules.ask ? "0" : "1") << "')\">"
-            << (rules.ask ? "ON" : "OFF") << "</button></div>";
-        if (rules.sites.empty()) out << "<div class=\"muted\" style=\"margin:8px 0\">No site modes yet.</div>";
+        out << "<div class=\"card\" id=\"site-modes\" data-keywords=\"site modes isolated tor standard\"><h2>Site modes</h2>"
+            << "<p class=\"muted\">When you type a link, a site with a mode opens that way automatically. Sites you have never visited can ask first (isolated, Tor or standard).</p>"
+            << settings_row("Ask for new sites", "Only for typed links to sites you have never visited", "site modes ask new sites",
+                            settings_msg_switch(std::string("site_ask:") + (rules.ask ? "0" : "1"), rules.ask, "Ask for new sites"));
+        if (rules.sites.empty())
+            out << "<div class=\"row\" data-keywords=\"site modes\"><div><span class=\"row-title\">No site modes yet</span></div></div>";
         for (const auto& [host, mode] : rules.sites) {
-            out << "<div class=\"row\"><div><strong>" << html_escape(host) << "</strong><div class=\"muted\">"
-                << html_escape(site_modes::mode_label(mode)) << " (also covers its subdomains)</div></div><div>";
+            std::string ctl = "<div class=\"segmented\" role=\"group\" aria-label=\"Mode for " + html_escape(host) + "\">";
             for (const auto& [m, lbl] : {std::pair<const char*, const char*>{"iso", "Isolated"}, {"tor", "Tor"}, {"std", "Standard"}}) {
-                out << "<button class=\"btn" << (mode == m ? " btn-accent" : "") << "\" onclick=\"post('site_mode_set:" << html_escape(host) << "=" << m << "')\">"
-                    << lbl << "</button> ";
+                ctl += std::string("<button type=\"button\"") + (mode == m ? " class=\"on\" aria-pressed=\"true\"" : " aria-pressed=\"false\"") + " onclick=\"post('site_mode_set:" + html_escape(host) + "=" + m + "')\">" + lbl + "</button>";
             }
-            out << "<button class=\"btn btn-del\" onclick=\"post('site_mode_del:" << html_escape(host) << "')\">Remove</button></div></div>";
+            ctl += "</div><button type=\"button\" class=\"btn btn-del\" onclick=\"post('site_mode_del:" + html_escape(host) + "')\">Remove</button>";
+            out << settings_row(html_escape(host), html_escape(site_modes::mode_label(mode)) + " (also covers its subdomains)", "site modes " + host, ctl);
         }
-        out << "<div class=\"row\"><div><strong>Add a site</strong><div class=\"muted\">e.g. example.com</div></div><div>"
-            << "<input id=\"sm-host\" type=\"text\" placeholder=\"example.com\" style=\"max-width:220px\"> "
-            << "<select id=\"sm-mode\"><option value=\"iso\">Isolated</option><option value=\"tor\">Tor</option><option value=\"std\">Standard</option></select> "
-            << "<button class=\"btn\" onclick=\"var h=document.getElementById('sm-host').value.trim().replace(/^https?:\\/\\//,'').split('/')[0];"
-            << "if(h)post('site_mode_set:'+h+'='+document.getElementById('sm-mode').value)\">Add</button></div></div></div>";
+        out << settings_row("Add a site", "For example example.com", "site modes add",
+                            "<input id=\"sm-host\" class=\"ctl-mid\" type=\"text\" placeholder=\"example.com\" aria-label=\"Site\">"
+                            "<select id=\"sm-mode\" class=\"ctl-short\" aria-label=\"Mode\"><option value=\"iso\">Isolated</option><option value=\"tor\">Tor</option><option value=\"std\">Standard</option></select>"
+                            "<button type=\"button\" class=\"btn\" onclick=\"var h=document.getElementById('sm-host').value.trim().replace(/^https?:\\/\\//,'').split('/')[0];"
+                            "if(h)post('site_mode_set:'+h+'='+document.getElementById('sm-mode').value)\">Add</button>")
+            << "</div>";
     }
-    out << "</div>";
+    out << build_saved_sites_settings_section(pm) << "</section>";
 
-    // === PANE 3: ACCOUNT (UNIFIED FORUM & PROJECT ACCOUNT) ===
-    out << "<div id=\"pane-account\" class=\"pane" << (active_tab == "account" ? " active" : "") << "\">"
-        << "<div class=\"card\"><h2>Unified Prowseir Project &amp; Forum Account</h2>";
+    // ===== Tabs and browsing =====
+    out << sec_open("browsing", "Tabs and browsing")
+        << "<div class=\"card\"><h2>Tabs and windows</h2>"
+        << settings_row("Allow pop-up windows", "Let websites open native pop-up windows (window.open and target=_blank)", "popups pop-up windows blocker",
+                        settings_switch("cfg_popups", cfg.allow_popups, "Allow pop-up windows"))
+        << settings_row("Split-screen tabs", "View two tabs side by side (Ctrl+\\)", "split screen tabs side by side",
+                        "<button type=\"button\" class=\"btn\" onclick=\"post('split_toggle')\">Toggle split screen</button>")
+        << settings_row("Default page zoom (" + std::to_string(zoom_pct) + "%)", "Applied to new tabs", "zoom page size default", [&] {
+               std::string seg = "<div class=\"segmented\" role=\"group\" aria-label=\"Default page zoom\">";
+               for (int z : {80, 90, 100, 110, 125, 150}) {
+                   const bool on = zoom_pct == z;
+                   seg += std::string("<button type=\"button\"") + (on ? " class=\"on\"" : "") + " aria-pressed=\"" + (on ? "true" : "false") + "\" onclick=\"post('cfg_zoom:" + std::to_string(z) + "')\">" + std::to_string(z) + "%</button>";
+               }
+               return seg + "</div>";
+           }())
+        << "</div><div class=\"card\"><h2>Media</h2>"
+        << settings_row("Smooth media playback", "GPU video compositing, MediaSource, WebAudio, WebGL, accelerated canvas and smooth scrolling", "media video smooth playback gpu mse webgl",
+                        settings_switch("cfg_smooth_media", cfg.smooth_media_playback, "Smooth media playback"))
+        << settings_row("Full-screen videos automatically", "Off by default so videos play inline. Turn on to expand playing videos automatically", "auto fullscreen full-screen video",
+                        settings_switch("cfg_autofs", cfg.auto_fullscreen_videos, "Full-screen videos automatically"))
+        << "</div><div class=\"card\"><h2>Power users</h2>"
+        << settings_row("Vim-style command prompt", "Press : to open a command bar. Off by default; every action is also in the menu and Settings",
+                        "vim command prompt keyboard power user",
+                        settings_switch("cfg_vim_mode", cfg.vim_mode_enabled, "Vim-style command prompt"))
+        << settings_row("Web inspector", "Inspect DOM, network and console on the active tab (F12 or Ctrl+Shift+I)", "devtools developer inspector f12",
+                        "<button type=\"button\" class=\"btn btn-primary\" onclick=\"post('devtools')\">Open developer tools</button>")
+        << "</div></section>";
+
+    // ===== Account and sync =====
+    out << sec_open("account", "Account and sync") << "<div class=\"card\" data-keywords=\"account sign in sync forum karma\"><h2>Prowseir account</h2>";
     if (acc.is_signed_in()) {
-        out << "<div class=\"row\"><div><strong>Signed in as @" << html_escape(acc.username) << "</strong> "
-            << "<span class=\"badge badge-ok\">ACTIVE SESSION</span> "
-            << "<span class=\"badge badge-acc\">Karma: " << acc.karma << "</span>"
-            << "<div class=\"muted\" style=\"margin-top:6px;\">Your account stays signed in across this Browser, the Website, Extensions Market, and Community Forum.</div></div>"
-            << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
-            << "<a class=\"btn btn-accent\" href=\"horeyeus://account/\">MANAGE ACCOUNT</a>"
-            << "<a class=\"btn btn-ok\" href=\"horeyeus://forum/\">OPEN FORUM</a>"
-            << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('account_signout:')\">SIGN OUT</button>"
-            << "</div></div>";
+        out << "<div class=\"row\"><div><span class=\"row-title\">Signed in as @" << html_escape(acc.username) << "</span>"
+            << "<span class=\"row-desc\"><span class=\"pill ok\">Active session</span> <span class=\"pill accent\">Karma: " << acc.karma << "</span></span>"
+            << "<span class=\"row-desc\">Your account stays signed in across this browser, the website, the extensions market and the community forum.</span></div>"
+            << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"horeyeus://account/\">Manage account</a><a class=\"btn btn-ok\" href=\"horeyeus://forum/\">Open forum</a>"
+            << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('account_signout:')\">Sign out</button></div></div>";
     } else {
-        out << "<div class=\"row\"><div><strong>Not signed in yet</strong>"
-            << "<div class=\"muted\" style=\"margin-top:4px;\">Use your Forum username + password (no email or phone) across the whole project and inside Prowseir.</div></div>"
-            << "<a class=\"btn btn-accent\" href=\"horeyeus://account/\">SIGN IN OR CREATE ACCOUNT &rarr;</a></div>";
+        out << "<div class=\"row\"><div><span class=\"row-title\">Not signed in yet</span>"
+            << "<span class=\"row-desc\">Use your forum username and password (no email or phone) across the whole project and inside Prowseir.</span></div>"
+            << "<a class=\"btn btn-primary\" href=\"horeyeus://account/\">Sign in or create an account</a></div>";
     }
-    out << "</div></div>";
+    out << "</div></section>";
 
-    out << build_reskins_settings_pane_html(cfg, active_tab == "reskins");
-    if (beta::dev_enabled()) out << build_beta_settings_pane_html(cfg, active_tab == "beta");
-
-    // === PANE: SHORTCUTS (rebindable, several per action; recorded natively, no bridge payloads) ===
-    {
-        keybinds::Keymap km;
-        km.load(UserConfig::data_root_dir());
-        out << "<div id=\"pane-shortcuts\" class=\"pane" << (active_tab == "shortcuts" ? " active" : "") << "\">"
-            << "<div class=\"card\"><h2>Keyboard shortcuts</h2>"
-            << "<div class=\"muted\" style=\"margin-bottom:12px;\">Every action can have several shortcuts. Press <strong>+ Add</strong>, then press the keys "
-            << "(Esc cancels). A quick tap on a single modifier, such as Right Shift, also works. A shortcut already used elsewhere moves to the new action. "
-            << "Ctrl+1&hellip;9 always jump to a tab.</div>"
-            << "<button class=\"btn btn-del\" onclick=\"post('kb_reset_all')\">RESET ALL TO DEFAULTS</button></div>"
-            << "<div class=\"card\">";
-        for (const auto& a : keybinds::actions()) {
-            const auto list = km.combos(a.id);
-            out << "<div class=\"row\"><div><strong>" << html_escape(a.label) << "</strong>";
-            if (km.overrides.count(a.id)) out << "<div class=\"muted\">Changed</div>";
-            out << "</div><div style=\"display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end\">";
-            if (list.empty()) out << "<span class=\"muted\">No shortcut</span>";
-            for (const auto& c : list) {
-                out << "<span class=\"badge\" translate=\"no\" style=\"display:inline-flex;gap:6px;align-items:center\"><kbd>" << html_escape(keybinds::display(c)) << "</kbd>"
-                    << "<button type=\"button\" class=\"btn\" style=\"padding:0 6px;font-size:10px\" title=\"Remove\" onclick=\"post('kb_del:" << a.id << "|" << html_escape(c) << "')\">&times;</button></span>";
-            }
-            out << "<button class=\"btn\" onclick=\"post('kb_record:" << a.id << "')\">+ Add</button>";
-            if (km.overrides.count(a.id)) out << "<button class=\"btn\" onclick=\"post('kb_reset:" << a.id << "')\">Reset</button>";
-            out << "</div></div>";
-        }
-        out << "</div></div>";
-    }
-
-    // === PANE 4: ADVANCED (CONFIG + COLLAPSED OPTIONAL VIM MODE) ===
-    out << "<div id=\"pane-advanced\" class=\"pane" << (active_tab == "advanced" ? " active" : "") << "\">"
-        << "<div class=\"card\"><h2>Export &amp; Import Config (config.ini)</h2>"
-        << "<div class=\"muted\" style=\"margin-bottom:8px;\">Reflects browser settings above (strictly excludes account credentials). Export to save/share your setup, or edit &amp; import to apply immediately.</div>"
-        << "<textarea id=\"cfg-export-box\" style=\"min-height:150px;\">" << html_escape(cfg_export_text) << "</textarea>"
-        << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;\">"
-        << "<button class=\"btn btn-ok\" onclick=\"downloadConfigIni()\">EXPORT CONFIG (.INI)</button>"
-        << "<label class=\"btn\" style=\"cursor:pointer;\">IMPORT .INI FILE<input type=\"file\" accept=\".ini,.cfg,.txt\" style=\"display:none;\" onchange=\"loadConfigIniFile(this)\"></label>"
-        << "<button class=\"btn btn-accent\" onclick=\"importConfigIni()\">IMPORT / APPLY CONFIG</button>"
-        << "<span class=\"muted\" style=\"align-self:center;\">Active file: " << html_escape(cfg.config_path()) << "</span>"
-        << "</div></div>"
-        << "<div class=\"card\"><details><summary style=\"cursor:pointer;font-weight:bold;color:" << pal.accent << ";\">Advanced Keyboard Command Prompt (Optional &mdash; Off by Default)</summary>"
-        << "<div class=\"row\" style=\"margin-top:10px;\"><div><strong>Enable Optional Vim-Style ':' Prompt</strong><div class=\"muted\">Power-user shortcut disabled by default; every action is already available cleanly in the top menu and Settings UI.</div></div>"
-        << "<button class=\"btn btn-ok" << (cfg.vim_mode_enabled ? " on" : "")
-        << "\" onclick=\"post('cfg_vim_mode:" << (cfg.vim_mode_enabled ? "0" : "1") << "')\">"
-        << (cfg.vim_mode_enabled ? "VIM ':' MODE: ON" : "VIM ':' MODE: OFF (DEFAULT)") << "</button></div>"
-        << "</details></div></div>";
-
-    // === PANE 5: THEMES ===
-    out << "<div id=\"pane-themes\" class=\"pane" << (active_tab == "themes" ? " active" : "") << "\">"
-        << "<div class=\"card\" id=\"corners\"><h2>Corners</h2>"
-        << "<div class=\"muted\" style=\"margin-bottom:10px;\">Shape of every corner in the browser: tabs, buttons, the address bar, menus and these pages. Theme default keeps each theme's own corners.</div>"
-        << "<div style=\"display:flex;flex-wrap:wrap;gap:8px;\">";
-    for (const auto& [ck, cl] : corners::styles()) {
-        const bool on = (cfg.corner_style == ck);
-        out << "<a class=\"btn" << (on ? " btn-accent" : "") << "\" style=\"text-decoration:none;display:inline-block\" href=\"horeyeus://settings/?tab=themes&amp;corners=" << ck << "#corners\""
-            << (on ? " aria-current=\"true\"" : "") << ">" << html_escape(cl) << (on ? "<span translate=\"no\"> ✓</span>" : "") << "</a>";
-    }
-    out << "</div></div>"
-        << "<div class=\"card\"><h2>Prowseir High-Contrast &amp; Shareable Themes</h2>"
-        << "<div class=\"muted\" style=\"margin-bottom:14px;\">Click any theme to apply live, or copy its 1-line <code>PTHEME1:</code> code to share with anyone. Syncs to the Extensions &amp; Themes Market and Forum.</div>"
-        << "<div class=\"theme-grid\">";
-    if (cfg.beta.active() && !beta::preset_theme_code(cfg.beta.preset).empty()) {
-        out << "<div class=\"theme-card" << (cfg.theme_follows_reskin ? " active" : "") << "\" onclick=\"post('cfg_theme:reskin')\">"
-            << "<div style=\"display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;\"><strong>Reskin's own colours</strong>"
-            << (cfg.theme_follows_reskin ? "<span class=\"badge badge-acc\">ACTIVE</span>" : "<span class=\"muted\">CLICK TO USE</span>")
-            << "</div><div class=\"muted\" style=\"margin-top:6px\">Colours that come with " << html_escape(reskin_display_name(cfg.beta.preset))
-            << ". Picking any other theme keeps it when you switch reskins.</div></div>";
-    }
-    for (const auto& [tk, tl] : UserConfig::all_themes()) {
-        UserConfig tmp = cfg;
-        tmp.set_theme_by_name(tk);
-        ThemePalette tp = tmp.palette();
-        bool active = (cfg.theme_name() == tk);
-        std::string share_code = cfg.export_preset_share_code(tk);
-        out << "<div class=\"theme-card" << (active ? " active" : "")
-            << "\" onclick=\"post('cfg_theme:" << tk << "')\">"
-            << "<div style=\"display:flex;justify-content:space-between;align-items:center;\">"
-            << "<strong>" << html_escape(tl) << "</strong>"
-            << (active ? "<span class=\"badge badge-acc\">ACTIVE</span>" : "<span class=\"muted\">CLICK TO USE</span>")
-            << "</div>"
-            << "<div class=\"swatch-row\">"
-            << "<span class=\"swatch\" style=\"background:" << tp.bg << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << tp.bar << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << tp.fg << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << tp.accent << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << tp.ok << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << tp.danger << "\"></span>"
-            << "</div>"
-            << "<div style=\"display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;\">"
-            << "<span class=\"muted\">Key: <code>" << tk << "</code></span>"
-            << "<button type=\"button\" class=\"btn\" style=\"padding:2px 7px;font-size:10px;\" data-share=\"" << html_escape(share_code)
-            << "\" onclick=\"event.stopPropagation();copyThemeCode(this.dataset.share,this)\">SHARE</button>"
-            << "</div></div>";
-    }
-    if (cfg.has_custom_theme) {
-        const ThemePalette& cp = cfg.custom_palette;
-        bool active = (cfg.theme_name() == "custom");
-        std::string cshare = cfg.export_custom_theme_share_code();
-        out << "<div class=\"theme-card" << (active ? " active" : "")
-            << "\" onclick=\"post('cfg_theme:custom')\">"
-            << "<div style=\"display:flex;justify-content:space-between;align-items:center;\">"
-            << "<strong>" << html_escape(cfg.custom_theme_label) << "</strong>"
-            << (active ? "<span class=\"badge badge-acc\">ACTIVE</span>" : "<span class=\"muted\">SHARED</span>")
-            << "</div>"
-            << "<div class=\"swatch-row\">"
-            << "<span class=\"swatch\" style=\"background:" << cp.bg << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << cp.bar << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << cp.fg << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << cp.accent << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << cp.ok << "\"></span>"
-            << "<span class=\"swatch\" style=\"background:" << cp.danger << "\"></span>"
-            << "</div>"
-            << "<div style=\"display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;\">"
-            << "<span class=\"muted\">Key: <code>custom</code></span>"
-            << "<button type=\"button\" class=\"btn\" style=\"padding:2px 7px;font-size:10px;\" data-share=\"" << html_escape(cshare)
-            << "\" onclick=\"event.stopPropagation();copyThemeCode(this.dataset.share,this)\">SHARE</button>"
-            << "</div></div>";
-    }
-    out << "</div></div>"
-        << "<div class=\"card\"><h2>Share Active Theme or Import Shared Theme (PTHEME1 / .ptheme)</h2>"
-        << "<div class=\"muted\" style=\"margin-bottom:8px;\">Active theme (<strong>" << html_escape(cfg.theme_display_label())
-        << "</strong>) 1-line share code &mdash; paste in chat, forum, or Extensions Market:</div>"
-        << "<input id=\"theme-share-active\" type=\"text\" readonly value=\"" << html_escape(cfg.export_theme_share_code()) << "\" style=\"margin-bottom:8px;\">"
-        << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;\">"
-        << "<button type=\"button\" class=\"btn btn-ok\" onclick=\"copyThemeCode(ACTIVE_THEME_SHARE,this)\">COPY SHARE CODE</button>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"exportPthemeFile()\">EXPORT .PTHEME FILE</button>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"exportThemeJsonFile()\">EXPORT .JSON THEME</button>"
-        << "<button type=\"button\" class=\"btn btn-accent\" onclick=\"shareThemeToStore()\">PUBLISH THEME TO MARKET</button>"
-        << "</div>"
-        << "<div class=\"muted\" style=\"margin-bottom:6px;\">Paste a <code>PTHEME1:...</code> share code or load a <code>.ptheme</code> file to apply immediately:</div>"
-        << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
-        << "<input id=\"theme-share-in\" type=\"text\" placeholder=\"Paste PTHEME1:... code or .ptheme text here...\" style=\"flex:1;min-width:240px;\">"
-        << "<button type=\"button\" class=\"btn btn-accent\" onclick=\"applySharedThemeInput()\">APPLY SHARED THEME</button>"
-        << "<label class=\"btn\" style=\"cursor:pointer;\">LOAD .PTHEME<input type=\"file\" accept=\".ptheme,.txt,.json\" style=\"display:none;\" onchange=\"loadPthemeFile(this)\"></label>"
-        << "</div></div>"
-        << "<div class=\"card\"><h2>Custom Theme Studio (Create &amp; Share)</h2>"
-        << "<div class=\"grid-2\" style=\"margin-bottom:10px;\">"
-        << "<div><div class=\"muted\">Theme Name</div><input id=\"ct-name\" type=\"text\" value=\"" << html_escape(cfg.has_custom_theme ? cfg.custom_theme_label : "Midnight Gold") << "\"></div>"
-        << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;\">"
-        << "<label class=\"muted\">BG <input id=\"ct-bg\" type=\"color\" value=\"" << pal.bg << "\"></label>"
-        << "<label class=\"muted\">BAR <input id=\"ct-bar\" type=\"color\" value=\"" << pal.bar << "\"></label>"
-        << "<label class=\"muted\">TEXT <input id=\"ct-fg\" type=\"color\" value=\"" << pal.fg << "\"></label>"
-        << "<label class=\"muted\">ACCENT <input id=\"ct-acc\" type=\"color\" value=\"" << pal.accent << "\"></label>"
-        << "<label class=\"muted\">OK <input id=\"ct-ok\" type=\"color\" value=\"" << pal.ok << "\"></label>"
-        << "<label class=\"muted\">WARN <input id=\"ct-danger\" type=\"color\" value=\"" << pal.danger << "\"></label>"
-        << "<label class=\"muted\">BORDER <input id=\"ct-border\" type=\"color\" value=\"" << pal.border << "\"></label>"
-        << "</div></div>"
-        << "<button type=\"button\" class=\"btn btn-ok\" onclick=\"saveCustomTheme()\">SAVE &amp; APPLY CUSTOM THEME</button>"
-        << "</div></div>";
-
-    // === PANE 6: EXTENSIONS ===
-    out << "<div id=\"pane-extensions\" class=\"pane" << (active_tab == "extensions" ? " active" : "") << "\">"
-        << "<div class=\"card\"><h2>Extensions &amp; themes</h2>"
-        << "<div class=\"muted\" style=\"margin-bottom:12px;\">Add useful tools and choose where they can run. "
-        << "You can change your choices whenever you like.</div>"
-        << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
-        << "<a class=\"btn btn-ok\" href=\"horeyeus://market/\">OPEN EXTENSIONS &amp; THEMES MARKET</a>"
-        << "<a class=\"btn btn-accent\" href=\"https://horeyeus.com/#docs\">DOCS</a>"
-        << "<a class=\"btn\" href=\"" << html_escape(cfg.forum_url) << "\">OPEN Prowseir FORUM</a>"
-        << "</div></div>"
-        << "<details class=\"card\"><summary>Docs: extension reference</summary>"
+    // ===== Extensions =====
+    out << sec_open("extensions", "Extensions")
+        << "<div class=\"card\" data-keywords=\"extensions themes market store forum docs\"><h2>Extensions and themes</h2>"
+        << "<p class=\"muted\">Add useful tools and choose where they can run. You can change your choices whenever you like.</p>"
+        << "<div class=\"btn-row\"><a class=\"btn btn-ok\" href=\"horeyeus://market/\">Open extensions and themes market</a>"
+        << "<a class=\"btn btn-primary\" href=\"https://horeyeus.com/#docs\">Docs</a>"
+        << "<a class=\"btn\" href=\"" << html_escape(cfg.forum_url) << "\">Open Prowseir forum</a></div></div>"
+        << "<details class=\"card\" data-keywords=\"docs extension reference pext api\"><summary>Docs: extension reference</summary>"
         << "<div class=\"muted\">Every <code>.pext</code> file in <code>" << html_escape(exts.storage_dir()) << "</code> auto-loads on startup and receives <code>horeyeusExt</code>: "
         << "<code>horeyeusExt.appendCSS(css)</code>, <code>horeyeusExt.appendHTML(selector, html)</code>, <code>horeyeusExt.onCleanup(fn)</code>, "
         << "plus <code>window.horeyeusBridge.installExtension(obj)</code> and <code>window.horeyeusBridge.installTheme(code)</code>. "
         << "Download the free <strong>Extension Scaffold (.zip)</strong> on the Extensions Store to start building your own extensions.</div></details>"
-        << "<div class=\"card\"><div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;\"><h2 style=\"margin:0;\">Installed Extensions (" << exts.all().size() + (builtin_passwords ? 1 : 0) << ")</h2>"
-        << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
-        << "<label class=\"btn btn-ok\" style=\"cursor:pointer;\">IMPORT .PEXT / .JSON<input type=\"file\" accept=\".pext,.json,.txt\" style=\"display:none;\" onchange=\"importExtPextFile(this)\"></label>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"exportAllExtJson()\">EXPORT ALL (.JSON)</button>"
-        << "</div></div>";
+        << "<div class=\"card\" data-keywords=\"installed extensions import export\"><div class=\"ext-head\"><h2>Installed extensions (" << exts.all().size() + (builtin_passwords ? 1 : 0) << ")</h2>"
+        << "<div class=\"btn-row\" style=\"margin:0\"><label class=\"btn btn-ok file-btn\">Import .pext / .json<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"exportAllExtJson()\">Export all (.json)</button></div></div>";
 
     if (builtin_passwords) {
         const bool on = cfg.password_manager_enabled;
-        out << "<div class=\"ext-item\" id=\"builtin-passwords\">"
-            << "<div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;\">"
-            << "<div><strong>Password Manager</strong> <span class=\"badge badge-acc\">BUILT-IN</span> "
-            << "<span class=\"badge " << (on ? "badge-ok" : "") << "\">" << (on ? "LIVE ON" : "DISABLED") << "</span></div>"
-            << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
-            << "<button class=\"btn btn-ok" << (on ? " on" : "") << "\" onclick=\"post('pwm_toggle')\">"
-            << (on ? "DISABLE" : "ENABLE") << "</button>";
-        if (on) out << "<a class=\"btn\" href=\"horeyeus://passwords/\">OPEN PASSWORDS</a>";
-        out << "</div></div><div class=\"muted\" style=\"margin-top:6px;\">Saved passwords, encrypted on this computer and "
-            << "filled only when you ask, on https pages of the same site.</div></div>";
+        out << "<div class=\"ext-item\" id=\"builtin-passwords\"><div class=\"ext-head\">"
+            << "<div><strong>Password manager</strong> <span class=\"pill accent\">Built in</span> "
+            << "<span class=\"pill" << (on ? " ok" : "") << "\">" << (on ? "Live" : "Disabled") << "</span></div>"
+            << "<div class=\"btn-row\" style=\"margin:0\"><button class=\"btn btn-ok" << (on ? " on" : "") << "\" onclick=\"post('pwm_toggle')\">"
+            << (on ? "Disable" : "Enable") << "</button>";
+        if (on) out << "<a class=\"btn\" href=\"horeyeus://passwords/\">Open passwords</a>";
+        out << "</div></div><div class=\"muted\">Saved passwords, encrypted on this computer and filled only when you ask, on https pages of the same site.</div></div>";
     }
 
     if (exts.all().empty()) {
-        out << "<div class=\"muted\">No extensions installed yet. Visit the <strong>Extensions Store</strong> or create a live extension below.</div>";
+        out << "<p class=\"muted\">No extensions installed yet. Visit the <strong>Extensions Store</strong> or create a live extension below.</p>";
     } else {
         for (const auto& e : exts.all()) {
-            out << "<div class=\"ext-item\">"
-                << "<div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;\">"
-                << "<div><strong>" << html_escape(e.name) << "</strong> <span class=\"muted\">v" << html_escape(e.version)
-                << " by " << html_escape(e.author) << "</span> "
-                << "<span class=\"badge " << (e.enabled ? "badge-ok" : "") << "\">" << (e.enabled ? "LIVE ON" : "DISABLED") << "</span> "
-                << "<span class=\"badge badge-acc\">" << (e.global ? "GLOBAL (ALL SITES)" : ("SITE: " + html_escape(e.site_pattern))) << "</span></div>"
-                << "<div style=\"display:flex;gap:6px;flex-wrap:wrap;\">"
-                << "<button class=\"btn btn-ok" << (e.enabled ? " on" : "")
-                << "\" onclick=\"post('ext_toggle:" << html_escape(e.id) << "')\">" << (e.enabled ? "DISABLE" : "ENABLE") << "</button>"
+            out << "<div class=\"ext-item\"><div class=\"ext-head\">"
+                << "<div><strong>" << html_escape(e.name) << "</strong> <span class=\"muted\">v" << html_escape(e.version) << " by " << html_escape(e.author) << "</span> "
+                << "<span class=\"pill" << (e.enabled ? " ok" : "") << "\">" << (e.enabled ? "Live" : "Disabled") << "</span> "
+                << "<span class=\"pill accent\">" << (e.global ? "Global (all sites)" : ("Site: " + html_escape(e.site_pattern))) << "</span></div>"
+                << "<div class=\"btn-row\" style=\"margin:0\">"
+                << "<button class=\"btn btn-ok" << (e.enabled ? " on" : "") << "\" onclick=\"post('ext_toggle:" << html_escape(e.id) << "')\">" << (e.enabled ? "Disable" : "Enable") << "</button>"
                 << "<button class=\"btn\" onclick=\"const box=document.getElementById('ed-box-" << html_escape(e.id)
-                << "');box.style.display=box.style.display==='none'?'block':'none';\">EDIT LIVE CODE</button>"
-                << "<button type=\"button\" class=\"btn\" onclick=\"exportExtPext('" << html_escape(e.id) << "')\">EXPORT .PEXT</button>"
-                << "<button class=\"btn btn-del\" onclick=\"post('ext_delete:" << html_escape(e.id) << "')\">REMOVE</button>"
+                << "');box.style.display=box.style.display==='none'?'block':'none';\">Edit live code</button>"
+                << "<button type=\"button\" class=\"btn\" onclick=\"exportExtPext('" << html_escape(e.id) << "')\">Export .pext</button>"
+                << "<button class=\"btn btn-del\" onclick=\"post('ext_delete:" << html_escape(e.id) << "')\">Remove</button>"
                 << "</div></div>"
-                << "<div class=\"muted\" style=\"margin-top:6px;\">" << html_escape(e.description) << "</div>"
-                << "<div id=\"ed-box-" << html_escape(e.id) << "\" style=\"display:none;margin-top:10px;border-top:1px solid " << pal.border << ";padding-top:10px;\">"
-                << "<div style=\"display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px;\">"
-                << "<label><input id=\"ed-global-" << html_escape(e.id) << "\" type=\"checkbox\"" << (e.global ? " checked" : "") << "> Use Globally (All Websites)</label>"
-                << "<input id=\"ed-site-" << html_escape(e.id) << "\" type=\"text\" value=\"" << html_escape(e.site_pattern)
-                << "\" placeholder=\"Specific domain(s), e.g. wikipedia.org\" style=\"max-width:340px;\">"
-                << "</div>"
-                << "<div class=\"muted\">JavaScript (updates live on save):</div>"
-                << "<textarea id=\"ed-js-" << html_escape(e.id) << "\">" << html_escape(e.js_code) << "</textarea>"
-                << "<div class=\"muted\" style=\"margin-top:6px;\">CSS (updates live on save):</div>"
-                << "<textarea id=\"ed-css-" << html_escape(e.id) << "\" style=\"min-height:60px;\">" << html_escape(e.css_code) << "</textarea>"
-                << "<button class=\"btn btn-accent\" style=\"margin-top:8px;\" onclick=\"saveEditedExt('" << html_escape(e.id) << "')\">SAVE &amp; UPDATE LIVE</button>"
+                << "<div class=\"muted\">" << html_escape(e.description) << "</div>"
+                << "<div id=\"ed-box-" << html_escape(e.id) << "\" class=\"ext-edit\" style=\"display:none\">"
+                << "<div class=\"row-ctl\"><label><input id=\"ed-global-" << html_escape(e.id) << "\" type=\"checkbox\"" << (e.global ? " checked" : "") << "> Use globally (all websites)</label>"
+                << "<input id=\"ed-site-" << html_escape(e.id) << "\" class=\"ctl-wide\" type=\"text\" value=\"" << html_escape(e.site_pattern)
+                << "\" placeholder=\"Specific domain(s), e.g. wikipedia.org\" aria-label=\"Site pattern\"></div>"
+                << "<div class=\"field\"><span>JavaScript (updates live on save)</span><textarea id=\"ed-js-" << html_escape(e.id) << "\">" << html_escape(e.js_code) << "</textarea></div>"
+                << "<div class=\"field\"><span>CSS (updates live on save)</span><textarea id=\"ed-css-" << html_escape(e.id) << "\">" << html_escape(e.css_code) << "</textarea></div>"
+                << "<button class=\"btn btn-primary\" onclick=\"saveEditedExt('" << html_escape(e.id) << "')\">Save and update live</button>"
                 << "</div></div>";
         }
     }
 
     out << "</div>"
-        << "<details class=\"card\"><summary>Create an extension</summary>"
-        << "<div class=\"grid-2\" style=\"margin-bottom:8px;\">"
-        << "<div><div class=\"muted\">Name</div><input id=\"nx-name\" type=\"text\" placeholder=\"My Live Tweaker\"></div>"
-        << "<div><div class=\"muted\">Version</div><input id=\"nx-ver\" type=\"text\" value=\"1.0.0\"></div>"
-        << "</div>"
-        << "<div class=\"grid-2\" style=\"margin-bottom:8px;\">"
-        << "<div><div class=\"muted\">Extension ID (optional)</div><input id=\"nx-id\" type=\"text\" placeholder=\"auto-generated\"></div>"
-        << "<div><div class=\"muted\">Suggested Site Pattern (* or domain.com)</div><input id=\"nx-site\" type=\"text\" value=\"*\"></div>"
-        << "</div>"
-        << "<div style=\"margin-bottom:8px;\"><div class=\"muted\">Description</div><input id=\"nx-desc\" type=\"text\" placeholder=\"What does this extension modify?\"></div>"
-        << "<div style=\"margin-bottom:8px;\"><div class=\"muted\">JavaScript Code (appended to site via live bridge)</div>"
+        << "<details class=\"card\" data-keywords=\"create extension new pext code\"><summary>Create an extension</summary>"
+        << "<div class=\"grid-2\"><div class=\"field\"><span>Name</span><input id=\"nx-name\" type=\"text\" placeholder=\"My Live Tweaker\"></div>"
+        << "<div class=\"field\"><span>Version</span><input id=\"nx-ver\" type=\"text\" value=\"1.0.0\"></div>"
+        << "<div class=\"field\"><span>Extension ID (optional)</span><input id=\"nx-id\" type=\"text\" placeholder=\"auto-generated\"></div>"
+        << "<div class=\"field\"><span>Site pattern (* or domain.com)</span><input id=\"nx-site\" type=\"text\" value=\"*\"></div></div>"
+        << "<div class=\"field\"><span>Description</span><input id=\"nx-desc\" type=\"text\" placeholder=\"What does this extension change?\"></div>"
+        << "<div class=\"field\"><span>JavaScript code (added to the site through the live bridge)</span>"
         << "<textarea id=\"nx-js\" placeholder=\"// Example: horeyeusExt.appendCSS('body { outline: 2px solid #FFD400; }');\"></textarea></div>"
-        << "<div style=\"margin-bottom:10px;\"><div class=\"muted\">CSS Code (optional)</div>"
-        << "<textarea id=\"nx-css\" style=\"min-height:64px;\" placeholder=\"/* Optional live CSS */\" ></textarea></div>"
-        << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;\">"
-        << "<button class=\"btn btn-ok\" onclick=\"installLocalExt()\">INSTALL EXTENSION (PROMPT GLOBAL VS SITE)</button>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"exportDraftPext()\">EXPORT DRAFT .PEXT</button>"
-        << "<label class=\"btn btn-accent\" style=\"cursor:pointer;\">IMPORT .PEXT FILE<input type=\"file\" accept=\".pext,.json,.txt\" style=\"display:none;\" onchange=\"importExtPextFile(this)\"></label>"
-        << "</div>"
-        << "</details></div>"
-        << "</div></body></html>";
+        << "<div class=\"field\"><span>CSS code (optional)</span><textarea id=\"nx-css\" placeholder=\"/* Optional live CSS */\"></textarea></div>"
+        << "<div class=\"btn-row\"><button class=\"btn btn-ok\" onclick=\"installLocalExt()\">Install extension</button>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"exportDraftPext()\">Export draft .pext</button>"
+        << "<label class=\"btn btn-primary file-btn\">Import .pext file<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label></div>"
+        << "</details></section>";
+
+    // ===== Shortcuts =====
+    {
+        keybinds::Keymap km;
+        km.load(UserConfig::data_root_dir());
+        out << sec_open("shortcuts", "Shortcuts")
+            << "<div class=\"card\" data-keywords=\"keyboard shortcuts keybinds reset\"><h2>Keyboard shortcuts</h2>"
+            << "<p class=\"muted\">Every action can have several shortcuts. Press <strong>+ Add</strong>, then press the keys (Esc cancels). A quick tap on a single modifier, such as Right Shift, also works. "
+            << "A shortcut already used elsewhere moves to the new action. Ctrl+1&hellip;9 always jump to a tab.</p>"
+            << "<button class=\"btn btn-del\" onclick=\"post('kb_reset_all')\">Reset all to defaults</button></div>"
+            << "<div class=\"card\">";
+        for (const auto& a : keybinds::actions()) {
+            const auto list = km.combos(a.id);
+            std::string ctl = "<div class=\"kb-list\">";
+            if (list.empty()) ctl += "<span class=\"muted\">No shortcut</span>";
+            for (const auto& c : list) {
+                ctl += "<span class=\"pill kb-chip\" translate=\"no\"><kbd>" + html_escape(keybinds::display(c)) + "</kbd>"
+                       "<button type=\"button\" class=\"btn btn-ghost\" title=\"Remove\" onclick=\"post('kb_del:" + std::string(a.id) + "|" + html_escape(c) + "')\">&times;</button></span>";
+            }
+            ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_record:" + std::string(a.id) + "')\">+ Add</button>";
+            if (km.overrides.count(a.id)) ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_reset:" + std::string(a.id) + "')\">Reset</button>";
+            ctl += "</div>";
+            out << settings_row(html_escape(a.label), km.overrides.count(a.id) ? "Changed" : "", std::string("shortcut keyboard ") + a.label, ctl);
+        }
+        out << "</div></section>";
+    }
+
+    // ===== Advanced =====
+    out << sec_open("advanced", "Advanced")
+        << "<div class=\"card\"><h2>Performance</h2>"
+        << settings_row("GPU hardware acceleration", "Force WebKit GPU compositing and the DMA-BUF renderer on every page (applies to new tabs and the next launch). Off by default",
+                        "gpu hardware acceleration dma-buf compositing performance",
+                        settings_switch("cfg_hardware", cfg.hardware_acceleration, "GPU hardware acceleration"))
+        << "</div><div class=\"card\"><h2>Service addresses</h2>"
+        << settings_row("Extensions store URL", "", "extensions store url market",
+                        "<input id=\"cfg-store-url\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.extensions_store_url) + "\" aria-label=\"Extensions store URL\">"
+                        "<button class=\"btn\" onclick=\"post('cfg_store_url:'+document.getElementById('cfg-store-url').value)\">Save store URL</button>")
+        << settings_row("Community forum URL", "", "forum community url",
+                        "<input id=\"cfg-forum-url\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.forum_url) + "\" aria-label=\"Community forum URL\">"
+                        "<button class=\"btn\" onclick=\"post('cfg_forum_url:'+document.getElementById('cfg-forum-url').value)\">Save forum URL</button>")
+        << "</div><div class=\"card\" data-keywords=\"config ini export import backup edit raw\"><h2>Export and import config (config.ini)</h2>"
+        << "<p class=\"muted\">Reflects the browser settings on these pages (account credentials are never included). Export to save or share your setup, or edit and import to apply it immediately.</p>"
+        << "<textarea id=\"cfg-export-box\" class=\"ctl-raw\" aria-label=\"config.ini\">" << html_escape(cfg_export_text) << "</textarea>"
+        << "<div class=\"btn-row\"><button class=\"btn btn-ok\" onclick=\"downloadConfigIni()\">Export config (.ini)</button>"
+        << "<label class=\"btn file-btn\">Import .ini file<input type=\"file\" accept=\".ini,.cfg,.txt\" onchange=\"loadConfigIniFile(this)\"></label>"
+        << "<button class=\"btn btn-primary\" onclick=\"importConfigIni()\">Import and apply config</button>"
+        << "<span class=\"muted config-note\">Active file: " << html_escape(cfg.config_path()) << "</span></div></div>";
+    if (beta::dev_enabled()) out << build_beta_settings_pane_html(cfg);
+    out << "</section></main></div></body></html>";
     return out.str();
 }
 
