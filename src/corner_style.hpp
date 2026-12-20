@@ -105,7 +105,7 @@ inline std::string gtk_css(const std::string& style, double ui_scale) {
     // Toolbar controls next to the address bar: rectangles (square), ellipses/pills (round), tight corners
     // (angled). Named explicitly so reskin rules cannot override them; their sizes are left untouched.
     const std::string bar_r = (style == "round") ? "999px" : (std::to_string(r) + "px");
-    css += ".plain-btn, #downloads-btn, #share-btn, #menu-btn, #privacy-btn, #sec-badge, #url-entry, "
+    css += ".plain-btn, .icon-btn, #downloads-btn, #share-btn, #menu-btn, #privacy-btn, #sec-badge, #url-entry, "
            "#downloads-btn.dl-active, #privacy-btn.panel-active { border-radius: " + bar_r + "; }\n";
     return css;
 }

@@ -125,6 +125,7 @@ install: $(TARGET) $(LAUNCHER_TARGET)
 	if [ -f build/horeyeus-udp ]; then install -Dm755 build/horeyeus-udp $(PREFIX)/share/horeyeus-base/horeyeus-udp; fi
 	if [ -f build/chatd ]; then install -Dm755 build/chatd $(PREFIX)/share/horeyeus-base/chatd; fi
 	if [ -f build/app.wasm ]; then install -Dm644 build/app.wasm $(PREFIX)/share/horeyeus-base/app.wasm; fi
+	for f in assets/icons/*.svg; do install -Dm644 $$f $(PREFIX)/share/horeyeus-base/icons/$$(basename $$f); done
 	install -Dm644 assets/horeyeus-base.desktop $(PREFIX)/share/applications/horeyeus-base.desktop
 	install -Dm644 assets/horeyeus-mark.svg $(PREFIX)/share/icons/hicolor/scalable/apps/horeyeus-base.svg
 	@for sz in 48 64 128 256; do \

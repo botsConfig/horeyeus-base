@@ -97,6 +97,9 @@ constexpr int kIdMenuSettings = 2014;
 constexpr int kIdMenuDevtools = 2015;
 constexpr int kIdMenuReopenTab = 2016;
 constexpr int kIdMenuCloseTab = 2017;
+constexpr int kIdMenuZoomIn = 2018;
+constexpr int kIdMenuZoomOut = 2019;
+constexpr int kIdMenuZoomReset = 2020;
 constexpr int kIdMenuChooseReskins = 2099;
 constexpr int kIdMenuReskinBase = 2100;  // + index into beta::presets()
 constexpr UINT kMsgToast = WM_APP + 11;
@@ -132,6 +135,7 @@ struct Chrome {
     COLORREF fg = RGB(255, 255, 255), muted = RGB(182, 191, 204), border = RGB(60, 66, 80), strong = RGB(255, 255, 255);
     COLORREF accent = RGB(255, 212, 0), accent_fg = RGB(0, 0, 0), ok = RGB(0, 255, 102), info = RGB(0, 200, 255);
     COLORREF danger = RGB(255, 51, 85);
+    COLORREF tor = RGB(168, 85, 247), on_ok = RGB(0, 0, 0), on_danger = RGB(255, 255, 255);  // palette tor / on_ok / on_danger
 };
 
 COLORREF hex_rgb(const std::string& s, COLORREF fallback) {
@@ -323,7 +327,9 @@ struct BrowserApp::Impl {
     HWND cmd_edit = nullptr;
     HWND toast_lbl = nullptr;
     HWND engine_lbl = nullptr;  // shown over the page area when WebView2 cannot start
-    HFONT icon_font = nullptr;  // Segoe UI Symbol: the mono fonts lack the arrow/gear/reload glyphs
+    HFONT icon_font = nullptr;  // Segoe Fluent Icons / Segoe MDL2 Assets (else Segoe UI Symbol): the mono fonts lack the glyphs
+    bool icons_fluent = false;  // icon_font is Fluent/MDL2 (Private Use glyphs) and not the Segoe UI Symbol fallback
+    std::map<int, std::wstring> btn_glyph;     // glyph each icon button draws with icon_font
     std::map<int, std::wstring> btn_fallback;  // text label for icon buttons whose glyph icon_font cannot draw
     HFONT mono_font = nullptr;
     HFONT bold_font = nullptr;
@@ -341,6 +347,7 @@ struct BrowserApp::Impl {
     }
     // Homebar geometry (shared by layout() and paint_main()).
     int home_bar_h() const { return px(46); }
+    int tab_bar_h() const { return px(44); }  // tab strip: 44px hit areas (the visible pills are 36px)
     HBRUSH br_bg = nullptr;
     HBRUSH br_bar = nullptr;
     Chrome col;
@@ -417,6 +424,8 @@ struct BrowserApp::Impl {
         col.accent = hex_rgb(p.accent, col.accent); col.accent_fg = hex_rgb(p.accent_fg, col.accent_fg);
         col.ok = hex_rgb(p.ok, col.ok);         col.info = hex_rgb(p.info, col.info);
         col.danger = hex_rgb(p.danger, col.danger);
+        col.tor = hex_rgb(p.tor, col.tor);       col.on_ok = hex_rgb(p.on_ok, col.on_ok);
+        col.on_danger = hex_rgb(p.on_danger, col.on_danger);
         HBRUSH old_bg = br_bg, old_bar = br_bar;
         br_bg = CreateSolidBrush(col.bg);
         br_bar = CreateSolidBrush(col.bar);
@@ -430,24 +439,40 @@ struct BrowserApp::Impl {
         mono_font = make_ui_font(h, FW_NORMAL);
         bold_font = make_ui_font(h, FW_BOLD);
         const int big_h = -static_cast<int>(std::lround(15.0 * sc * dpi / 96.0));
-        const int icon_h = -static_cast<int>(std::lround(20.0 * sc * dpi / 96.0));
+        const int icon_h = -static_cast<int>(std::lround(18.0 * sc * dpi / 96.0));
         url_font = make_face_font(big_h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
-        icon_font = CreateFontW(icon_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Symbol");
-        // Icon buttons fall back to a text label when the font cannot draw the glyph.
+        // Segoe Fluent Icons (Windows 11), then Segoe MDL2 Assets (Windows 10): the same codepoints. Without either,
+        // Segoe UI Symbol draws the old Unicode glyphs; a glyph that font lacks falls back to a text label.
+        icon_font = make_face_font(icon_h, FW_NORMAL, {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"});
+        icons_fluent = false;
         btn_fallback.clear();
+        btn_glyph.clear();
         if (HDC gdc = GetDC(nullptr)) {
-            HGDIOBJ go = SelectObject(gdc, icon_font);
-            struct IconBtn { int id; const wchar_t* glyph; const wchar_t* text; };
-            const IconBtn icons[] = {{kIdBack, L"\x2190", L"<"}, {kIdFwd, L"\x2192", L">"}, {kIdReload, L"\x21BB", L"R"},
-                                     {kIdHome, L"\x2302", L"H"}, {kIdDl, L"\x2193", L"DL"}, {kIdShare, L"\x2197", L"SH"},
-                                     {kIdTheme, L"\x2699", L"SET"}, {kIdMenu, L"\x22EE", L"..."}};
-            for (const IconBtn& ib : icons) {
-                WORD glyph = 0xFFFF;
-                const bool ok = icon_font && GetGlyphIndicesW(gdc, ib.glyph, 1, &glyph, GGI_MARK_NONEXISTING_GLYPHS) == 1 && glyph != 0xFFFF;
-                if (!ok) btn_fallback[ib.id] = ib.text;
+            auto has_glyph = [&](const wchar_t* g) {
+                WORD gi = 0xFFFF;
+                return icon_font && GetGlyphIndicesW(gdc, g, 1, &gi, GGI_MARK_NONEXISTING_GLYPHS) == 1 && gi != 0xFFFF;
+            };
+            HGDIOBJ prev = SelectObject(gdc, icon_font);
+            icons_fluent = has_glyph(L"\xE72B");
+            if (!icons_fluent) {
+                SelectObject(gdc, prev);
+                DeleteObject(icon_font);
+                icon_font = CreateFontW(icon_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI Symbol");
+                SelectObject(gdc, icon_font);
             }
-            SelectObject(gdc, go);
+            struct IconBtn { int id; const wchar_t* fluent; const wchar_t* legacy; const wchar_t* text; };
+            const IconBtn icons[] = {{kIdBack, L"\xE72B", L"\x2190", L"<"}, {kIdFwd, L"\xE72A", L"\x2192", L">"},
+                                     {kIdReload, L"\xE72C", L"\x21BB", L"R"}, {kIdHome, L"\xE80F", L"\x2302", L"H"},
+                                     {kIdDl, L"\xE896", L"\x2193", L"DL"}, {kIdShare, L"\xE72D", L"\x2197", L"SH"},
+                                     {kIdTheme, L"\xE713", L"\x2699", L"SET"}, {kIdMenu, L"\xE712", L"\x22EE", L"..."},
+                                     {kIdBookmark, L"\xE734", L"\x2606", L"*"}, {kIdPrivacy, L"\xEA18", L"\x2625", L"Priv"}};
+            for (const IconBtn& ib : icons) {
+                const wchar_t* g = icons_fluent ? ib.fluent : ib.legacy;
+                if (has_glyph(g)) btn_glyph[ib.id] = g;
+                else btn_fallback[ib.id] = ib.text;
+            }
+            SelectObject(gdc, prev);
             ReleaseDC(nullptr, gdc);
         }
         if (HDC dc = GetDC(nullptr)) {
@@ -553,81 +578,133 @@ struct BrowserApp::Impl {
         }
     }
 
-    // ---- Three-dots menu: same look as Linux (categories on the left, that category's actions on the
-    // right), drawn in the theme colours instead of the classic Windows menu. Items post the same
-    // WM_COMMAND ids the old menu used, so every action keeps its existing handler.
-    struct MenuItem { std::wstring label; bool active = false; int cmd = 0; };
-    struct MenuCat { std::wstring title; std::vector<MenuItem> items; };
+    // ---- Three-dots menu: owner-drawn popup in the theme colours, two columns of groups (New / Page / Library on
+    // the left; Privacy / Appearance / Settings and help on the right). Each group has a header row, groups are
+    // separated by a line, on/off items show a check, shortcuts sit in a right-aligned column. Items post the same
+    // WM_COMMAND ids as before, so every action keeps its existing handler.
+    struct MenuItem {
+        std::wstring label;
+        bool active = false;   // check mark
+        int cmd = 0;           // 0 on a non-header row = plain info text (not clickable)
+        std::wstring keys;     // shortcut text, right-aligned
+        bool header = false;
+        int column = 0;
+    };
     HWND menu_wnd = nullptr;
-    std::vector<MenuCat> menu_cats;
-    int menu_cat = 0, menu_hover_cat = -1, menu_hover_item = -1;
-    int menu_row_h() const { return px(32); }
-    int menu_title_h() const { return px(26); }
-    int menu_cat_w() const { return px(132); }
-    int menu_item_w() const { return px(300); }
+    std::vector<MenuItem> menu_rows;
+    int menu_hover = -1;
+    int menu_item_h() const { return px(32); }
+    int menu_head_h() const { return px(28); }
+    int menu_sep_h() const { return px(9); }
+    int menu_col_w() const { return px(290); }
+    int menu_gap() const { return px(8); }
     int menu_pad() const { return px(8); }
     int menu_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h), px(12)); }
+    int ctl_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h), px(8)); }
 
     void build_menu() {
-        menu_cats.clear();
-        auto cat = [&](const wchar_t* t) { menu_cats.push_back(MenuCat{t, {}}); };
-        auto add = [&](const std::wstring& l, bool on, int cmd) { menu_cats.back().items.push_back(MenuItem{l, on, cmd}); };
-        cat(L"Browser");
-        add(L"New tab", false, kIdMenuNewTab);
-        add(L"Tab isolation [ISO]", false, kIdMenuIso);
-        add(std::wstring(L"Tor mode for the whole browser: ") + (config.tor_whole_browser ? L"ON" : L"OFF"), config.tor_whole_browser, kIdMenuTor);
-        add(L"All settings", false, kIdMenuSettings);
-        cat(L"Tabs");
-        add(L"Reopen closed tab", false, kIdMenuReopenTab);
-        add(L"Close tab", false, kIdMenuCloseTab);
-        cat(L"Page");
+        menu_rows.clear();
+        int column = 0;
+        auto group = [&](const wchar_t* title, int col_index) {
+            column = col_index;
+            MenuItem h;
+            h.label = title;
+            h.header = true;
+            h.column = column;
+            menu_rows.push_back(h);
+        };
+        auto add = [&](const std::wstring& l, bool on, int cmd, const wchar_t* keys = L"") {
+            MenuItem m;
+            m.label = l;
+            m.active = on;
+            m.cmd = cmd;
+            m.keys = keys;
+            m.column = column;
+            menu_rows.push_back(m);
+        };
+        group(L"New", 0);
+        add(L"New tab", false, kIdMenuNewTab, L"Ctrl+T");
+        add(L"Reopen closed tab", false, kIdMenuReopenTab, L"Ctrl+Shift+T");
+        add(L"Close tab", false, kIdMenuCloseTab, L"Ctrl+W");
+
+        group(L"Page", 0);
         // Buttons a narrow window hides from the bar stay one click away here.
         for (int id : homebar_fit_hidden()) {
             if (id == kIdFwd) add(L"Forward", false, kIdFwd);
             else if (id == kIdHome) add(L"Home", false, kIdHome);
-            else if (id == kIdShare) add(L"Share / copy link", false, kIdShare);
-            else if (id == kIdDl) add(L"Downloads", false, kIdDl);
-            else if (id == kIdBookmark) add(bookmarks.is_bookmarked(cur_url()) ? L"Remove bookmark" : L"Bookmark this page", bookmarks.is_bookmarked(cur_url()), kIdBookmark);
-            else if (id == kIdPrivacy) add(L"Privacy shield (trackers & cookies)", false, kIdPrivacy);
         }
+        const bool marked = bookmarks.is_bookmarked(cur_url());
+        add(marked ? L"Remove bookmark" : L"Bookmark this page", marked, kIdBookmark, L"Ctrl+D");
+        add(L"Zoom in", false, kIdMenuZoomIn);
+        add(L"Zoom out", false, kIdMenuZoomOut);
+        add(L"Reset zoom", false, kIdMenuZoomReset);
+        add(L"Print or save as PDF", false, kIdMenuPrint);
+        add(L"Share page\x2026", false, kIdShare);
+
+        group(L"Library", 0);
+        add(L"Bookmarks", false, kIdMenuBm);
+        add(L"History", false, kIdMenuHistory);
+        add(L"Downloads", false, kIdMenuDl);
+        add(L"Notes and mindmap", false, kIdMenuNotes);
+        add(L"Extensions", false, kIdMenuExts);
+
+        group(L"Privacy", 1);
+        add(L"Tab isolation for new tabs", config.isolate_tabs, kIdMenuIso);
+        add(L"Tor for the whole browser", config.tor_whole_browser, kIdMenuTor);
+        add(L"JavaScript blocker", config.js_blocker_enabled, kIdMenuJs);
         const std::string host = PrivacyManager::extract_site_host(cur_url());
         const bool saved = !host.empty() && privacy.is_site_saved(host);
         add(host.empty() ? L"Save site data (open a site first)" : (saved ? L"Stop saving data for " + to_wide(host) : L"Always save data for " + to_wide(host)),
             saved, kIdMenuSaveSite);
-        add(L"Print / save as PDF", false, kIdMenuPrint);
-        cat(L"Privacy");
-        add(std::wstring(L"JavaScript blocker: ") + (config.js_blocker_enabled ? L"ON" : L"OFF"), config.js_blocker_enabled, kIdMenuJs);
-        add(L"Privacy settings", false, kIdPrivacy);
-        cat(L"Library");
-        add(L"Downloads", false, kIdMenuDl);
-        add(L"History", false, kIdMenuHistory);
-        add(L"Bookmarks", false, kIdMenuBm);
-        add(L"Notes & mindmap", false, kIdMenuNotes);
-        add(L"Account", false, kIdMenuAccount);
-        cat(L"Look");
-        add(L"Themes & custom studio", false, kIdMenuThemes);
-        add(L"Extensions", false, kIdMenuExts);
+        add(L"Delete browsing data\x2026", false, kIdPrivacy);
+        {
+            const auto& st = privacy.stats();  // full counts (the bar button shows only the tracker count)
+            add(std::to_wstring(static_cast<unsigned long long>(st.observed_trackers)) + L" trackers seen, " +
+                    std::to_wstring(static_cast<unsigned long long>(st.cookie_count)) + L" cookies",
+                false, 0);
+        }
+
+        group(L"Appearance", 1);
+        add(L"Themes and custom studio", false, kIdMenuThemes);
         const auto& reskins = beta::presets();
         for (size_t i = 0; i < reskins.size(); ++i) {
             const std::string rid = reskins[i].id;
             if (!config.beta.is_installed(rid)) continue;
             const bool on = config.beta.preset == rid || (rid == "classic" && !config.beta.active());
-            add(L"Reskin: " + to_wide(reskin::display_name(rid)), on, kIdMenuReskinBase + static_cast<int>(i));
+            add(to_wide(reskin::display_name(rid)), on, kIdMenuReskinBase + static_cast<int>(i));
         }
-        add(L"Choose reskins...", false, kIdMenuChooseReskins);
-        cat(L"Help");
-        add(L"DevTools inspector", false, kIdMenuDevtools);
-        if (menu_cat < 0 || menu_cat >= static_cast<int>(menu_cats.size())) menu_cat = 0;
+        add(L"Choose reskins\x2026", false, kIdMenuChooseReskins);
+
+        group(L"Settings and help", 1);
+        add(L"All settings", false, kIdMenuSettings);
+        add(L"Account", false, kIdMenuAccount);
+        add(L"DevTools inspector", false, kIdMenuDevtools, L"F12");
+    }
+
+    // Row rectangles (client coordinates) and the popup height.
+    void menu_layout(std::vector<RECT>& rects, int& total_h) const {
+        rects.clear();
+        int y[2] = {menu_pad(), menu_pad()};
+        bool first[2] = {true, true};
+        for (const MenuItem& m : menu_rows) {
+            const int c = m.column ? 1 : 0;
+            if (m.header && !first[c]) y[c] += menu_sep_h();
+            first[c] = false;
+            const int h = m.header ? menu_head_h() : menu_item_h();
+            const int x0 = menu_pad() + c * (menu_col_w() + menu_gap());
+            rects.push_back(RECT{x0, y[c], x0 + menu_col_w(), y[c] + h});
+            y[c] += h;
+        }
+        total_h = std::max(y[0], y[1]) + menu_pad();
     }
 
     void show_menu() {
         if (!menu_wnd || !hwnd) return;
         build_menu();
-        size_t most = 1;
-        for (const auto& c : menu_cats) most = std::max(most, c.items.size());
-        const int pad = menu_pad(), rh = menu_row_h();
-        const int w = pad * 2 + menu_cat_w() + px(9) + menu_item_w();
-        const int h = pad * 2 + std::max(static_cast<int>(menu_cats.size()) * rh, menu_title_h() + static_cast<int>(most) * rh);
+        std::vector<RECT> rr;
+        int h = 0;
+        menu_layout(rr, h);
+        const int w = menu_pad() * 2 + menu_col_w() * 2 + menu_gap();
         RECT br{};
         GetWindowRect(GetDlgItem(hwnd, kIdMenu), &br);
         int x = br.right - w, y = br.bottom + px(4);
@@ -636,7 +713,7 @@ struct BrowserApp::Impl {
             x = std::clamp<int>(x, mi.rcWork.left, std::max<int>(mi.rcWork.left, mi.rcWork.right - w));
             y = std::clamp<int>(y, mi.rcWork.top, std::max<int>(mi.rcWork.top, mi.rcWork.bottom - h));
         }
-        menu_hover_cat = menu_hover_item = -1;
+        menu_hover = -1;
         hide_suggestions();
         SetWindowPos(menu_wnd, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW);
         SetForegroundWindow(menu_wnd);
@@ -649,51 +726,48 @@ struct BrowserApp::Impl {
         if (menu_wnd && IsWindowVisible(menu_wnd)) { ShowWindow(menu_wnd, SW_HIDE); menu_closed_at = GetTickCount64(); }
     }
 
-    // -1/-1: nothing; (cat, -1): a category; (-1, item): an item of the shown category.
-    std::pair<int, int> menu_hit(int mx, int my) const {
-        const int pad = menu_pad(), rh = menu_row_h();
-        if (mx >= pad && mx < pad + menu_cat_w()) {
-            const int i = (my - pad) / std::max(1, rh);
-            if (my >= pad && i < static_cast<int>(menu_cats.size())) return {i, -1};
-            return {-1, -1};
-        }
-        const int x0 = pad + menu_cat_w() + px(9);
-        const int y0 = pad + menu_title_h();
-        if (mx >= x0 && my >= y0 && menu_cat < static_cast<int>(menu_cats.size())) {
-            const int j = (my - y0) / std::max(1, rh);
-            if (j < static_cast<int>(menu_cats[static_cast<size_t>(menu_cat)].items.size())) return {-1, j};
-        }
-        return {-1, -1};
+    // Index into menu_rows of the clickable item under the point, or -1.
+    int menu_hit(int mx, int my) const {
+        std::vector<RECT> rr;
+        int h = 0;
+        menu_layout(rr, h);
+        const POINT pt{mx, my};
+        for (size_t i = 0; i < rr.size() && i < menu_rows.size(); ++i)
+            if (!menu_rows[i].header && menu_rows[i].cmd != 0 && PtInRect(&rr[i], pt)) return static_cast<int>(i);
+        return -1;
     }
 
     void paint_menu(HDC dc, const RECT& rc) {
         fill_rc(dc, rc, col.panel);
         frame_rc(dc, rc, col.border, 1);
-        const int pad = menu_pad(), rh = menu_row_h();
-        for (size_t i = 0; i < menu_cats.size(); ++i) {
-            RECT r{pad, pad + static_cast<int>(i) * rh, pad + menu_cat_w(), pad + static_cast<int>(i + 1) * rh - px(2)};
-            const bool on = static_cast<int>(i) == menu_cat, hov = static_cast<int>(i) == menu_hover_cat;
-            if (on || hov) round_box(dc, r, menu_radius(r.bottom - r.top), col.card, col.border, 1, col.panel);
-            RECT tr{r.left + px(12), r.top, r.right - px(6), r.bottom};
-            draw_text_rc(dc, menu_cats[i].title, tr, (on || hov) ? col.accent : col.muted, bold_font, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
-        }
-        const int sx = pad + menu_cat_w() + px(4);
-        fill_rc(dc, RECT{sx, pad, sx + 1, rc.bottom - pad}, col.border);
-        if (menu_cat >= static_cast<int>(menu_cats.size())) return;
-        const MenuCat& c = menu_cats[static_cast<size_t>(menu_cat)];
-        const int x0 = pad + menu_cat_w() + px(9), x1 = rc.right - pad;
-        draw_text_rc(dc, c.title, RECT{x0 + px(6), pad, x1, pad + menu_title_h()}, col.accent, bold_font, DT_LEFT | DT_VCENTER);
-        for (size_t j = 0; j < c.items.size(); ++j) {
-            const int y = pad + menu_title_h() + static_cast<int>(j) * rh;
-            RECT r{x0, y, x1, y + rh - px(2)};
-            const MenuItem& it = c.items[j];
-            const bool hov = static_cast<int>(j) == menu_hover_item;
-            if (hov || it.active)
-                round_box(dc, r, menu_radius(r.bottom - r.top), hov ? (it.active ? col.ok : col.card) : col.panel,
-                          it.active ? col.ok : col.border, 1, col.panel);
-            const COLORREF tc = it.active ? (hov ? RGB(0, 0, 0) : col.ok) : col.fg;
-            draw_text_rc(dc, it.label, RECT{r.left + px(12), r.top, r.right - px(8), r.bottom}, tc, mono_font,
-                         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        std::vector<RECT> rr;
+        int total = 0;
+        menu_layout(rr, total);
+        bool seen[2] = {false, false};
+        for (size_t i = 0; i < menu_rows.size() && i < rr.size(); ++i) {
+            const MenuItem& it = menu_rows[i];
+            const RECT& r = rr[i];
+            const int c = it.column ? 1 : 0;
+            if (it.header) {
+                if (seen[c]) fill_rc(dc, RECT{r.left + px(8), r.top - px(5), r.right - px(8), r.top - px(4)}, col.border);
+                seen[c] = true;
+                draw_text_rc(dc, it.label, RECT{r.left + px(12), r.top + px(4), r.right - px(8), r.bottom}, col.muted, bold_font,
+                             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+                continue;
+            }
+            seen[c] = true;
+            const bool clickable = it.cmd != 0;
+            const bool hov = clickable && static_cast<int>(i) == menu_hover;
+            if (hov) round_box(dc, r, std::min(corners::native_radius(config.corner_style, r.bottom - r.top), px(8)), col.card, col.card, 1, col.panel);
+            if (it.active)  // check glyph (Fluent/MDL2 E73E, else the Unicode check mark)
+                draw_text_rc(dc, std::wstring(icons_fluent ? L"\xE73E" : L"\x2713"), RECT{r.left + px(6), r.top, r.left + px(28), r.bottom},
+                             col.fg, icon_font ? icon_font : bold_font, DT_CENTER | DT_VCENTER);
+            const int keys_w = it.keys.empty() ? 0 : px(100);
+            draw_text_rc(dc, it.label, RECT{r.left + px(30), r.top, r.right - px(10) - keys_w, r.bottom}, clickable ? col.fg : col.muted,
+                         mono_font, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            if (!it.keys.empty())
+                draw_text_rc(dc, it.keys, RECT{r.right - px(10) - keys_w, r.top, r.right - px(10), r.bottom}, col.muted, mono_font,
+                             DT_RIGHT | DT_VCENTER);
         }
     }
 
@@ -787,23 +861,30 @@ struct BrowserApp::Impl {
             homebar_fit_tier = unscaled >= 1000 ? 0 : unscaled >= 820 ? 1 : unscaled >= 660 ? 2 : 3;
         }
         const std::vector<int> fit_hidden = homebar_fit_hidden();
-        auto fit_off = [&](int id) { return std::find(fit_hidden.begin(), fit_hidden.end(), id) != fit_hidden.end(); };
+        // Share lives in the menu only; Downloads shows once a download exists.
+        auto fit_off = [&](int id) {
+            return id == kIdShare || (id == kIdDl && downloads.empty()) ||
+                   std::find(fit_hidden.begin(), fit_hidden.end(), id) != fit_hidden.end();
+        };
         for (int id : fit_hidden) if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, SW_HIDE);
-        const int tab_h = px(30), home_h = home_bar_h(), btn_h = px(36), gap = px(4);
+        if (HWND c = GetDlgItem(hwnd, kIdShare)) ShowWindow(c, SW_HIDE);
+        if (downloads.empty()) if (HWND c = GetDlgItem(hwnd, kIdDl)) ShowWindow(c, SW_HIDE);
+        const int tab_h = tab_bar_h(), home_h = home_bar_h(), btn_h = px(44), url_h = px(40), gap = px(4);
         const int top_h = tab_h + home_h, bot_h = config.vim_mode_enabled ? 52 : 24;
         const int by = tab_h + (home_h - btn_h) / 2;
+        const int uby = tab_h + (home_h - url_h) / 2;
         MoveWindow(tabbar, 0, 0, w, tab_h, TRUE);
         int x = px(6);
         auto placeL = [&](int id, int bw) { if (fit_off(id)) return; MoveWindow(GetDlgItem(hwnd, id), x, by, bw, btn_h, TRUE); x += bw + gap; };
-        placeL(kIdBack, px(40)); placeL(kIdFwd, px(40)); placeL(kIdReload, px(40)); placeL(kIdHome, px(40));
-        placeL(kIdSec, px(68));
+        placeL(kIdBack, px(44)); placeL(kIdFwd, px(44)); placeL(kIdReload, px(44)); placeL(kIdHome, px(44));
+        placeL(kIdSec, px(92));
         int xr = w - px(6);
         auto placeR = [&](int id, int bw) { if (fit_off(id)) return; xr -= bw; MoveWindow(GetDlgItem(hwnd, id), xr, by, bw, btn_h, TRUE); xr -= gap; };
-        placeR(kIdMenu, px(40)); placeR(kIdTheme, px(40)); placeR(kIdCmdBtn, px(32)); placeR(kIdPrivacy, px(110));
-        placeR(kIdShare, px(40)); placeR(kIdDl, px(40)); placeR(kIdBookmark, px(40));
-        url_outer = RECT{x, by, std::max(x + px(100), xr), by + btn_h};
-        const int eh = std::min(url_text_h, btn_h - 4);
-        MoveWindow(url_edit, url_outer.left + px(8), by + (btn_h - eh) / 2, (url_outer.right - url_outer.left) - px(16), eh, TRUE);
+        placeR(kIdMenu, px(44)); placeR(kIdTheme, px(44)); placeR(kIdCmdBtn, px(44)); placeR(kIdPrivacy, px(64));
+        placeR(kIdShare, px(44)); placeR(kIdDl, px(44)); placeR(kIdBookmark, px(44));
+        url_outer = RECT{x, uby, std::max(x + px(100), xr), uby + url_h};
+        const int eh = std::min(url_text_h, url_h - 4);
+        MoveWindow(url_edit, url_outer.left + px(12), uby + (url_h - eh) / 2, (url_outer.right - url_outer.left) - px(24), eh, TRUE);
 
         int web_h = std::max(100, h - top_h - bot_h);
         RECT wrc{0, top_h, w, top_h + web_h};
@@ -821,12 +902,13 @@ struct BrowserApp::Impl {
         if (!hwnd) return;
         const std::string& u = cur_url();
         sec_kind = (u.rfind("https://", 0) == 0 || is_goudp_url(u)) ? 1 : (u.rfind("http://", 0) == 0 ? 2 : 0);
-        SetWindowTextW(GetDlgItem(hwnd, kIdSec), is_goudp_url(u) ? L"GOUDP"
-                                                 : sec_kind == 1 ? L"HTTPS" : (sec_kind == 2 ? L"HTTP" : L"LOCAL"));
+        SetWindowTextW(GetDlgItem(hwnd, kIdSec), is_goudp_url(u) ? L"goudp"
+                                                 : sec_kind == 1 ? L"Secure" : (sec_kind == 2 ? L"Not secure" : L"Local"));
         SetWindowTextW(GetDlgItem(hwnd, kIdBookmark), bookmarks.is_bookmarked(u) ? L"\x2605" : L"\x2606");
+        // Shield glyph (drawn by draw_item) + the tracker count; the menu shows the full counts. Empty when none seen.
         const auto& st = privacy.stats();
-        std::string pb = "\xE2\x98\xA5 T:" + std::to_string(st.observed_trackers) + " C:" + std::to_string(st.cookie_count);
-        SetWindowTextW(GetDlgItem(hwnd, kIdPrivacy), to_wide(pb).c_str());
+        SetWindowTextW(GetDlgItem(hwnd, kIdPrivacy),
+                       st.observed_trackers ? std::to_wstring(static_cast<unsigned long long>(st.observed_trackers)).c_str() : L"");
         for (int id : {kIdSec, kIdBookmark, kIdPrivacy}) InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
     }
 
@@ -1178,7 +1260,7 @@ struct BrowserApp::Impl {
         if(msg=="tor_direct") {config.tor_whole_browser=false;auto target=tab->pending_tor_url;tab->pending_tor_url.clear();if(!target.empty())navigate(target);return;}
         if(msg=="devtools" || msg=="cfg_devtools") {if(wv())wv()->OpenDevToolsWindow();return;}
         if(msg=="share_url") {copy_text_win32(hwnd,cur_url());set_toast("SHARE LINK COPIED -> "+cur_url());return;}
-        if(msg=="dl_clear_done:") {downloads.clear();navigate("horeyeus://downloads/");return;}
+        if(msg=="dl_clear_done:") {downloads.clear();layout();navigate("horeyeus://downloads/");return;}
         if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate("horeyeus://settings/?tab=privacy");return;}
         if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate("horeyeus://settings/?tab=privacy");return;}
         if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate("horeyeus://settings/?tab=privacy");return;}
@@ -1262,7 +1344,15 @@ struct BrowserApp::Impl {
         else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
             bool install=msg.rfind("ext_install:",0)==0;
             auto ext=ExtensionsManager::parse_json_payload(msg.substr(install?12:9));
-            if(install && MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?").c_str(),L"Prowseir Extension Consent",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+            if(install) {
+                // Yes = apply to all sites, No = only this site, Cancel = do not install (a MessageBox cannot relabel its
+                // buttons, so the choice is spelled out in the text).
+                const int answer=MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?\n\nYes: apply to all sites\nNo: only this site\nCancel: do not install").c_str(),
+                                             L"Prowseir extension",MB_YESNOCANCEL|MB_ICONQUESTION);
+                if(answer!=IDYES && answer!=IDNO)return;
+                ext.global=(answer==IDYES);
+                if(ext.global)ext.site_pattern="*";
+            }
             auto saved=extensions.install_or_update(ext);
             if(saved.id.empty()) {set_toast("Extension save failed");return;}
             if(page_wv())page_wv()->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(),nullptr);
@@ -1580,46 +1670,63 @@ struct BrowserApp::Impl {
     TabGeom tab_geom(int width, int height) const {
         TabGeom g;
         const int n = static_cast<int>(tabs.size());
-        const int x0 = px(4), top = px(2), gap = px(3), plus_w = px(28);
+        const int x0 = px(8), gap = px(4), plus_w = px(44), close_w = px(44);
         int avail = width - 2 * x0 - plus_w - gap;
         int tw = n > 0 ? avail / n - gap : px(120);
-        tw = std::min(px(220), std::max(px(40), tw));
+        tw = std::min(px(220), std::max(px(96), tw));
         int x = x0;
-        const int cs = px(18);
         for (int i = 0; i < n; ++i) {
-            RECT r{x, top, x + tw, height};
+            RECT r{x, 0, x + tw, height};  // whole strip height: 44px hit area; the pill is drawn 4px inside it
             g.tabs.push_back(r);
-            const int cy = top + (height - top - cs) / 2;
-            g.closes.push_back(RECT{r.right - cs - px(4), cy, r.right - px(4), cy + cs});
+            g.closes.push_back(RECT{r.right - close_w, 0, r.right, height});
             x += tw + gap;
         }
-        g.plus = RECT{x, top + px(2), x + plus_w, height - px(2)};
+        g.plus = RECT{x, 0, x + plus_w, height};
         return g;
     }
 
+    // Glyph from icon_font (Fluent/MDL2 codepoint), or the plain text when only the fallback face exists.
+    void draw_glyph(HDC dc, const wchar_t* fluent, const wchar_t* text, const RECT& r, COLORREF c) {
+        if (icons_fluent && icon_font) draw_text_rc(dc, fluent, r, c, icon_font, DT_CENTER | DT_VCENTER);
+        else draw_text_rc(dc, text, r, c, bold_font, DT_CENTER | DT_VCENTER);
+    }
+
     void paint_tabbar(HDC dc, const RECT& rc) {
-        fill_rc(dc, rc, col.bg);
+        fill_rc(dc, rc, col.bar);
         fill_rc(dc, RECT{rc.left, rc.bottom - 1, rc.right, rc.bottom}, col.border);
         const TabGeom g = tab_geom(rc.right - rc.left, rc.bottom - rc.top);
-        const int b3 = px(3);
+        const int inset = px(4);
         for (size_t i = 0; i < tabs.size(); ++i) {
             const bool active = tabs[i].get() == cur;
-            const RECT& r = g.tabs[i];
-            fill_rc(dc, r, active ? col.bg : col.bar);
-            frame_rc(dc, r, active ? col.strong : col.border, 1, true, false);
-            if (active) fill_rc(dc, RECT{r.left, r.top, r.right, r.top + b3}, col.accent);
-            const bool hc = (hover_tab == static_cast<int>(i) && hover_close);
+            const bool hov = hover_tab == static_cast<int>(i);
+            const RECT& hit = g.tabs[i];
+            const RECT pill{hit.left, hit.top + inset, hit.right, hit.bottom - inset};
+            const COLORREF pill_bg = (active || hov) ? col.card : col.bar;
+            if (active) round_box(dc, pill, menu_radius(pill.bottom - pill.top), col.card, col.border, 1, col.bar);
+            else if (hov) round_box(dc, pill, menu_radius(pill.bottom - pill.top), col.card, col.card, 1, col.bar);
+            if (active)  // 2px accent indicator along the bottom of the active pill
+                fill_rc(dc, RECT{pill.left + px(12), pill.bottom - px(2), pill.right - px(12), pill.bottom}, col.accent);
+            int text_left = pill.left + px(12);
+            if (config.tor_whole_browser) {  // 6px status dot: every tab runs under Tor mode
+                const int d = px(6), cy = (pill.top + pill.bottom) / 2;
+                round_box(dc, RECT{text_left, cy - d / 2, text_left + d, cy - d / 2 + d}, d / 2, col.tor, col.tor, 1, pill_bg);
+                text_left += d + px(8);
+            }
             const RECT& c = g.closes[i];
-            if (hc) fill_rc(dc, c, col.danger);
-            draw_text_rc(dc, L"\x00D7", c, hc ? RGB(255, 255, 255) : (active ? col.fg : col.muted), bold_font, DT_CENTER | DT_VCENTER);
+            const bool hc = (hover_tab == static_cast<int>(i) && hover_close);
+            const int cd = px(24);
+            const RECT chip{(c.left + c.right - cd) / 2, (c.top + c.bottom - cd) / 2, (c.left + c.right + cd) / 2, (c.top + c.bottom + cd) / 2};
+            if (hc) round_box(dc, chip, ctl_radius(cd), col.danger, col.danger, 1, pill_bg);
+            draw_glyph(dc, L"\xE8BB", L"\x00D7", c, hc ? col.on_danger : (active ? col.fg : col.muted));
             std::string label = tabs[i]->title.empty() ? tabs[i]->url : tabs[i]->title;
-            RECT tr{r.left + px(8), r.top + b3, c.left - px(2), r.bottom};
+            RECT tr{text_left, pill.top, c.left, pill.bottom};
             draw_text_rc(dc, to_wide(label), tr, active ? col.fg : col.muted, active ? bold_font : mono_font,
                          DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         }
         const bool hp = hover_plus;
-        if (hp) fill_rc(dc, g.plus, col.card);
-        draw_text_rc(dc, L"+", g.plus, hp ? col.fg : col.muted, bold_font, DT_CENTER | DT_VCENTER);
+        if (hp) round_box(dc, RECT{g.plus.left, g.plus.top + inset, g.plus.right, g.plus.bottom - inset},
+                          ctl_radius(g.plus.bottom - g.plus.top - 2 * inset), col.card, col.card, 1, col.bar);
+        draw_glyph(dc, L"\xE710", L"+", g.plus, hp ? col.fg : col.muted);
     }
 
     struct TabHit { int tab = -1; bool close = false; bool plus = false; };
@@ -1648,43 +1755,56 @@ struct BrowserApp::Impl {
         wchar_t buf[128] = {};
         GetWindowTextW(d->hwndItem, buf, 127);
         const bool hot = (hover_btn == id) || (d->itemState & ODS_SELECTED);
-        COLORREF fill = col.bg, line = col.border, text = col.fg;
+        // One neutral look: no fill at rest, card fill on hover, text/icon in the palette fg. Only the security
+        // badge keeps a status colour (ok / danger, muted for local pages).
+        COLORREF fill = hot ? col.card : col.bar, text = col.fg;
         if (id == kIdSec) {
-            COLORREF c = sec_kind == 1 ? col.ok : (sec_kind == 2 ? col.danger : col.accent);
-            fill = col.bg; line = c; text = c;
-        } else if (id == kIdDl) {
-            fill = hot ? col.accent : col.card; line = col.accent; text = hot ? col.accent_fg : col.accent;
-        } else if (id == kIdShare) {
-            fill = hot ? col.info : col.bg; line = col.info; text = hot ? RGB(0, 0, 0) : col.info;
-        } else if (id == kIdMenu) {
-            fill = hot ? col.accent : col.card; line = hot ? col.accent : col.strong; text = hot ? col.accent_fg : col.accent;
-        } else if (id == kIdPrivacy) {
-            fill = hot ? col.ok : col.bg; line = col.ok; text = hot ? RGB(0, 0, 0) : col.ok;
-        } else {
-            const bool bm_on = (id == kIdBookmark) && cur && bookmarks.is_bookmarked(cur->url);
-            if (bm_on) { fill = col.accent; line = col.accent; text = col.accent_fg; }
-            else if (hot) { fill = col.strong; line = col.strong; text = col.bg; }
+            fill = col.bar;
+            text = sec_kind == 1 ? col.ok : (sec_kind == 2 ? col.danger : col.muted);
         }
-        round_box(dc, r, corners::native_radius(config.corner_style, r.bottom - r.top), fill, line, 1, col.bar);
+        round_box(dc, r, ctl_radius(r.bottom - r.top), fill, fill, 1, col.bar);
         HFONT font = bold_font;
         std::wstring label = buf;
         const bool icon_btn = id == kIdBack || id == kIdFwd || id == kIdReload || id == kIdHome || id == kIdBookmark ||
-                              id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu;
+                              id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu || id == kIdPrivacy;
         if (icon_btn) {
             auto fb = btn_fallback.find(id);
-            if (fb != btn_fallback.end()) label = fb->second;
-            else if (icon_font) font = icon_font;
+            if (fb != btn_fallback.end()) {
+                label = fb->second;
+            } else {
+                if (icon_font) font = icon_font;
+                auto gl = btn_glyph.find(id);
+                if (gl != btn_glyph.end() && id != kIdPrivacy) label = gl->second;
+                if (id == kIdBookmark) {
+                    const bool on = cur && bookmarks.is_bookmarked(cur->url);
+                    label = icons_fluent ? (on ? L"\xE735" : L"\xE734") : std::wstring(buf);  // legacy: window text is the star
+                }
+                if (id == kIdPrivacy) {
+                    // Shield glyph, then the tracker count (window text; empty when none seen).
+                    const std::wstring count = buf;
+                    label = (gl != btn_glyph.end()) ? gl->second : std::wstring(L"Priv");
+                    RECT gr = r;
+                    if (!count.empty()) {
+                        gr.right = r.left + px(36);
+                        draw_text_rc(dc, count, RECT{r.left + px(36), r.top, r.right - px(6), r.bottom}, col.muted, bold_font,
+                                     DT_LEFT | DT_VCENTER);
+                    }
+                    draw_text_rc(dc, label, gr, text, font, DT_CENTER | DT_VCENTER);
+                    return;
+                }
+            }
         }
         draw_text_rc(dc, label, r, text, font, DT_CENTER | DT_VCENTER);
     }
 
     void paint_main(HDC dc, const RECT& client) {
         if (is_fullscreen) return;
-        const int tab_h = px(30), home_h = home_bar_h();
+        const int tab_h = tab_bar_h(), home_h = home_bar_h();
         fill_rc(dc, RECT{0, tab_h, client.right, tab_h + home_h}, col.bar);
-        fill_rc(dc, RECT{0, tab_h + home_h - 2, client.right, tab_h + home_h}, col.strong);
+        fill_rc(dc, RECT{0, tab_h + home_h - 1, client.right, tab_h + home_h}, col.border);
+        const bool focused = GetFocus() == url_edit;  // accent only on the address focus ring
         round_box(dc, url_outer, corners::native_radius(config.corner_style, url_outer.bottom - url_outer.top), col.bg,
-                  GetFocus() == url_edit ? col.accent : col.border, 2, col.bar);
+                  focused ? col.accent : col.border, focused ? 2 : 1, col.bar);
     }
 };
 
@@ -1763,26 +1883,21 @@ static LRESULT CALLBACK horeyeus_menu_proc(HWND h, UINT msg, WPARAM wp, LPARAM l
         case WM_MOUSEMOVE: {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
             TrackMouseEvent(&tme);
-            const auto hit = impl->menu_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-            if (hit.first != impl->menu_hover_cat || hit.second != impl->menu_hover_item) {
-                impl->menu_hover_cat = hit.first;
-                impl->menu_hover_item = hit.second;
+            const int hit = impl->menu_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit != impl->menu_hover) {
+                impl->menu_hover = hit;
                 InvalidateRect(h, nullptr, FALSE);
             }
             return 0;
         }
         case WM_MOUSELEAVE:
-            impl->menu_hover_cat = impl->menu_hover_item = -1;
+            impl->menu_hover = -1;
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         case WM_LBUTTONUP: {
-            const auto hit = impl->menu_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-            if (hit.first >= 0) {
-                impl->menu_cat = hit.first;
-                impl->menu_hover_item = -1;
-                InvalidateRect(h, nullptr, FALSE);
-            } else if (hit.second >= 0 && impl->menu_cat < static_cast<int>(impl->menu_cats.size())) {
-                const int cmd = impl->menu_cats[static_cast<size_t>(impl->menu_cat)].items[static_cast<size_t>(hit.second)].cmd;
+            const int hit = impl->menu_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit >= 0 && static_cast<size_t>(hit) < impl->menu_rows.size()) {
+                const int cmd = impl->menu_rows[static_cast<size_t>(hit)].cmd;
                 impl->hide_menu();
                 SetForegroundWindow(impl->hwnd);
                 PostMessageW(impl->hwnd, WM_COMMAND, MAKEWPARAM(cmd, 0), 0);
@@ -2000,7 +2115,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdPrivacy) impl->navigate("horeyeus://settings/?tab=privacy");
             else if (id == kIdCmdBtn) { if (impl->config.vim_mode_enabled) SetFocus(impl->cmd_edit); }
             else if (id == kIdDl) impl->navigate("horeyeus://downloads/");
-            else if (id == kIdShare) { copy_text_win32(hwnd, impl->cur_url()); impl->set_toast("SHARE LINK COPIED -> " + impl->cur_url()); }
+            else if (id == kIdShare) { copy_text_win32(hwnd, impl->cur_url()); impl->set_toast("Link copied: " + impl->cur_url()); }
             else if (id == kIdTheme) impl->navigate("horeyeus://settings/");
             else if (id == kIdMenu) {
                 if (impl->menu_wnd && IsWindowVisible(impl->menu_wnd)) impl->hide_menu();
@@ -2019,6 +2134,13 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 if (host.empty()) impl->set_toast("Open a website first to save site data.");
                 else if (impl->privacy.is_site_saved(host)) { impl->privacy.remove_saved_site(host); impl->set_toast("REMOVED SAVED SITE DATA: " + host); }
                 else { impl->privacy.save_site_data(host, "{}"); impl->set_toast("SAVED SITE DATA FOR: " + host); }
+            }
+            else if (id == kIdMenuZoomIn || id == kIdMenuZoomOut || id == kIdMenuZoomReset) {
+                impl->config.default_zoom = id == kIdMenuZoomReset ? 1.0
+                    : std::clamp(impl->config.default_zoom + (id == kIdMenuZoomIn ? 0.1 : -0.1), 0.5, 2.5);
+                impl->config.save();
+                impl->apply_scale();
+                impl->set_toast("Zoom " + std::to_string(static_cast<int>(std::lround(impl->config.default_zoom * 100))) + "%");
             }
             else if (id == kIdMenuPrint && impl->wv()) impl->wv()->ExecuteScript(L"window.print()", nullptr);
             else if (id == kIdMenuIso) impl->execute_command("isolate");
@@ -2132,10 +2254,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     };
     mkBtn(kIdBack, L"\x2190"); mkBtn(kIdFwd, L"\x2192"); mkBtn(kIdReload, L"\x21BB"); mkBtn(kIdHome, L"\x2302");
     mkBtn(kIdBookmark, L"\x2606"); mkBtn(kIdDl, L"\x2193"); mkBtn(kIdShare, L"\x2197");
-    mkBtn(kIdCmdBtn, L":"); mkBtn(kIdTheme, L"\x2699"); mkBtn(kIdMenu, L"\x22EE"); mkBtn(kIdRunCmd, L"RUN :");
+    mkBtn(kIdCmdBtn, L":"); mkBtn(kIdTheme, L"\x2699"); mkBtn(kIdMenu, L"\x22EE"); mkBtn(kIdRunCmd, L"Run");
     CreateWindowW(L"STATIC", L"LOCAL", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 60, 28,
                   impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdSec)), wc.hInstance, nullptr);
-    CreateWindowW(L"BUTTON", L"\x2625 T:0 C:0", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 100, 28,
+    CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 100, 28,
                   impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdPrivacy)), wc.hInstance, nullptr);
     {
         HWND pb = GetDlgItem(impl_->hwnd, kIdPrivacy);

@@ -874,6 +874,41 @@ inline bool MacPromptUi::prompt(const PromptRequest& request, PromptResult& resu
 }  // namespace mac
 }  // namespace passkeys
 
+// ---- Toolbar and tab-strip helpers: theme palette -> AppKit (redesign step 5) ----
+// "#RRGGBB" -> NSColor; anything else falls back to the system label colour.
+static NSColor* hy_color(const std::string& hex, CGFloat alpha = 1.0) {
+    if (hex.size() != 7 || hex[0] != '#') return [NSColor labelColor];
+    unsigned v = 0;
+    for (size_t k = 1; k < 7; ++k) {
+        const char c = hex[k];
+        const unsigned d = (c >= '0' && c <= '9') ? static_cast<unsigned>(c - '0')
+                                                  : static_cast<unsigned>((c | 0x20) - 'a' + 10) & 0xFu;
+        v = (v << 4) | d;
+    }
+    return [NSColor colorWithSRGBRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0
+                                blue:(v & 0xFF) / 255.0 alpha:alpha];
+}
+
+// SF Symbol (macOS 11+) at `pt` points, medium weight; nil when unavailable (callers keep a text fallback).
+static NSImage* hy_symbol(NSString* name, NSString* desc, CGFloat pt) {
+    if (!name) return nil;
+    if (@available(macOS 11.0, *)) {
+        NSImage* img = [NSImage imageWithSystemSymbolName:name accessibilityDescription:desc];
+        if (!img) return nil;
+        NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration configurationWithPointSize:pt weight:NSFontWeightMedium];
+        NSImage* sized = [img imageWithSymbolConfiguration:cfg];
+        return sized ?: img;
+    }
+    return nil;
+}
+
+// Chrome text face: Inter when installed, else the system font.
+static NSFont* hy_ui_font(CGFloat size) {
+    return [NSFont fontWithName:@"Inter-Medium" size:size]
+               ?: [NSFont fontWithName:@"Inter" size:size]
+               ?: [NSFont systemFontOfSize:size weight:NSFontWeightMedium];
+}
+
 struct BrowserApp::Impl {
     PrivacyManager& privacy;
     BookmarkManager& bookmarks;
@@ -890,6 +925,12 @@ struct BrowserApp::Impl {
     NSLayoutConstraint* cmd_h = nil;
     NSTextField* url_field = nil;
     std::vector<NSButton*> bar_buttons;  // address-bar row buttons, shaped by apply_corner_style()
+    NSButton* downloads_btn = nil;       // hidden until a download exists
+    NSButton* bookmark_btn = nil;        // star / star.fill for the active page
+    NSButton* privacy_btn = nil;         // shield + tracker count
+    NSStackView* tab_strip = nil;        // pill tab strip (the NSTabView only holds the pages)
+    NSLayoutConstraint* strip_h = nil;
+    std::function<void()> refresh_tabs;  // rebuilds the tab strip (set in init_ui)
     NSTextField* cmd_field = nil;
     NSTextField* toast_label = nil;
     NSTabView* tab_view = nil;
@@ -938,6 +979,8 @@ struct BrowserApp::Impl {
         if (!window || in_media_fs == enter) return;
         in_media_fs = enter;
         if (top_bar) [top_bar setHidden:(enter ? YES : NO)];
+        if (tab_strip) [tab_strip setHidden:(enter ? YES : NO)];
+        if (strip_h) strip_h.constant = enter ? 0 : 44;
         if (toast_label) [toast_label setHidden:(enter ? YES : NO)];
         if (cmd_field) [cmd_field setHidden:((enter || !config.vim_mode_enabled) ? YES : NO)];
         if (bar_h) bar_h.constant = enter ? 0 : 46;
@@ -972,7 +1015,7 @@ struct BrowserApp::Impl {
         if (u.empty() && url_field) u = std::string([[url_field stringValue] UTF8String]);
         if (!u.empty()) {
             copy_to_clipboard(u);
-            show_toast("SHARE LINK COPIED -> " + u);
+            show_toast("Link copied: " + u);
         }
     }
 
@@ -983,6 +1026,53 @@ struct BrowserApp::Impl {
             wv.customUserAgent = ua;
             [wv evaluateJavaScript:njs completionHandler:nil];
         }
+        apply_toolbar_colors();
+    }
+
+    // Toolbar and tab strip follow the active theme palette: one neutral icon colour (fg), the accent only on
+    // the active-tab indicator. The window appearance follows the palette so system controls stay readable.
+    void apply_toolbar_colors() {
+        const ThemePalette p = config.palette();
+        if (window) {
+            if (@available(macOS 10.14, *))
+                window.appearance = [NSAppearance appearanceNamed:(p.is_light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua)];
+        }
+        if (top_bar) {
+            top_bar.wantsLayer = YES;
+            top_bar.layer.backgroundColor = hy_color(p.bar).CGColor;
+        }
+        if (tab_strip) {
+            tab_strip.wantsLayer = YES;
+            tab_strip.layer.backgroundColor = hy_color(p.bar).CGColor;
+        }
+        NSColor* fg = hy_color(p.fg);
+        for (NSButton* b : bar_buttons) b.contentTintColor = fg;
+        if (refresh_tabs) refresh_tabs();
+    }
+
+    // Bookmark star, privacy count and downloads button follow the active tab / download list. Main thread only.
+    void update_toolbar_state() {
+        WKWebView* wv = active_view();
+        const std::string u = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
+        if (bookmark_btn) {
+            const bool on = !u.empty() && bookmarks.is_bookmarked(u);
+            NSString* desc = on ? @"Remove bookmark" : @"Add bookmark";
+            NSImage* img = hy_symbol(on ? @"star.fill" : @"star", desc, 18);
+            if (img) bookmark_btn.image = img;
+            else bookmark_btn.title = on ? @"\xE2\x98\x85" : @"\xE2\x98\x86";
+            bookmark_btn.toolTip = desc;
+        }
+        if (privacy_btn) {
+            const auto& st = privacy.stats();
+            const size_t n = st.observed_trackers;
+            NSString* label = n ? [NSString stringWithUTF8String:std::to_string(n).c_str()] : @"";
+            privacy_btn.attributedTitle = [[NSAttributedString alloc] initWithString:label attributes:@{
+                NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold],
+                NSForegroundColorAttributeName: hy_color(config.palette().muted)}];
+            privacy_btn.toolTip = [NSString stringWithUTF8String:("Privacy: " + std::to_string(n) + " trackers seen, " +
+                                                                   std::to_string(st.cookie_count) + " cookies").c_str()];
+        }
+        if (downloads_btn) downloads_btn.hidden = downloads.empty();
     }
 
     size_t active_index() const {
@@ -1211,6 +1301,7 @@ struct BrowserApp::Impl {
         } else if (cmd == "theme") {
             config.cycle_theme();
             config.save();
+            apply_toolbar_colors();
             show_toast("Theme: " + config.theme_name());
             navigate("horeyeus://home/");
         } else if (cmd == "b") {
@@ -1542,10 +1633,174 @@ struct BrowserApp::Impl {
     if (impl->url_field && i == impl->active_index()) [impl->url_field setStringValue:url.absoluteString];
 }
 
+// ---- Pill tab strip (the NSTabView itself is NSTabViewTypeNoTabs and only holds the pages) ----
+// One pill per tab: card background + 2pt accent indicator when active, a 6pt status dot for isolated
+// (info) and Tor (tor) tabs, a 44pt title hit area and a 44pt close hit area. Rebuilt on every change.
+- (NSView*)makeTabPillAt:(size_t)i active:(BOOL)active palette:(const horeyeus::ThemePalette&)p {
+    auto* impl = self.impl;
+    const bool tor = i < impl->tab_tor.size() && impl->tab_tor[i];
+    const bool iso = !tor && i < impl->tab_isolated.size() && impl->tab_isolated[i];
+    NSColor* fg = horeyeus::hy_color(active ? p.fg : p.muted);
+
+    NSView* pill = [[NSView alloc] initWithFrame:NSZeroRect];
+    pill.translatesAutoresizingMaskIntoConstraints = NO;
+    [pill.heightAnchor constraintEqualToConstant:44].active = YES;
+    [pill.widthAnchor constraintLessThanOrEqualToConstant:220].active = YES;
+    NSLayoutConstraint* minW = [pill.widthAnchor constraintGreaterThanOrEqualToConstant:104];
+    minW.priority = 750;
+    minW.active = YES;
+
+    // Visible card: 36pt tall inside the 44pt hit area.
+    NSView* card = [[NSView alloc] initWithFrame:NSZeroRect];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.wantsLayer = YES;
+    card.layer.cornerRadius = std::min(horeyeus::corners::native_radius(impl->config.corner_style, 36), 18);
+    card.layer.backgroundColor = active ? horeyeus::hy_color(p.card).CGColor : [NSColor clearColor].CGColor;
+    [pill addSubview:card];
+    [NSLayoutConstraint activateConstraints:@[
+        [card.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor],
+        [card.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor],
+        [card.topAnchor constraintEqualToAnchor:pill.topAnchor constant:4],
+        [card.bottomAnchor constraintEqualToAnchor:pill.bottomAnchor constant:-4],
+    ]];
+    if (active) {
+        NSView* ind = [[NSView alloc] initWithFrame:NSZeroRect];
+        ind.translatesAutoresizingMaskIntoConstraints = NO;
+        ind.wantsLayer = YES;
+        ind.layer.cornerRadius = 1;
+        ind.layer.backgroundColor = horeyeus::hy_color(p.accent).CGColor;
+        [pill addSubview:ind];
+        [NSLayoutConstraint activateConstraints:@[
+            [ind.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
+            [ind.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
+            [ind.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+            [ind.heightAnchor constraintEqualToConstant:2],
+        ]];
+    }
+
+    NSStackView* row = [[NSStackView alloc] initWithFrame:NSZeroRect];
+    row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    row.alignment = NSLayoutAttributeCenterY;
+    row.spacing = 6;
+    row.edgeInsets = NSEdgeInsetsMake(0, 12, 0, 0);
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [pill addSubview:row];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor],
+        [row.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:pill.topAnchor],
+        [row.bottomAnchor constraintEqualToAnchor:pill.bottomAnchor],
+    ]];
+
+    if (tor || iso) {  // status dot instead of a coloured border
+        NSView* dot = [[NSView alloc] initWithFrame:NSZeroRect];
+        dot.translatesAutoresizingMaskIntoConstraints = NO;
+        dot.wantsLayer = YES;
+        dot.layer.cornerRadius = 3;
+        dot.layer.backgroundColor = horeyeus::hy_color(tor ? p.tor : p.info).CGColor;
+        dot.toolTip = tor ? @"Tor tab" : @"Isolated tab";
+        [dot.widthAnchor constraintEqualToConstant:6].active = YES;
+        [dot.heightAnchor constraintEqualToConstant:6].active = YES;
+        [row addArrangedSubview:dot];
+    }
+
+    WKWebView* wv = impl->tabs[i];
+    NSString* title = wv.title.length ? wv.title : nil;
+    if (!title) {
+        const BOOL internal = [wv.URL.scheme isEqualToString:@"horeyeus"];
+        title = (!internal && wv.URL.host.length) ? wv.URL.host : @"New tab";
+    }
+    NSMutableParagraphStyle* ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+    ps.alignment = NSTextAlignmentLeft;
+    NSButton* tb = [NSButton buttonWithTitle:@"" target:self action:@selector(onSelectTab:)];
+    tb.bordered = NO;
+    tb.tag = static_cast<NSInteger>(i);
+    tb.alignment = NSTextAlignmentLeft;
+    tb.lineBreakMode = NSLineBreakByTruncatingTail;
+    tb.toolTip = title;
+    tb.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
+        NSFontAttributeName: horeyeus::hy_ui_font(13),
+        NSForegroundColorAttributeName: fg,
+        NSParagraphStyleAttributeName: ps}];
+    [tb setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [tb setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [tb.heightAnchor constraintEqualToConstant:44].active = YES;
+    [row addArrangedSubview:tb];
+
+    NSImage* xi = horeyeus::hy_symbol(@"xmark", @"Close tab", 12);
+    NSButton* cb = xi ? [NSButton buttonWithImage:xi target:self action:@selector(onCloseTab:)]
+                      : [NSButton buttonWithTitle:@"\xC3\x97" target:self action:@selector(onCloseTab:)];
+    cb.bordered = NO;
+    if (xi) cb.imagePosition = NSImageOnly;
+    cb.tag = static_cast<NSInteger>(i);
+    cb.toolTip = @"Close tab";
+    cb.contentTintColor = fg;
+    cb.alphaValue = active ? 1.0 : 0.55;  // full strength on the active tab; dimmed on the others
+    [cb.widthAnchor constraintEqualToConstant:44].active = YES;
+    [cb.heightAnchor constraintEqualToConstant:44].active = YES;
+    [row addArrangedSubview:cb];
+    return pill;
+}
+
+- (void)rebuildTabStrip {
+    auto* impl = self.impl;
+    NSStackView* strip = impl->tab_strip;
+    if (!strip) return;
+    for (NSView* v in [strip.arrangedSubviews copy]) {
+        [strip removeArrangedSubview:v];
+        [v removeFromSuperview];
+    }
+    const horeyeus::ThemePalette p = impl->config.palette();
+    const size_t active = impl->active_index();
+    for (size_t i = 0; i < impl->tabs.size(); ++i)
+        [strip addArrangedSubview:[self makeTabPillAt:i active:(i == active) palette:p]];
+}
+
+- (void)onSelectTab:(NSButton*)sender {
+    auto* impl = self.impl;
+    const NSInteger idx = sender.tag;
+    if (idx < 0 || static_cast<size_t>(idx) >= impl->tabs.size()) return;
+    [impl->tab_view selectTabViewItemAtIndex:idx];
+    WKWebView* wv = impl->tabs[static_cast<size_t>(idx)];
+    if (impl->url_field && wv.URL.absoluteString) [impl->url_field setStringValue:wv.URL.absoluteString];
+    [self rebuildTabStrip];
+    impl->update_toolbar_state();
+}
+
+- (void)onCloseTab:(NSButton*)sender {
+    auto* impl = self.impl;
+    const NSInteger idx = sender.tag;
+    if (idx < 0 || static_cast<size_t>(idx) >= impl->tabs.size()) return;
+    const size_t i = static_cast<size_t>(idx);
+    if (impl->tabs.size() == 1) [self createTabWithUrl:@"horeyeus://home/" isolated:NO tor:NO];  // never leave the window empty
+    const size_t activeBefore = impl->active_index();
+    WKWebView* old = impl->tabs[i];
+    if (impl->tab_goudp[i]) { [impl->tab_goudp[i] stop]; }
+    if (impl->passkey_bridge) impl->passkey_bridge->cancel_for_view(old);
+    [old stopLoading];
+    old.navigationDelegate = nil;
+    NSTabViewItem* item = [impl->tab_view tabViewItemAtIndex:idx];
+    [impl->tab_view removeTabViewItem:item];
+    impl->tabs.erase(impl->tabs.begin() + static_cast<std::ptrdiff_t>(i));
+    impl->tab_goudp.erase(impl->tab_goudp.begin() + static_cast<std::ptrdiff_t>(i));
+    impl->tab_isolated.erase(impl->tab_isolated.begin() + static_cast<std::ptrdiff_t>(i));
+    impl->tab_tor.erase(impl->tab_tor.begin() + static_cast<std::ptrdiff_t>(i));
+    impl->pending_tor_urls.erase(impl->pending_tor_urls.begin() + static_cast<std::ptrdiff_t>(i));
+    if (i == activeBefore) {  // the closed tab was showing: land on its right neighbour (or the last tab)
+        const NSInteger next = std::min<NSInteger>(idx, static_cast<NSInteger>(impl->tabs.size()) - 1);
+        [impl->tab_view selectTabViewItemAtIndex:next];
+    }
+    WKWebView* cur = impl->active_view();
+    if (impl->url_field && cur.URL.absoluteString) [impl->url_field setStringValue:cur.URL.absoluteString];
+    [self rebuildTabStrip];
+    impl->update_toolbar_state();
+}
+
 - (WKWebView*)createTabWithUrl:(NSString*)urlStr isolated:(BOOL)iso tor:(BOOL)useTor {
     WKWebView* wv = [self makeWebViewIsolated:iso tor:useTor];
     NSTabViewItem* item = [[NSTabViewItem alloc] initWithIdentifier:@(self.impl->tabs.size())];
-    item.label = useTor ? @"[TOR] Tab" : ((iso || self.impl->config.isolate_tabs) ? @"[ISO] Tab" : @"Tab");
+    item.label = useTor ? @"Tor tab" : ((iso || self.impl->config.isolate_tabs) ? @"Isolated tab" : @"Tab");
     item.view = wv;
     [self.impl->tab_view addTabViewItem:item];
     [self.impl->tab_view selectTabViewItem:item];
@@ -1554,6 +1809,7 @@ struct BrowserApp::Impl {
     self.impl->tab_tor.push_back(useTor);
     self.impl->pending_tor_urls.push_back("");
     self.impl->tab_goudp.push_back(nil);
+    [self rebuildTabStrip];
 
     const std::string first = urlStr ? std::string(urlStr.UTF8String ?: "") : std::string("horeyeus://home/");
     if (horeyeus::is_goudp_url(first)) {
@@ -1647,6 +1903,33 @@ struct BrowserApp::Impl {
 }
 - (void)onNewTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:NO tor:NO]; }
 - (void)onNewIsoTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:NO]; }
+- (void)onNewTorTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:YES]; }
+- (void)onPrivacy:(id)sender { self.impl->navigate("horeyeus://settings/?tab=privacy"); }
+- (void)onToggleBookmark:(id)sender {
+    WKWebView* wv = self.impl->active_view();
+    const std::string u = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
+    if (u.empty() || u.rfind("horeyeus://bookmarks", 0) == 0) return;
+    if (self.impl->bookmarks.is_bookmarked(u)) {
+        self.impl->bookmarks.remove_page(u);
+        self.impl->show_toast("Bookmark removed");
+    } else {
+        const std::string t = wv.title ? std::string(wv.title.UTF8String ?: "") : std::string();
+        self.impl->bookmarks.add_or_update_page(u, t.empty() ? u : t);
+        self.impl->show_toast("Bookmarked: " + (t.empty() ? u : t));
+    }
+    self.impl->update_toolbar_state();
+}
+// Page zoom (default_zoom, 50%..250%); delta 0 resets to 100%.
+- (void)applyZoomDelta:(double)delta {
+    auto& c = self.impl->config;
+    c.default_zoom = delta == 0 ? 1.0 : std::clamp(c.default_zoom + delta, 0.5, 2.5);
+    c.save();
+    self.impl->apply_scale();
+    self.impl->show_toast("Zoom " + std::to_string(static_cast<int>(std::round(c.default_zoom * 100))) + "%");
+}
+- (void)onZoomIn:(id)sender { [self applyZoomDelta:0.1]; }
+- (void)onZoomOut:(id)sender { [self applyZoomDelta:-0.1]; }
+- (void)onZoomReset:(id)sender { [self applyZoomDelta:0]; }
 - (void)onIso:(id)sender { self.impl->execute_command("isolate"); }
 - (void)onTor:(id)sender { self.impl->execute_command("tor"); }
 - (void)onJs:(id)sender { self.impl->execute_command("js"); }
@@ -1658,61 +1941,97 @@ struct BrowserApp::Impl {
     if (sender.tag >= 0 && static_cast<size_t>(sender.tag) < list.size()) self.impl->switch_reskin(list[static_cast<size_t>(sender.tag)].id);
 }
 - (void)onChooseReskins:(id)sender { self.impl->navigate("horeyeus://reskins/"); }
+// Menu button: grouped items (New / Page / Library / Privacy / Appearance / Settings and help), each with an
+// SF Symbol; on/off settings show a check mark. macOS 14+ uses real section headers, older systems a disabled title.
 - (void)onMenu:(NSButton*)sender {
     NSMenu* m = [[NSMenu alloc] initWithTitle:@"Options"];
-    auto addItem = [&](NSString* title, SEL act) {
+    m.autoenablesItems = NO;
+    auto header = [&](NSString* title) {
+        NSMenuItem* h = nil;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+        if (@available(macOS 14.0, *)) h = [NSMenuItem sectionHeaderWithTitle:title];
+#endif
+        if (!h) {
+            if (m.numberOfItems > 0) [m addItem:[NSMenuItem separatorItem]];
+            h = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+            h.enabled = NO;
+        }
+        [m addItem:h];
+    };
+    // state: -1 = plain item, 0 = check box off, 1 = check box on
+    auto addItem = [&](NSString* title, NSString* symbol, SEL act, int state) {
         NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:title action:act keyEquivalent:@""];
         it.target = self;
+        NSImage* img = horeyeus::hy_symbol(symbol, title, 14);
+        if (img) it.image = img;
+        if (state >= 0) it.state = state ? NSControlStateValueOn : NSControlStateValueOff;
         [m addItem:it];
     };
-    addItem(@"New Tab", @selector(onNewTab:));
-    addItem(@"New Isolated Tab [ISO]", @selector(onNewIsoTab:));
     // Buttons a narrow window detached from the bar stay one click away here.
     {
         NSStackView* bar = (NSStackView*)self.impl->top_bar;
         const auto& bb = self.impl->bar_buttons;
         auto gone = [&](size_t i) { return i < bb.size() && [bar.detachedViews containsObject:bb[i]]; };
-        bool any = false;
-        if (gone(1)) { addItem(@"Forward", @selector(onFwd:)); any = true; }
-        if (gone(3)) { addItem(@"Home", @selector(onHome:)); any = true; }
-        if (gone(5)) { addItem(@"Share / Copy Link", @selector(onShare:)); any = true; }
-        if (any) [m addItem:[NSMenuItem separatorItem]];
+        if (gone(1) || gone(3)) {
+            header(@"Navigate");
+            if (gone(1)) addItem(@"Forward", @"arrow.right", @selector(onFwd:), -1);
+            if (gone(3)) addItem(@"Home", @"house", @selector(onHome:), -1);
+        }
     }
-    [m addItem:[NSMenuItem separatorItem]];
-    addItem(@"Downloads Manager", @selector(onDownloads:));
-    addItem(@"History", @selector(onHistory:));
-    addItem(@"Bookmarks", @selector(onBookmarks:));
-    addItem(@"Detective Notes", @selector(onNotes:));
-    addItem(@"Project Account", @selector(onAccount:));
-    addItem(@"Prowseir Passkeys", @selector(onPasskeys:));
-    [m addItem:[NSMenuItem separatorItem]];
-    addItem(@"Save / Forget Current Site Data", @selector(onSaveSite:));
-    addItem(@"Print / Save PDF", @selector(onPrint:));
-    [m addItem:[NSMenuItem separatorItem]];
-    addItem(@"Toggle Tab Isolation (New Tabs)", @selector(onIso:));
-    addItem(@"Toggle Whole-Browser Tor", @selector(onTor:));
-    addItem(@"Toggle JS Blocker", @selector(onJs:));
-    [m addItem:[NSMenuItem separatorItem]];
-    addItem(@"Themes & Custom Studio", @selector(onThemes:));
-    addItem(@"Extensions Manager", @selector(onExtensions:));
-    addItem(@"All Settings", @selector(onSettings:));
-    [m addItem:[NSMenuItem separatorItem]];
-    NSMenuItem* rh = [[NSMenuItem alloc] initWithTitle:@"Reskin" action:nil keyEquivalent:@""];
-    rh.enabled = NO;
-    [m addItem:rh];
-    const auto& list = horeyeus::beta::presets();
-    for (size_t i = 0; i < list.size(); ++i) {
-        const std::string id = list[i].id;
-        if (!self.impl->config.beta.is_installed(id)) continue;
-        const bool on = self.impl->config.beta.preset == id || (id == "classic" && !self.impl->config.beta.active());
-        NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:horeyeus::reskin::display_name(id).c_str()]
-                                                    action:@selector(onReskin:) keyEquivalent:@""];
-        it.target = self;
-        it.tag = static_cast<NSInteger>(i);
-        it.state = on ? NSControlStateValueOn : NSControlStateValueOff;
-        [m addItem:it];
+    header(@"New");
+    addItem(@"New tab", @"plus.square", @selector(onNewTab:), -1);
+    addItem(@"New isolated tab", @"square.on.square", @selector(onNewIsoTab:), -1);
+    addItem(@"New Tor tab", @"network", @selector(onNewTorTab:), -1);
+
+    header(@"Page");
+    {
+        WKWebView* wv = self.impl->active_view();
+        const std::string u = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
+        const bool marked = !u.empty() && self.impl->bookmarks.is_bookmarked(u);
+        addItem(marked ? @"Remove bookmark" : @"Bookmark this page", marked ? @"star.fill" : @"star", @selector(onToggleBookmark:), -1);
     }
-    addItem(@"Choose reskins...", @selector(onChooseReskins:));
+    addItem(@"Zoom in", @"plus.magnifyingglass", @selector(onZoomIn:), -1);
+    addItem(@"Zoom out", @"minus.magnifyingglass", @selector(onZoomOut:), -1);
+    addItem(@"Reset zoom", @"1.magnifyingglass", @selector(onZoomReset:), -1);
+    addItem(@"Print or save as PDF", @"printer", @selector(onPrint:), -1);
+    addItem(@"Share page\xE2\x80\xA6", @"square.and.arrow.up", @selector(onShare:), -1);
+
+    header(@"Library");
+    addItem(@"Bookmarks", @"book", @selector(onBookmarks:), -1);
+    addItem(@"History", @"clock", @selector(onHistory:), -1);
+    addItem(@"Downloads", @"arrow.down.circle", @selector(onDownloads:), -1);
+    addItem(@"Notes", @"note.text", @selector(onNotes:), -1);
+    addItem(@"Extensions", @"puzzlepiece.extension", @selector(onExtensions:), -1);
+
+    header(@"Privacy");
+    addItem(@"Tab isolation for new tabs", @"square.on.square", @selector(onIso:), self.impl->config.isolate_tabs ? 1 : 0);
+    addItem(@"Tor for the whole browser", @"network", @selector(onTor:), self.impl->config.tor_whole_browser ? 1 : 0);
+    addItem(@"JavaScript blocker", @"curlybraces", @selector(onJs:), self.impl->config.js_blocker_enabled ? 1 : 0);
+    addItem(@"Save or forget this site's data", @"tray.and.arrow.down", @selector(onSaveSite:), -1);
+    addItem(@"Delete browsing data\xE2\x80\xA6", @"trash", @selector(onPrivacy:), -1);
+
+    header(@"Appearance");
+    addItem(@"Themes and custom studio", @"paintpalette", @selector(onThemes:), -1);
+    {
+        const auto& list = horeyeus::beta::presets();
+        for (size_t i = 0; i < list.size(); ++i) {
+            const std::string id = list[i].id;
+            if (!self.impl->config.beta.is_installed(id)) continue;
+            const bool on = self.impl->config.beta.preset == id || (id == "classic" && !self.impl->config.beta.active());
+            NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:horeyeus::reskin::display_name(id).c_str()]
+                                                        action:@selector(onReskin:) keyEquivalent:@""];
+            it.target = self;
+            it.tag = static_cast<NSInteger>(i);
+            it.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+            [m addItem:it];
+        }
+    }
+    addItem(@"Choose reskins\xE2\x80\xA6", @"swatchpalette", @selector(onChooseReskins:), -1);
+
+    header(@"Settings and help");
+    addItem(@"All settings", @"gearshape", @selector(onSettings:), -1);
+    addItem(@"Account", @"person.crop.circle", @selector(onAccount:), -1);
+    addItem(@"Passkeys", @"key", @selector(onPasskeys:), -1);
     [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, sender.bounds.size.height + 2) inView:sender];
 }
 - (void)onUrlEnter:(NSTextField*)sender {
@@ -1762,6 +2081,8 @@ struct BrowserApp::Impl {
 }
 
 - (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {
+    [self rebuildTabStrip];  // page title -> tab pill
+    self.impl->update_toolbar_state();
     NSString* nsUrl = webView.URL.absoluteString;
     if (!nsUrl) return;
     std::string u([nsUrl UTF8String]);
@@ -1877,10 +2198,10 @@ struct BrowserApp::Impl {
     } else if (msg.rfind("ext_install:", 0) == 0) {
         horeyeus::HoreyeusExtension ext = horeyeus::ExtensionsManager::parse_json_payload(msg.substr(12));
         NSAlert* alert = [[NSAlert alloc] init];
-        alert.messageText = [NSString stringWithUTF8String:("Install Extension: " + ext.name).c_str()];
-        alert.informativeText = @"Use this extension GLOBALLY across all websites, or only on its target website? Auto-imported next session.";
-        [alert addButtonWithTitle:@"Yes — Global"];
-        [alert addButtonWithTitle:@"No — Specific Site"];
+        alert.messageText = [NSString stringWithUTF8String:("Install extension: " + ext.name).c_str()];
+        alert.informativeText = @"Use this extension on all websites, or only on its target website? It is applied automatically next session.";
+        [alert addButtonWithTitle:@"Apply to all sites"];
+        [alert addButtonWithTitle:@"Only this site"];
         [alert addButtonWithTitle:@"Cancel"];
         NSModalResponse resp = [alert runModal];
         if (resp != NSAlertThirdButtonReturn) {
@@ -1917,6 +2238,7 @@ struct BrowserApp::Impl {
         self.impl->share_current_url();
     } else if (msg == "dl_clear_done:") {
         self.impl->downloads.clear();
+        self.impl->update_toolbar_state();
         self.impl->navigate("horeyeus://downloads/");
     } else if (msg.rfind("site_save:", 0) == 0) {
         self.impl->privacy.save_site_data(msg.substr(10), "{}");
@@ -2039,19 +2361,28 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         bar.spacing = 4;
         bar.translatesAutoresizingMaskIntoConstraints = NO;
         impl_->top_bar = bar;
-        auto addBtn = [&](NSString* title, SEL sel) {
-            NSButton* b = [NSButton buttonWithTitle:title target:ctrl action:sel];
-            b.bezelStyle = NSBezelStyleSmallSquare;
-            b.controlSize = NSControlSizeLarge;  // bigger homebar icons
-            b.font = [NSFont systemFontOfSize:19];
-            [b.widthAnchor constraintGreaterThanOrEqualToAnchor:b.heightAnchor].active = YES;
+        bar.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 8);
+        // Toolbar buttons: borderless SF Symbol (macOS 11+, 18pt medium) with the old glyph as the text fallback,
+        // 44pt hit area, one neutral tint (apply_toolbar_colors). Symbol / description / fallback glyph / action.
+        auto addBtn = [&](NSString* symbol, NSString* desc, NSString* fallback, SEL sel) -> NSButton* {
+            NSImage* img = horeyeus::hy_symbol(symbol, desc, 18);
+            NSButton* b = img ? [NSButton buttonWithImage:img target:ctrl action:sel]
+                              : [NSButton buttonWithTitle:fallback target:ctrl action:sel];
+            b.bordered = NO;
+            [b setButtonType:NSButtonTypeMomentaryChange];
+            if (img) b.imagePosition = NSImageOnly;
+            b.font = [NSFont systemFontOfSize:19];  // text fallback only
+            b.toolTip = desc;
+            [b.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+            [b.heightAnchor constraintEqualToConstant:44].active = YES;
             [bar addArrangedSubview:b];
             impl_->bar_buttons.push_back(b);
+            return b;
         };
-        addBtn(@"\xE2\x86\x90", @selector(onBack:));
-        addBtn(@"\xE2\x86\x92", @selector(onFwd:));
-        addBtn(@"\xE2\x86\xBB", @selector(onReload:));
-        addBtn(@"\xE2\x8C\x82", @selector(onHome:));
+        addBtn(@"arrow.left", @"Back", @"\xE2\x86\x90", @selector(onBack:));
+        addBtn(@"arrow.right", @"Forward", @"\xE2\x86\x92", @selector(onFwd:));
+        addBtn(@"arrow.clockwise", @"Reload", @"\xE2\x86\xBB", @selector(onReload:));
+        addBtn(@"house", @"Home", @"\xE2\x8C\x82", @selector(onHome:));
         NSComboBox* urlField = [[NSComboBox alloc] initWithFrame:NSZeroRect];
         urlField.usesDataSource = NO;
         urlField.completes = NO;
@@ -2067,19 +2398,23 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->url_field = urlField;
         [bar addArrangedSubview:urlField];
         bar.alignment = NSLayoutAttributeCenterY;
-        addBtn(@"\xE2\x86\x93", @selector(onDownloads:));
-        addBtn(@"\xE2\x86\x97", @selector(onShare:));
-        addBtn(@"+", @selector(onNewTab:));
-        addBtn(@"\xE2\x9A\x99", @selector(onSettings:));
-        addBtn(@"\xE2\x8B\xAE", @selector(onMenu:));
+        impl_->bookmark_btn = addBtn(@"star", @"Add bookmark", @"\xE2\x98\x86", @selector(onToggleBookmark:));
+        impl_->privacy_btn = addBtn(@"shield", @"Privacy", @"\xE2\x98\xA5", @selector(onPrivacy:));
+        impl_->privacy_btn.imagePosition = NSImageLeft;  // shield + tracker count
+        impl_->downloads_btn = addBtn(@"arrow.down.circle", @"Downloads", @"\xE2\x86\x93", @selector(onDownloads:));
+        impl_->downloads_btn.hidden = YES;               // shown once a download exists (update_toolbar_state)
+        addBtn(@"plus", @"New tab", @"+", @selector(onNewTab:));
+        addBtn(@"gearshape", @"Settings", @"\xE2\x9A\x99", @selector(onSettings:));
+        addBtn(@"ellipsis", @"Menu", @"\xE2\x8B\xAE", @selector(onMenu:));
         // Narrow windows: the stack view detaches the least-used buttons first (they stay in the ⋮ menu).
-        // Order of bar_buttons: back, forward, reload, home, downloads, share, new tab, settings, menu.
+        // Order of bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, new tab, settings, menu.
+        // (Share lives in the menu; onMenu's detached-button check uses indices 1 = forward, 3 = home.)
         bar.detachesHiddenViews = YES;
         [bar setClippingResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         {
             auto& bb = impl_->bar_buttons;
             const float prio[] = {NSStackViewVisibilityPriorityMustHold, 500, NSStackViewVisibilityPriorityMustHold, 300,
-                                  450, 200, 250, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
+                                  400, 350, 450, 250, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
             for (size_t i = 0; i < bb.size() && i < sizeof(prio) / sizeof(prio[0]); ++i)
                 [bar setVisibilityPriority:prio[i] forView:bb[i]];
             [urlField setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
@@ -2090,7 +2425,17 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;
+        tv.tabViewType = NSTabViewTypeNoTabs;  // pages only: the pill tab strip below the toolbar replaces the native tabs
         impl_->tab_view = tv;
+        NSStackView* strip = [[NSStackView alloc] initWithFrame:NSZeroRect];
+        strip.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+        strip.alignment = NSLayoutAttributeCenterY;
+        strip.spacing = 4;
+        strip.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 8);
+        strip.translatesAutoresizingMaskIntoConstraints = NO;
+        [strip setClippingResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        impl_->tab_strip = strip;
+        impl_->strip_h = [strip.heightAnchor constraintEqualToConstant:44];
         NSTextField* toast = [NSTextField labelWithString:@"Prowseir // 100% Free Native Browser (All Privacy Controls Opt-In)"];
         toast.translatesAutoresizingMaskIntoConstraints = NO;
         impl_->toast_label = toast;
@@ -2104,13 +2449,17 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->bar_h = [bar.heightAnchor constraintEqualToConstant:46];
         impl_->toast_h = [toast.heightAnchor constraintEqualToConstant:18];
         impl_->cmd_h = [cmd.heightAnchor constraintEqualToConstant:(impl_->config.vim_mode_enabled ? 26 : 0)];
-        [root addSubview:bar]; [root addSubview:tv]; [root addSubview:toast]; [root addSubview:cmd];
+        [root addSubview:bar]; [root addSubview:strip]; [root addSubview:tv]; [root addSubview:toast]; [root addSubview:cmd];
         [NSLayoutConstraint activateConstraints:@[
             [bar.topAnchor constraintEqualToAnchor:root.topAnchor],
             [bar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [bar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             impl_->bar_h,
-            [tv.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
+            [strip.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
+            [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+            [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+            impl_->strip_h,
+            [tv.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
             [tv.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [tv.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             [tv.bottomAnchor constraintEqualToAnchor:toast.topAnchor],
@@ -2130,9 +2479,12 @@ void BrowserApp::init_ui(const std::string& initial_url) {
             [controller createTabWithUrl:[NSString stringWithUTF8String:u.c_str()] isolated:iso tor:tor];
         };
         impl_->replace_view = [controller](size_t i, const std::string& u) { [controller replaceViewAt:i withUrl:u]; };
+        impl_->refresh_tabs = [controller]() { [controller rebuildTabStrip]; };
         [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
         // First run (fresh install, or first launch after updating from a build without reskins).
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
+        impl_->apply_toolbar_colors();  // palette tint + tab strip (needs the first tab)
+        impl_->update_toolbar_state();
         [win makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
     }

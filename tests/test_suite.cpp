@@ -15,6 +15,7 @@
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
 #include "../src/corner_style.hpp"
+#include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
@@ -329,6 +330,48 @@ int main(int argc, char** argv) {
             CHECK(settings_html.find("corners=angle-s") != std::string::npos &&
                       settings_html.find("corners=square") != std::string::npos,
                   "Themes tab lists the corner options");
+            // Every old tab id still opens the right section of the rebuilt settings page.
+            horeyeus::UserConfig tabcfg;
+            const horeyeus::ExtensionsManager tabext;
+            const std::vector<std::pair<std::string, std::string>> tab_map = {
+                {"general", "general"},   {"themes", "appearance"},    {"reskins", "appearance"}, {"corners", "appearance"},
+                {"appearance", "appearance"}, {"privacy", "privacy"},  {"site-modes", "privacy"}, {"browsing", "browsing"},
+                {"account", "account"},   {"extensions", "extensions"}, {"shortcuts", "shortcuts"}, {"advanced", "advanced"},
+                {"no-such-tab", "general"}};  // "beta" depends on the developer flag
+            for (const auto& [old_id, section] : tab_map) {
+                const std::string page = horeyeus::build_settings_page_html(tabcfg, tabext, old_id);
+                CHECK(page.find("id=\"sec-" + section + "\" class=\"sec active\"") != std::string::npos,
+                      "Old settings tab id '" + old_id + "' must open section '" + section + "'");
+                size_t actives = 0;
+                for (size_t at = page.find("class=\"sec active\""); at != std::string::npos; at = page.find("class=\"sec active\"", at + 1)) ++actives;
+                CHECK(actives == 1, "Exactly one settings section is active for tab '" + old_id + "'");
+            }
+            const std::string side = horeyeus::build_settings_page_html(tabcfg, tabext, "general");
+            CHECK(side.find("id=\"s-q\"") != std::string::npos && side.find("data-keywords=") != std::string::npos &&
+                      side.find("Privacy and security") != std::string::npos && side.find("Tabs and browsing") != std::string::npos &&
+                      side.find("Account and sync") != std::string::npos,
+                  "Settings sidebar offers search and the eight sections");
+
+            // First-run onboarding: shown only while beta.prompted is false (callers pass !prompted).
+            horeyeus::UserConfig fresh;
+            CHECK(!fresh.beta.prompted, "A fresh config has not been prompted yet");
+            const std::string onboarding = horeyeus::build_reskins_page_html(fresh, !fresh.beta.prompted);
+            CHECK(onboarding.find("data-step=\"1\"") != std::string::npos && onboarding.find("data-step=\"4\"") != std::string::npos &&
+                      onboarding.find("data-step=\"5\"") == std::string::npos && onboarding.find("class=\"dots\"") != std::string::npos &&
+                      onboarding.find("Welcome to Prowseir") != std::string::npos && onboarding.find("name=\"engine\"") != std::string::npos &&
+                      onboarding.find("name=\"mode\"") != std::string::npos && onboarding.find("Start browsing") != std::string::npos &&
+                      onboarding.find("data-skip") != std::string::npos,
+                  "Fresh config renders the 4-step skippable onboarding");
+            CHECK(onboarding.find("reskins_done") != std::string::npos && onboarding.find("reskins_install:") != std::string::npos &&
+                      onboarding.find("reskin_switch:") != std::string::npos && onboarding.find("cfg_theme:") != std::string::npos &&
+                      onboarding.find("cfg_engine:") != std::string::npos && onboarding.find("text-transform:uppercase") == std::string::npos,
+                  "Onboarding finishes through the same bridge calls as the old chooser");
+            horeyeus::UserConfig seen;
+            seen.beta.prompted = true;
+            const std::string reskins_page = horeyeus::build_reskins_page_html(seen, !seen.beta.prompted);
+            CHECK(reskins_page.find("data-step=\"1\"") == std::string::npos && reskins_page.find("Welcome to Prowseir") == std::string::npos &&
+                      reskins_page.find("id=\"rk\"") != std::string::npos,
+                  "An already-prompted config shows the Reskins page, never the onboarding");
         }
 
         // Built-in page languages (ui_i18n.hpp): English default, seed hand-off, URL switch, injection.
@@ -604,7 +647,7 @@ int main(int argc, char** argv) {
         for (const char* layout : {"classic", "dock", "centered", "cards", "hud", "panels"}) {
             hc.beta.set(horeyeus::beta::kHome, layout);
             const std::string html = horeyeus::build_home_page_html(hbm, hc);
-            CHECK(html.find("DRIFTLINE CHAT") != std::string::npos && html.find("id=\"driftline\"") != std::string::npos &&
+            CHECK(html.find("Driftline chat") != std::string::npos && html.find("id=\"driftline\"") != std::string::npos &&
                       html.find("function openDriftline") != std::string::npos,
                   std::string("Driftline button and panel on the ") + layout + " start page");
         }
@@ -713,7 +756,7 @@ int main(int argc, char** argv) {
               home.find("horeyeus://atlas/") == std::string::npos &&
               home.find("ASK AI") == std::string::npos,
               "Home page must contain zero AI, Clearview Atlas, or Test Lab links");
-        CHECK(bms.find("SAVED BOOKMARKS") != std::string::npos &&
+        CHECK(bms.find("Saved bookmarks") != std::string::npos &&
               bms.find("DECEPTION") == std::string::npos,
               "Bookmarks page must contain zero deception claim UI");
         bm.add_or_update_page("https://example.org/?q=one&x=two", "<img src=x onerror=alert(1)>");
@@ -725,9 +768,31 @@ int main(int argc, char** argv) {
               "Workspace bookmark titles must render as escaped text");
         CHECK(home.find("href=\"javascript:") == std::string::npos && bms.find("href=\"javascript:") == std::string::npos,
               "Workspace and library must never render executable bookmark links");
-        CHECK(home.find("horeyeus://notes/") != std::string::npos && home.find("id=\"bookmark-filter\"") != std::string::npos &&
+        CHECK(home.find("horeyeus://notes/") != std::string::npos && home.find("class=\"tile\"") != std::string::npos &&
               bms.find("id=\"library-sort\"") != std::string::npos,
-              "Workspace must expose notes and library filtering/sorting controls");
+              "Workspace must expose notes, top-site tiles and library filtering/sorting controls");
+        // Redesigned start page: greeting, search pill with engine badge, two collapsible cards, no extension dock.
+        CHECK((home.find("Good morning") != std::string::npos || home.find("Good afternoon") != std::string::npos ||
+               home.find("Good evening") != std::string::npos) &&
+                  home.find("class=\"searchpill\"") != std::string::npos && home.find("id=\"eng-badge\"") != std::string::npos &&
+                  home.find("<details class=\"card\" open><summary>Workspace tools</summary>") != std::string::npos &&
+                  home.find("<details class=\"card\" open><summary>Driftline</summary>") != std::string::npos,
+              "Start page has a greeting, search pill with engine badge, and the two collapsible cards");
+        CHECK(home.find("aria-label=\"Extensions\"") == std::string::npos && home.find("dock-list") == std::string::npos &&
+                  home.find("text-transform:uppercase") == std::string::npos && home.find("var(--accent)") != std::string::npos,
+              "Start page has no extensions dock, no all-caps text, and uses palette variables");
+        {
+            horeyeus::BookmarkManager many;
+            many.init((tmp_root / "horeyeus-base-test-tiles").string());
+            for (int i = 0; i < 12; ++i) many.add_or_update_page("https://site" + std::to_string(i) + ".example.org/", "Site " + std::to_string(i));
+            const std::string tiles_html = horeyeus::build_home_page_html(many, cfg);
+            size_t tiles = 0, at = 0;
+            while ((at = tiles_html.find("class=\"tile\"", at)) != std::string::npos) { ++tiles; ++at; }
+            CHECK(tiles == 8, "Start page shows at most 8 top-site tiles");
+            CHECK(horeyeus::build_home_page_html(horeyeus::BookmarkManager(), cfg).find("aria-label=\"Top sites\"") == std::string::npos,
+                  "Start page hides the tile row when there is no bookmark or history data");
+            fs::remove_all(tmp_root / "horeyeus-base-test-tiles", ec);
+        }
         fs::remove_all(tmp_bm_html, ec);
     }
 
@@ -788,12 +853,23 @@ int main(int argc, char** argv) {
                   "JSON bridge parser should parse store extension payloads");
 
             std::string settings_html = horeyeus::build_settings_page_html(c2, em2, "extensions");
-            CHECK(settings_html.find("EXPORT CONFIG (.INI)") != std::string::npos &&
+            // A switch is "on" when its input tag (data-post="KEY") carries the checked attribute.
+            auto switch_on = [](const std::string& html, const std::string& key) {
+                const auto at = html.find("data-post=\"" + key + "\"");
+                if (at == std::string::npos) return false;
+                const auto end = html.find('>', at);
+                return html.substr(at, end - at).find(" checked") != std::string::npos;
+            };
+            auto has_switch = [](const std::string& html, const std::string& key) {
+                return html.find("data-post=\"" + key + "\"") != std::string::npos;
+            };
+            CHECK(settings_html.find("Export config (.ini)") != std::string::npos &&
                   settings_html.find("Wiki Booster") != std::string::npos &&
-                  settings_html.find("THEMES (7)") != std::string::npos &&
-                  settings_html.find("VIM ':' MODE: OFF (DEFAULT)") != std::string::npos &&
-                  settings_html.find("SAVE STORE URL") != std::string::npos &&
-                  settings_html.find("SAVE FORUM URL") != std::string::npos,
+                  settings_html.find("THEMES (7)") == std::string::npos &&
+                  settings_html.find("text-transform:uppercase") == std::string::npos &&
+                  has_switch(settings_html, "cfg_vim_mode") && !switch_on(settings_html, "cfg_vim_mode") &&
+                  settings_html.find("cfg_store_url:") != std::string::npos &&
+                  settings_html.find("cfg_forum_url:") != std::string::npos,
                   "Settings page should include config export, relocated themes, opt-in Vim mode (OFF default), store/forum URLs, and installed extensions");
             CHECK(!horeyeus::UserConfig().vim_mode_enabled, "Vim ':' mode must be disabled by default");
 
@@ -824,14 +900,13 @@ int main(int argc, char** argv) {
                       def_media_cfg.auto_update_enabled,
                   "Auto full-screen videos must be OFF by default while smooth media & auto-update default ON");
             std::string gen_default_settings = horeyeus::build_settings_page_html(def_media_cfg, em2, "general");
-            CHECK(gen_default_settings.find("AUTO FULL-SCREEN VIDEOS: OFF (DEFAULT)") != std::string::npos &&
-                      gen_default_settings.find("cfg_autofs:1") != std::string::npos &&
-                      gen_default_settings.find("SMOOTH MEDIA PLAYBACK: ON") != std::string::npos &&
-                      gen_default_settings.find("AUTO-UPDATE: ON") != std::string::npos &&
+            CHECK(has_switch(gen_default_settings, "cfg_autofs") && !switch_on(gen_default_settings, "cfg_autofs") &&
+                      switch_on(gen_default_settings, "cfg_smooth_media") &&
+                      switch_on(gen_default_settings, "cfg_auto_update") &&
                       gen_default_settings.find("check_updates") != std::string::npos &&
-                      gen_default_settings.find("Advanced Keyboard Command Prompt") != std::string::npos &&
-                      gen_default_settings.find("<details>") != std::string::npos,
-                  "Settings page must render default-off auto-fs, smooth media, auto-update, and collapsed Vim option");
+                      has_switch(gen_default_settings, "cfg_vim_mode") && !switch_on(gen_default_settings, "cfg_vim_mode") &&
+                      gen_default_settings.find("Vim-style command prompt") != std::string::npos,
+                  "Settings page must render default-off auto-fs and Vim prompt, default-on smooth media and auto-update");
             def_media_cfg.auto_fullscreen_videos = true;
             def_media_cfg.smooth_media_playback = false;
             def_media_cfg.auto_update_enabled = false;
@@ -847,12 +922,8 @@ int main(int argc, char** argv) {
                       !reimported_media_cfg.auto_update_enabled,
                   "Config import must round-trip toggled media and auto-update flags");
             std::string gen_settings = horeyeus::build_settings_page_html(reimported_media_cfg, em2, "general");
-            CHECK(gen_settings.find("AUTO FULL-SCREEN VIDEOS: ON") != std::string::npos &&
-                  gen_settings.find("cfg_autofs:0") != std::string::npos &&
-                  gen_settings.find("SMOOTH MEDIA PLAYBACK: OFF") != std::string::npos &&
-                  gen_settings.find("cfg_smooth_media:1") != std::string::npos &&
-                  gen_settings.find("AUTO-UPDATE: OFF") != std::string::npos &&
-                  gen_settings.find("cfg_auto_update:1") != std::string::npos,
+            CHECK(switch_on(gen_settings, "cfg_autofs") && !switch_on(gen_settings, "cfg_smooth_media") &&
+                  !switch_on(gen_settings, "cfg_auto_update"),
                   "Settings page must render interactive toggles for auto full-screen videos, smooth media, and auto-update");
             std::string boot_js(horeyeus::kBootUserScript);
             CHECK(boot_js.find("horeyeus-media-style") != std::string::npos &&
@@ -902,9 +973,9 @@ int main(int argc, char** argv) {
                   roundtrip_cfg.palette().bg == "#10141C",
                   "Config INI export/import should preserve active custom shared theme");
             std::string themes_html = horeyeus::build_settings_page_html(roundtrip_cfg, em2, "themes");
-            CHECK(themes_html.find("COPY SHARE CODE") != std::string::npos &&
-                  themes_html.find("EXPORT .PTHEME FILE") != std::string::npos &&
-                  themes_html.find("Custom Theme Studio") != std::string::npos,
+            CHECK(themes_html.find("Copy share code") != std::string::npos &&
+                  themes_html.find("Export .ptheme file") != std::string::npos &&
+                  themes_html.find("Custom theme studio") != std::string::npos,
                   "Settings Themes tab should render share code copy, .ptheme export/import, and Custom Theme Studio");
         }
         fs::remove_all(tmp_ext_dir, ec);
@@ -1162,6 +1233,27 @@ int main(int argc, char** argv) {
               "Boot script should expose the legacy prowseirBridge alias");
     }
 
+    {
+        // GTK toolbar/menu icons: every embedded path parses, stays inside the 24x24 grid and has a name.
+        struct Counter {
+            int segs = 0;
+            bool inside = true;
+            void pt(double x, double y) { if (x < -1 || x > 25 || y < -1 || y > 25) inside = false; }
+            void move_to(double x, double y) { ++segs; pt(x, y); }
+            void line_to(double x, double y) { ++segs; pt(x, y); }
+            void curve_to(double a, double b, double c, double d, double e, double f) { ++segs; pt(a, b); pt(c, d); pt(e, f); }
+            void close() {}
+        };
+        bool all_ok = true;
+        for (const auto& icon : horeyeus::gtk_icons::kIcons) {
+            Counter c;
+            if (!horeyeus::gtk_icons::parse_path(icon.d, c) || c.segs < 2 || !c.inside) all_ok = false;
+        }
+        CHECK(all_ok, "every embedded toolbar icon path parses inside the 24x24 grid");
+        CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && !horeyeus::gtk_icons::find("nope"),
+              "icon table lookup by name");
+    }
+
     if (run_vault_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
@@ -1324,9 +1416,9 @@ static int run_vault_tests() {
         const std::string on_page = hy::build_settings_page_html(hy::UserConfig(), none, "extensions", nullptr,
                                                                  hy::AccountSession(), true);
         const std::string off_page = hy::build_settings_page_html(off, none, "extensions", nullptr, hy::AccountSession(), true);
-        CHECK(on_page.find("id=\"builtin-passwords\"") != std::string::npos && on_page.find(">DISABLE</button>") != std::string::npos,
+        CHECK(on_page.find("id=\"builtin-passwords\"") != std::string::npos && on_page.find(">Disable</button>") != std::string::npos,
               "extensions page lists the built-in password manager");
-        CHECK(off_page.find(">ENABLE</button>") != std::string::npos &&
+        CHECK(off_page.find(">Enable</button>") != std::string::npos &&
                   off_page.find("href=\"horeyeus://passwords/\"") == std::string::npos,
               "extensions page shows the password manager switched off");
         CHECK(on_page.find("ext_delete:builtin") == std::string::npos && !none.remove("builtin-passwords"),

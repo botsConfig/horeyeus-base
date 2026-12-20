@@ -12,6 +12,7 @@
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
+#include "gtk_icons.hpp"
 #include "corner_style.hpp"
 #include "page_actions.hpp"
 #include "community_api.hpp"
@@ -72,6 +73,14 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
         ".tab-item, .tab-item.tab-active, .tab-item.tab-split, .tab-item.tab-iso, .tab-item.tab-tor";
     std::ostringstream c;
 
+    // The default tab look (pill row, accent indicator, status dot) must not leak into a saved tab style:
+    // reset to the classic base the style rules below were written against.
+    if (!style.empty() && style != "classic") {
+        c << all_states << " { border: 1px solid transparent; border-bottom: none; margin: 0px 2px 0px 0px; box-shadow: none; min-height: 0px;"
+          << " border-radius: " << px(8) << "px " << px(8) << "px 0px 0px; }\n"
+          << ".tab-item .tab-dot, .tab-item.tab-iso .tab-dot, .tab-item.tab-tor .tab-dot, .tab-item.tab-split .tab-dot"
+          << " { min-width: 0px; margin: 0px; background-color: transparent; }\n";
+    }
     if (style == "folder") {
         const bool flip = (pos == "bottom");
         const std::string radius = flip ? ("0px 0px " + std::to_string(px(10)) + "px " + std::to_string(px(10)) + "px")
@@ -130,22 +139,19 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
         c << "#tab-bar.tabs-bottom { border-bottom: none; border-top: 1px solid " << border << "; padding: 0px " << px(4) << "px "
           << px(2) << "px " << px(4) << "px; }\n";
         if (style == "classic") {
-            c << "#tab-bar.tabs-bottom .tab-item { border: 1px solid " << border << "; border-top: none; }\n"
-              << "#tab-bar.tabs-bottom .tab-item.tab-active { border: 1px solid " << accent << "; border-top: none; border-bottom: 3px solid "
-              << accent << "; }\n";
+            c << "#tab-bar.tabs-bottom .tab-item.tab-active { box-shadow: inset 0px 2px 0px 0px " << accent << "; }\n";
         }
     } else if (pos == "left") {
         c << "#tab-bar.tabs-left { background-color: " << panel << "; border-bottom: none; border-right: 1px solid " << border
           << "; padding: " << px(6) << "px " << px(4) << "px; }\n"
           << "#tab-bar.tabs-left .tab-btn { padding-top: " << px(6) << "px; padding-bottom: " << px(6) << "px; }\n";
         if (style == "classic") {
-            c << "#tab-bar.tabs-left .tab-item { border: 1px solid " << border << "; margin: 0px 0px " << px(3) << "px 0px; }\n"
-              << "#tab-bar.tabs-left .tab-item.tab-active { border: 1px solid " << border << "; border-left: 3px solid " << accent << "; }\n";
+            c << "#tab-bar.tabs-left .tab-item { margin: 0px 0px " << px(3) << "px 0px; }\n"
+              << "#tab-bar.tabs-left .tab-item.tab-active { box-shadow: inset 2px 0px 0px 0px " << accent << "; }\n";
         }
     } else if (pos == "inline") {
         c << "#tab-bar.tabs-inline { background-color: transparent; border: none; padding: 0px; }\n"
           << "#tab-bar.tabs-inline .tab-btn { padding-top: " << px(3) << "px; padding-bottom: " << px(3) << "px; }\n";
-        if (style == "classic") c << "#tab-bar.tabs-inline .tab-item { border-bottom: 1px solid " << border << "; }\n";
     }
 
     if (density == "compact") {
@@ -153,7 +159,7 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
           << ".tab-btn { padding: " << px(3) << "px " << px(6) << "px; min-height: " << px(17) << "px; }\n"
           << ".tab-close { padding: " << px(1) << "px " << px(4) << "px; min-width: " << px(14) << "px; min-height: " << px(14) << "px; }\n"
           << "#home-bar { padding: " << px(3) << "px " << px(4) << "px; }\n"
-          << ".plain-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(3) << "px " << px(6) << "px; min-height: " << px(18)
+          << ".plain-btn, .icon-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(3) << "px " << px(6) << "px; min-height: " << px(18)
           << "px; }\n"
           << "#privacy-btn, #sec-badge { padding: " << px(2) << "px " << px(5) << "px; }\n"
           << "#url-entry { padding: " << px(3) << "px " << px(7) << "px; min-height: " << px(18) << "px; }\n";
@@ -161,12 +167,23 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
         c << ".tab-btn { padding: " << px(7) << "px " << px(11) << "px; min-height: " << px(31) << "px; }\n"
           << ".tab-close { padding: " << px(3) << "px " << px(8) << "px; min-width: " << px(26) << "px; min-height: " << px(26) << "px; }\n"
           << "#home-bar { padding: " << px(7) << "px " << px(8) << "px; }\n"
-          << ".plain-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(6) << "px " << px(11) << "px; min-height: "
+          << ".plain-btn, .icon-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(6) << "px " << px(11) << "px; min-height: "
           << px(34) << "px; min-width: " << px(34) << "px; }\n"
           << "#privacy-btn, #sec-badge { padding: " << px(5) << "px " << px(9) << "px; }\n"
           << "#url-entry { padding: " << px(6) << "px " << px(13) << "px; min-height: " << px(34) << "px; }\n";
     }
     return c.str();
+}
+
+// Reduced motion: GTK's own animation switch (gtk-enable-animations, which follows the desktop's "reduce
+// motion" setting), or HOREYEUS_REDUCE_MOTION=1. When off, the theme emits `transition: none` everywhere.
+bool animations_enabled() {
+    if (const char* e = std::getenv("HOREYEUS_REDUCE_MOTION")) {
+        if (e[0] == '1') return false;
+    }
+    gboolean on = 1;
+    if (GtkSettings* s = gtk_settings_get_default()) g_object_get(s, "gtk-enable-animations", &on, nullptr);
+    return on != 0;
 }
 
 std::string build_theme_css(const UserConfig& cfg) {
@@ -197,61 +214,81 @@ std::string build_theme_css(const UserConfig& cfg) {
     css << "* { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(13)
         << "px; border-radius: 0px; box-shadow: none; text-shadow: none; transition: none; }\n"
         // Modern base: soft corners on controls (corner styles override below), no shadows/blur/animations.
-        << "button, entry, popover, .panel-summary, .switch-card, scrollbar slider { border-radius: " << px(6) << "px; }\n"
+        << "button, entry, .panel-summary, .switch-card, scrollbar slider { border-radius: " << px(8) << "px; }\n"
+        << "popover, popover.menu-popover { border-radius: " << px(12) << "px; }\n"
         << "window, #horeyeus-window { background-color: " << bg << "; color: " << fg << "; }\n"
         << "#horeyeus-window.horeyeus-fullscreen { background-color: #000000; }\n"
-        << "#tab-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(6) << "px 0px " << px(6) << "px; }\n"
-        << ".tab-item { background-color: transparent; border: 1px solid transparent; border-bottom: none; margin-right: 2px; border-radius: " << px(8) << "px " << px(8) << "px 0 0; }\n"
+        << "#tab-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
+        // Default tab look: a 32px pill row; the active tab gets the card colour and a 2px accent indicator.
+        << ".tab-item { background-color: transparent; background-image: none; border: 1px solid transparent; border-radius: " << px(8)
+        << "px; margin: " << px(2) << "px " << px(2) << "px " << px(2) << "px 0px; min-height: " << px(32) << "px; }\n"
         << ".tab-item:hover { background-color: " << card << "; }\n"
-        << ".tab-item.tab-active { background-color: " << bg << "; border: 1px solid " << border << "; border-top: 2px solid " << accent << "; border-bottom: none; }\n"
-        << ".tab-item.tab-split { background-color: " << card << "; border: 1px solid " << ok << "; border-top: 3px solid " << ok << "; border-bottom: none; }\n"
+        << ".tab-item.tab-active { background-color: " << card << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
+        // Status dot instead of a coloured border: isolated (info), Tor, split screen (ok).
+        << ".tab-dot { min-width: " << px(6) << "px; min-height: " << px(6) << "px; border-radius: 999px; margin: 0px 0px 0px " << px(10)
+        << "px; padding: 0px; background-color: transparent; }\n"
+        << ".tab-item.tab-iso .tab-dot { background-color: " << info << "; }\n"
+        << ".tab-item.tab-tor .tab-dot { background-color: " << tor << "; }\n"
+        << ".tab-item.tab-split .tab-dot { background-color: " << ok << "; }\n"
         << "#split-bar { background-color: " << bar << "; border-bottom: 1px solid " << ok << "; border-left: 2px solid " << accent << "; padding: 3px 6px; }\n"
         << "#split-title { color: " << ok << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "#split-container { border-left: 2px solid " << accent << "; background-color: " << bg << "; }\n"
         << "#ext-dialog { background-color: " << panel << "; color: " << fg << "; padding: 14px; border: 1px solid " << border << "; }\n"
-        << ".tab-item.tab-iso { border-top: 3px solid " << info << "; }\n"
-        << ".tab-item.tab-tor { border-top: 3px solid " << tor << "; }\n"
-        << ".tab-btn { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: " << px(5) << "px " << px(8) << "px; min-height: " << px(24) << "px; }\n"
-        << ".tab-item.tab-active .tab-btn { color: " << fg << "; font-weight: bold; }\n"
+        << ".tab-btn { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: 0px " << px(8)
+        << "px; min-height: " << px(30) << "px; font-weight: 500; }\n"
+        << ".tab-item.tab-active .tab-btn { color: " << fg << "; font-weight: 600; }\n"
         << ".tab-btn:hover { color: " << fg << "; }\n"
-        << ".tab-close { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: " << px(2) << "px " << px(6) << "px; min-width: " << px(20) << "px; min-height: " << px(20) << "px; }\n"
-        << ".tab-close:hover { background-color: " << danger << "; color: " << on_danger << "; }\n"
-        << "#home-bar { background-color: " << bg << "; border-bottom: 1px solid " << border << "; padding: " << px(6) << "px " << px(8) << "px; }\n"
-        << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 600; font-size: " << px(13) << "px; }\n"
+        // Close button: always laid out (44px wide target), visible on hover and on the active tab.
+        << ".tab-close { background-color: transparent; background-image: none; color: " << muted << "; border: none; border-radius: " << px(8)
+        << "px; padding: 0px; min-width: " << px(44) << "px; min-height: " << px(30) << "px; opacity: 0; }\n"
+        << ".tab-item:hover .tab-close, .tab-item.tab-active .tab-close { opacity: 1; }\n"
+        << ".tab-close:hover { background-color: " << border << "; color: " << fg << "; }\n"
+        << "#home-bar { background-color: " << bg << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
+        << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
         << ".plain-btn:disabled { color: " << border << "; border-color: transparent; background-color: transparent; }\n"
-        << "#downloads-btn { background-color: transparent; background-image: none; color: " << accent << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(10) << "px; min-height: " << px(28) << "px; font-weight: 600; font-size: " << px(12) << "px; }\n"
-        << "#downloads-btn:hover, #downloads-btn.dl-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
-        << "#share-btn { background-color: transparent; background-image: none; color: " << info << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; font-weight: 600; font-size: " << px(12) << "px; }\n"
-        << "#share-btn:hover { background-color: " << info << "; color: " << on_info << "; border-color: " << info << "; }\n"
-        << "#menu-btn { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(10) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: bold; font-size: " << px(14) << "px; }\n"
-        << "#menu-btn:hover { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
-        << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
-        << ".menu-section-lbl { color: " << accent << "; font-size: " << px(10) << "px; font-weight: bold; padding: " << px(4) << "px " << px(6) << "px " << px(2) << "px " << px(6) << "px; }\n"
-        << ".menu-item-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(6) << "px " << px(12) << "px; min-height: " << px(28) << "px; font-size: " << px(13) << "px; }\n"
-        << ".menu-item-btn:hover { background-color: " << card << "; color: " << accent << "; border-color: " << border << "; }\n"
-        << ".menu-item-btn.menu-on { border-color: " << ok << "; color: " << ok << "; }\n"
-        << ".menu-item-btn.menu-on:hover { background-color: " << ok << "; color: " << on_ok << "; }\n"
+        // Toolbar / tab-bar icon buttons: one neutral colour, transparent until hovered, 44px hit area, 8px radius.
+        << ".icon-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; border-radius: " << px(8)
+        << "px; padding: 0px " << px(4) << "px; min-width: " << px(44) << "px; min-height: " << px(44) << "px; font-size: " << px(18) << "px; font-weight: 500; }\n"
+        << ".icon-btn:hover { background-color: " << card << "; }\n"
+        << ".icon-btn:active, .icon-btn.panel-active, .icon-btn.dl-active { background-color: " << card << "; }\n"
+        << ".icon-btn:disabled { color: " << border << "; background-color: transparent; }\n"
+        << "#tab-bar .icon-btn { min-height: " << px(32) << "px; }\n"
+        << ".icon { min-width: " << px(20) << "px; min-height: " << px(20) << "px; }\n"
+        << ".icon-sm { min-width: " << px(18) << "px; min-height: " << px(18) << "px; }\n"
+        // Small count pill (privacy shield, downloads).
+        << ".badge { background-color: " << border << "; color: " << fg << "; border-radius: 999px; font-size: " << px(11) << "px; font-weight: 600; padding: 0px "
+        << px(6) << "px; min-height: " << px(16) << "px; min-width: " << px(16) << "px; margin: 0px 0px 0px " << px(2) << "px; }\n"
+        << ".bm-on { color: " << fg << "; }\n"
         << ".bm-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
+        << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
+        // Three-dots menu: one scrollable list of grouped rows (icon, label, shortcut or switch).
+        << ".menu-group-lbl { color: " << muted << "; font-size: " << px(11) << "px; font-weight: 600; padding: " << px(10) << "px " << px(10) << "px " << px(4) << "px " << px(10) << "px; }\n"
+        << ".menu-row { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; border-radius: " << px(8)
+        << "px; padding: 0px " << px(10) << "px; min-height: " << px(36) << "px; }\n"
+        << ".menu-row:hover { background-color: " << card << "; }\n"
+        << ".menu-row label { font-size: " << px(13) << "px; font-weight: 400; }\n"
+        << ".menu-row .icon { color: " << muted << "; }\n"
+        << ".menu-key { color: " << muted << "; font-size: " << px(12) << "px; }\n"
+        << ".menu-row switch { min-height: " << px(20) << "px; min-width: " << px(36) << "px; border-radius: 999px; background-color: " << border << "; border: 1px solid " << border << "; }\n"
+        << ".menu-row switch:checked { background-color: " << fg << "; border-color: " << fg << "; }\n"
+        << ".menu-row switch slider { background-color: " << bg << "; border-radius: 999px; min-width: " << px(16) << "px; min-height: " << px(16) << "px; margin: 1px; border: none; }\n"
         << ".toggle-on { background-color: " << ok << "; color: " << on_ok << "; border-color: " << ok << "; }\n"
         << ".toggle-tor { background-color: " << tor << "; color: " << on_tor << "; border-color: " << tor << "; }\n"
         << ".toggle-warn { background-color: " << danger << "; color: " << on_danger << "; border-color: " << danger << "; }\n"
-        << "#sec-badge { font-size: " << px(11) << "px; font-weight: bold; padding: " << px(3) << "px " << px(7) << "px; border: 1px solid " << border << "; background-color: " << bg << "; color: " << muted << "; }\n"
-        << ".sec-https { color: " << ok << "; border-color: " << ok << "; }\n"
-        << ".sec-local { color: " << accent << "; border-color: " << accent << "; }\n"
-        << ".sec-http { color: " << danger << "; border-color: " << danger << "; }\n"
-        << "#url-entry { background-color: " << card << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: " << px(16) << "px; padding: " << px(5) << "px " << px(14) << "px; min-height: " << px(28) << "px; }\n"
-        << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; }\n"
-        // Address text: same face as the rest of the chrome, one step larger.
+        << "#sec-badge { font-size: " << px(11) << "px; font-weight: 600; padding: " << px(2) << "px " << px(8) << "px; border: 1px solid transparent; border-radius: 999px; background-color: " << card << "; color: " << muted << "; }\n"
+        << ".sec-https { color: " << muted << "; }\n"
+        << ".sec-local { color: " << muted << "; }\n"
+        << ".sec-http { color: " << on_danger << "; background-color: " << danger << "; }\n"
+        << "#url-entry { background-color: " << card << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: 999px; padding: " << px(5) << "px " << px(16) << "px; min-height: " << px(36) << "px; }\n"
+        // Focus ring: the one accent on the address bar.
+        << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; box-shadow: 0px 0px 0px " << px(3) << "px alpha(" << accent << ", 0.25); }\n"
+        // Address text: Inter 15/500 (the chrome face, one step larger).
         << "#url-entry { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(15)
-        << "px; font-weight: 500; min-height: " << px(34) << "px; }\n"
-        // Homebar icons (back, forward, reload, home, downloads, share, menu): bigger glyphs and hit areas.
-        << "#home-bar .plain-btn, #home-bar .plain-btn label, #downloads-btn, #downloads-btn label, #share-btn, #share-btn label,"
-        << " #menu-btn, #menu-btn label { font-size: " << px(20) << "px; }\n"
-        << "#home-bar .plain-btn, #downloads-btn, #share-btn, #menu-btn { min-height: " << px(36) << "px; min-width: " << px(34)
-        << "px; padding: " << px(0) << "px " << px(3) << "px; }\n"
-        << "#privacy-btn { color: " << ok << "; border: 1px solid " << ok << "; background-color: " << bg << "; background-image: none; padding: " << px(3) << "px " << px(8) << "px; font-size: " << px(11) << "px; font-weight: bold; }\n"
-        << "#privacy-btn:hover, #privacy-btn.panel-active { background-color: " << ok << "; color: " << on_ok << "; }\n"
+        << "px; font-weight: 500; min-height: " << px(36) << "px; }\n"
+        // Text-only toolbar buttons (the command-bar toggle) read at the same size as the icons.
+        << "#home-bar .icon-btn label { font-size: " << px(18) << "px; font-weight: 500; }\n"
+        << "#privacy-btn .badge { margin-left: " << px(4) << "px; }\n"
         << "#load-bar trough { background-color: " << bg << "; min-height: 3px; border: none; }\n"
         << "#load-bar progress { background-color: " << accent << "; min-height: 3px; }\n"
         << "#privacy-panel { background-color: " << panel << "; border-left: 1px solid " << border << "; padding: " << px(10) << "px; }\n"
@@ -263,11 +300,9 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".theme-pill:hover, .theme-pill.theme-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "#find-bar { background-color: " << bar << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#find-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(3) << "px " << px(8) << "px; }\n"
-        << ".menu-cat { background-color: transparent; background-image: none; color: " << muted << "; border: 1px solid transparent; padding: " << px(5) << "px " << px(12) << "px; font-weight: bold; font-size: " << px(12) << "px; }\n"
-        << ".menu-cat:hover, .menu-cat.menu-cat-on { background-color: " << card << "; color: " << accent << "; border-color: " << border << "; }\n"
-        << "menu.tab-menu, .tab-menu menu { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << accent << "; }\n"
-        << ".tab-menu menuitem { padding: " << px(5) << "px " << px(12) << "px; }\n"
-        << ".tab-menu menuitem:hover { background-color: " << accent << "; color: " << accent_fg << "; }\n"
+        << "menu.tab-menu, .tab-menu menu { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; border-radius: " << px(12) << "px; padding: " << px(4) << "px; }\n"
+        << ".tab-menu menuitem { padding: " << px(6) << "px " << px(12) << "px; border-radius: " << px(8) << "px; }\n"
+        << ".tab-menu menuitem:hover { background-color: " << card << "; color: " << fg << "; }\n"
         << "#tab-switcher { background-color: " << panel << "; border: 1px solid " << border << "; padding: " << px(14) << "px; }\n"
         << "#switch-title { color: " << accent << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << ".switch-card { background-color: " << card << "; background-image: none; color: " << fg << "; border: 2px solid " << border << "; padding: " << px(6) << "px; }\n"
@@ -283,6 +318,14 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#toast-lbl { color: " << accent_fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "scrollbar slider { background-color: " << border << "; min-width: 6px; min-height: 6px; }\n"
         << "scrollbar { background-color: transparent; border: none; }\n";
+    // Motion: 120ms ease-out on controls, 160ms on popovers; none at all when the user reduces motion.
+    if (animations_enabled()) {
+        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
+            << " border-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }\n"
+            << "popover, popover.menu-popover { transition: opacity 160ms ease-out; }\n";
+    } else {
+        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover { transition: none; }\n";
+    }
     if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
     css << corners::gtk_css(cfg.corner_style, cfg.ui_scale);
     return css.str();
@@ -566,7 +609,10 @@ void BrowserApp::apply_beta_layout() {
     // ---- New-tab button ----
     if (newtab == "start") beta_move_into_box(new_tab_btn_, tab_row_, 0, false, 2);
     else if (newtab == "end") beta_move_into_box(new_tab_btn_, tab_row_, 1, false, 2);
-    gtk_button_set_label(reinterpret_cast<GtkButton*>(new_tab_btn_), (vertical && newtab != "toolbar") ? "+  New tab" : "+");
+    if (auto* cap = static_cast<GtkWidget*>(g_object_get_data(new_tab_btn_, "caption"))) {
+        if (vertical && newtab != "toolbar") gtk_widget_show(cap);
+        else gtk_widget_hide(cap);
+    }
 
     // ---- Toolbar arrangement (also hosts inline tabs / toolbar "+") ----
     arrange_toolbar(toolbar, pos, newtab);
@@ -658,7 +704,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : 8);
     gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
 
-    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, settings_btn_}) {
+    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, privacy_btn_, settings_btn_}) {
         if (w) gtk_widget_show(w);
     }
     if (cmd_toggle_btn_) {
@@ -668,6 +714,8 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     for (GtkWidget* w : hidden) if (w) gtk_widget_hide(w);
     for (GtkWidget* w : homebar_fit_hidden()) if (w) gtk_widget_hide(w);
     if (!config_.password_manager_enabled && passwords_btn_) gtk_widget_hide(passwords_btn_);
+    if (share_btn_) gtk_widget_hide(share_btn_);  // moved into the menu and the address-bar context menu
+    update_downloads_button();                     // shown only once a download exists
     if (centered) { gtk_widget_show(tb_spacer_l_); gtk_widget_show(tb_spacer_r_); }
     else { gtk_widget_hide(tb_spacer_l_); gtk_widget_hide(tb_spacer_r_); }
 }
@@ -1052,7 +1100,9 @@ void BrowserApp::remove_extension_live_from_all_tabs(const std::string& ext_id) 
 void BrowserApp::open_settings(const std::string& tab) {
     std::string target = "horeyeus://settings/";
     if (tab == "extensions") target = "horeyeus://extensions/";
-    else if (tab == "themes" || tab == "privacy" || tab == "account" || tab == "advanced" || tab == "beta" || tab == "reskins") {
+    else if (tab == "themes" || tab == "privacy" || tab == "account" || tab == "advanced" || tab == "beta" || tab == "reskins" ||
+             tab == "appearance" || tab == "browsing" || tab == "corners" || tab == "site-modes" || tab == "security" || tab == "tabs" ||
+             tab == "shortcuts") {
         target = "horeyeus://settings/?tab=" + tab;
     }
     for (const auto& t : tabs_) {
@@ -1207,16 +1257,22 @@ void BrowserApp::update_downloads_button() {
         if (d.status == "downloading") ++active_cnt;
     }
     GtkStyleContext* sc = gtk_widget_get_style_context(downloads_btn_);
+    auto* badge = static_cast<GtkWidget*>(g_object_get_data(downloads_btn_, "badge"));
+    std::string tip = "Downloads (Ctrl+J)";
     if (active_cnt > 0) {
-        gtk_button_set_label(reinterpret_cast<GtkButton*>(downloads_btn_), ("\xE2\x86\x93 " + std::to_string(active_cnt)).c_str());
         gtk_style_context_add_class(sc, "dl-active");
-    } else if (!downloads_.empty()) {
-        gtk_button_set_label(reinterpret_cast<GtkButton*>(downloads_btn_), ("\xE2\x86\x93 " + std::to_string(downloads_.size())).c_str());
-        gtk_style_context_remove_class(sc, "dl-active");
+        if (badge) { gtk_label_set_text(reinterpret_cast<GtkLabel*>(badge), std::to_string(active_cnt).c_str()); gtk_widget_show(badge); }
+        tip += ": " + std::to_string(active_cnt) + " in progress";
     } else {
-        gtk_button_set_label(reinterpret_cast<GtkButton*>(downloads_btn_), "\xE2\x86\x93");
         gtk_style_context_remove_class(sc, "dl-active");
+        if (badge) gtk_widget_hide(badge);
+        if (!downloads_.empty()) tip += ": " + std::to_string(downloads_.size()) + " total";
     }
+    gtk_widget_set_tooltip_text(downloads_btn_, tip.c_str());
+    // Hidden until the first download exists; the narrow-window and minimal-toolbar rules still win.
+    const bool room = homebar_fit_tier_ < 2 && config_.beta.get(beta::kToolbar) != "minimal";
+    if (!downloads_.empty() && room) gtk_widget_show(downloads_btn_);
+    else gtk_widget_hide(downloads_btn_);
 }
 
 void BrowserApp::sync_account_to_project_origins(WebKitWebView* view) {
@@ -1312,6 +1368,31 @@ void BrowserApp::open_three_dots_menu() {
     gtk_popover_popup(reinterpret_cast<GtkPopover*>(menu_popover_));
 }
 
+namespace {
+
+// Menu entry fields travel inside MenuEntry::label (the header is shared and stays untouched):
+// "label \x1f shortcut-or-value \x1f icon \x1f kind", kind = "" plain row, "s" on/off switch, "c" check mark.
+std::string menu_entry(const std::string& label, const std::string& key = "", const char* icon = "", const char* kind = "") {
+    return label + '\x1f' + key + '\x1f' + icon + '\x1f' + kind;
+}
+
+struct MenuParts { std::string label, key, icon, kind; };
+
+MenuParts menu_parts(const std::string& enc) {
+    MenuParts p;
+    std::string* fields[4] = {&p.label, &p.key, &p.icon, &p.kind};
+    size_t start = 0;
+    for (int i = 0; i < 4; ++i) {
+        const size_t sep = (i == 3) ? std::string::npos : enc.find('\x1f', start);
+        *fields[i] = enc.substr(start, sep == std::string::npos ? std::string::npos : sep - start);
+        if (sep == std::string::npos) break;
+        start = sep + 1;
+    }
+    return p;
+}
+
+}  // namespace
+
 void BrowserApp::rebuild_three_dots_menu() {
     if (!menu_box_) return;
     clear_container(menu_box_);
@@ -1320,202 +1401,212 @@ void BrowserApp::rebuild_three_dots_menu() {
     menu_items_box_ = nullptr;
 
     auto cat = [&](const char* title) { menu_cats_.push_back({title, {}}); };
-    auto add = [&](const std::string& lbl, bool active, std::function<void()> fn) {
-        menu_cats_.back().second.push_back({lbl, active, std::move(fn)});
+    auto add = [&](const std::string& enc, bool active, std::function<void()> fn) {
+        menu_cats_.back().second.push_back({enc, active, std::move(fn)});
     };
-    // Current shortcut for an action, shown next to its item (follows Settings > Shortcuts).
+    // Current shortcut for an action, shown right-aligned in its own label (follows Settings > Shortcuts).
     auto key = [&](const char* action) {
         const auto list = keymap_.combos(action);
-        return list.empty() ? std::string() : "   " + keybinds::display(list.front());
+        return list.empty() ? std::string() : keybinds::display(list.front());
     };
     const std::string cur_host = current_tab_ ? PrivacyManager::extract_site_host(current_tab_->uri) : "";
 
-    cat("Browser");
-    add("New tab" + key("new_tab"), false, [this]() { open_tab("horeyeus://home/", true); });
-    add("New isolated tab [ISO]" + key("new_iso_tab"), false, [this]() { open_tab("horeyeus://home/", true, true, false); });
-    add("New Tor tab [TOR]" + key("new_tor_tab"), false, [this]() { open_tab("horeyeus://home/", true, true, true); });
-    add(std::string("Tor mode for the whole browser: ") + (config_.tor_whole_browser ? "ON" : "OFF"), config_.tor_whole_browser,
-        [this]() { toggle_tor_whole_browser(); });
-    add("Delete browsing data...", false, [this]() { open_settings("privacy"); });
-    add("View / edit config", false, [this]() { open_settings("advanced"); });
-    add("Check for updates", false, [this]() { check_for_updates_now(); });
-    add("All settings" + key("settings"), false, [this]() { open_settings("general"); });
+    cat("New");
+    add(menu_entry("New tab", key("new_tab"), "plus"), false, [this]() { open_tab("horeyeus://home/", true); });
+    add(menu_entry("New isolated tab", key("new_iso_tab"), "shield"), false, [this]() { open_tab("horeyeus://home/", true, true, false); });
+    add(menu_entry("New Tor tab", key("new_tor_tab"), "globe"), false, [this]() { open_tab("horeyeus://home/", true, true, true); });
+    add(menu_entry("Reopen closed tab", key("reopen_tab"), "rotate-cw"), false, [this]() { reopen_closed_tab(); });
 
     cat("Tabs");
-    add("Tab switcher" + key("tab_switcher"), false, [this]() { open_tab_switcher(); });
-    add("Duplicate tab", false, [this]() { duplicate_current_tab(); });
-    add(split_tab_ ? "Close split screen" + key("split") : "Split screen" + key("split"), split_tab_ != nullptr,
-        [this]() { toggle_split_screen(); });
-    add("Reopen closed tab" + key("reopen_tab"), false, [this]() { reopen_closed_tab(); });
-    add("Close tab" + key("close_tab"), false, [this]() { close_tab(current_tab_); });
+    add(menu_entry("Tab switcher", key("tab_switcher"), "layout-grid"), false, [this]() { open_tab_switcher(); });
+    add(menu_entry("Duplicate tab", "", "copy"), false, [this]() { duplicate_current_tab(); });
+    add(menu_entry("Split screen", key("split"), "layout-grid", "s"), split_tab_ != nullptr, [this]() { toggle_split_screen(); });
+    const bool is_muted = current_tab_ && current_tab_->muted;
+    add(menu_entry("Mute tab", key("mute"), "", "s"), is_muted, [this]() { toggle_mute_current_tab(); });
+    add(menu_entry("Close tab", key("close_tab"), "x"), false, [this]() { close_tab(current_tab_); });
 
     cat("Page");
     if (config_.beta.get(beta::kToolbar) == "minimal" || homebar_fit_tier_ > 0) {
         // Minimal toolbar or a narrow window: every button hidden from the bar stays one click away here.
-        add("Forward" + key("forward"), false, [this]() { on_forward_clicked(nullptr, this); });
-        add("Home", false, [this]() { navigate_active("horeyeus://home/"); });
-        add("Share / copy link", false, [this]() { share_current_url(); });
-        add("Downloads", false, [this]() { open_downloads_page(); });
-        add("Privacy shield (trackers & cookies)", false, [this]() { toggle_privacy_panel(); });
+        add(menu_entry("Forward", key("forward"), "arrow-right"), false, [this]() { on_forward_clicked(nullptr, this); });
+        add(menu_entry("Home", "", "house"), false, [this]() { navigate_active("horeyeus://home/"); });
         if (config_.vim_mode_enabled) {
             const bool cmd_on = cmd_bar_ && gtk_widget_is_visible(cmd_bar_);
-            add(cmd_on ? "Close command bar (:)" : "Command bar (:)", cmd_on, [this]() { on_cmd_btn_clicked(nullptr, this); });
+            add(menu_entry("Command bar", "", "terminal", "s"), cmd_on, [this]() { on_cmd_btn_clicked(nullptr, this); });
         }
     }
     const bool bm_on = current_tab_ && bookmarks_.is_bookmarked(current_tab_->uri);
-    add((bm_on ? "Remove bookmark" : "Bookmark this page") + key("bookmark"), bm_on, [this]() { toggle_bookmark_current_page(); });
+    add(menu_entry("Bookmark this page", key("bookmark"), "bookmark", "s"), bm_on, [this]() { toggle_bookmark_current_page(); });
     const bool site_saved = !cur_host.empty() && privacy_.is_site_saved(cur_host);
-    add(cur_host.empty() ? "Save site data (open a site first)"
-                         : (site_saved ? ("Stop saving data for " + cur_host) : ("Always save data for " + cur_host)),
+    add(menu_entry(cur_host.empty() ? "Save site data (open a site first)" : ("Always save data for " + cur_host), "", "lock", "s"),
         site_saved, [this]() { toggle_save_current_site(); });
-    const bool is_muted = current_tab_ && current_tab_->muted;
-    add((is_muted ? "Unmute tab" : "Mute tab") + key("mute"), is_muted, [this]() { toggle_mute_current_tab(); });
     const bool is_reader = current_tab_ && current_tab_->reader_mode;
-    add(is_reader ? "Exit reader mode" : "Reader mode", is_reader, [this]() { toggle_reader_mode(); });
-    add("Find in page" + key("find"), false, [this]() { open_find_bar(); });
-    add("Print / save PDF" + key("print"), false, [this]() { print_current_page(); });
+    add(menu_entry("Reader mode", "", "book-open", "s"), is_reader, [this]() { toggle_reader_mode(); });
+    add(menu_entry("Find in page", key("find"), "search"), false, [this]() { open_find_bar(); });
+    add(menu_entry("Zoom in", key("zoom_in"), "zoom-in"), false, [this]() { adjust_zoom(0.1, false); });
+    add(menu_entry("Zoom out", key("zoom_out")), false, [this]() { adjust_zoom(-0.1, false); });
+    add(menu_entry("Reset zoom", key("zoom_reset")), false, [this]() { adjust_zoom(0.0, true); });
+    add(menu_entry("Print or save as PDF", key("print"), "printer"), false, [this]() { print_current_page(); });
+    add(menu_entry("Share page\xE2\x80\xA6", "", "share"), false, [this]() { share_current_url(); });
     if (config_.password_manager_enabled) {
         // Password fill is user-initiated only; several accounts for this host get one item each.
         std::vector<VaultEntry> fills;
         if (current_tab_ && vault_ && vault_->unlocked() && current_tab_->uri.rfind("https://", 0) == 0)
             fills = vault_->for_host(Vault::normalize_host(current_tab_->uri));
         if (fills.size() < 2) {
-            add("Fill password on this page", false, [this]() { fill_password(""); });
+            add(menu_entry("Fill password on this page", "", "key"), false, [this]() { fill_password(""); });
         } else {
             for (const auto& e : fills) {
-                add("Fill password: " + (e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40)),
+                add(menu_entry("Fill password: " + (e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40)), "", "key"),
                     false, [this, id = e.id]() { fill_password(id); });
             }
         }
         Vault::wipe(fills);
     }
-    add("Zoom in" + key("zoom_in"), false, [this]() { adjust_zoom(0.1, false); });
-    add("Zoom out" + key("zoom_out"), false, [this]() { adjust_zoom(-0.1, false); });
-    add("Reset zoom" + key("zoom_reset"), false, [this]() { adjust_zoom(0.0, true); });
-
-    cat("Privacy");
-    add(std::string("Isolate every new tab: ") + (config_.isolate_tabs ? "ON" : "OFF"), config_.isolate_tabs,
-        [this]() { toggle_tab_isolation_mode(); });
-    add(std::string("JavaScript blocker: ") + (config_.js_blocker_enabled ? "BLOCKING" : "OFF"), config_.js_blocker_enabled,
-        [this]() { toggle_js_blocker(); });
-    const bool panel_on = privacy_panel_ && gtk_widget_is_visible(privacy_panel_);
-    add(panel_on ? "Close privacy panel" : "Privacy panel", panel_on, [this]() { toggle_privacy_panel(); });
-    add("Site modes (isolated / Tor / standard)...", false, [this]() { open_settings("privacy"); });
-    add("Delete browsing data...", false, [this]() { open_settings("privacy"); });
 
     cat("Library");
-    add("Downloads" + key("downloads"), false, [this]() { open_downloads_page(); });
-    add("History" + key("history"), false, [this]() { open_history_page(); });
-    add("Bookmarks", false, [this]() { open_tab("horeyeus://bookmarks/", true); });
-    add("Extensions & themes market", false, [this]() { open_tab("horeyeus://market/", true); });
-    add("Forum", false, [this]() { open_tab("horeyeus://forum/", true); });
-    add("Detective notes & mindmap", false, [this]() { open_tab("horeyeus://notes/", true); });
-    add("Passkeys", false, [this]() { open_tab("horeyeus://passkeys/", true); });
+    add(menu_entry("Bookmarks", "", "bookmark"), false, [this]() { open_tab("horeyeus://bookmarks/", true); });
+    add(menu_entry("History", key("history"), "clock"), false, [this]() { open_history_page(); });
+    add(menu_entry("Downloads", key("downloads"), "download"), false, [this]() { open_downloads_page(); });
+    add(menu_entry("Notes", "", "file-text"), false, [this]() { open_tab("horeyeus://notes/", true); });
+    add(menu_entry("Extensions", "", "layout-grid"), false, [this]() { open_tab("horeyeus://extensions/", true); });
+    add(menu_entry("Extensions and themes market"), false, [this]() { open_tab("horeyeus://market/", true); });
+    add(menu_entry("Forum"), false, [this]() { open_tab("horeyeus://forum/", true); });
+    add(menu_entry("Passkeys", "", "key"), false, [this]() { open_tab("horeyeus://passkeys/", true); });
     if (config_.password_manager_enabled)
-        add("Passwords", false, [this]() { open_tab("horeyeus://passwords/", true); });
-    add("Open PDF\xE2\x80\xA6", false, [this]() { open_pdf_dialog(); });
-    add(account_.is_signed_in() ? ("Account (@" + account_.username + ")") : "Account (sign in)", account_.is_signed_in(),
+        add(menu_entry("Passwords", "", "lock"), false, [this]() { open_tab("horeyeus://passwords/", true); });
+    add(menu_entry("Open PDF\xE2\x80\xA6", "", "file-text"), false, [this]() { open_pdf_dialog(); });
+    add(menu_entry(account_.is_signed_in() ? ("Account (@" + account_.username + ")") : "Account (sign in)"), false,
         [this]() { open_settings("account"); });
 
-    cat("Look");
-    add("Themes & corners", false, [this]() { open_settings("themes"); });
+    cat("Privacy");
+    add(menu_entry("Tor for the whole browser", "", "globe", "s"), config_.tor_whole_browser, [this]() { toggle_tor_whole_browser(); });
+    add(menu_entry("Isolate every new tab", "", "shield", "s"), config_.isolate_tabs, [this]() { toggle_tab_isolation_mode(); });
+    add(menu_entry("JavaScript blocker", "", "terminal", "s"), config_.js_blocker_enabled, [this]() { toggle_js_blocker(); });
+    const bool panel_on = privacy_panel_ && gtk_widget_is_visible(privacy_panel_);
+    add(menu_entry("Privacy panel", "", "shield", "s"), panel_on, [this]() { toggle_privacy_panel(); });
+    add(menu_entry("Site modes (isolated, Tor, standard)\xE2\x80\xA6"), false, [this]() { open_settings("privacy"); });
+    add(menu_entry("Delete browsing data\xE2\x80\xA6", "", "trash"), false, [this]() { open_settings("privacy"); });
+
+    cat("Appearance");
+    add(menu_entry("Themes and corners", "", "contrast"), false, [this]() { open_settings("appearance"); });
     for (const auto& id : config_.beta.installed) {
         const bool on = config_.beta.preset == id || (id == "classic" && !config_.beta.active());
-        add(std::string(on ? "\xE2\x97\x8F " : "\xE2\x97\x8B ") + reskin::display_name(id), on, [this, id]() { switch_reskin(id); });
+        add(menu_entry(reskin::display_name(id), "", "", "c"), on, [this, id]() { switch_reskin(id); });
     }
-    add("Choose reskins...", false, [this]() {
+    add(menu_entry("Choose reskins\xE2\x80\xA6"), false, [this]() {
         for (const auto& t : tabs_) {
             if (t->uri.rfind("horeyeus://reskins", 0) == 0) { select_tab(t.get()); load_uri_in_tab(t.get(), "horeyeus://reskins/"); return; }
         }
         open_tab("horeyeus://reskins/", true);
     });
     const int scale_pct = static_cast<int>(std::round(config_.ui_scale * 100.0));
-    add("Interface size: " + std::to_string(scale_pct) + "% (click to cycle)", scale_pct != 100, [this]() { on_scale_btn_clicked(nullptr, this); });
-    add("Language", false, [this]() { open_settings("general"); });
-    add("Extensions (.pext)", false, [this]() { open_settings("extensions"); });
-    if (beta::dev_enabled()) add("Developer beta layouts", config_.beta.active(), [this]() { open_settings("beta"); });
+    add(menu_entry("Interface size", std::to_string(scale_pct) + "%"), false, [this]() { on_scale_btn_clicked(nullptr, this); });
+    add(menu_entry("Language"), false, [this]() { open_settings("general"); });
+    if (beta::dev_enabled()) add(menu_entry("Developer beta layouts", "", "", "s"), config_.beta.active(), [this]() { open_settings("beta"); });
 
-    cat("Help");
-    add("Keyboard shortcuts", false, [this]() { open_settings("shortcuts"); });
-    add("Documentation", false, [this]() { open_tab("https://horeyeus.com/#docs", true); });
-    add("Contact & support", false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
-    add("Developer tools" + key("devtools"), false, [this]() { execute_command("devtools"); });
-    add(std::string("About Prowseir ") + updater::kHorEyeUsVersion, false, [this]() {
+    cat("Settings and help");
+    add(menu_entry("All settings", key("settings"), "sliders"), false, [this]() { open_settings("general"); });
+    add(menu_entry("View or edit config"), false, [this]() { open_settings("advanced"); });
+    add(menu_entry("Extensions (.pext)"), false, [this]() { open_settings("extensions"); });
+    add(menu_entry("Check for updates", "", "rotate-cw"), false, [this]() { check_for_updates_now(); });
+    add(menu_entry("Keyboard shortcuts"), false, [this]() { open_settings("shortcuts"); });
+    add(menu_entry("Documentation", "", "circle-help"), false, [this]() { open_tab("https://horeyeus.com/#docs", true); });
+    add(menu_entry("Contact and support"), false, [this]() { open_tab("https://horeyeus.com/contact.html", true); });
+    add(menu_entry("Developer tools", key("devtools"), "terminal"), false, [this]() { execute_command("devtools"); });
+    add(menu_entry(std::string("About Prowseir ") + updater::kHorEyeUsVersion), false, [this]() {
         show_status_toast(std::string("Prowseir ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com", 7000);
     });
 
-    if (menu_cat_index_ >= menu_cats_.size()) menu_cat_index_ = 0;
-    GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    GtkWidget* cats_col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-    menu_items_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-    gtk_widget_set_size_request(menu_items_box_, 300, -1);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), cats_col, 0, 0, 0);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), gtk_separator_new(GTK_ORIENTATION_VERTICAL), 0, 1, 0);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), menu_items_box_, 1, 1, 0);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(menu_box_), row, 1, 1, 0);
-
-    struct CatAct { BrowserApp* app; size_t index; };
-    for (size_t i = 0; i < menu_cats_.size(); ++i) {
-        GtkWidget* b = gtk_button_new_with_label(menu_cats_[i].first.c_str());
-        gtk_style_context_add_class(gtk_widget_get_style_context(b), "menu-cat");
-        auto on_pick = reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer d) {
-            auto* c = static_cast<CatAct*>(d);
-            c->app->select_menu_category(c->index);
-        });
-        auto* act = new CatAct{this, i};
-        g_signal_connect_data(b, "clicked", on_pick, act, +[](gpointer d, void*) { delete static_cast<CatAct*>(d); }, 0);
-        // Hover opens the category like a menu bar.
-        horeyeus_signal_connect(b, "enter-notify-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent*, gpointer d) -> gboolean {
-            auto* c = static_cast<CatAct*>(d);
-            if (c->app->menu_cat_index_ != c->index) c->app->select_menu_category(c->index);
-            return 0;
-        }), act);
-        gtk_box_pack_start(reinterpret_cast<GtkBox*>(cats_col), b, 0, 1, 0);
-        menu_cat_btns_.push_back(b);
-    }
-    gtk_widget_show_all(menu_box_);
-    select_menu_category(menu_cat_index_);
-}
-
-void BrowserApp::select_menu_category(size_t index) {
-    if (index >= menu_cats_.size()) return;
-    menu_cat_index_ = index;
-    for (size_t i = 0; i < menu_cat_btns_.size(); ++i) {
-        GtkStyleContext* sc = gtk_widget_get_style_context(menu_cat_btns_[i]);
-        if (i == index) gtk_style_context_add_class(sc, "menu-cat-on");
-        else gtk_style_context_remove_class(sc, "menu-cat-on");
-    }
     render_menu_items();
 }
 
+// The two-level category navigation is gone: one scrollable list with a small header per group.
+void BrowserApp::select_menu_category(size_t index) {
+    menu_cat_index_ = index;
+}
+
 void BrowserApp::render_menu_items() {
-    if (!menu_items_box_ || menu_cat_index_ >= menu_cats_.size()) return;
-    clear_container(menu_items_box_);
-    GtkWidget* title = gtk_label_new(menu_cats_[menu_cat_index_].first.c_str());
-    gtk_style_context_add_class(gtk_widget_get_style_context(title), "menu-section-lbl");
-    gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(title), 0.0f);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(menu_items_box_), title, 0, 1, 0);
+    if (!menu_box_) return;
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    const gint width = static_cast<gint>(std::lround(320 * sc));
+    GtkWidget* list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    menu_items_box_ = list;
     struct ItemAct { BrowserApp* app; size_t cat; size_t item; };
-    const auto& items = menu_cats_[menu_cat_index_].second;
-    for (size_t i = 0; i < items.size(); ++i) {
-        GtkWidget* b = gtk_button_new_with_label(items[i].label.c_str());
-        GtkStyleContext* sc = gtk_widget_get_style_context(b);
-        gtk_style_context_add_class(sc, "menu-item-btn");
-        if (items[i].active) gtk_style_context_add_class(sc, "menu-on");
-        g_signal_connect_data(
-            b, "clicked",
-            reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
-                auto* a = static_cast<ItemAct*>(d);
-                BrowserApp* app = a->app;
-                if (a->cat >= app->menu_cats_.size() || a->item >= app->menu_cats_[a->cat].second.size()) return;
-                std::function<void()> fn = app->menu_cats_[a->cat].second[a->item].fn;  // copy: the menu may be rebuilt
-                if (app->menu_popover_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(app->menu_popover_));
-                if (fn) fn();
-            }),
-            new ItemAct{this, menu_cat_index_, i}, +[](gpointer d, void*) { delete static_cast<ItemAct*>(d); }, 0);
-        gtk_box_pack_start(reinterpret_cast<GtkBox*>(menu_items_box_), b, 0, 1, 0);
+    auto run_item = [](ItemAct* a) {
+        BrowserApp* app = a->app;
+        if (a->cat >= app->menu_cats_.size() || a->item >= app->menu_cats_[a->cat].second.size()) return;
+        std::function<void()> fn = app->menu_cats_[a->cat].second[a->item].fn;  // copy: the menu may be rebuilt
+        if (app->menu_popover_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(app->menu_popover_));
+        if (fn) fn();
+    };
+    static auto run_item_static = run_item;  // captureless: usable from the C callbacks below
+    for (size_t c = 0; c < menu_cats_.size(); ++c) {
+        const auto& items = menu_cats_[c].second;
+        if (items.empty()) continue;
+        GtkWidget* title = gtk_label_new(menu_cats_[c].first.c_str());
+        gtk_style_context_add_class(gtk_widget_get_style_context(title), "menu-group-lbl");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(title), 0.0f);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(list), title, 0, 1, 0);
+        for (size_t i = 0; i < items.size(); ++i) {
+            const MenuParts mp = menu_parts(items[i].label);
+            GtkWidget* b = gtk_button_new();
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "menu-row");
+            GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+            // 18px icon slot (blank spacer when the row has no icon) keeps every label aligned.
+            if (!mp.icon.empty()) {
+                GtkWidget* ic = gtk_icons::make(mp.icon.c_str(), false, 18);
+                gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+                gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), ic, 0, 0, 0);
+            } else {
+                GtkWidget* sp = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+                gtk_widget_set_size_request(sp, 18, 18);
+                gtk_style_context_add_class(gtk_widget_get_style_context(sp), "icon-sm");
+                gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), sp, 0, 0, 0);
+            }
+            GtkWidget* lbl = gtk_label_new(mp.label.c_str());
+            gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+            gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);
+            gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 30);
+            gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+            if (mp.kind == "s") {
+                GtkWidget* sw = gtk_switch_new();
+                gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
+                gtk_switch_set_active(reinterpret_cast<GtkSwitch*>(sw), items[i].active ? 1 : 0);  // before connecting: no callback
+                g_signal_connect_data(sw, "notify::active", reinterpret_cast<GCallback>(+[](gpointer, gpointer, gpointer d) {
+                    run_item_static(static_cast<ItemAct*>(d));
+                }), new ItemAct{this, c, i}, +[](gpointer d, void*) { delete static_cast<ItemAct*>(d); }, 0);
+                gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), sw, 0, 0, 0);
+            } else if (mp.kind == "c") {
+                GtkWidget* ck = gtk_icons::make("check", false, 18);
+                gtk_style_context_add_class(gtk_widget_get_style_context(ck), "icon-sm");
+                if (!items[i].active) gtk_widget_set_opacity(ck, 0.0);
+                gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), ck, 0, 0, 0);
+            } else if (!mp.key.empty()) {
+                GtkWidget* kl = gtk_label_new(mp.key.c_str());
+                gtk_style_context_add_class(gtk_widget_get_style_context(kl), "menu-key");
+                gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(kl), 1.0f);
+                gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), kl, 0, 0, 0);
+            }
+            gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+            g_signal_connect_data(
+                b, "clicked",
+                reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) { run_item_static(static_cast<ItemAct*>(d)); }),
+                new ItemAct{this, c, i}, +[](gpointer d, void*) { delete static_cast<ItemAct*>(d); }, 0);
+            gtk_box_pack_start(reinterpret_cast<GtkBox*>(list), b, 0, 1, 0);
+        }
     }
-    gtk_widget_show_all(menu_items_box_);
+    GtkWidget* scroller = gtk_scrolled_window_new(nullptr, nullptr);
+    auto* sw = reinterpret_cast<GtkScrolledWindow*>(scroller);
+    gtk_scrolled_window_set_policy(sw, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_width(sw, width);
+    gtk_scrolled_window_set_max_content_width(sw, width);
+    gtk_scrolled_window_set_propagate_natural_height(sw, 1);
+    gtk_scrolled_window_set_max_content_height(sw, static_cast<gint>(std::lround(540 * sc)));
+    gtk_widget_set_size_request(list, width, -1);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(scroller), list);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(menu_box_), scroller, 1, 1, 0);
+    gtk_widget_show_all(menu_box_);
 }
 
 // ==================== TAB RIGHT-CLICK MENU ====================
@@ -2147,8 +2238,18 @@ void BrowserApp::build_window() {
     tab_strip_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), tab_strip_, 0, 0, 0);
 
-    new_tab_btn_ = gtk_button_new_with_label("+");
-    gtk_style_context_add_class(gtk_widget_get_style_context(new_tab_btn_), "plain-btn");
+    new_tab_btn_ = gtk_button_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(new_tab_btn_), "icon-btn");
+    {
+        // Plus icon; a "New tab" caption joins it in a vertical tab bar (see apply_beta_layout).
+        GtkWidget* nbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(nbox), gtk_icons::make("plus"), 0, 0, 0);
+        GtkWidget* ncap = gtk_label_new("New tab");
+        gtk_widget_set_no_show_all(ncap, 1);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(nbox), ncap, 0, 0, 0);
+        g_object_set_data(new_tab_btn_, "caption", ncap);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(new_tab_btn_), nbox);
+    }
     gtk_widget_set_tooltip_text(new_tab_btn_, "New Tab (Ctrl+T)");
     horeyeus_signal_connect(new_tab_btn_, "clicked", reinterpret_cast<GCallback>(on_new_tab_clicked), this);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), new_tab_btn_, 0, 0, 2);
@@ -2162,20 +2263,47 @@ void BrowserApp::build_window() {
     home_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     gtk_widget_set_name(home_bar_, "home-bar");
 
-    auto make_plain = [](const char* lbl, const char* tip, GCallback cb, gpointer self) {
-        GtkWidget* b = gtk_button_new_with_label(lbl);
-        gtk_style_context_add_class(gtk_widget_get_style_context(b), "plain-btn");
+    // Toolbar buttons: one .icon-btn class; the cairo icon is remembered so it can be swapped later.
+    auto make_plain = [](const char* icon, const char* tip, GCallback cb, gpointer self) {
+        GtkWidget* b = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "icon-btn");
+        if (icon[0] == '#') {  // "#:" = text-only button (the command-bar toggle)
+            gtk_container_add(reinterpret_cast<GtkContainer*>(b), gtk_label_new(icon + 1));
+        } else {
+            GtkWidget* ic = gtk_icons::make(icon);
+            g_object_set_data(b, "icon", ic);
+            gtk_container_add(reinterpret_cast<GtkContainer*>(b), ic);
+        }
+        gtk_widget_set_tooltip_text(b, tip);
+        horeyeus_signal_connect(b, "clicked", cb, self);
+        return b;
+    };
+    // Icon + small count pill (privacy shield, downloads); the pill label is kept as "badge" data.
+    auto make_icon_badge_btn = [](const char* icon, const char* name, const char* tip, GCallback cb, gpointer self) {
+        GtkWidget* b = gtk_button_new();
+        gtk_widget_set_name(b, name);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "icon-btn");
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        GtkWidget* ic = gtk_icons::make(icon);
+        GtkWidget* badge = gtk_label_new("");
+        gtk_style_context_add_class(gtk_widget_get_style_context(badge), "badge");
+        gtk_widget_set_no_show_all(badge, 1);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), ic, 0, 0, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), badge, 0, 0, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), box);
+        g_object_set_data(b, "icon", ic);
+        g_object_set_data(b, "badge", badge);
         gtk_widget_set_tooltip_text(b, tip);
         horeyeus_signal_connect(b, "clicked", cb, self);
         return b;
     };
 
-    back_btn_ = make_plain("\xE2\x86\x90", "Back (Alt+Left)", reinterpret_cast<GCallback>(on_back_clicked), this);
-    forward_btn_ = make_plain("\xE2\x86\x92", "Forward (Alt+Right)", reinterpret_cast<GCallback>(on_forward_clicked), this);
-    reload_btn_ = make_plain("\xE2\x86\xBB", "Reload / Stop (Ctrl+R)", reinterpret_cast<GCallback>(on_reload_clicked), this);
-    home_btn_ = make_plain("\xE2\x8C\x82", "Home (Prowseir Sanctuary)", reinterpret_cast<GCallback>(on_home_clicked), this);
+    back_btn_ = make_plain("arrow-left", "Back (Alt+Left)", reinterpret_cast<GCallback>(on_back_clicked), this);
+    forward_btn_ = make_plain("arrow-right", "Forward (Alt+Right)", reinterpret_cast<GCallback>(on_forward_clicked), this);
+    reload_btn_ = make_plain("rotate-cw", "Reload / stop (Ctrl+R)", reinterpret_cast<GCallback>(on_reload_clicked), this);
+    home_btn_ = make_plain("house", "Home", reinterpret_cast<GCallback>(on_home_clicked), this);
 
-    sec_badge_ = gtk_label_new("LOCAL");
+    sec_badge_ = gtk_label_new("Local");
     gtk_widget_set_name(sec_badge_, "sec-badge");
 
     url_entry_ = gtk_entry_new();
@@ -2186,6 +2314,20 @@ void BrowserApp::build_window() {
     // History recommendations: our "changed" handler fills the list before the completion (connected
     // after it) filters, so every listed row is shown; picking one opens it.
     horeyeus_signal_connect(url_entry_, "changed", reinterpret_cast<GCallback>(on_url_changed), this);
+    // Right-click on the address bar: "Share page..." joins the standard entry actions (the toolbar button is gone).
+    horeyeus_signal_connect(url_entry_, "populate-popup", reinterpret_cast<GCallback>(+[](GtkEntry*, GtkWidget* popup, gpointer d) {
+        if (!popup || !g_type_check_instance_is_a(popup, gtk_menu_shell_get_type())) return;  // touch popovers are not menus
+        auto* shell = reinterpret_cast<GtkMenuShell*>(popup);
+        GtkWidget* sep = gtk_separator_menu_item_new();
+        gtk_widget_show(sep);
+        gtk_menu_shell_append(shell, sep);
+        GtkWidget* mi = gtk_menu_item_new_with_label("Share page\xE2\x80\xA6");
+        g_signal_connect_data(mi, "activate", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer app) {
+            static_cast<BrowserApp*>(app)->share_current_url();
+        }), d, nullptr, 0);
+        gtk_widget_show(mi);
+        gtk_menu_shell_append(shell, mi);
+    }), this);
     {
         url_suggestions_ = gtk_list_store_new(2, HOREYEUS_G_TYPE_STRING, HOREYEUS_G_TYPE_STRING);  // label, value
         GtkEntryCompletion* completion = gtk_entry_completion_new();
@@ -2203,37 +2345,36 @@ void BrowserApp::build_window() {
         g_object_unref(completion);  // the entry keeps it
     }
 
-    bookmark_btn_ = make_plain("\xE2\x98\x86", "Bookmark this page (Ctrl+D)",
+    bookmark_btn_ = make_plain("bookmark", "Bookmark this page (Ctrl+D)",
                                reinterpret_cast<GCallback>(on_bookmark_clicked), this);
 
-    downloads_btn_ = gtk_button_new_with_label("\xE2\x86\x93");
-    gtk_widget_set_name(downloads_btn_, "downloads-btn");
-    gtk_widget_set_tooltip_text(downloads_btn_, "Downloads Manager (Ctrl+J)");
-    horeyeus_signal_connect(downloads_btn_, "clicked", reinterpret_cast<GCallback>(on_downloads_btn_clicked), this);
+    // Hidden until the first download exists (update_downloads_button shows it).
+    downloads_btn_ = make_icon_badge_btn("download", "downloads-btn", "Downloads (Ctrl+J)",
+                                         reinterpret_cast<GCallback>(on_downloads_btn_clicked), this);
+    gtk_widget_set_no_show_all(downloads_btn_, 1);
+    gtk_widget_hide(downloads_btn_);
 
-    share_btn_ = gtk_button_new_with_label("\xE2\x86\x97");
+    // Share lives in the menu and the address-bar context menu now; the widget stays (never shown) so the
+    // toolbar arrangement code keeps working.
+    share_btn_ = make_plain("share", "Share page", reinterpret_cast<GCallback>(on_share_btn_clicked), this);
     gtk_widget_set_name(share_btn_, "share-btn");
-    gtk_widget_set_tooltip_text(share_btn_, "Share / Copy Link");
-    horeyeus_signal_connect(share_btn_, "clicked", reinterpret_cast<GCallback>(on_share_btn_clicked), this);
+    gtk_widget_set_no_show_all(share_btn_, 1);
+    gtk_widget_hide(share_btn_);
 
-    passwords_btn_ = make_plain("\xF0\x9F\x94\x91\xEF\xB8\x8E", "Password Manager",
+    passwords_btn_ = make_plain("key", "Password manager",
                                 reinterpret_cast<GCallback>(on_passwords_btn_clicked), this);
 
-    privacy_btn_ = gtk_button_new_with_label("\xE2\x98\xA5 T:0 C:0");
-    gtk_widget_set_name(privacy_btn_, "privacy-btn");
-    gtk_widget_set_tooltip_text(privacy_btn_, "Privacy Shield, Per-Site Saved Data & Opt-In Controls");
-    horeyeus_signal_connect(privacy_btn_, "clicked", reinterpret_cast<GCallback>(on_privacy_btn_clicked), this);
+    privacy_btn_ = make_icon_badge_btn("shield", "privacy-btn", "Privacy shield: trackers 0, cookies 0",
+                                       reinterpret_cast<GCallback>(on_privacy_btn_clicked), this);
 
-    cmd_toggle_btn_ = make_plain(":", "Open Command Prompt (Optional Setting)",
+    cmd_toggle_btn_ = make_plain("#:", "Open command prompt (optional setting)",
                                  reinterpret_cast<GCallback>(on_cmd_btn_clicked), this);
 
-    settings_btn_ = make_plain("\xE2\x9A\x99", "Settings, Site Data, Themes, Account & Extensions (Ctrl+,)",
+    settings_btn_ = make_plain("sliders", "Settings (Ctrl+,)",
                                reinterpret_cast<GCallback>(on_settings_btn_clicked), this);
 
-    menu_btn_ = gtk_button_new_with_label("\xE2\x8B\xAE");
+    menu_btn_ = make_plain("ellipsis-vertical", "Menu", reinterpret_cast<GCallback>(on_menu_btn_clicked), this);
     gtk_widget_set_name(menu_btn_, "menu-btn");
-    gtk_widget_set_tooltip_text(menu_btn_, "More Options (Tabs, Downloads, History, Account, Mute, Reader, Print, Privacy)");
-    horeyeus_signal_connect(menu_btn_, "clicked", reinterpret_cast<GCallback>(on_menu_btn_clicked), this);
 
     menu_popover_ = gtk_popover_new(menu_btn_);
     gtk_style_context_add_class(gtk_widget_get_style_context(menu_popover_), "menu-popover");
@@ -2456,6 +2597,15 @@ void BrowserApp::build_window() {
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(root_box_), cmd_bar_, 0, 1, 0);
 
     gtk_widget_show_all(window_);
+    if (const char* om = std::getenv("HOREYEUS_OPEN_MENU_AT_START"); om && om[0] == '1') {
+        // Screenshot helper: pop the three-dots menu open shortly after start.
+        struct Open { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
+        g_timeout_add(2500, +[](gpointer d) -> gboolean {
+            std::unique_ptr<Open> o(static_cast<Open*>(d));
+            if (o->alive && o->alive->load()) o->app->open_three_dots_menu();
+            return 0;
+        }, new Open{this, app_alive_flag()});
+    }
     if (!config_.vim_mode_enabled && cmd_toggle_btn_) gtk_widget_hide(cmd_toggle_btn_);
     if (!config_.password_manager_enabled && passwords_btn_) gtk_widget_hide(passwords_btn_);
     gtk_widget_hide(load_bar_);
@@ -2614,6 +2764,11 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
 
     tab->tab_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-item");
+    // Status dot (isolated / Tor / split); coloured by the tab-iso / tab-tor / tab-split classes in CSS.
+    GtkWidget* tab_dot = gtk_label_new("");
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab_dot), "tab-dot");
+    gtk_widget_set_valign(tab_dot, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab_dot, 0, 0, 0);
     tab->tab_btn = gtk_button_new();
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_btn), "tab-btn");
     tab->tab_label = gtk_label_new("New Tab");
@@ -2622,8 +2777,14 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(tab->tab_label), 0.0f);
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_label);
 
-    tab->close_btn = gtk_button_new_with_label("x");
+    tab->close_btn = gtk_button_new();
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->close_btn), "tab-close");
+    {
+        GtkWidget* cx = gtk_icons::make("x", false, 18);
+        gtk_style_context_add_class(gtk_widget_get_style_context(cx), "icon-sm");
+        gtk_container_add(reinterpret_cast<GtkContainer*>(tab->close_btn), cx);
+    }
+    gtk_widget_set_tooltip_text(tab->close_btn, "Close tab");
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab->tab_btn, 1, 1, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab->close_btn, 0, 0, 0);
@@ -2832,7 +2993,7 @@ void BrowserApp::update_nav_buttons() {
     }
     gtk_widget_set_sensitive(back_btn_, webkit_web_view_can_go_back(current_tab_->web_view));
     gtk_widget_set_sensitive(forward_btn_, webkit_web_view_can_go_forward(current_tab_->web_view));
-    gtk_button_set_label(reinterpret_cast<GtkButton*>(reload_btn_), page_is_loading_ ? "\xE2\x9C\x95" : "\xE2\x86\xBB");
+    gtk_icons::set(static_cast<GtkWidget*>(g_object_get_data(reload_btn_, "icon")), page_is_loading_ ? "x" : "rotate-cw");
 }
 
 // https only, vault unlocked, exact host. Runs in its own script world: the page sees only the filled
@@ -3000,16 +3161,16 @@ void BrowserApp::update_security_badge() {
     gtk_style_context_remove_class(sc, "sec-http");
     const std::string u = is_go_url(current_tab_->uri) ? go_target_url(current_tab_->uri) : current_tab_->uri;
     if (is_goudp_url(u)) {
-        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "GOUDP");
+        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Driftline");
         gtk_style_context_add_class(sc, "sec-https");
     } else if (u.rfind("https://", 0) == 0) {
-        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "HTTPS");
+        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Secure");
         gtk_style_context_add_class(sc, "sec-https");
     } else if (u.rfind("horeyeus://", 0) == 0 || u.rfind("file://", 0) == 0 || u.rfind("about:", 0) == 0) {
-        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "LOCAL");
+        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Local");
         gtk_style_context_add_class(sc, "sec-local");
     } else {
-        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "HTTP!");
+        gtk_label_set_text(reinterpret_cast<GtkLabel*>(sec_badge_), "Not secure");
         gtk_style_context_add_class(sc, "sec-http");
     }
 }
@@ -3390,10 +3551,16 @@ void BrowserApp::execute_command(const std::string& raw_cmd) {
 void BrowserApp::update_privacy_badge() {
     privacy_.refresh_cookie_count([this](size_t ck_count) {
         const auto& st = privacy_.stats();
+        // Shield icon + a small pill with the tracker count; the tooltip keeps the full numbers.
         std::ostringstream ss;
-        ss << "\xE2\x98\xA5 T:" << st.observed_trackers << " C:" << ck_count
-           << (st.tracker_blocking_active ? " [BLK]" : "");
-        gtk_button_set_label(reinterpret_cast<GtkButton*>(privacy_btn_), ss.str().c_str());
+        ss << "Privacy shield: trackers " << st.observed_trackers << ", cookies " << ck_count
+           << (st.tracker_blocking_active ? ", blocking on" : "");
+        gtk_widget_set_tooltip_text(privacy_btn_, ss.str().c_str());
+        if (auto* badge = static_cast<GtkWidget*>(g_object_get_data(privacy_btn_, "badge"))) {
+            gtk_label_set_text(reinterpret_cast<GtkLabel*>(badge), std::to_string(st.observed_trackers).c_str());
+            if (st.observed_trackers > 0) gtk_widget_show(badge);
+            else gtk_widget_hide(badge);
+        }
     });
 }
 
@@ -3418,11 +3585,11 @@ void BrowserApp::update_bookmark_button() {
     if (!bookmark_btn_) return;
     GtkStyleContext* sc = gtk_widget_get_style_context(bookmark_btn_);
     if (current_tab_ && bookmarks_.is_bookmarked(current_tab_->uri)) {
-        gtk_button_set_label(reinterpret_cast<GtkButton*>(bookmark_btn_), "\xE2\x98\x85");
-        gtk_style_context_add_class(sc, "bm-active");
+        gtk_icons::set(static_cast<GtkWidget*>(g_object_get_data(bookmark_btn_, "icon")), "bookmark", true);
+        gtk_style_context_add_class(sc, "bm-on");
     } else {
-        gtk_button_set_label(reinterpret_cast<GtkButton*>(bookmark_btn_), "\xE2\x98\x86");
-        gtk_style_context_remove_class(sc, "bm-active");
+        gtk_icons::set(static_cast<GtkWidget*>(g_object_get_data(bookmark_btn_, "icon")), "bookmark", false);
+        gtk_style_context_remove_class(sc, "bm-on");
     }
 }
 
@@ -5156,14 +5323,18 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "settings" || host == "extensions") {
         std::string tab = (host == "extensions") ? "extensions" : "general";
-        if (uri.find("tab=privacy") != std::string::npos) tab = "privacy";
-        else if (uri.find("tab=account") != std::string::npos) tab = "account";
-        else if (uri.find("tab=themes") != std::string::npos) tab = "themes";
-        else if (uri.find("tab=extensions") != std::string::npos) tab = "extensions";
-        else if (uri.find("tab=advanced") != std::string::npos) tab = "advanced";
-        else if (uri.find("tab=reskins") != std::string::npos) tab = "reskins";
-        else if (uri.find("tab=beta") != std::string::npos) tab = "beta";
-        else if (uri.find("tab=shortcuts") != std::string::npos) tab = "shortcuts";
+        // ?tab=<id>: the settings page maps old ids to its sections (themes/reskins/corners -> appearance,
+        // site-modes/security -> privacy, tabs -> browsing); unknown ids keep the default.
+        const size_t tp = uri.find("tab=");
+        if (tp != std::string::npos) {
+            size_t te = tp + 4;
+            while (te < uri.size() && (std::islower(static_cast<unsigned char>(uri[te])) || uri[te] == '-')) ++te;
+            const std::string id = uri.substr(tp + 4, te - tp - 4);
+            for (const char* known : {"general", "appearance", "browsing", "privacy", "account", "extensions", "advanced", "shortcuts",
+                                      "themes", "reskins", "corners", "site-modes", "security", "tabs", "beta"}) {
+                if (id == known) { tab = id; break; }
+            }
+        }
         send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_, true));
         return;
     }

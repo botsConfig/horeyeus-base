@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "page_style.hpp"
 #include "platform.hpp"
 
 #include <filesystem>
@@ -115,23 +116,24 @@ inline std::string build_notes_page_html(const UserConfig& cfg,
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Prowseir // Infinite Detective Notes &amp; Mindmap Board</title>
 <style>
+)N1" << page_vars_css(p) << R"N1(
 :root {
-  --ui-bg: #10131a;
-  --ui-panel: #161a24;
-  --ui-panel-alt: #1d2230;
-  --ui-fg: #e6ebf5;
-  --ui-muted: #93a0b8;
-  --ui-border: #2a3142;
-  --ui-accent: )N1" << p.accent << R"N1(;
-  --ui-ok: #34d399;
-  --ui-warn: #f87171;
+  --ui-bg: var(--bg);
+  --ui-panel: var(--bar);
+  --ui-panel-alt: var(--panel);
+  --ui-fg: var(--fg);
+  --ui-muted: var(--muted);
+  --ui-border: var(--border);
+  --ui-accent: var(--accent);
+  --ui-ok: var(--ok);
+  --ui-warn: var(--danger);
   --sidebar-w: 304px;
 }
 * { box-sizing: border-box; }
 html, body {
   margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
-  background: #14171f; color: var(--ui-fg);
-  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background: var(--bg); color: var(--ui-fg);
+  font-family: var(--font);
   user-select: none;
 }
 #app { display: flex; width: 100%; height: 100%; position: relative; }
@@ -158,7 +160,7 @@ html, body {
   border-radius: 6px; padding: 9px;
 }
 .sb-sec-title {
-  font-size: 10px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;
+  font-size: 12px; font-weight: 600; letter-spacing: 0; 
   color: var(--ui-muted); margin: 0 0 7px 0; display: flex; justify-content: space-between; align-items: center;
 }
 .btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -169,11 +171,11 @@ html, body {
   font-family: inherit;
 }
 .btn:hover { border-color: var(--ui-accent); }
-.btn.active, .btn.primary { background: var(--ui-accent); color: #0b0e14; border-color: var(--ui-accent); font-weight: 700; }
+.btn.active, .btn.primary { background: var(--ui-accent); color: var(--accent-fg); border-color: var(--ui-accent); font-weight: 600; }
 .btn.ok { border-color: var(--ui-ok); color: var(--ui-ok); }
-.btn.ok:hover { background: var(--ui-ok); color: #07130d; }
+.btn.ok:hover { background: var(--ui-ok); color: var(--on-ok); }
 .btn.danger { border-color: var(--ui-warn); color: var(--ui-warn); }
-.btn.danger:hover { background: var(--ui-warn); color: #160707; }
+.btn.danger:hover { background: var(--ui-warn); color: var(--on-danger); }
 .btn.sm { padding: 4px 6px; font-size: 10px; }
 .row { display: flex; gap: 6px; align-items: center; }
 .row-wrap { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
@@ -275,7 +277,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   border-bottom: none; justify-content: center; padding-bottom: 0;
 }
 .el-type-pill {
-  font-size: 9px; font-weight: 800; letter-spacing: 0.7px; text-transform: uppercase;
+  font-size: 12px; font-weight: 600; letter-spacing: 0;
   opacity: 0.7; font-family: monospace;
 }
 .el-title-in {

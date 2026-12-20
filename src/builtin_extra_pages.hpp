@@ -4,6 +4,7 @@
 #include "horeyeus_logo_data.hpp"
 #include "extensions_manager.hpp"
 #include "navigation.hpp"
+#include "page_style.hpp"
 #include "passkeys.hpp"
 #include "privacy_manager.hpp"
 #include "vault.hpp"
@@ -57,48 +58,8 @@ inline std::string build_horeyeus_mark_svg(int size_px = 72) {
 }
 
 inline std::string build_extra_page_css(const ThemePalette& pal) {
-    std::ostringstream css;
-    css << "*{box-sizing:border-box;}"
-        << "body{margin:0;background:" << pal.bg
-        << ";background-image:radial-gradient(820px 380px at 85% 0%,color-mix(in srgb," << pal.info << " 18%,transparent),transparent 65%),"
-        << "radial-gradient(640px 320px at 10% 10%,color-mix(in srgb," << pal.accent << " 10%,transparent),transparent 62%);"
-        << "color:" << pal.fg
-        << ";font-family:'DejaVu Sans',system-ui,sans-serif;padding:28px 22px;line-height:1.55;}"
-        << ".wrap{max-width:1020px;margin:0 auto;}"
-        << ".top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;"
-        << "border-bottom:1px solid " << pal.border << ";padding-bottom:20px;margin-bottom:28px;}"
-        << ".brand{display:flex;align-items:center;gap:14px;}"
-        << ".eyebrow{font:11px monospace;letter-spacing:1.8px;text-transform:uppercase;color:" << pal.accent << ";}"
-        << "h1{margin:2px 0 4px;font-size:clamp(22px,3vw,30px);letter-spacing:-0.02em;}"
-        << ".muted{color:" << pal.muted << ";font-size:13px;}"
-        << ".actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}"
-        << ".card{background:" << pal.bar << ";border:1px solid " << pal.border
-        << ";padding:24px;margin-bottom:16px;border-radius:18px;}"
-        << ".card h2{margin:0 0 10px;font-size:18px;color:" << pal.accent << ";letter-spacing:0;}"
-        << ".row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;"
-        << "padding:12px 0;border-bottom:1px solid " << pal.border << ";}"
-        << ".row:last-child{border-bottom:none;}"
-        << ".btn{background:" << pal.bg << ";color:" << pal.fg << ";border:1px solid " << pal.border
-        << ";padding:9px 16px;font-size:12.5px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block;border-radius:999px;}"
-        << ".btn:hover{border-color:" << pal.accent << ";color:" << pal.accent << ";}"
-        << ".btn-gold{background:" << pal.accent << ";color:" << pal.accent_fg << ";border-color:" << pal.accent << ";}"
-        << ".btn-gold:hover{color:" << pal.accent_fg << ";opacity:0.92;}"
-        << ".btn-ok{border-color:" << pal.ok << ";color:" << pal.ok << ";}"
-        << ".btn-del{border-color:" << pal.danger << ";color:" << pal.danger << ";}"
-        << "input[type=text],input[type=password],input[type=search]{width:100%;background:" << pal.bg
-        << ";color:" << pal.fg << ";border:1px solid " << pal.border
-        << ";padding:10px 14px;font-size:13px;border-radius:10px;}"
-        << "input:focus{outline:none;border-color:" << pal.accent << ";}"
-        << ".pbar{height:8px;width:100%;background:" << pal.bg << ";border:1px solid " << pal.border
-        << ";border-radius:999px;overflow:hidden;margin:8px 0 4px;}"
-        << ".pfill{height:100%;background:linear-gradient(90deg," << pal.ok << "," << pal.accent << ");}"
-        << ".badge{display:inline-block;padding:2px 10px;border:1px solid " << pal.accent << ";color:" << pal.accent << ";font:11px monospace;border-radius:999px;}"
-        << ".badge-ok{border-color:" << pal.ok << ";color:" << pal.ok << ";}"
-        << ".grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;}"
-        << "footer{margin-top:26px;padding-top:14px;border-top:1px solid " << pal.border
-        << ";display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;font:11px monospace;color:" << pal.muted << ";}"
-        << "@media(max-width:640px){body{padding:16px;}}";
-    return css.str();
+    // Shared page stylesheet (page_style.hpp); only extra-page specifics live here.
+    return page_base_css(pal);
 }
 
 inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>& downloads,
@@ -112,10 +73,10 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
-        << "function copyPath(p,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(p);if(btn){const o=btn.textContent;btn.textContent='COPIED';setTimeout(()=>{btn.textContent=o;},1200);}}catch(_){}}"
+        << "function copyPath(p,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(p);if(btn){const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>{btn.textContent=o;},1200);}}catch(_){}}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir // TRANSFERS</span><h1>Downloads Manager</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir &middot; Transfers</span><h1>Downloads Manager</h1>"
         << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; Auto-refresh or inspect paths below</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a>"
@@ -171,7 +132,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         << "function filterHist(){const q=(document.getElementById('hist-q').value||'').toLowerCase().trim();let n=0;document.querySelectorAll('[data-hist]').forEach(el=>{const ok=!q||el.textContent.toLowerCase().includes(q);el.style.display=ok?'flex':'none';if(ok)n++;});document.getElementById('hist-cnt').textContent=n+' entries';}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir // LOG</span><h1>Browsing History</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir &middot; History</span><h1>Browsing History</h1>"
         << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; Cache always auto-deletes on close</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved Sites</a>"
@@ -230,7 +191,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "function signOutAccount(){post('account_signout:');setStatus('Signed out across browser.',true);setTimeout(()=>location.reload(),200);}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(64)
-        << "<div><span class=\"eyebrow\">Prowseir // UNIFIED IDENTITY</span><h1>Forum &amp; Project Account</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir &middot; Unified account</span><h1>Forum &amp; Project Account</h1>"
         << "<div class=\"muted\">One account signs you into this Browser, the Website, Extensions Market &amp; Community Forum (no email or phone required)</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>";
@@ -238,7 +199,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
     if (acc.is_signed_in()) {
         out << "<section class=\"card\"><h2>Active Session</h2>"
             << "<div class=\"row\"><div><strong style=\"font-size:18px;\">@" << extra_html_escape(acc.username) << "</strong> "
-            << "<span class=\"badge badge-ok\">SIGNED IN</span> "
+            << "<span class=\"badge badge-ok\">Signed in</span> "
             << "<span class=\"badge\">Karma: " << acc.karma << "</span>"
             << "<div class=\"muted\" style=\"margin-top:6px;\">Synced automatically with " << extra_html_escape(origin)
             << " &mdash; your Forum, Extensions Store, and Browser share this session.</div></div>"
@@ -269,30 +230,32 @@ inline std::string build_account_page_html(const AccountSession& acc,
 
 inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) {
     std::ostringstream out;
-    out << "<div class=\"card\"><h2>Per-Site Data Saving &amp; Cache Policy</h2>"
-        << "<div class=\"muted\" style=\"margin-bottom:10px;\"><strong>Cache ALWAYS auto-deletes on close.</strong> "
-        << "Save data only for sites where you want to keep logins/preferences, or use full session controls below.</div>"
-        << "<div style=\"display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;\">"
-        << "<button type=\"button\" class=\"btn btn-ok\" onclick=\"post('save_all_session')\">Save All Session Data</button>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"post('remove_trackers')\">Remove Trackers Only</button>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_cookies')\">Clear All Cookies</button>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"post('purge_cache')\">Purge Cache Now</button>"
-        << "</div>";
+    out << "<div class=\"card\"><h2>Cookies and saved data</h2>"
+        << "<p class=\"muted\">The cache is always deleted when you close the browser. Keep data only for the sites where you want to stay signed in.</p>"
+        << "<div class=\"row\" data-keywords=\"cookies cache delete browsing data clear trackers session\"><div><span class=\"row-title\">Delete browsing data</span>"
+        << "<span class=\"row-desc\">Save or clear what this session stored on your computer.</span></div><div class=\"row-ctl\">"
+        << "<button type=\"button\" class=\"btn btn-ok\" onclick=\"post('save_all_session')\">Save all session data</button>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"post('remove_trackers')\">Remove trackers only</button>"
+        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_cookies')\">Clear all cookies</button>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"post('purge_cache')\">Purge cache now</button>"
+        << "</div></div>";
 
     if (!pm || pm->saved_sites().empty()) {
-        out << "<div class=\"muted\">No individual sites saved yet. Visit any website and open the top-right <strong>&vellip;</strong> menu &rarr; <strong>Save Data for This Site</strong> (or add a host below).</div>";
+        out << "<div class=\"row\" data-keywords=\"saved sites logins\"><div><span class=\"row-title\">No sites saved yet</span>"
+            << "<span class=\"row-desc\">Open the top-right menu on any website and choose Save data for this site, or add a host below.</span></div></div>";
     } else {
         for (const auto& site : pm->saved_sites()) {
-            out << "<div class=\"row\"><div><strong>" << extra_html_escape(site) << "</strong>"
-                << "<div class=\"muted\">Saved cookies &amp; localStorage snapshot preserved across restarts</div></div>"
+            out << "<div class=\"row\" data-keywords=\"saved sites logins\"><div><span class=\"row-title\">" << extra_html_escape(site) << "</span>"
+                << "<span class=\"row-desc\">Cookies and local storage are kept across restarts</span></div>"
                 << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('forget_site:" << extra_html_escape(site)
-                << "')\">Forget Site</button></div>";
+                << "')\">Forget site</button></div>";
         }
-        out << "<div style=\"margin-top:10px;\"><button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_saved_sites')\">Clear All Saved Sites</button></div>";
+        out << "<div class=\"row\"><div></div><button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_saved_sites')\">Clear all saved sites</button></div>";
     }
-    out << "<div class=\"row\" style=\"margin-top:8px;\"><div style=\"flex:1;min-width:220px;\">"
-        << "<input id=\"save-host-in\" type=\"text\" placeholder=\"example.com (save site data preference)\"></div>"
-        << "<button type=\"button\" class=\"btn btn-accent\" onclick=\"const v=document.getElementById('save-host-in').value.trim();if(v)post('save_site:'+v);\">Save Site Host</button></div>"
+    out << "<div class=\"row\" data-keywords=\"saved sites add host\"><div><span class=\"row-title\">Keep data for a site</span>"
+        << "<span class=\"row-desc\">Type a host such as example.com</span></div><div class=\"row-ctl\">"
+        << "<input id=\"save-host-in\" type=\"text\" placeholder=\"example.com\" style=\"width:220px\">"
+        << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"const v=document.getElementById('save-host-in').value.trim();if(v)post('save_site:'+v);\">Save site</button></div></div>"
         << "</div>";
     return out.str();
 }
@@ -332,7 +295,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
         << "if(confirm('Delete this passkey for '+site+'? You will not be able to sign in with it again.'))post('passkey_delete:'+id);}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir // PASSKEYS</span><h1>Prowseir Passkeys</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir &middot; Passkeys</span><h1>Prowseir Passkeys</h1>"
         << "<div class=\"muted\">" << tagline << "</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>"
@@ -396,7 +359,7 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "function vDelete(b){if(confirm('Delete the password for '+b.dataset.site+'?'))post('vault_delete:'+b.dataset.id);}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir // PASSWORDS</span><h1>Prowseir Passwords</h1>"
+        << "<div><span class=\"eyebrow\">Prowseir &middot; Passwords</span><h1>Prowseir Passwords</h1>"
         << "<div class=\"muted\">Encrypted on this computer &middot; locked by your master password</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>";
     if (unlocked && !off) out << "<button type=\"button\" class=\"btn\" onclick=\"post('vault_lock:')\">Lock</button>";

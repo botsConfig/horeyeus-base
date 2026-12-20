@@ -6,6 +6,7 @@
 
 #include "config.hpp"
 #include "extensions_manager.hpp"
+#include "page_style.hpp"
 
 #include <sstream>
 #include <string>
@@ -28,30 +29,18 @@ inline std::string community_escape(const std::string& in) {
 }
 
 inline std::string community_page_head(const UserConfig& cfg, const std::string& title) {
-    const ThemePalette p = cfg.palette();
     std::ostringstream o;
     o << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-      << "<title>" << title << "</title><style>"
-      << ":root{--bg:" << p.bg << ";--bar:" << p.bar << ";--panel:" << p.panel << ";--card:" << p.card << ";--fg:" << p.fg << ";--muted:" << p.muted
-      << ";--border:" << p.border << ";--strong:" << p.strong << ";--accent:" << p.accent << ";--afg:" << p.accent_fg << ";--ok:" << p.ok
-      << ";--info:" << p.info << ";--danger:" << p.danger << "}"
-      << "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 'JetBrains Mono','DejaVu Sans Mono',monospace}"
-      << ".wrap{max-width:1180px;margin:0 auto;padding:24px clamp(14px,4vw,36px) 80px}"
-      << ".top{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;flex-wrap:wrap;border-bottom:2px solid var(--strong);padding-bottom:12px;margin-bottom:16px}"
-      << ".eyebrow{font-size:11px;letter-spacing:1.5px;color:var(--muted)}h1{margin:4px 0 0;font-size:24px;letter-spacing:1px}"
-      << ".bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}"
-      << "input,select,textarea{font:inherit;background:var(--bg);color:var(--fg);border:2px solid var(--border);padding:7px 10px}"
-      << "input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}textarea{width:100%;min-height:110px;resize:vertical}"
-      << ".btn{font:inherit;font-weight:700;font-size:12px;background:var(--bg);color:var(--fg);border:1px solid var(--border);padding:7px 12px;cursor:pointer;text-decoration:none;display:inline-block}"
-      << ".btn:hover{border-color:var(--accent);color:var(--accent)}.btn.on,.btn.pri{background:var(--accent);color:var(--afg);border-color:var(--accent)}"
-      << ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}"
-      << ".card{background:var(--card);border:1px solid var(--border);padding:14px;display:flex;flex-direction:column;gap:8px}"
-      << ".card h2,.card h3{margin:0;font-size:15px}.muted{color:var(--muted);font-size:12px}.desc{flex:1;font-size:13px}"
+      << "<title>" << title << "</title><style>" << page_base_css(cfg.palette())
+      // Page-specific rules only; the shared sheet provides cards, buttons, inputs and pills.
+      << ".wrap{max-width:1180px}.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px}"
+      << ".btn.pri{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}"
+      << ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}"
+      << ".card{display:flex;flex-direction:column;gap:8px;margin-bottom:0}.card h2,.card h3{margin:0;font-size:15px}.desc{flex:1;font-size:13px}"
       << ".meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}.acts{display:flex;gap:8px;flex-wrap:wrap}"
-      << "pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--border);padding:8px;font-size:11px;max-height:240px;overflow:auto;margin:0}"
-      << ".msg{padding:12px;border:1px solid var(--border);background:var(--panel);margin:10px 0}.err{border-color:var(--danger);color:var(--danger)}"
-      << ".reply{border-left:3px solid var(--border);padding:6px 10px;margin:8px 0}.reply.top{border-left-color:var(--accent)}"
-      << "a{color:var(--accent)}[hidden]{display:none!important}"
+      << "pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-ctl);padding:8px;font-size:12px;max-height:240px;overflow:auto;margin:0}"
+      << ".msg{padding:12px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--panel);margin:12px 0}.err{border-color:var(--danger);color:var(--danger)}"
+      << ".reply{border-left:3px solid var(--border);padding:4px 12px;margin:8px 0}.reply.top{border-left-color:var(--accent);display:block;margin:8px 0;border-bottom:0}"
       << "</style></head><body><main class=\"wrap\">";
     return o.str();
 }
