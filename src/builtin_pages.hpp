@@ -1923,7 +1923,14 @@ document.addEventListener('DOMContentLoaded',()=>{
         const bool on = static_cast<int>(std::round(cfg.ui_scale * 100.0)) == spct;
         out << "<button type=\"button\"" << (on ? " class=\"on\"" : "") << " aria-pressed=\"" << (on ? "true" : "false") << "\" onclick=\"post('priv_scale:" << spct << "')\">" << spct << "%</button>";
     }
-    out << "</div></div></div></div>"
+    out << "</div></div></div>";
+#if defined(__linux__) && !defined(__APPLE__)
+    out << settings_row("Window buttons above the tabs",
+                        "Shows macOS-style close, minimize and maximize buttons in the thin row above the tabs. Takes effect the next time Prowseir starts.",
+                        "window buttons title bar decorations close minimize maximize macos",
+                        settings_switch("cfg_winbtn", cfg.linux_window_buttons, "Window buttons above the tabs"));
+#endif
+    out << "</div>"
         << "<div class=\"card\" data-keywords=\"custom theme studio create colours\"><h2>Custom theme studio</h2>"
         << "<div class=\"field\"><span>Theme name</span><input id=\"ct-name\" class=\"ctl-wide\" type=\"text\" value=\"" << html_escape(cfg.has_custom_theme ? cfg.custom_theme_label : "Midnight Gold") << "\"></div>"
         << "<div class=\"studio\">"

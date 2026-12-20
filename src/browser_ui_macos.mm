@@ -1040,6 +1040,7 @@ struct BrowserApp::Impl {
         if (window) {
             if (@available(macOS 10.14, *))
                 window.appearance = [NSAppearance appearanceNamed:(p.is_light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua)];
+            window.backgroundColor = hy_color(p.bar);
         }
         if (top_bar) {
             top_bar.wantsLayer = YES;
@@ -1855,6 +1856,17 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     const size_t active = impl->active_index();
     for (size_t i = 0; i < impl->tabs.size(); ++i)
         [strip addArrangedSubview:[self makeTabPillAt:i active:(i == active) palette:p]];
+    NSImage* plusImg = horeyeus::hy_symbol(@"plus", @"New tab", 18);
+    NSButton* plus = plusImg ? [NSButton buttonWithImage:plusImg target:self action:@selector(onNewTab:)]
+                             : [NSButton buttonWithTitle:@"+" target:self action:@selector(onNewTab:)];
+    plus.identifier = @"hy-new-tab";
+    plus.bordered = NO;
+    if (plusImg) plus.imagePosition = NSImageOnly;
+    plus.contentTintColor = horeyeus::hy_color(p.muted);
+    plus.toolTip = @"New tab (\xE2\x8C\x98T)";
+    [plus.widthAnchor constraintEqualToConstant:44].active = YES;
+    [plus.heightAnchor constraintEqualToConstant:44].active = YES;
+    [strip addArrangedSubview:plus];
 }
 
 - (void)selectTabAtIndex:(NSInteger)idx {
@@ -1877,6 +1889,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     NSStackView* strip = self.impl->tab_strip;
     [strip layoutSubtreeIfNeeded];
     for (NSView* v in strip.arrangedSubviews) {
+        if ([v.identifier isEqualToString:@"hy-new-tab"]) continue;
         starts.push_back(static_cast<int>(std::lround(NSMinX(v.frame))));
         sizes.push_back(static_cast<int>(std::lround(NSWidth(v.frame))));
     }
@@ -2294,6 +2307,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 - (void)onMenu:(NSButton*)sender {
     NSMenu* m = [[NSMenu alloc] initWithTitle:@"Options"];
     m.autoenablesItems = NO;
+    m.font = [NSFont fontWithName:@"Inter" size:13] ?: [NSFont systemFontOfSize:13];
     auto header = [&](NSString* title) {
         NSMenuItem* h = nil;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
@@ -2329,7 +2343,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     const std::string cur_host = horeyeus::PrivacyManager::extract_site_host(cur_url);
 
     header(@"New");
-    addItem(@"New tab", @"plus", @selector(onNewTab:), -1);
+    addItem(@"New tab    \xE2\x8C\x98T", @"plus", @selector(onNewTab:), -1);
     addItem(@"New isolated tab", @"shield", @selector(onNewIsoTab:), -1);
     addItem(@"New Tor tab", @"globe", @selector(onNewTorTab:), -1);
 
@@ -2412,6 +2426,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     auto* impl = self.impl;
     NSMenu* m = [[NSMenu alloc] initWithTitle:@"Extensions"];
     m.autoenablesItems = NO;
+    m.font = [NSFont fontWithName:@"Inter" size:13] ?: [NSFont systemFontOfSize:13];
     NSMenuItem* head = [[NSMenuItem alloc] initWithTitle:@"Extensions" action:nil keyEquivalent:@""];
     head.enabled = NO;
     [m addItem:head];
@@ -2782,6 +2797,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                         backing:NSBackingStoreBuffered
                           defer:NO];
         win.title = @"Prowseir // by roman a. s. arco";
+        win.titlebarAppearsTransparent = YES; win.titleVisibility = NSWindowTitleHidden;
         win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
         impl_->window = win;
         NSView* root = win.contentView;
@@ -2850,19 +2866,18 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->privacy_btn.imagePosition = NSImageLeft;  // shield + tracker count
         impl_->downloads_btn = addBtn(@"arrow.down.circle", @"Downloads", @"\xE2\x86\x93", @selector(onDownloads:));
         impl_->downloads_btn.hidden = YES;               // shown once a download exists (update_toolbar_state)
-        addBtn(@"plus", @"New tab", @"+", @selector(onNewTab:));
         addBtn(@"puzzlepiece", @"Extensions", @"Ext", @selector(onExtensionsMenu:));
         addBtn(@"gearshape", @"Settings", @"\xE2\x9A\x99", @selector(onSettings:));
         addBtn(@"ellipsis", @"Menu", @"\xE2\x8B\xAE", @selector(onMenu:));
         // Narrow windows: the stack view detaches the least-used buttons first (they stay in the ⋮ menu).
-        // Order of bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, new tab, extensions, settings, menu.
+        // Order of bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, extensions, settings, menu.
         // (Share lives in the menu; onMenu's detached-button check uses indices 1 = forward, 3 = home.)
         bar.detachesHiddenViews = YES;
         [bar setClippingResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         {
             auto& bb = impl_->bar_buttons;
             const float prio[] = {NSStackViewVisibilityPriorityMustHold, 500, NSStackViewVisibilityPriorityMustHold, 300,
-                                  400, 350, 450, 250, 200, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
+                                  400, 350, 450, 200, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
             for (size_t i = 0; i < bb.size() && i < sizeof(prio) / sizeof(prio[0]); ++i)
                 [bar setVisibilityPriority:prio[i] forView:bb[i]];
             [urlBox setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
@@ -2870,6 +2885,14 @@ void BrowserApp::init_ui(const std::string& initial_url) {
             [urlBox.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
         }
         impl_->apply_corner_style();
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent*(NSEvent* e) {
+            const NSEventModifierFlags mods = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+            if (mods == NSEventModifierFlagCommand && [e.charactersIgnoringModifiers isEqualToString:@"t"]) {
+                [NSApp sendAction:@selector(onNewTab:) to:ctrl from:nil];
+                return nil;
+            }
+            return e;
+        }];
 
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;

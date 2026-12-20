@@ -311,7 +311,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#find-bar { background-color: " << bar << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#find-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(3) << "px " << px(8) << "px; }\n"
         << "menu.tab-menu, .tab-menu menu { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; border-radius: " << px(12) << "px; padding: " << px(4) << "px; }\n"
-        << ".tab-menu menuitem { padding: " << px(6) << "px " << px(12) << "px; border-radius: " << px(8) << "px; }\n"
+        << ".tab-menu menuitem { padding: 0px " << px(12) << "px; min-height: " << px(36) << "px; border-radius: " << px(8) << "px; }\n"
         << ".tab-menu menuitem:hover { background-color: " << card << "; color: " << fg << "; }\n"
         << "#tab-switcher { background-color: " << panel << "; border: 1px solid " << border << "; padding: " << px(14) << "px; }\n"
         << "#switch-title { color: " << accent << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
@@ -328,6 +328,14 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#toast-lbl { color: " << accent_fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "scrollbar slider { background-color: " << border << "; min-width: 6px; min-height: 6px; }\n"
         << "scrollbar { background-color: transparent; border: none; }\n";
+    css << "#win-row { background-color: " << bar << "; min-height: " << px(28) << "px; padding: 0px " << px(12) << "px; }\n"
+        << "#win-btns .traffic { min-width: " << px(12) << "px; min-height: " << px(12) << "px; padding: 0px; margin: 0px " << px(4) << "px; border-radius: 999px; border: 1px solid alpha(#000000, 0.12); background-image: none; box-shadow: none; }\n"
+        << "#win-btns .traffic-close { background-color: " << kTrafficClose << "; }\n"
+        << "#win-btns .traffic-min { background-color: " << kTrafficMin << "; }\n"
+        << "#win-btns .traffic-zoom { background-color: " << kTrafficZoom << "; }\n"
+        << "#win-btns .traffic label { color: transparent; font-size: " << px(9) << "px; font-weight: 700; }\n"
+        << "#win-btns:hover .traffic label { color: alpha(#000000, 0.55); }\n"
+        << "#win-btns .traffic:backdrop { background-color: " << border << "; border-color: " << border << "; }\n";
     // Motion: 120ms ease-out on controls, 160ms on popovers; none at all when the user reduces motion.
     if (animations_enabled()) {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
@@ -986,6 +994,7 @@ void BrowserApp::enter_media_fullscreen(WebKitWebView* view, bool from_auto_medi
     fullscreen_view_ = view;
 
     if (tab_bar_) gtk_widget_hide(tab_bar_);
+    if (win_row_) gtk_widget_hide(win_row_);
     if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
     if (load_bar_) gtk_widget_hide(load_bar_);
     if (find_bar_) gtk_widget_hide(find_bar_);
@@ -1020,6 +1029,7 @@ void BrowserApp::leave_media_fullscreen(bool notify_js) {
     }
     if (!is_window_fullscreen_) {
         if (tab_bar_) gtk_widget_show(tab_bar_);
+        if (win_row_) gtk_widget_show(win_row_);
         if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
         if (window_) gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(window_));
     }
@@ -1058,6 +1068,7 @@ void BrowserApp::toggle_browser_fullscreen() {
     is_window_fullscreen_ = !is_window_fullscreen_;
     if (is_window_fullscreen_) {
         if (tab_bar_) gtk_widget_hide(tab_bar_);
+        if (win_row_) gtk_widget_hide(win_row_);
         if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
         gtk_style_context_add_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_fullscreen(reinterpret_cast<GtkWindow*>(window_));
@@ -1066,6 +1077,7 @@ void BrowserApp::toggle_browser_fullscreen() {
         gtk_style_context_remove_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(window_));
         if (tab_bar_) gtk_widget_show(tab_bar_);
+        if (win_row_) gtk_widget_show(win_row_);
         if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
     }
 }
@@ -1590,6 +1602,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     const bool is_reader = current_tab_ && current_tab_->reader_mode;
     add(menu_entry("Reader mode", "", "book-open", "s"), is_reader, [this]() { toggle_reader_mode(); });
     add(menu_entry("Find in page", key("find"), "search"), false, [this]() { open_find_bar(); });
+    add(menu_entry("Full screen", "F11"), false, [this]() { toggle_browser_fullscreen(); });
     add(menu_entry("Zoom in", key("zoom_in"), "zoom-in"), false, [this]() { adjust_zoom(0.1, false); });
     add(menu_entry("Zoom out", key("zoom_out")), false, [this]() { adjust_zoom(-0.1, false); });
     add(menu_entry("Reset zoom", key("zoom_reset")), false, [this]() { adjust_zoom(0.0, true); });
@@ -1846,6 +1859,7 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
     auto submenu = [&](const std::string& label) {
         GtkWidget* mi = gtk_menu_item_new_with_label(label.c_str());
         GtkWidget* sub = gtk_menu_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(sub), "tab-menu");
         gtk_menu_item_set_submenu(reinterpret_cast<GtkMenuItem*>(mi), sub);
         gtk_menu_shell_append(reinterpret_cast<GtkMenuShell*>(menu), mi);
         return sub;
@@ -2334,6 +2348,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
 void BrowserApp::build_window() {
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_decorated(reinterpret_cast<GtkWindow*>(window_), 0);  // no system title bar; the thin win-row below replaces it
     gtk_widget_set_name(window_, "horeyeus-window");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "Prowseir");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window_), 1360, 860);
@@ -2370,6 +2385,8 @@ void BrowserApp::build_window() {
     horeyeus_signal_connect(window_, "destroy", reinterpret_cast<GCallback>(on_window_destroy), this);
     horeyeus_signal_connect(window_, "key-press-event", reinterpret_cast<GCallback>(on_window_key_press), this);
     horeyeus_signal_connect(window_, "key-release-event", reinterpret_cast<GCallback>(on_window_key_release), this);
+    gtk_widget_add_events(window_, GDK_BUTTON_PRESS_MASK);
+    horeyeus_signal_connect(window_, "button-press-event", reinterpret_cast<GCallback>(on_window_bar_press), this);
 
     root_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(window_), root_box_);
@@ -2403,6 +2420,37 @@ void BrowserApp::build_window() {
 
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab_scroll_), tab_row_);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_bar_), tab_scroll_, 1, 1, 0);
+
+    // Thin row above the tabs (always present, so the window can be dragged and maximized by its
+    // double-click). The three window buttons inside it only when linux_window_buttons is on.
+    win_row_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_name(win_row_, "win-row");
+    if (config_.linux_window_buttons) {
+        win_btns_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_set_name(win_btns_, "win-btns");
+        gtk_widget_set_valign(win_btns_, GTK_ALIGN_CENTER);
+        auto make_traffic = [this](const char* cls, const char* glyph, const char* tip, GCallback cb) {
+            GtkWidget* b = gtk_button_new();
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), "traffic");
+            gtk_style_context_add_class(gtk_widget_get_style_context(b), cls);
+            gtk_container_add(reinterpret_cast<GtkContainer*>(b), gtk_label_new(glyph));
+            gtk_widget_set_tooltip_text(b, tip);
+            horeyeus_signal_connect(b, "clicked", cb, window_);
+            gtk_box_pack_start(reinterpret_cast<GtkBox*>(win_btns_), b, 0, 0, 0);
+        };
+        make_traffic("traffic-close", "×", "Close", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer d) {
+            gtk_window_close(static_cast<GtkWindow*>(d));
+        }));
+        make_traffic("traffic-min", "−", "Minimize", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer d) {
+            gtk_window_iconify(static_cast<GtkWindow*>(d));
+        }));
+        make_traffic("traffic-zoom", "+", "Maximize", reinterpret_cast<GCallback>(+[](GtkWidget*, gpointer d) {
+            auto* w = static_cast<GtkWindow*>(d);
+            if (gtk_window_is_maximized(w)) gtk_window_unmaximize(w); else gtk_window_maximize(w);
+        }));
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(win_row_), win_btns_, 0, 0, 0);
+    }
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), win_row_, 0, 1, 0);
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), tab_bar_, 0, 1, 0);
     setup_tab_drop_target();
@@ -4493,6 +4541,24 @@ std::vector<std::string> BrowserApp::all_open_urls() const {
 
 // ==================== STATIC SIGNAL CALLBACKS ====================
 
+gboolean BrowserApp::on_window_bar_press(GtkWidget* w, GdkEvent* ev, gpointer data) {
+    auto* app = static_cast<BrowserApp*>(data);
+    guint button = 0; gdk_event_get_button(ev, &button);
+    if (button != 1 || !app->win_row_ || !gtk_widget_get_visible(app->win_row_)) return 0;
+    double rx = 0, ry = 0; gdk_event_get_root_coords(ev, &rx, &ry);
+    int ox = 0, oy = 0; gdk_window_get_origin(gtk_widget_get_window(w), &ox, &oy);
+    GtkAllocation a{}; gtk_widget_get_allocation(app->win_row_, &a);
+    const double y = ry - oy;
+    if (y < a.y || y >= a.y + a.height) return 0;
+    auto* win = reinterpret_cast<GtkWindow*>(w);
+    if (gdk_event_get_event_type(ev) == GDK_2BUTTON_PRESS) {
+        if (gtk_window_is_maximized(win)) gtk_window_unmaximize(win); else gtk_window_maximize(win);
+        return 1;
+    }
+    gtk_window_begin_move_drag(win, 1, static_cast<int>(rx), static_cast<int>(ry), gdk_event_get_time(ev));
+    return 1;
+}
+
 gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     guint keyval = 0, state = 0;
@@ -4551,6 +4617,7 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
         bool in_wv = (app->current_tab_ && focused == reinterpret_cast<GtkWidget*>(app->current_tab_->web_view));
         if (!in_entry && !in_wv) { app->open_command_prompt(); return 1; }
     }
+    if (keyval == GDK_KEY_F11 && !ctrl && !alt) { app->toggle_browser_fullscreen(); return 1; }
     if (keyval == GDK_KEY_Escape && !ctrl && !alt) {
         if (app->menu_popover_ && gtk_widget_is_visible(app->menu_popover_)) {
             gtk_popover_popdown(reinterpret_cast<GtkPopover*>(app->menu_popover_));
@@ -5475,6 +5542,11 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("HOME PROGRESS AND BADGES -> ") + (app->config_.engagement_badges_enabled ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_winbtn:",0)==0) {
+        app->config_.linux_window_buttons=msg.substr(11)=="1";app->config_.save();
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
+        app->show_status_toast(std::string("WINDOW BUTTONS -> ") + (app->config_.linux_window_buttons ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_autofs:", 0) == 0) {
         app->config_.auto_fullscreen_videos = (msg.substr(11) == "1");
         app->config_.save();
