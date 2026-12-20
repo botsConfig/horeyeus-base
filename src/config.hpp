@@ -147,6 +147,7 @@ struct UserConfig {
     bool smooth_media_playback = true;
     bool auto_update_enabled = true;
     bool password_manager_enabled = true; // built-in "Password Manager" extension
+    bool engagement_badges_enabled = true; // home page streak, rings, badges (local only)
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
     std::string corner_style = "round"; // square | round | angle-s | angle-l (Appearance -> Corners)
     std::string ui_language = "en"; // en | fr | de | ru | es | zh (built-in pages only)
@@ -602,6 +603,8 @@ struct UserConfig {
                 smooth_media_playback = (v == "1" || v == "true" || v == "on");
             } else if (k == "password_manager_enabled") {
                 password_manager_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "engagement_badges_enabled") {
+                engagement_badges_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "auto_update_enabled") {
                 auto_update_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "update_manifest_url" && !v.empty()) {
@@ -643,6 +646,7 @@ struct UserConfig {
             << "smooth_media_playback=" << (smooth_media_playback ? "1" : "0") << "\n"
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
+            << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
@@ -695,6 +699,7 @@ struct UserConfig {
             << "smooth_media_playback=" << (smooth_media_playback ? "1" : "0") << "\n"
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
+            << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"

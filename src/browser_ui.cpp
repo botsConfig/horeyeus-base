@@ -5470,6 +5470,11 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("STRIP TRACKING PARAMS -> ") + (app->config_.strip_tracking_params ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_engage:",0)==0) {
+        app->config_.engagement_badges_enabled=msg.substr(11)=="1";app->config_.save();
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
+        app->show_status_toast(std::string("HOME PROGRESS AND BADGES -> ") + (app->config_.engagement_badges_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_autofs:", 0) == 0) {
         app->config_.auto_fullscreen_videos = (msg.substr(11) == "1");
         app->config_.save();
@@ -5809,6 +5814,7 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
         if (ev == WEBKIT_LOAD_COMMITTED) {
             if (!app->config_.tor_whole_browser && !tab->isolated && !tab->tor_enabled) {
                 app->privacy_.record_history(tab->uri);
+                engagement_note_page(app->config_, tab->uri);
             }
             if (app->privacy_.is_site_saved(tab->uri)) {
                 std::string restore_js = app->privacy_.build_site_storage_restore_script(tab->uri);
@@ -6116,7 +6122,8 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         send_html(build_tor_blocked_page_html(app->config_)); return;
     }
     if (host == "home" || host.empty()) {
-        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all());
+        const EngagementStats eng_stats = engagement_open_home(app->config_);
+        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all(), &eng_stats);
         send_html(html);
         return;
     }

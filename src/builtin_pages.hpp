@@ -11,6 +11,7 @@
 #include "notes_page.hpp"
 #include "navigation.hpp"
 #include "page_style.hpp"
+#include "engagement.hpp"
 
 #include <algorithm>
 #include <ctime>
@@ -1144,12 +1145,120 @@ nav a{padding:10px 12px;border-radius:0;border-left:3px solid transparent;font-s
 )CSS";
 }
 
+// Home progress card (streak ring, week ring, badge ring, badge chips). Local stats only.
+inline const char* home_progress_css() {
+    return R"CSS(
+.prog{margin:var(--s5) 0 0;padding:var(--s4) var(--s5);background:var(--panel);border:1px solid var(--border);border-radius:var(--r,var(--r-lg));box-shadow:var(--e1);font-family:var(--f,var(--font))}
+.prog-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);margin:0 0 var(--s3)}
+.prog-head h2{margin:0;font-size:var(--t-lead);line-height:1.25;font-weight:600;color:var(--fg)}
+.prog-head a{display:inline-flex;align-items:center;min-height:44px;padding:0 var(--s3);font-size:var(--t-cap);color:var(--muted);border-radius:var(--r-sm);text-decoration:none}
+.prog-head a:hover{color:var(--accent)}
+.rings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s4)}
+.ring-item{display:flex;align-items:center;gap:var(--s3);min-width:0}
+.ring{--p:0;flex:none;position:relative;display:grid;place-items:center;width:64px;height:64px;border-radius:50%;background:conic-gradient(var(--accent) calc(var(--p) * 1%),var(--border) 0)}
+.ring.full{background:var(--ok)}
+.ring::before{content:"";position:absolute;inset:6px;border-radius:50%;background:var(--panel)}
+.ring b{position:relative;font-size:var(--t-h3);line-height:1;font-weight:600;color:var(--fg)}
+.ring-text{min-width:0}
+.ring-text strong{display:block;font-size:var(--t-body);line-height:1.3;font-weight:600;color:var(--fg)}
+.ring-text span{display:block;font-size:var(--t-cap);line-height:1.4;color:var(--muted)}
+.badges{list-style:none;display:flex;flex-wrap:wrap;gap:var(--s2);margin:var(--s4) 0 0;padding:var(--s4) 0 0;border-top:1px solid var(--border)}
+.bdg{display:inline-flex;align-items:center;gap:var(--s2);min-height:44px;padding:0 var(--s3) 0 var(--s2);border:1px solid var(--border);border-radius:var(--r-pill);font-size:var(--t-cap);font-weight:500;color:var(--muted)}
+.bdg i{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;font-style:normal;font-size:var(--t-body);background:var(--bar);color:var(--muted)}
+.bdg.got{border-color:var(--accent);color:var(--fg)}
+.bdg.got i{background:var(--accent);color:var(--accent-fg)}
+.bdg.locked{border-style:dashed}
+.bdg .new{padding:0 var(--s2);border:1px solid var(--ok);border-radius:var(--r-pill);background:transparent;color:var(--fg);font-size:var(--t-cap);font-weight:600}
+.prog-note{margin:var(--s3) 0 0;font-size:var(--t-cap);color:var(--muted)}
+@media(max-width:760px){.rings{grid-template-columns:1fr}.prog{padding:var(--s4)}}
+@media(prefers-reduced-motion:no-preference){.ring{animation:hy-pop var(--m-slow) var(--ease-out) both}.ring-item:nth-child(2) .ring{animation-delay:60ms}.ring-item:nth-child(3) .ring{animation-delay:120ms}.bdg.got{transition:transform var(--m-fast) var(--ease-out),box-shadow var(--m-fast) var(--ease-out)}.bdg.got:hover{transform:translateY(-2px);box-shadow:0 0 0 4px var(--glow)}.bdg.is-new i{animation:hy-pop var(--m-slow) var(--ease-out) 200ms both}}
+)CSS";
+}
+
+inline std::string home_progress_html(const EngagementStats& s, int today, size_t bookmarks, size_t exts_on, bool custom_colours) {
+    // Ring 1: streak. The streak only counts while the last used day is today or yesterday.
+    const int cur = (s.last_day != 0 && engagement_days_between(s.last_day, today) <= 1) ? s.current_streak : 0;
+    const int next = engagement_next_milestone(cur);
+    const int p1 = std::min(100, cur * 100 / next);
+    std::string title1;
+    if (cur > 1) title1 = std::to_string(cur) + "-day streak";
+    else if (s.best_streak > 1) title1 = "Day 1 &middot; welcome back";
+    else if (cur == 1) title1 = "Day 1 &middot; nice start";
+    else title1 = "Start today";
+    const std::string sub1 = "Best " + std::to_string(s.best_streak) + " days &middot; next badge at " + std::to_string(next);
+    const std::string label1 = std::to_string(cur) + " day streak, best " + std::to_string(s.best_streak) + " days";
+
+    // Ring 2: days used in the last 7.
+    const int w = engagement_week_count(s, today);
+    const int p2 = w * 100 / 7;
+    const std::string title2 = std::to_string(w) + " of 7 days";
+    const std::string sub2 = "Days you used Prowseir in the last 7";
+    const std::string label2 = std::to_string(w) + " of 7 days used this week";
+
+    // Ring 3: badges earned.
+    const auto& badges = engagement_badges();
+    const int total = static_cast<int>(badges.size());
+    int earned = 0;
+    std::vector<bool> got(badges.size());
+    const EngagementBadge* next_locked = nullptr;
+    for (size_t i = 0; i < badges.size(); ++i) {
+        got[i] = engagement_badge_earned(badges[i].id, s, bookmarks, exts_on, custom_colours);
+        if (got[i]) ++earned;
+        else if (!next_locked) next_locked = &badges[i];
+    }
+    const int p3 = earned * 100 / total;
+    const std::string title3 = std::to_string(earned) + " of " + std::to_string(total) + " badges";
+    const std::string sub3 = next_locked ? "Next: " + html_escape(next_locked->rule) : std::string("All badges earned");
+    const std::string label3 = std::to_string(earned) + " of " + std::to_string(total) + " badges earned";
+
+    auto ring = [](int p, const std::string& big, const std::string& title, const std::string& subtitle,
+                   const std::string& label) {
+        std::ostringstream r;
+        r << "<div class=\"ring-item\"><div class=\"" << (p == 100 ? "ring full" : "ring") << "\" style=\"--p:" << p
+          << "\" role=\"img\" aria-label=\"" << html_escape(label) << "\"><b>" << big << "</b></div>"
+          << "<div class=\"ring-text\"><strong>" << title << "</strong><span>" << subtitle << "</span></div></div>";
+        return r.str();
+    };
+
+    std::ostringstream out;
+    out << "<section class=\"prog\" aria-labelledby=\"prog-h\"><div class=\"prog-head\"><h2 id=\"prog-h\">Your progress</h2>"
+        << "<a href=\"horeyeus://settings/?tab=privacy\">Progress settings</a></div><div class=\"rings\">"
+        << ring(p1, std::to_string(cur), title1, sub1, label1)
+        << ring(p2, std::to_string(w), title2, sub2, label2)
+        << ring(p3, std::to_string(earned), title3, sub3, label3)
+        << "</div><ul class=\"badges\" aria-label=\"Badges\">";
+    for (size_t i = 0; i < badges.size(); ++i) {
+        const EngagementBadge& b = badges[i];
+        const bool is_new = engagement_badge_new(b.id, s, today);
+        const std::string rule = html_escape(b.rule);
+        out << "<li class=\"" << (got[i] ? "bdg got" : "bdg locked") << (is_new ? " is-new" : "") << "\" title=\"" << rule << "\">"
+            << "<i aria-hidden=\"true\">" << (got[i] ? "&#9733;" : "&#9734;") << "</i>"
+            << "<span>" << html_escape(b.title) << "</span>"
+            << (got[i] ? std::string("<span class=\"sr-only\">, earned</span>")
+                       : ("<span class=\"sr-only\">, locked: " + rule + "</span>"))
+            << (is_new ? std::string("<span class=\"new\">New</span>") : std::string())
+            << "</li>";
+    }
+    out << "</ul><p class=\"prog-note\">Stored only on this computer. A missed day just starts a new streak.</p></section>";
+    return out.str();
+}
+
+inline size_t home_enabled_ext_count(const std::vector<HoreyeusExtension>* exts) {
+    if (!exts) return 0;
+    size_t n = 0;
+    for (const auto& e : *exts) {
+        if (e.enabled) ++n;
+    }
+    return n;
+}
+
 inline std::string build_beta_home_html(const std::string& layout,
                                         const BookmarkManager& bm,
                                         const UserConfig& cfg,
                                         const PrivacyManager* pm,
                                         const AccountSession& acc,
-                                        const std::vector<HoreyeusExtension>* exts) {
+                                        const std::vector<HoreyeusExtension>* exts,
+                                        const EngagementStats* eng = nullptr) {
     const auto pal = cfg.palette();
     const size_t saved_sites_cnt = pm ? pm->saved_sites().size() : 0;
     const size_t hist_cnt = pm ? pm->history().size() : 0;
@@ -1174,6 +1283,7 @@ body{background-image:radial-gradient(880px 420px at 78% 12%,color-mix(in srgb,v
 @media(prefers-reduced-motion:reduce){.workspace-card{transition:none}.workspace-card:hover{transform:none}}
 )CSS";
     out << home_suggest_css();
+    out << home_progress_css();
     out << "</style><script>"
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -1186,7 +1296,8 @@ body{background-image:radial-gradient(880px 420px at 78% 12%,color-mix(in srgb,v
     const std::string note = beta_home_rail_note_html(acc, saved_sites_cnt, pal.fg);
     const std::string hero = beta_home_hero_html(layout);
     const std::string search = beta_home_search_html(cfg);
-    const std::string body_tail = beta_home_workspace_html() + beta_home_library_html(bm, cfg) + beta_home_shortcuts_html();
+    const std::string prog = (eng && cfg.engagement_badges_enabled) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string();
+    const std::string body_tail = prog + beta_home_workspace_html() + beta_home_library_html(bm, cfg) + beta_home_shortcuts_html();
 
     if (layout == "dock") {
         out << "<div class=\"shell\"><aside class=\"rail\">" << brand << nav << note << "</aside><main>"
@@ -1218,10 +1329,11 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
                                         const UserConfig& cfg,
                                         const PrivacyManager* pm = nullptr,
                                         const AccountSession& acc = AccountSession(),
-                                        const std::vector<HoreyeusExtension>* exts = nullptr) {
+                                        const std::vector<HoreyeusExtension>* exts = nullptr,
+                                        const EngagementStats* eng = nullptr) {
     {
         const std::string beta_home = cfg.beta.get(beta::kHome);
-        if (beta_home != "classic") return build_beta_home_html(beta_home, bm, cfg, pm, acc, exts);
+        if (beta_home != "classic") return build_beta_home_html(beta_home, bm, cfg, pm, acc, exts, eng);
     }
     const auto pal = cfg.palette();
     const size_t hist_cnt = pm ? pm->history().size() : 0;
@@ -1263,7 +1375,7 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 @media(max-width:640px){.home-top,.home-main,.home-foot{padding-left:16px;padding-right:16px}.hero h1{font-size:28px}}
 @media (prefers-reduced-motion:no-preference){.eng-menu{animation:eng-in var(--ease-pop) ease-out}@keyframes eng-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}.eng-opt,.go,.eng-badge{transition:background-color var(--ease-hover) ease-out,color var(--ease-hover) ease-out,filter var(--ease-hover) ease-out}}
 )HOME"
-        << home_suggest_css() << "</style><script>"
+        << home_suggest_css() << home_progress_css() << "</style><script>"
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
@@ -1337,7 +1449,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
         if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << "</nav>";
     }
 
-    out << "<div class=\"home-cards\">"
+    out << ((eng && cfg.engagement_badges_enabled) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string()) << "<div class=\"home-cards\">"
         << "<details class=\"card\" open><summary>Workspace tools</summary>"
         << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><div><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, images and red-string connections on an infinite canvas.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://bookmarks/\"><div><span class=\"row-title\">Bookmarks</span><span class=\"row-desc\">" << bm.page_bookmarks().size() << " saved pages</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
@@ -1835,6 +1947,9 @@ document.addEventListener('DOMContentLoaded',()=>{
         << settings_row("Strip tracking parameters from links", "Remove utm_*, fbclid, gclid, msclkid, igshid, yclid and mc_* tags when you navigate (off by default)",
                         "strip tracking parameters utm fbclid gclid clean urls",
                         settings_switch("cfg_cleantrack", cfg.strip_tracking_params, "Strip tracking parameters from links"))
+        << settings_row("Progress and badges on the home page", "Daily streak, progress rings and badges. Counted and stored only on this computer, never sent anywhere (on by default)",
+                        "engagement streak badges achievements progress rings home stats",
+                        settings_switch("cfg_engage", cfg.engagement_badges_enabled, "Progress and badges on the home page"))
         << "</div><div class=\"card\"><h2>Privacy suite (all off by default)</h2>"
         << settings_row("Isolate tabs", "Open each tab in its own isolated session", "isolation isolate tabs iso sessions",
                         settings_msg_switch("priv_isolate_toggle", cfg.isolate_tabs, "Isolate tabs"))

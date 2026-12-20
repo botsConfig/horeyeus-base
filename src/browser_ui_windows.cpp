@@ -1080,7 +1080,10 @@ struct BrowserApp::Impl {
                     for (const char* t2 : kTabs) if (want == t2) { tab = want; break; }
                 }
                 html = build_settings_page_html(config, extensions, tab, &privacy, account);
-            } else html = build_home_page_html(bookmarks, config, &privacy, account);
+            } else {
+                const EngagementStats eng_stats = engagement_open_home(config);
+                html = build_home_page_html(bookmarks, config, &privacy, account, nullptr, &eng_stats);
+            }
             html = ui_i18n::localize(corners::apply_to_page(html, config.corner_style), config.ui_language, lang_page);
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
             t->webview->NavigateToString(to_wide(html).c_str());
@@ -1408,6 +1411,7 @@ struct BrowserApp::Impl {
         }
         else if(msg.rfind("cfg_hardware:",0)==0)config.hardware_acceleration=msg.substr(13)=="1";
         else if(msg.rfind("cfg_cleantrack:",0)==0)config.strip_tracking_params=msg.substr(15)=="1";
+        else if(msg.rfind("cfg_engage:",0)==0)config.engagement_badges_enabled=msg.substr(11)=="1";
         else if(msg.rfind("cfg_engine:",0)==0)config.search_engine=msg.substr(11);
         else if(msg.rfind("cfg_theme:",0)==0) {
             const std::string want=msg.substr(10);
@@ -1461,7 +1465,7 @@ struct BrowserApp::Impl {
         config.save();
         // Redraw Settings so the control shows its new value.
         if(cur_url().rfind("horeyeus://settings",0)==0) {
-            for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
+            for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_engage:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
                 if(msg.rfind(key,0)==0) {navigate(cur_url());break;}
         }
     }
@@ -1750,6 +1754,7 @@ struct BrowserApp::Impl {
                 // History (address-bar recommendations, horeyeus://history): visited web pages, never with Tor.
                 if(ok && !t->goudp_view && !t->internal_doc && !config.tor_whole_browser && is_history_web_url(t->url))
                     privacy.record_history(t->url);
+                if(ok && !t->goudp_view && !t->internal_doc && !config.tor_whole_browser)engagement_note_page(config, t->url);
                 if(t==cur)update_badges();
                 return S_OK;
             }).Get(),&token);
