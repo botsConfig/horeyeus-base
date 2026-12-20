@@ -2878,12 +2878,12 @@ static int run_ai_page_tests() {
     CHECK(page.find("type=\"password\"") != std::string::npos, "api key field is a password field");
     CHECK(page.find("innerHTML") == std::string::npos, "ai page never writes model text as HTML");
     CHECK(page.find("ai_debug:") != std::string::npos && page.find("ai_download_model") != std::string::npos, "ai page has settings actions");
-    CHECK(horeyeus::normalize_browser_input("about:ai", cfg) == "horeyeus://ai/", "ai is a built-in page");
+    CHECK(horeyeus::kAiCompanionAvailable == (horeyeus::normalize_browser_input("about:ai", cfg) == "horeyeus://ai/"), "the ai shortcut exists only where the AI page does");
     CHECK(!horeyeus::UserConfig().debug_logs_enabled, "debug logs are off by default");
 
     horeyeus::ExtensionsManager em;
     const std::string settings = horeyeus::build_settings_page_html(cfg, em, "privacy");
-    CHECK(settings.find("cfg_debuglogs") != std::string::npos, "settings page has the debug log switch");
-    CHECK(settings.find("horeyeus://ai/") != std::string::npos, "settings page links to the AI page");
+    CHECK((settings.find("cfg_debuglogs") != std::string::npos) == horeyeus::kAiCompanionAvailable, "debug log switch is shown only where it works");
+    CHECK((settings.find("horeyeus://ai/") != std::string::npos) == horeyeus::kAiCompanionAvailable, "AI link is shown only where the AI page exists");
     return 0;
 }

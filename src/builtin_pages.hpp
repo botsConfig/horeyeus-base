@@ -1950,12 +1950,14 @@ document.addEventListener('DOMContentLoaded',()=>{
         << settings_row("Progress and badges on the home page", "Daily streak, progress rings and badges. Counted and stored only on this computer, never sent anywhere (on by default)",
                         "engagement streak badges achievements progress rings home stats",
                         settings_switch("cfg_engage", cfg.engagement_badges_enabled, "Progress and badges on the home page"))
-        << settings_row("Send debug logs and install debug triggers", "Off by default. When on, a short redacted log (error codes, app version, system; never page addresses, content, chats or keys) is sent to horeyeus.com after a crash or an AI error. Turning it off clears the log",
+        << (kAiCompanionAvailable ? std::string(
+settings_row("Send debug logs and install debug triggers", "Off by default. When on, a short redacted log (error codes, app version, system; never page addresses, content, chats or keys) is sent to horeyeus.com after a crash or an AI error. Turning it off clears the log",
                         "debug logs triggers crash report diagnostics send",
                         settings_switch("cfg_debuglogs", cfg.debug_logs_enabled, "Send debug logs and install debug triggers"))
-        << settings_row("Prowseir AI", "Choose the AI mode (free local, subscription or your own key), the model and the AI sandbox folder",
+ + settings_row("Prowseir AI", "Choose the AI mode (free local, subscription or your own key), the model and the AI sandbox folder",
                         "ai assistant claude ollama local model subscription key sandbox",
                         "<a class=\"btn btn-sm\" href=\"horeyeus://ai/\">Open AI settings</a>")
+) : std::string())
         << "</div><div class=\"card\"><h2>Privacy suite (all off by default)</h2>"
         << settings_row("Isolate tabs", "Open each tab in its own isolated session", "isolation isolate tabs iso sessions",
                         settings_msg_switch("priv_isolate_toggle", cfg.isolate_tabs, "Isolate tabs"))

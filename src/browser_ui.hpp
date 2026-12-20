@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include "keybinds.hpp"
 #include "site_modes.hpp"
 #include <deque>
@@ -116,6 +117,8 @@ public:
     void push_ai_status(BrowserTab* tab, bool detailed);
     void apply_ai_settings();
     void refresh_debug_log(bool at_startup);
+    // Uploads the redacted debug log on a worker thread using a copy of origin and mode. report=true shows the real result.
+    void upload_debug_log(const std::string& reason, bool force, bool report);
     void open_three_dots_menu();
     void open_extensions_popover();  // puzzle-piece button: installed extensions with on/off switches
     void rebuild_three_dots_menu();
@@ -324,6 +327,8 @@ private:
     GtkWidget* share_btn_ = nullptr;
     GtkWidget* passwords_btn_ = nullptr;
     GtkWidget* ai_btn_ = nullptr;
+    std::mutex ai_copy_mutex_;  // guards the two copies below, which AI worker threads read
+    std::string ai_origin_copy_, ai_mode_copy_;
     std::string ai_last_page_;  // last web page the user was on before opening the AI tab ("Research this page")
     GtkWidget* settings_btn_ = nullptr;
     GtkWidget* extensions_btn_ = nullptr;
