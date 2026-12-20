@@ -2297,14 +2297,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     ai_os_secret_ = std::make_unique<passkeys::LibsecretOsSecretStore>();
     ai_secrets_ = std::make_unique<ai::SecretStore>(*vault_crypto_, ai_os_secret_.get(), config_.data_root_dir());
     ai_ = std::make_unique<ai::AiService>(*ai_secrets_, config_.data_root_dir());
-    ai_->on_error = [this](const std::string&) {
-        // Worker thread: only touches the thread-safe debug log. The upload itself runs on its own thread.
-        auto alive = app_alive_flag();
-        std::thread([this, alive] {
-            if (!alive || !alive->load()) return;
-            debuglog::DebugLog::instance().upload(ai::http_curl, account_.api_origin, "ai-error", config_.ai_mode, false);
-        }).detach();
-    };
+    ai_->on_error = [this](const std::string&) { upload_debug_log("ai-error", false, false); };
     apply_ai_settings();
     refresh_debug_log(true);
 
@@ -3851,7 +3844,34 @@ void BrowserApp::open_ai_page() {
 
 void BrowserApp::apply_ai_settings() {
     if (!ai_) return;
-    ai_->apply_settings(ai::settings_from(config_, account_));
+    const ai::AiSettings st = ai::settings_from(config_, account_);
+    ai_->apply_settings(st);
+    std::lock_guard<std::mutex> g(ai_copy_mutex_);
+    ai_origin_copy_ = st.origin;
+    ai_mode_copy_ = config_.ai_mode;
+}
+
+void BrowserApp::upload_debug_log(const std::string& reason, bool force, bool report) {
+    std::string origin, mode;
+    {
+        std::lock_guard<std::mutex> g(ai_copy_mutex_);
+        origin = ai_origin_copy_;
+        mode = ai_mode_copy_;
+    }
+    auto alive = app_alive_flag();
+    BrowserApp* app = this;
+    std::thread([app, alive, origin, mode, reason, force, report] {
+        if (!alive || !alive->load()) return;
+        const bool ok = debuglog::DebugLog::instance().upload(ai::http_curl, origin, reason, mode, force);
+        if (!report) return;
+        struct UiMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; bool ok; };
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<UiMsg> m(static_cast<UiMsg*>(d));
+            if (m->alive && m->alive->load())
+                m->app->show_status_toast(m->ok ? "Debug log sent." : "Debug log could not be sent (server not reachable or sending too often).", 6000);
+            return 0;
+        }, new UiMsg{app, alive, ok});
+    }).detach();
 }
 
 // Debug logs are strictly opt-in. Turning the setting on installs the crash trigger; turning it off empties the log.
@@ -3870,14 +3890,7 @@ void BrowserApp::refresh_debug_log(bool at_startup) {
     if (!config_.debug_logs_enabled) return;
     dl.install_crash_trigger();
     dl.log("app", at_startup ? "start" : "debug logs enabled");
-    if (at_startup && dl.collect_previous_crash()) {
-        auto alive = app_alive_flag();
-        const std::string origin = account_.api_origin;
-        const std::string mode = config_.ai_mode;
-        std::thread([alive, origin, mode] {
-            if (alive && alive->load()) debuglog::DebugLog::instance().upload(ai::http_curl, origin, "crash", mode, false);
-        }).detach();
-    }
+    if (at_startup && dl.collect_previous_crash()) upload_debug_log("crash", false, false);
 }
 
 void BrowserApp::push_ai_status(BrowserTab* tab, bool detailed) {
@@ -3972,14 +3985,7 @@ void BrowserApp::handle_ai_message(BrowserTab* sender, std::string msg) {
         refresh_debug_log(false);
     } else if (cmd == "ai_debug_send") {
         if (!config_.debug_logs_enabled) { toast("Turn on debug logs first."); return; }
-        auto alive = app_alive_flag();
-        const std::string origin = account_.api_origin, mode = config_.ai_mode;
-        std::thread([alive, origin, mode] {
-            const bool ok = alive && alive->load() &&
-                            debuglog::DebugLog::instance().upload(ai::http_curl, origin, "manual", mode, true);
-            (void)ok;
-        }).detach();
-        toast("Debug log sent.");
+        upload_debug_log("manual", true, true);
     } else if (cmd == "ai_open_folder") {
         const std::string path = ai_->sandbox_path().string();
 #if !defined(_WIN32) && !defined(__APPLE__)
@@ -5625,6 +5631,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->account_.karma = karma;
             if (!orig.empty() && orig.rfind("https://", 0) == 0) app->account_.api_origin = orig;
             save_account_session(app->account_, UserConfig::data_root_dir());
+            app->apply_ai_settings();
             app->sync_theme_to_webviews();
             app->sync_account_to_project_origins();
             if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://account", 0) == 0)
@@ -5635,6 +5642,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         }
     } else if (msg == "account_signout:") {
         app->account_ = AccountSession{};
+        app->apply_ai_settings();
         clear_account_session(UserConfig::data_root_dir());
         for (const auto& t : app->tabs_) {
             if (!t->web_view) continue;
