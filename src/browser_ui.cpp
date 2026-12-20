@@ -3135,13 +3135,14 @@ void BrowserApp::select_tab(BrowserTab* tab) {
 // more than 40px off the strip, or outside the window, opens the tab in a new window. Single clicks are untouched.
 bool BrowserApp::tab_drag_pointer(BrowserTab* tab, GdkEvent* event, TabPointer& out) const {
     if (!tab || !tab->tab_btn || !tab->tab_box || !tab_strip_ || !window_) return false;
-    double wx = 0, wy = 0;
-    if (!gdk_event_get_coords(event, &wx, &wy)) return false;
-    const gint ix = static_cast<gint>(std::lround(wx)), iy = static_cast<gint>(std::lround(wy));
+    // Every frame comes from gtk_widget_get_pointer (GTK resolves the pointer against each widget's own allocation),
+    // never from the raw event coordinates, which are relative to the event's GdkWindow, not to the tab button.
+    if (!gtk_widget_get_realized(tab_strip_) || !gtk_widget_get_realized(tab->tab_box) || !gtk_widget_get_realized(window_))
+        return false;
     gint sx = 0, sy = 0, bx = 0, by = 0, wnx = 0, wny = 0;
-    if (!gtk_widget_translate_coordinates(tab->tab_btn, tab_strip_, ix, iy, &sx, &sy)) return false;
-    if (!gtk_widget_translate_coordinates(tab->tab_btn, tab->tab_box, ix, iy, &bx, &by)) return false;
-    if (!gtk_widget_translate_coordinates(tab->tab_btn, window_, ix, iy, &wnx, &wny)) return false;
+    gtk_widget_get_pointer(tab_strip_, &sx, &sy);
+    gtk_widget_get_pointer(tab->tab_box, &bx, &by);
+    gtk_widget_get_pointer(window_, &wnx, &wny);
     out.vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
     out.along = out.vertical ? sy : sx;
     out.across = out.vertical ? sx : sy;
