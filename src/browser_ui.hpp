@@ -354,6 +354,26 @@ private:
     void tab_drag_begin_visual(BrowserTab* tab, const TabPointer& p);
     void tab_drag_follow(const TabPointer& p);
     void open_tab_in_new_window(BrowserTab* tab);
+    // Hand-over between windows: once the pointer leaves the strip, the press turns into a real GTK drag-and-drop
+    // (MIME tabdrag::kTabMime, payload url + title) that the compositor can route to any window of this browser,
+    // in this process or another. Every window's tab bar is a drop target.
+    struct TabDnd {
+        BrowserTab* tab = nullptr;     // the tab being carried (still in this window, dimmed)
+        GtkWidget* icon = nullptr;     // drag icon window
+        bool dropped_here = false;     // dropped on this window's own strip: the tab was just reordered
+        bool failed = false;           // drag-failed fired
+        bool pull_out = false;         // failed in a way that means "open it in a new window"
+    } tab_dnd_;
+    bool tab_drag_handover(BrowserTab* tab, GdkEvent* event);
+    void tab_dnd_reset();                                      // drops the icon, the dimming and the state
+    void tab_dnd_source_data(BrowserTab* tab, GtkSelectionData* data);
+    gboolean tab_dnd_source_failed(BrowserTab* tab, gint result);
+    void tab_dnd_source_end(BrowserTab* tab);
+    void setup_tab_drop_target();
+    gboolean tab_dnd_dest_drop(GtkWidget* via, GdkDragContext* ctx, guint time);
+    void tab_dnd_dest_received(GtkWidget* via, GdkDragContext* ctx, gint x, gint y, GtkSelectionData* data, guint time);
+    bool tab_layout(std::vector<int>& starts, std::vector<int>& sizes) const;  // slots in strip coordinates, by tabs_ order
+    void tab_move_to_index(BrowserTab* tab, size_t target, bool animate);
     struct TabDrag {
         BrowserTab* tab = nullptr;
         bool pressed = false;       // button 1 is down on `tab`
@@ -362,7 +382,6 @@ private:
         bool suppress_click = false;  // swallow the "clicked" that follows the release of a drag
         double press_x = 0, press_y = 0;  // strip coordinates of the press
         int off_x = 0, off_y = 0;         // pointer position inside the tab box at the press
-        GtkWidget* ghost = nullptr;       // floating copy of the tab outside the window (X11 only)
         // Live layout model along the strip axis, in tabs_ order (slots without any visual offset).
         std::vector<int> starts, sizes;
         double visual_start = 0;          // where the dragged tab is drawn (strip coordinates, clamped to the strip)

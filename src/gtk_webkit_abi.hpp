@@ -837,4 +837,34 @@ GtkOrientation gtk_orientable_get_orientation(GtkOrientable* orientable);
 void gtk_window_move(GtkWindow* window, gint x, gint y);
 const gchar* gtk_label_get_text(GtkLabel* label);
 
+// ==================== Tab drag between windows (GTK drag-and-drop, same or another process) ====================
+struct GdkDragContext;
+struct GtkSelectionData;
+struct GtkTargetList;
+struct GtkTargetEntry {
+    gchar* target;
+    guint flags;  // GtkTargetFlags: 0 = usable by this app and by other apps
+    guint info;
+};
+constexpr guint GDK_ACTION_MOVE = 1u << 2;
+constexpr guint GTK_DEST_DEFAULT_MOTION = 1u << 0;
+// GtkDragResult values delivered to "drag-failed".
+constexpr gint GTK_DRAG_RESULT_SUCCESS = 0;
+constexpr gint GTK_DRAG_RESULT_NO_TARGET = 1;
+constexpr gint GTK_DRAG_RESULT_USER_CANCELLED = 2;
+GtkTargetList* gtk_target_list_new(const GtkTargetEntry* targets, guint ntargets);
+void gtk_target_list_unref(GtkTargetList* list);
+GdkDragContext* gtk_drag_begin_with_coordinates(GtkWidget* widget, GtkTargetList* targets, guint actions, gint button,
+                                                GdkEvent* event, gint x, gint y);
+void gtk_drag_set_icon_widget(GdkDragContext* context, GtkWidget* widget, gint hot_x, gint hot_y);
+void gtk_drag_dest_set(GtkWidget* widget, guint flags, const GtkTargetEntry* targets, gint n_targets, guint actions);
+void gtk_drag_get_data(GtkWidget* widget, GdkDragContext* context, GdkAtom target, guint time);
+void gtk_drag_finish(GdkDragContext* context, gboolean success, gboolean del, guint time);
+GtkWidget* gtk_drag_get_source_widget(GdkDragContext* context);
+void gtk_selection_data_set(GtkSelectionData* selection_data, GdkAtom type, gint format, const unsigned char* data, gint length);
+GdkAtom gtk_selection_data_get_target(const GtkSelectionData* selection_data);
+const unsigned char* gtk_selection_data_get_data(const GtkSelectionData* selection_data);
+gint gtk_selection_data_get_length(const GtkSelectionData* selection_data);
+GtkWidget* gtk_widget_get_toplevel(GtkWidget* widget);
+
 } // extern "C"

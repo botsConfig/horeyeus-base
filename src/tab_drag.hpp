@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -132,6 +134,83 @@ inline Reordered reorder_layout(const std::vector<int>& starts, const std::vecto
 inline std::pair<int, int> offset_margins(int base_start, int base_end, double offset) {
     const int off = static_cast<int>(std::lround(offset));
     return {base_start + off, base_end - off};
+}
+
+// ---- Hand-over between windows (GTK drag-and-drop) --------------------------------------------------------
+// A tab dragged out of the strip travels as a tiny payload "url\ntitle" of MIME type kTabMime. It carries nothing
+// but the page address and a label: no cookies, no session, no bridge token. The receiving window opens it as a
+// new tab under its own privacy mode. Everything arriving from another process is untrusted, so decode validates.
+
+inline constexpr const char* kTabMime = "application/x-horeyeus-tab";
+constexpr std::size_t kMaxPayloadBytes = 16 * 1024;  // whole payload
+constexpr std::size_t kMaxUrlBytes = 8 * 1024;
+constexpr std::size_t kMaxTitleBytes = 256;
+
+struct TabPayload {
+    std::string url, title;
+};
+
+// True for an address another window may open: http://, https:// or the browser's own horeyeus:// pages, with
+// something after the scheme, within kMaxUrlBytes, and without whitespace or control characters.
+inline bool transferable_url(const std::string& url) {
+    if (url.empty() || url.size() > kMaxUrlBytes) return false;
+    for (unsigned char c : url) if (c <= 0x20 || c == 0x7f) return false;
+    auto starts = [&](const char* scheme) {
+        const std::size_t n = std::char_traits<char>::length(scheme);
+        if (url.size() <= n) return false;  // nothing after the scheme
+        for (std::size_t i = 0; i < n; ++i) {
+            char c = url[i];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (c != scheme[i]) return false;
+        }
+        return true;
+    };
+    return starts("http://") || starts("https://") || starts("horeyeus://");
+}
+
+// Label text safe to carry: control characters (newlines included) become spaces, runs of spaces collapse, the
+// result is trimmed and cut to kMaxTitleBytes without splitting a UTF-8 sequence.
+inline std::string clean_title(const std::string& raw) {
+    std::string out;
+    bool space = true;  // leading spaces are dropped
+    for (unsigned char c : raw) {
+        const bool ws = c < 0x20 || c == 0x7f || c == ' ';
+        if (ws) {
+            if (!space) out.push_back(' ');
+            space = true;
+        } else {
+            out.push_back(static_cast<char>(c));
+            space = false;
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (out.size() > kMaxTitleBytes) {
+        std::size_t cut = kMaxTitleBytes;
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) --cut;  // do not end inside a sequence
+        out.resize(cut);
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+    }
+    return out;
+}
+
+// "url\ntitle", or an empty string when the address may not leave the window.
+inline std::string encode_payload(const std::string& url, const std::string& title) {
+    if (!transferable_url(url)) return std::string();
+    return url + "\n" + clean_title(title);
+}
+
+// Parses and validates a payload. nullopt for anything oversized, containing NUL, not "url[\ntitle]", or whose
+// address is not transferable.
+inline std::optional<TabPayload> decode_payload(const char* data, std::size_t len) {
+    if (!data || len == 0 || len > kMaxPayloadBytes) return std::nullopt;
+    const std::string raw(data, len);
+    if (raw.find('\0') != std::string::npos) return std::nullopt;
+    const std::size_t nl = raw.find('\n');
+    TabPayload p;
+    p.url = raw.substr(0, nl);
+    if (!transferable_url(p.url)) return std::nullopt;
+    if (nl != std::string::npos) p.title = clean_title(raw.substr(nl + 1));
+    return p;
 }
 
 }  // namespace horeyeus::tabdrag

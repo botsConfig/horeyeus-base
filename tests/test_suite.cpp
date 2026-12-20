@@ -1454,6 +1454,41 @@ int main(int argc, char** argv) {
                       td::offset_margins(2, 2, 12.6).first + td::offset_margins(2, 2, 12.6).second == 4,
                   "tab slide: margin pair shifts the tab and keeps its total footprint");
         }
+
+        // Hand-over payload between windows.
+        {
+            const std::string enc = td::encode_payload("https://example.com/a?b=1#c", "Example\nSite\t\"quoted\"");
+            const auto dec = td::decode_payload(enc.data(), enc.size());
+            CHECK(enc == "https://example.com/a?b=1#c\nExample Site \"quoted\"" && dec && dec->url == "https://example.com/a?b=1#c" &&
+                      dec->title == "Example Site \"quoted\"",
+                  "tab payload: round trip keeps the url, newlines in the title become spaces");
+            const std::string home = td::encode_payload("horeyeus://settings/", "");
+            const auto hd = td::decode_payload(home.data(), home.size());
+            CHECK(hd && hd->url == "horeyeus://settings/" && hd->title.empty() && td::decode_payload("http://x.test", 13) &&
+                      td::decode_payload("HTTPS://X.TEST/p\nT", 18),
+                  "tab payload: own pages, a bare url and an upper-case scheme are accepted");
+            auto rej = [&](const std::string& s) { return !td::decode_payload(s.data(), s.size()); };
+            CHECK(rej("javascript:alert(1)\nx") && rej("file:///etc/passwd\nx") && rej("data:text/html,hi\nx") && rej("ftp://x.test/\nx") &&
+                      rej("goudp://room\nx") && rej("about:blank\nx") && rej("blob:https://x.test/1\nx"),
+                  "tab payload: javascript:, file:, data:, ftp:, goudp:, about: and blob: are rejected");
+            CHECK(rej("") && rej("garbage") && rej("\n\n") && rej("\nhttps://x.test") && rej("https://\nx") && rej("http://\nx") &&
+                      rej("https://a b.test/\nx") && rej(std::string("https://x.test/") + std::string(1, '\0') + "y\nz") && rej("https://x.test/\rz\nt") &&
+                      !td::decode_payload(nullptr, 5) && !td::decode_payload("https://x.test", 0),
+                  "tab payload: garbage, empty, missing scheme target, whitespace and control characters are rejected");
+            const std::string big_url = "https://x.test/" + std::string(td::kMaxUrlBytes, 'a');
+            const std::string big_all = "https://x.test/\n" + std::string(td::kMaxPayloadBytes, 'T');
+            CHECK(rej(big_url + "\nt") && rej(big_all) && td::encode_payload(big_url, "t").empty() &&
+                      td::encode_payload("javascript:1", "t").empty() && td::encode_payload("https://x.test/\nfoo", "t").empty(),
+                  "tab payload: oversized payloads and urls, and unsafe urls, are not encoded or decoded");
+            const std::string longt = td::clean_title(std::string(300, 'x'));
+            const std::string utf = td::clean_title(std::string(255, 'x') + "\xC3\xA9\xC3\xA9");  // e-acute straddles the limit
+            CHECK(longt.size() == td::kMaxTitleBytes && utf.size() == 255 && td::clean_title("  a \n\n b  ") == "a b" &&
+                      td::clean_title("\n\t ").empty(),
+                  "tab payload: titles are trimmed, collapsed, and cut at 256 bytes on a character boundary");
+            CHECK(td::transferable_url("https://a.test/x") && !td::transferable_url("https://") && !td::transferable_url("") &&
+                      !td::transferable_url("https://a.test/\n") && std::string(td::kTabMime) == "application/x-horeyeus-tab",
+                  "tab payload: transferable_url and the MIME type");
+        }
     }
 
     if (run_vault_tests() != 0) return 1;
