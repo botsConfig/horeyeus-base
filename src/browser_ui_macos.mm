@@ -15,6 +15,7 @@
 #include "corner_style.hpp"
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
+#include "web_suggest.hpp"
 #include "tab_drag.hpp"
 #include "updater.hpp"
 
@@ -946,6 +947,8 @@ struct BrowserApp::Impl {
     std::vector<std::string> pending_tor_urls;
     bool in_media_fs = false;
     bool vote_in_flight = false;  // one anonymous reskin vote request at a time
+    unsigned long long suggest_gen = 0;      // bumped on every address-bar change; an older web answer is dropped
+    std::vector<Suggestion> suggest_local;   // local rows of the text now typed (web rows are merged into these)
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
     std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // Prowseir Passkeys
 
@@ -2562,6 +2565,9 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         NSString* s = [NSString stringWithUTF8String:r.value.c_str()];
         if (s && ![items containsObject:s]) [items addObject:s];
     }
+    self.impl->suggest_local = rows;
+    const unsigned long long gen = ++self.impl->suggest_gen;
+    [self startWebSuggestions:typed generation:gen];
     if (items.count == 0) { [self showSuggestions:NO]; return; }
     if ([box.objectValues isEqualToArray:items]) { [self showSuggestions:YES]; return; }
     [self showSuggestions:NO];  // the open list does not follow item changes: close, refill, reopen
@@ -2569,11 +2575,48 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     [self showSuggestions:YES];
 }
 
+// Live suggestions from the search provider (setting on, never in Tor mode): fetched off the main thread and
+// merged in (suggest_merge_web) only if this is still the newest text and the field is still being edited.
+- (void)startWebSuggestions:(const std::string&)typedRef generation:(unsigned long long)gen {
+    const size_t ai = self.impl->tabs.empty() ? 0 : self.impl->active_index();
+    const bool tabTor = ai < self.impl->tab_tor.size() && self.impl->tab_tor[ai];
+    if (!horeyeus::web_suggest_wanted(self.impl->config, typedRef, tabTor)) return;
+    const std::string typed = typedRef, engine = self.impl->config.search_engine;
+    auto guard = self.impl->alive;
+    __weak __typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const std::vector<std::string> web = horeyeus::fetch_web_suggestions(engine, typed, 8);
+        if (web.empty()) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!guard || !guard->load()) return;
+            __strong __typeof(weakSelf) me = weakSelf;
+            if (!me || !me.impl || gen != me.impl->suggest_gen) return;
+            NSTextField* field = me.impl->url_field;
+            if (![field isKindOfClass:[NSComboBox class]] || field.currentEditor == nil) return;  // no longer focused
+            NSComboBox* box = (NSComboBox*)field;
+            if (typed != std::string(field.stringValue.UTF8String ?: "")) return;
+            if (box.indexOfSelectedItem >= 0) return;  // a row is highlighted: do not move the list under it
+            const size_t idx = me.impl->tabs.empty() ? 0 : me.impl->active_index();
+            if (!horeyeus::web_suggest_wanted(me.impl->config, typed, idx < me.impl->tab_tor.size() && me.impl->tab_tor[idx])) return;
+            const auto merged = horeyeus::suggest_merge_web(me.impl->suggest_local, web, typed, 8);
+            NSMutableArray<NSString*>* items = [NSMutableArray arrayWithCapacity:merged.size()];
+            for (const auto& r : merged) {
+                NSString* str = [NSString stringWithUTF8String:r.value.c_str()];
+                if (str && ![items containsObject:str]) [items addObject:str];
+            }
+            if (items.count == 0 || [box.objectValues isEqualToArray:items]) return;
+            [me showSuggestions:NO];
+            [box addItemsWithObjectValues:items];
+            [me showSuggestions:YES];
+        });
+    });
+}
+
 - (void)controlTextDidBeginEditing:(NSNotification*)note {
     if (note.object == self.impl->url_field) self.impl->apply_url_box_style(true);
 }
 - (void)controlTextDidEndEditing:(NSNotification*)note {
-    if (note.object == self.impl->url_field) [self showSuggestions:NO];
+    if (note.object == self.impl->url_field) { ++self.impl->suggest_gen; [self showSuggestions:NO]; }
     self.impl->apply_url_box_style(false);
 }
 - (void)onCmdEnter:(NSTextField*)sender {
@@ -2681,6 +2724,37 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         self.impl->config.engagement_badges_enabled=msg.substr(11)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_suganim:",0)==0) {
         self.impl->config.suggestion_animation_enabled=msg.substr(12)=="1";self.impl->config.save();
+    } else if(msg.rfind("cfg_websug:",0)==0) {
+        self.impl->config.web_suggestions_enabled=msg.substr(11)=="1";self.impl->config.save();
+    } else if(msg.rfind("websug:",0)==0) {
+        // Start page search box: same live suggestions as the address bar. Trusted horeyeus:// page with the
+        // bridge token only (checked above); refused when the setting is off or Tor mode is on.
+        if(!trusted)return;
+        WKWebView* page=message.webView;
+        auto it=std::find(self.impl->tabs.begin(),self.impl->tabs.end(),page);
+        if(!page || it==self.impl->tabs.end())return;
+        const size_t ti=static_cast<size_t>(it-self.impl->tabs.begin());
+        const std::string typed=msg.substr(7), engine=self.impl->config.search_engine;
+        if(!horeyeus::web_suggest_wanted(self.impl->config,typed,ti<self.impl->tab_tor.size()&&self.impl->tab_tor[ti]))return;
+        auto guard=self.impl->alive;
+        __weak __typeof(self) weakSelf=self;
+        __weak WKWebView* weakPage=page;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            const std::vector<std::string> web=horeyeus::fetch_web_suggestions(engine,typed,8);
+            if(web.empty())return;
+            dispatch_async(dispatch_get_main_queue(),^{
+                if(!guard||!guard->load())return;
+                __strong __typeof(weakSelf) me=weakSelf;
+                WKWebView* wv=weakPage;
+                if(!me||!me.impl||!wv)return;
+                auto at=std::find(me.impl->tabs.begin(),me.impl->tabs.end(),wv);
+                if(at==me.impl->tabs.end()||![wv.URL.scheme isEqualToString:@"horeyeus"])return;
+                const size_t wi=static_cast<size_t>(at-me.impl->tabs.begin());
+                if(!horeyeus::web_suggest_wanted(me.impl->config,typed,wi<me.impl->tab_tor.size()&&me.impl->tab_tor[wi]))return;
+                NSString* js=[NSString stringWithUTF8String:horeyeus::home_web_suggest_reply_js(typed,web).c_str()];
+                if(js)[wv evaluateJavaScript:js completionHandler:nil];
+            });
+        });
     } else if(msg.rfind("cfg_tor_port:",0)==0) {
         try{int port=std::stoi(msg.substr(13));if(port>0&&port<=65535){self.impl->config.tor_socks_port=port;self.impl->config.save();}}catch(...) {}
     } else if(msg.rfind("cfg_vim_mode:",0)==0) {

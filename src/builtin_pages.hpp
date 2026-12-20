@@ -655,6 +655,13 @@ inline std::string home_suggest_data_json(const BookmarkManager& bm, const Priva
     return j + "]";
 }
 
+// The browser's answer to the start page's "websug:<text>" message: a call of the page's hyWebSug().
+inline std::string home_web_suggest_reply_js(const std::string& typed, const std::vector<std::string>& web) {
+    std::string js = "if(window.hyWebSug)window.hyWebSug(" + ExtensionsManager::js_string_literal(typed) + ",[";
+    for (size_t i = 0; i < web.size(); ++i) js += (i ? "," : "") + ExtensionsManager::js_string_literal(web[i]);
+    return js + "]);";
+}
+
 inline const char* home_suggest_css() {
     // Self-contained: own class names (no .card/.item/.pill rules of any layout apply) and only the palette
     // variables page_vars_css() defines for every layout (--panel --border --card --fg --muted --accent --font).
@@ -724,11 +731,32 @@ let rows=[],active=-1;
 function close(){box.classList.remove('open');input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;}
 function mark(){box.querySelectorAll('.hy-sg').forEach((li,i)=>{const on=i===active;li.classList.toggle('active',on);li.setAttribute('aria-selected',String(on));if(on){input.setAttribute('aria-activedescendant',li.id);li.scrollIntoView({block:'nearest'});}});if(active<0)input.removeAttribute('aria-activedescendant');}
 function choose(i){const e=rows[i];if(!e)return;input.value=e.v;close();goSearch();}
+// Live suggestions from the search provider (WEB_SUG: the setting is on and Tor mode is off). The page only
+// posts the typed text; the browser fetches and answers with hyWebSug(text,[...]). Same merge rule as
+// suggest_merge_web (web_suggest.hpp): local past/page/bookmark rows first (at most 4), then the web rows.
+function norm(s){return low(s).replace(WSE,'').replace(WS,' ');}
+function webWanted(v){const t=norm(v);if(t.length<2||t.length>256)return false;return !['horeyeus://','goudp://','go://','file:','about:','?w','?s','?b'].some(p=>t.startsWith(p));}
+function mergeWeb(local,web,typed,max){
+ const out=[],seen=[norm(typed)];let added=0;
+ local.forEach(e=>{if(e.t==='rec'||out.length>=4||out.length>=max)return;out.push(e);seen.push(norm(e.l),norm(e.v));});
+ web.forEach(w=>{if(out.length>=max||typeof w!=='string')return;const k=norm(w);if(!k||seen.indexOf(k)>=0)return;seen.push(k);out.push({t:'rec',k:k,l:w,v:w});added++;});
+ return added?out:local;
+}
+window.hyWebSug=function(q,list){
+ if(typeof WEB_SUG==='undefined'||!WEB_SUG||!Array.isArray(list)||q!==input.value||document.activeElement!==input||active>=0)return;
+ const merged=mergeWeb(suggest(input.value,8),list,q,8);
+ if(merged.length)draw(merged,true);
+};
 function render(){
- rows=suggest(input.value,8);box.textContent='';
+ const local=suggest(input.value,8);
+ if(typeof WEB_SUG!=='undefined'&&WEB_SUG&&webWanted(input.value))post('websug:'+input.value);
+ draw(local,false);
+}
+function draw(list,still){
+ rows=list;box.textContent='';
  if(!rows.length){close();return;}
  rows.forEach((e,i)=>{
-  const li=document.createElement('li');li.className='hy-sg';li.id='q-sugg-'+i;li.setAttribute('role','option');li.setAttribute('aria-selected','false');
+  const li=document.createElement('li');li.className='hy-sg';if(still)li.style.animation='none';li.id='q-sugg-'+i;li.setAttribute('role','option');li.setAttribute('aria-selected','false');
   const ic=document.createElementNS('http://www.w3.org/2000/svg','svg');ic.setAttribute('class','hy-sg-i');ic.setAttribute('viewBox','0 0 24 24');ic.setAttribute('aria-hidden','true');ic.innerHTML=ICON[e.t];
   const tx=document.createElement('span');tx.className='hy-sg-t';tx.textContent=shown(e);
   const kd=document.createElement('span');kd.className='hy-sg-k';kd.textContent=LABEL[e.t];
@@ -1300,6 +1328,7 @@ body{background-image:radial-gradient(880px 420px at 78% 12%,color-mix(in srgb,v
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
+        << "const WEB_SUG=" << ((cfg.web_suggestions_enabled && !cfg.tor_whole_browser) ? "true" : "false") << ";"
         << home_page_script_body() << beta_home_dock_script() << home_suggest_script()
         << "</script></head><body class=\"layout-" << layout << "\">";
 
@@ -1391,6 +1420,7 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
+        << "const WEB_SUG=" << ((cfg.web_suggestions_enabled && !cfg.tor_whole_browser) ? "true" : "false") << ";"
         << home_page_script_body() << home_suggest_script()
         << R"HOME(
 function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
@@ -1931,6 +1961,10 @@ document.addEventListener('DOMContentLoaded',()=>{
     out << settings_row("Animate suggestions", "Suggestion lists fade in as you type. Turn off for instant lists.",
                         "suggestions animation motion",
                         settings_switch("cfg_suganim", cfg.suggestion_animation_enabled, "Animate suggestions"));
+    out << settings_row("Live search suggestions",
+                        "Sends what you type in the address bar to your search provider to get suggestions. Off while Tor mode is on.",
+                        "suggestions live search web provider autocomplete privacy",
+                        settings_switch("cfg_websug", cfg.web_suggestions_enabled, "Live search suggestions"));
 #if defined(__linux__) && !defined(__APPLE__)
     out << settings_row("Window buttons above the tabs",
                         "Shows macOS-style close, minimize and maximize buttons in the thin row above the tabs. Takes effect the next time Prowseir starts.",

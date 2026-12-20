@@ -28,6 +28,7 @@
 #include "corner_style.hpp"
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
+#include "web_suggest.hpp"
 #include "tab_drag.hpp"
 #include "updater.hpp"
 
@@ -141,6 +142,15 @@ constexpr UINT kEngineTimeoutMs = 20000;
 constexpr UINT kMsgVoteDone = WM_APP + 12;  // LPARAM: VoteDone* (heap, owned by the receiver)
 
 struct VoteDone { bool ok = false; std::string err; std::string previous; };
+
+// Live search suggestions (web_suggest.hpp): the fetch thread posts its answer to the main window.
+constexpr UINT kMsgWebSuggest = WM_APP + 16;  // LPARAM: WebSuggestDone* (heap, owned by the receiver)
+struct WebSuggestDone {
+    unsigned long long gen = 0;  // address bar: the suggest_gen it was asked for
+    int tab_id = 0;              // 0 = address bar; otherwise the start page tab (WinTab::id) that asked
+    std::string typed;
+    std::vector<std::string> web;
+};
 
 // One WebView2 per tab. Event handlers capture the WinTab* plus its `alive` flag; the flag is
 // cleared before the tab is destroyed so late callbacks never touch freed memory.
@@ -571,10 +581,13 @@ struct BrowserApp::Impl {
     HWND suggest_wnd = nullptr;
     std::vector<Suggestion> suggest_items;
     int suggest_sel = -1;
+    std::vector<Suggestion> suggest_local;   // local rows of the text now typed (web rows are merged into these)
+    unsigned long long suggest_gen = 0;      // bumped on every change/hide; a web answer of an older one is dropped
     int suggest_row_h() const { return px(36); }
 
     void hide_suggestions() {
         suggest_items.clear();
+        ++suggest_gen;  // a web answer still on its way must not reopen the list
         suggest_sel = -1;
         if (suggest_anim_start && suggest_wnd) { KillTimer(suggest_wnd, kSuggestAnimTimer); suggest_anim_start = 0; }
         if (suggest_wnd && IsWindowVisible(suggest_wnd)) ShowWindow(suggest_wnd, SW_HIDE);
@@ -600,11 +613,62 @@ struct BrowserApp::Impl {
         }
         wchar_t b[2048] = {};
         GetWindowTextW(url_edit, b, 2047);
+        const std::string typed = to_utf8(b);
         std::vector<SuggestBookmark> marks;
         for (const auto& bm : bookmarks.page_bookmarks()) marks.push_back(SuggestBookmark{bm.url, bm.title});
-        suggest_items = suggest_combined(privacy.history(), marks, to_utf8(b), 8);
+        suggest_local = suggest_combined(privacy.history(), marks, typed, 8);
+        if (suggest_local.empty()) hide_suggestions();
+        else show_suggestion_rows(suggest_local);
+        // Live suggestions from the search provider (setting on, never in Tor mode): fetched off the UI thread;
+        // on_web_suggest_done merges them in if this is still the newest text.
+        const unsigned long long gen = ++suggest_gen;
+        if (!web_suggest_wanted(config, typed)) return;
+        HWND target = hwnd;
+        const std::string engine = config.search_engine;
+        std::thread([target, gen, typed, engine]() {
+            auto* done = new WebSuggestDone{};
+            done->gen = gen;
+            done->typed = typed;
+            done->web = fetch_web_suggestions(engine, typed, 8);
+            if (done->web.empty() || !PostMessageW(target, kMsgWebSuggest, 0, reinterpret_cast<LPARAM>(done))) delete done;
+        }).detach();
+    }
+
+    // Start page search box ("websug:<text>" from a trusted internal page): same fetch, answered with hyWebSug().
+    void start_home_web_suggest(WinTab* tab, const std::string& typed) {
+        if (!tab || !web_suggest_wanted(config, typed)) return;
+        HWND target = hwnd;
+        const int tab_id = tab->id;
+        const std::string engine = config.search_engine;
+        std::thread([target, tab_id, typed, engine]() {
+            auto* done = new WebSuggestDone{};
+            done->tab_id = tab_id;
+            done->typed = typed;
+            done->web = fetch_web_suggestions(engine, typed, 8);
+            if (done->web.empty() || !PostMessageW(target, kMsgWebSuggest, 0, reinterpret_cast<LPARAM>(done))) delete done;
+        }).detach();
+    }
+
+    void on_web_suggest_done(const WebSuggestDone& d) {
+        if (d.web.empty() || !web_suggest_wanted(config, d.typed)) return;
+        if (d.tab_id != 0) {
+            WinTab* t = find_tab_id(d.tab_id);
+            if (!t || !t->webview || !t->internal_doc || t->goudp_view) return;  // closed, or no longer an internal page
+            t->webview->ExecuteScript(to_wide(home_web_suggest_reply_js(d.typed, d.web)).c_str(), nullptr);
+            return;
+        }
+        if (d.gen != suggest_gen || suggest_sel >= 0 || !suggest_wnd || !url_edit || GetFocus() != url_edit ||
+            !SendMessageW(url_edit, EM_GETMODIFY, 0, 0)) return;
+        wchar_t b[2048] = {};
+        GetWindowTextW(url_edit, b, 2047);
+        if (to_utf8(b) != d.typed) return;
+        const std::vector<Suggestion> merged = suggest_merge_web(suggest_local, d.web, d.typed, 8);
+        if (!merged.empty()) show_suggestion_rows(merged);
+    }
+
+    void show_suggestion_rows(const std::vector<Suggestion>& rows) {
+        suggest_items = rows;
         suggest_sel = -1;
-        if (suggest_items.empty()) { hide_suggestions(); return; }
         if (!IsWindowVisible(suggest_wnd)) {  // opening
             if (config.suggestion_animation_enabled && client_animations_on()) {
                 suggest_anim_start = GetTickCount64();
@@ -1477,6 +1541,8 @@ struct BrowserApp::Impl {
         else if(msg.rfind("cfg_cleantrack:",0)==0)config.strip_tracking_params=msg.substr(15)=="1";
         else if(msg.rfind("cfg_engage:",0)==0)config.engagement_badges_enabled=msg.substr(11)=="1";
         else if(msg.rfind("cfg_suganim:",0)==0)config.suggestion_animation_enabled=msg.substr(12)=="1";
+        else if(msg.rfind("cfg_websug:",0)==0)config.web_suggestions_enabled=msg.substr(11)=="1";
+        else if(msg.rfind("websug:",0)==0) {if(trusted)start_home_web_suggest(tab,msg.substr(7));return;}  // nothing to save or redraw
         else if(msg.rfind("cfg_engine:",0)==0)config.search_engine=msg.substr(11);
         else if(msg.rfind("cfg_theme:",0)==0) {
             const std::string want=msg.substr(10);
@@ -1530,7 +1596,7 @@ struct BrowserApp::Impl {
         config.save();
         // Redraw Settings so the control shows its new value.
         if(cur_url().rfind("horeyeus://settings",0)==0) {
-            for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_engage:","cfg_suganim:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
+            for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_engage:","cfg_suganim:","cfg_websug:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
                 if(msg.rfind(key,0)==0) {navigate(cur_url());break;}
         }
     }
@@ -2726,6 +2792,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id >= kIdMenuReskinBase && id < kIdMenuReskinBase + static_cast<int>(beta::presets().size()))
                 impl->switch_reskin(beta::presets()[static_cast<size_t>(id - kIdMenuReskinBase)].id);
             else if (id == kIdRunCmd) { wchar_t b[512]={}; GetWindowTextW(impl->cmd_edit, b, 511); SetWindowTextW(impl->cmd_edit, L""); impl->execute_command(to_utf8(b)); }
+            return 0;
+        }
+        case kMsgWebSuggest: {
+            std::unique_ptr<WebSuggestDone> done(reinterpret_cast<WebSuggestDone*>(lp));
+            if (done) impl->on_web_suggest_done(*done);
             return 0;
         }
         case kMsgVoteDone: {

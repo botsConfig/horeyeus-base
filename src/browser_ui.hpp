@@ -240,7 +240,7 @@ private:
     static void on_url_changed(GtkEntry* entry, gpointer data);
     static gboolean on_url_key_press(GtkWidget* widget, GdkEvent* event, gpointer data);
     static gboolean on_url_focus_out(GtkWidget* widget, GdkEvent* event, gpointer data);
-    void url_suggest_show(const std::vector<Suggestion>& rows);
+    void url_suggest_show(const std::vector<Suggestion>& rows, bool animate_rows = true);
     void url_suggest_hide();
     bool suggest_animated() const;  // suggestion_animation_enabled and motion not reduced
     void url_suggest_select(int index);
@@ -307,6 +307,8 @@ private:
     GtkWidget* url_suggest_box_ = nullptr;
     std::vector<std::string> url_suggest_values_;  // value to open per row
     int url_suggest_sel_ = -1;                     // highlighted row, -1 = none
+    std::vector<Suggestion> url_suggest_local_;    // local rows of the text now typed (web rows are merged into these)
+    unsigned long long url_suggest_gen_ = 0;       // bumped on every change/hide; a web answer of an older one is dropped
     bool url_suggest_quiet_ = false;               // true while we set the entry text ourselves
     std::shared_ptr<LocalChatd> local_chatd_;  // "Run a server on this PC" (Driftline)
     GtkWidget* bookmark_btn_ = nullptr;
