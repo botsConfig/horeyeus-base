@@ -1497,6 +1497,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << page_base_css(pal) << reskin_preview_css() << settings_page_css()
         << ".rp{height:150px}"
         << "</style><script>"
+        << "try{if(sessionStorage.getItem('hy_sec'))document.documentElement.classList.add('hy-noenter');}catch(_){}"
         << "const SETTINGS_INITIAL=" << ExtensionsManager::js_string_literal(active_sec) << ";"
         << "const BRIDGE_PREFIX = " << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "let CUR_SEC=SETTINGS_INITIAL;"

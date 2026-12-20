@@ -44,6 +44,7 @@ inline const char* page_motion_css() {
 @keyframes hy-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 body{animation:hy-in 180ms ease-out}
 .sec.active{animation:hy-in 160ms ease-out}
+html.hy-noenter body,html.hy-noenter .sec.active{animation:none}
 @keyframes hy-fade{from{opacity:0}to{opacity:1}}
 .dlp:not([hidden]){animation:hy-fade 160ms ease-out}
 .dlp:not([hidden]) .dlp-card{animation:hy-in 160ms ease-out}
