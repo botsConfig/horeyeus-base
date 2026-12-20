@@ -5,6 +5,7 @@
 #include "../src/builtin_extra_pages.hpp"
 #include "../src/builtin_pages.hpp"
 #include "../src/config.hpp"
+#include "../src/debug_log.hpp"
 #include "../src/extensions_manager.hpp"
 #include "../src/js_payloads.hpp"
 #include "../src/navigation.hpp"
@@ -43,6 +44,7 @@ static int g_passed = 0;
 static int run_vault_tests();
 static int run_ai_tests();
 static int run_ai_net_tests();
+static int run_debug_log_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -1586,6 +1588,7 @@ int main(int argc, char** argv) {
     if (run_vault_tests() != 0) return 1;
     if (run_ai_tests() != 0) return 1;
     if (run_ai_net_tests() != 0) return 1;
+    if (run_debug_log_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
 
@@ -2671,5 +2674,78 @@ static int run_ai_net_tests() {
     }
 #endif
     fs::remove_all(base, ec);
+    return 0;
+}
+
+#if defined(__linux__)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+static int run_debug_log_tests() {
+    namespace dl = horeyeus::debuglog;
+    namespace ai = horeyeus::ai;
+    std::error_code ec;
+    const fs::path dir = horeyeus::platform::temp_root_dir() / ("horeyeus-dbg-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    fs::create_directories(dir, ec);
+    auto& log = dl::DebugLog::instance();
+    long long fake_now = 1000;
+    const std::string home = "/home/someone";
+    // off by default: nothing is kept, no trigger
+    log.configure(false, dir.string(), home, "9.9.9", "linux", [&] { return fake_now; });
+    log.log("ai", "should vanish");
+    CHECK(log.line_count() == 0 && !log.install_crash_trigger() && !log.may_upload(), "with the setting off nothing is logged and no trigger is installed");
+    {
+        horeyeus::UserConfig c;
+        CHECK(!c.debug_logs_enabled, "debug logs default to off");
+    }
+    log.configure(true, dir.string(), home, "9.9.9", "linux", [&] { return fake_now; });
+    log.log("ai", "failed with key sk-ant-api03-DEBUGKEYDEBUGKEY in /home/someone/.config/x");
+    log.log("net", std::string(1000, 'x'));
+    log.log("ui", "line1\nline2\x01");
+    const std::string snap = log.snapshot("local");
+    CHECK(snap.find("sk-ant") == std::string::npos && snap.find("/home/someone") == std::string::npos && snap.find("~/.config/x") != std::string::npos,
+          "log lines are redacted and the home folder is masked");
+    CHECK(snap.find("app 9.9.9 os linux ai_mode local") == 0, "snapshot starts with version, OS and AI mode");
+    CHECK(snap.find(std::string(400, 'x')) == std::string::npos && snap.find("line1 line2") != std::string::npos, "long lines are cut and control characters removed");
+    for (int i = 0; i < 600; ++i) log.log("spam", "n" + std::to_string(i));
+    CHECK(log.line_count() == dl::kMaxLines && log.snapshot("off").find("n599") != std::string::npos && log.snapshot("off").find("n100\n") == std::string::npos, "ring buffer keeps the newest lines");
+    // upload gating
+    int posts = 0;
+    std::string last_body, last_url;
+    ai::HttpFn http = [&](const ai::HttpRequest& r) { ++posts; last_body = r.body; last_url = r.url; ai::HttpResult x; x.status = 200; return x; };
+    CHECK(log.upload(http, "https://horeyeus.com", "error", "sub", false) && posts == 1 && last_url == "https://horeyeus.com/api/debuglog", "an error event uploads to /api/debuglog");
+    CHECK(!log.upload(http, "https://horeyeus.com", "error", "sub", false) && posts == 1, "a second automatic upload inside 10 minutes is held back");
+    CHECK(log.upload(http, "https://horeyeus.com", "manual", "sub", true) && posts == 2, "Send now skips the gap");
+    fake_now += dl::kMinUploadGapSec + 1;
+    CHECK(log.upload(http, "https://horeyeus.com", "error", "sub", false) && posts == 3, "automatic uploads resume after the gap");
+    CHECK(last_body.size() <= dl::kMaxUploadBytes + 512 && last_body.find("sk-ant") == std::string::npos && last_body.find("\"reason\":\"error\"") != std::string::npos, "upload body is capped and secret-free");
+    ai::HttpFn failing = [&](const ai::HttpRequest&) { ai::HttpResult x; x.status = 500; return x; };
+    fake_now += dl::kMinUploadGapSec + 1;
+    CHECK(!log.upload(failing, "https://horeyeus.com", "error", "sub", false) && log.may_upload(), "a failed upload does not start the rate gap");
+    log.configure(false, dir.string(), home, "9.9.9", "linux");
+    CHECK(!log.upload(http, "https://horeyeus.com", "manual", "off", true) && posts == 3, "turning the setting off stops uploads");
+#if defined(__linux__)
+    // crash trigger: a child process logs, installs the trigger and crashes
+    {
+        const pid_t pid = fork();
+        if (pid == 0) {
+            log.configure(true, dir.string(), home, "9.9.9", "linux");
+            log.log("ai", "before crash");
+            log.install_crash_trigger();
+            ::raise(SIGSEGV);
+            _exit(0);
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV, "the child still dies from the original signal");
+        CHECK(fs::exists(dir / "debug-crash.log"), "the crash trigger wrote a crash file");
+        log.configure(true, dir.string(), home, "9.9.9", "linux");
+        CHECK(log.collect_previous_crash() && !fs::exists(dir / "debug-crash.log") && log.snapshot("off").find("before crash") != std::string::npos,
+              "the next start collects and removes the crash file");
+    }
+#endif
+    log.configure(false, dir.string(), home, "9.9.9", "linux");
+    fs::remove_all(dir, ec);
     return 0;
 }
