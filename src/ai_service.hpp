@@ -442,10 +442,10 @@ private:
         env.now_hm = hm;
 
         ChatFn chat;
-        bool small = false;
+        bool small_model = false;
         std::string model;
         if (s.mode == "local") {
-            small = true;
+            small_model = true;
             const TierChoice c = local_choice(s);
             if (!c.ok) return fail("This computer cannot run the free local AI: " + c.reason);
             model = c.tier.model;
@@ -479,7 +479,7 @@ private:
             std::lock_guard<std::mutex> g(m_);
             history = history_;
         }
-        RunResult rr = run_task(chat, sandbox_, env, history, text, small, page_url, &cancel_);
+        RunResult rr = run_task(chat, sandbox_, env, history, text, small_model, page_url, &cancel_);
         std::string failure;
         {
         std::lock_guard<std::mutex> g(m_);
