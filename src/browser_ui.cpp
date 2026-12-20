@@ -259,6 +259,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".icon-btn:active, .icon-btn.panel-active, .icon-btn.dl-active { background-color: " << card << "; }\n"
         << ".icon-btn:disabled { color: " << border << "; background-color: transparent; }\n"
         << "#tab-bar .icon-btn { min-height: " << px(36) << "px; }\n"
+        << "#new-tab-btn { min-width: " << px(36) << "px; min-height: " << px(36) << "px; padding: 0px; margin: 0px; }\n"
         << ".icon { min-width: " << px(20) << "px; min-height: " << px(20) << "px; }\n"
         << ".icon-sm { min-width: " << px(18) << "px; min-height: " << px(18) << "px; }\n"
         // Small count pill (privacy shield, downloads).
@@ -2414,7 +2415,10 @@ void BrowserApp::build_window() {
         gtk_widget_set_no_show_all(ncap, 1);
         gtk_box_pack_start(reinterpret_cast<GtkBox*>(nbox), ncap, 0, 0, 0);
         g_object_set_data(new_tab_btn_, "caption", ncap);
+        gtk_widget_set_halign(nbox, GTK_ALIGN_CENTER);
         gtk_container_add(reinterpret_cast<GtkContainer*>(new_tab_btn_), nbox);
+        gtk_widget_set_name(new_tab_btn_, "new-tab-btn");
+        gtk_widget_set_halign(new_tab_btn_, GTK_ALIGN_START);
     }
     gtk_widget_set_tooltip_text(new_tab_btn_, "New Tab (Ctrl+T)");
     horeyeus_signal_connect(new_tab_btn_, "clicked", reinterpret_cast<GCallback>(on_new_tab_clicked), this);
