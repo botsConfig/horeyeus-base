@@ -362,11 +362,27 @@ gboolean gtk_css_provider_load_from_data(GtkCssProvider* provider, const gchar* 
 void gtk_style_context_add_provider_for_screen(GdkScreen* screen, GtkStyleProvider* provider, guint priority);
 void gtk_style_context_remove_provider_for_screen(GdkScreen* screen, GtkStyleProvider* provider);
 
+// Per-widget style provider + frame-clock tick (tab drag slide animation).
+struct GdkFrameClock;
+struct GtkBorder { int16_t left, right, top, bottom; };
+typedef gboolean (*GtkTickCallback)(GtkWidget* widget, GdkFrameClock* frame_clock, gpointer user_data);
+void gtk_style_context_add_provider(GtkStyleContext* context, GtkStyleProvider* provider, guint priority);
+void gtk_style_context_remove_provider(GtkStyleContext* context, GtkStyleProvider* provider);
+void gtk_style_context_get_margin(GtkStyleContext* context, guint state, GtkBorder* margin);
+guint gtk_widget_add_tick_callback(GtkWidget* widget, GtkTickCallback callback, gpointer user_data, GDestroyNotify notify);
+void gtk_widget_remove_tick_callback(GtkWidget* widget, guint id);
+gint64 gdk_frame_clock_get_frame_time(GdkFrameClock* frame_clock);
+gint64 g_get_monotonic_time(void);
+
 GtkWidget* gtk_popover_new(GtkWidget* relative_to);
 void gtk_popover_set_relative_to(GtkPopover* popover, GtkWidget* relative_to);
 void gtk_popover_set_position(GtkPopover* popover, GtkPositionType position);
 void gtk_popover_popup(GtkPopover* popover);
 void gtk_popover_popdown(GtkPopover* popover);
+// Address-bar suggestions: a popover that never takes the keyboard, rows that never take focus.
+void gtk_popover_set_modal(GtkPopover* popover, gboolean modal);
+void gtk_widget_set_can_focus(GtkWidget* widget, gboolean can_focus);
+void gtk_widget_set_focus_on_click(GtkWidget* widget, gboolean focus_on_click);
 GtkWidget* gtk_separator_new(GtkOrientation orientation);
 void gtk_widget_set_margin_start(GtkWidget* widget, gint margin);
 void gtk_widget_set_margin_end(GtkWidget* widget, gint margin);

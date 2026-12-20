@@ -647,19 +647,25 @@ inline std::string home_suggest_data_json(const BookmarkManager& bm, const Priva
 }
 
 inline const char* home_suggest_css() {
+    // Self-contained: own class names (no .card/.item/.pill rules of any layout apply) and only the palette
+    // variables page_vars_css() defines for every layout (--panel --border --card --fg --muted --accent --font).
     return R"SUGG(
-.sugg{position:absolute;left:0;right:0;top:calc(100% + 8px);z-index:20;margin:0;padding:6px;list-style:none;text-align:left;max-height:380px;overflow:auto;background:var(--panel,var(--bar));border:1px solid var(--border,var(--strong));border-radius:var(--r-card,12px);box-shadow:0 8px 24px rgba(0,0,0,.28);visibility:hidden;opacity:0;transform:translateY(-4px);pointer-events:none;transition:opacity 120ms ease-out,transform 120ms ease-out,visibility 120ms}
-.sugg.open{visibility:visible;opacity:1;transform:none;pointer-events:auto}
-.sugg-h{padding:8px 10px 2px;font-size:11px;color:var(--muted)}
-.sugg .item{display:block;margin:0;padding:8px 10px;border-radius:var(--r-ctl,8px);font-size:13px;color:var(--fg);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sugg .item:hover,.sugg .item.active{background:var(--bar)}
 .search-box{position:relative}
-@media (prefers-reduced-motion:reduce){.sugg{transition:none;transform:none}}
+.hy-sugg{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:1000;box-sizing:border-box;margin:0;padding:6px;list-style:none;text-align:left;max-height:min(380px,60vh);overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:12px;box-shadow:none;visibility:hidden;opacity:0;transform:translateY(-4px);pointer-events:none;transition:opacity 120ms ease-out,transform 120ms ease-out,visibility 120ms}
+.hy-sugg.open{visibility:visible;opacity:1;transform:none;pointer-events:auto}
+.hy-sg{display:flex;align-items:center;gap:10px;box-sizing:border-box;height:36px;margin:0;padding:0 10px;list-style:none;border:0;border-radius:8px;background:transparent;color:var(--fg);font:400 13px/1.2 var(--font);letter-spacing:0;text-transform:none;cursor:pointer}
+.hy-sg::marker{content:none}
+.hy-sg:hover,.hy-sg.active{background:var(--card)}
+.hy-sg-i{flex:none;width:16px;height:16px;fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.hy-sg.active .hy-sg-i{stroke:var(--accent)}
+.hy-sg-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hy-sg-k{flex:none;font-size:11px;color:var(--muted)}
+@media (prefers-reduced-motion:reduce){.hy-sugg{transition:none;transform:none}}
 )SUGG";
 }
 
 inline const char* home_suggest_markup() {
-    return "<ul class=\"sugg card\" id=\"q-sugg\" role=\"listbox\" aria-label=\"Search suggestions\"></ul>";
+    return "<ul class=\"hy-sugg\" id=\"q-sugg\" role=\"listbox\" aria-label=\"Search suggestions\"></ul>";
 }
 
 inline const char* home_suggest_script() {
@@ -668,49 +674,52 @@ document.addEventListener('DOMContentLoaded',()=>{
 const input=document.getElementById('q'),box=document.getElementById('q-sugg');
 if(!input||!box||typeof SUGGEST_DATA==='undefined')return;
 const WS=/[ \t\n\r\f\v]+/g,WSE=/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g;
-const GROUPS=[['past','Past searches',3],['page','Pages',3],['bookmark','Bookmarks',2]];
+const KINDS=['past','page','bookmark','rec'],CAP=[4,4,3,2];
 function low(s){return s.replace(/[A-Z]/g,c=>c.toLowerCase());}
 function urlKey(s){s=low(s);if(s.startsWith('https://'))s=s.slice(8);else if(s.startsWith('http://'))s=s.slice(7);if(s.startsWith('www.'))s=s.slice(4);return s;}
 function isWord(c){return (c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c>=128;}
 function rank(h,n){if(!n)return 0;let p=h.indexOf(n);if(p<0)return 0;if(p===0)return 3;for(;p>=0;p=h.indexOf(n,p+1)){if(!isWord(h.charCodeAt(p-1)))return 2;}return 1;}
 function looksAddr(t){return t.indexOf(' ')<0&&(t.indexOf('://')>=0||t.indexOf('.')>=0||t.indexOf('/')>=0||t.indexOf(':')>=0);}
-function byRank(a,b){return b[0]-a[0];}
 function suggest(typed,max){
  const t=low(typed).replace(WSE,'').replace(WS,' ');
  if(!t||t.length>256)return [];
- const u=urlKey(t),by={past:[],page:[],bookmark:[],rec:[]};
- for(const e of SUGGEST_DATA){let r=0;
+ const u=urlKey(t),all=[];let real=0,recHits=0;
+ SUGGEST_DATA.forEach((e,i)=>{let r=0;
   if(e.t==='past')r=e.k===t?0:rank(e.k,t);
   else if(e.t==='page')r=rank(e.k,u);
   else if(e.t==='bookmark')r=Math.max(rank(e.k,t),rank(e.u||'',u));
   else r=rank(e.k,t);
-  if(r>0)by[e.t].push([r,e]);}
- for(const k in by)by[k].sort(byRank);
- const real=by.past.length+by.page.length+by.bookmark.length;
+  if(r>0){all.push([r,KINDS.indexOf(e.t),i,e]);if(e.t==='rec')recHits++;else real++;}});
  if(!real){
-  if(by.rec.length)return by.rec.slice(0,Math.min(max,6)).map(x=>x[1]);
+  if(recHits)return all.slice(0,Math.min(max,6)).map(x=>x[3]);
   if(t.indexOf(' ')>=0||looksAddr(t))return [];
   return SUGGEST_DATA.filter(e=>e.t==='rec').slice(0,Math.min(max,6));}
- const take=GROUPS.map(g=>Math.min(by[g[0]].length,g[2]));
- let used=take[0]+take[1]+take[2];
- for(let k=2;k>=0&&used>max;k--){const cut=Math.min(take[k],used-max);take[k]-=cut;used-=cut;}
- for(let k=0;k<3&&used<max;k++){const extra=Math.min(max-used,by[GROUPS[k][0]].length-take[k]);take[k]+=extra;used+=extra;}
- const out=[];
- GROUPS.forEach((g,k)=>by[g[0]].slice(0,take[k]).forEach(x=>out.push(x[1])));
- return out;
+ all.sort((a,b)=>b[0]-a[0]||a[1]-b[1]||a[2]-b[2]);
+ const taken=[0,0,0,0],pick=new Array(all.length).fill(false);let used=0;
+ for(let i=0;i<all.length&&used<max;i++){const k=all[i][1];if(taken[k]>=CAP[k])continue;taken[k]++;pick[i]=true;used++;}
+ for(let i=0;i<all.length&&used<max;i++)if(!pick[i]){pick[i]=true;used++;}
+ return all.filter((x,i)=>pick[i]).map(x=>x[3]);
 }
-const TITLES={past:'Past searches',page:'Pages',bookmark:'Bookmarks',rec:'Recommended'};
+const LABEL={past:'Past search',page:'Page',bookmark:'Bookmark',rec:'Suggested'};
+const ICON={
+ past:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+ page:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+ bookmark:'<path d="M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.3l1.1-6.2L3 9.7l6.2-.9z"/>',
+ rec:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>'};
+function shown(e){return (e.t==='page'||e.t==='bookmark')&&/^https?:\/\//i.test(e.l)?e.l.replace(/^https?:\/\/(www\.)?/i,'').replace(/\/$/,''):e.l;}
 let rows=[],active=-1;
 function close(){box.classList.remove('open');input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;}
-function mark(){box.querySelectorAll('.item').forEach((li,i)=>{const on=i===active;li.classList.toggle('active',on);li.setAttribute('aria-selected',String(on));if(on){input.setAttribute('aria-activedescendant',li.id);li.scrollIntoView({block:'nearest'});}});if(active<0)input.removeAttribute('aria-activedescendant');}
+function mark(){box.querySelectorAll('.hy-sg').forEach((li,i)=>{const on=i===active;li.classList.toggle('active',on);li.setAttribute('aria-selected',String(on));if(on){input.setAttribute('aria-activedescendant',li.id);li.scrollIntoView({block:'nearest'});}});if(active<0)input.removeAttribute('aria-activedescendant');}
 function choose(i){const e=rows[i];if(!e)return;input.value=e.v;close();goSearch();}
 function render(){
  rows=suggest(input.value,8);box.textContent='';
  if(!rows.length){close();return;}
- let last='';
  rows.forEach((e,i)=>{
-  if(e.t!==last){last=e.t;const h=document.createElement('li');h.className='sugg-h';h.setAttribute('role','presentation');h.textContent=TITLES[e.t];box.appendChild(h);}
-  const li=document.createElement('li');li.className='item';li.id='q-sugg-'+i;li.setAttribute('role','option');li.setAttribute('aria-selected','false');li.textContent=e.l;
+  const li=document.createElement('li');li.className='hy-sg';li.id='q-sugg-'+i;li.setAttribute('role','option');li.setAttribute('aria-selected','false');
+  const ic=document.createElementNS('http://www.w3.org/2000/svg','svg');ic.setAttribute('class','hy-sg-i');ic.setAttribute('viewBox','0 0 24 24');ic.setAttribute('aria-hidden','true');ic.innerHTML=ICON[e.t];
+  const tx=document.createElement('span');tx.className='hy-sg-t';tx.textContent=shown(e);
+  const kd=document.createElement('span');kd.className='hy-sg-k';kd.textContent=LABEL[e.t];
+  li.append(ic,tx,kd);
   li.addEventListener('mousedown',ev=>{ev.preventDefault();choose(i);});
   li.addEventListener('mousemove',()=>{if(active!==i){active=i;mark();}});
   box.appendChild(li);});
