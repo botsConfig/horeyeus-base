@@ -209,9 +209,9 @@ inline bool engagement_badge_earned(const std::string& id, const EngagementStats
 inline bool engagement_badge_new(const std::string& id, const EngagementStats& s, int today) {
     if (s.last_day != today) return false;
     if (id == "first_day") return s.days_used == 1;
-    if (id == "streak3") return s.current_streak == 3;
-    if (id == "streak7") return s.current_streak == 7;
-    if (id == "streak30") return s.current_streak == 30;
+    if (id == "streak3") return s.current_streak == 3 && s.best_streak == 3;
+    if (id == "streak7") return s.current_streak == 7 && s.best_streak == 7;
+    if (id == "streak30") return s.current_streak == 30 && s.best_streak == 30;
     if (id == "days30") return s.days_used == 30;
     return false;
 }
@@ -222,7 +222,7 @@ inline bool engagement_counts_url(const std::string& u) {
 }
 
 inline void engagement_note_page(const UserConfig& cfg, const std::string& url, const std::string& path = engagement_path()) {
-    if (!cfg.engagement_badges_enabled || !engagement_counts_url(url)) return;
+    if (!cfg.engagement_badges_enabled || cfg.tor_whole_browser || !engagement_counts_url(url)) return;
     EngagementStats s = load_engagement(path);
     engagement_record_page(s, engagement_day_key(std::time(nullptr)));
     save_engagement(s, path);
@@ -230,7 +230,7 @@ inline void engagement_note_page(const UserConfig& cfg, const std::string& url, 
 
 inline EngagementStats engagement_open_home(const UserConfig& cfg, const std::string& path = engagement_path()) {
     EngagementStats s = load_engagement(path);
-    if (cfg.engagement_badges_enabled) {
+    if (cfg.engagement_badges_enabled && !cfg.tor_whole_browser) {
         engagement_mark_day(s, engagement_day_key(std::time(nullptr)));
         save_engagement(s, path);
     }

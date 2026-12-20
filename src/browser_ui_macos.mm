@@ -2468,7 +2468,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         const bool private_tab = it == self.impl->tabs.end() || (i < self.impl->tab_isolated.size() && self.impl->tab_isolated[i]) ||
                                  (i < self.impl->tab_tor.size() && self.impl->tab_tor[i]) || self.impl->config.tor_whole_browser;
         if (!private_tab && horeyeus::is_history_web_url(u)) self.impl->privacy.record_history(u);
-        horeyeus::engagement_note_page(self.impl->config, u);
+        if (!private_tab) horeyeus::engagement_note_page(self.impl->config, u);
     }
     [webView evaluateJavaScript:[NSString stringWithUTF8String:horeyeus::reskin::build_skin_broadcast_js(self.impl->config).c_str()]
               completionHandler:nil];
