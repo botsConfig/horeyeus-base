@@ -441,6 +441,14 @@ int main(int argc, char** argv) {
                       side.find("Account and sync") != std::string::npos,
                   "Settings sidebar offers search and the eight sections");
             CHECK(side.find("id=\"hy-saved\"") != std::string::npos, "Settings page has the Saved confirmation toast");
+            {
+                horeyeus::UserConfig wb;
+                CHECK(wb.linux_window_buttons, "Linux window buttons are on by default");
+#if defined(__linux__) && !defined(__APPLE__)
+                CHECK(horeyeus::build_settings_page_html(wb, horeyeus::ExtensionsManager()).find("cfg_winbtn") != std::string::npos,
+                      "Linux settings offer the window-buttons switch");
+#endif
+            }
 
             // First-run onboarding: shown only while beta.prompted is false (callers pass !prompted).
             horeyeus::UserConfig fresh;

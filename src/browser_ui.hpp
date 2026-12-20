@@ -194,6 +194,7 @@ private:
 
     // GTK / WebKit static signal trampolines
     static gboolean on_window_key_press(GtkWidget* widget, GdkEvent* event, gpointer data);
+    static gboolean on_window_bar_press(GtkWidget* widget, GdkEvent* event, gpointer data);
     static gboolean on_window_key_release(GtkWidget* widget, GdkEvent* event, gpointer data);
     // Rebindable shortcuts (keybinds.hpp) and the tab switcher with previews.
     void run_action(const std::string& id);
@@ -288,6 +289,8 @@ private:
     GtkWidget* window_ = nullptr;
     GtkWidget* root_box_ = nullptr;
     GtkWidget* tab_bar_ = nullptr;
+    GtkWidget* win_row_ = nullptr;
+    GtkWidget* win_btns_ = nullptr;
     GtkWidget* tab_strip_ = nullptr;
     GtkWidget* new_tab_btn_ = nullptr;
 

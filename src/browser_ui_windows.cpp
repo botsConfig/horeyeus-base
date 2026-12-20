@@ -350,6 +350,7 @@ struct BrowserApp::Impl {
     HFONT bold_font = nullptr;
     HFONT url_font = nullptr;   // address bar: rounder, larger face
     HFONT tab_font = nullptr; HFONT tab_font_active = nullptr;
+    HFONT menu_font = nullptr; HFONT menu_key_font = nullptr; HFONT menu_head_font = nullptr;
     int url_text_h = 20;
     // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
     // Same tiers as Linux, in unscaled pixels of the window's client width.
@@ -364,6 +365,7 @@ struct BrowserApp::Impl {
     // Homebar geometry (shared by layout() and paint_main()).
     int home_bar_h() const { return px(52); }
     int tab_bar_h() const { return px(44); }  // tab strip: 44px hit areas (the visible pills are 36px)
+    int cap_row_h() const { return is_fullscreen ? 0 : px(32); }  // caption row with the window buttons (none in full screen)
     HBRUSH br_bg = nullptr;
     HBRUSH br_bar = nullptr;
     Chrome col;
@@ -391,6 +393,7 @@ struct BrowserApp::Impl {
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);  // cleared in WM_DESTROY
     std::string initial_url;
     bool is_fullscreen = false;
+    int hover_caption = 0; bool window_active = true; bool caption_tracking = false;
     bool is_auto_media_fs = false;
     DWORD saved_style = 0;
     WINDOWPLACEMENT saved_placement{sizeof(WINDOWPLACEMENT)};
@@ -452,6 +455,7 @@ struct BrowserApp::Impl {
         const double sc = std::clamp(config.ui_scale, 0.75, 2.0);
         const int h = -static_cast<int>(std::lround(13.0 * sc * dpi / 96.0));
         HFONT old_mono = mono_font, old_bold = bold_font, old_icon = icon_font, old_url = url_font, old_tab = tab_font, old_tab_a = tab_font_active;
+        HFONT old_menu = menu_font, old_menu_key = menu_key_font, old_menu_head = menu_head_font;
         mono_font = make_ui_font(h, FW_NORMAL);
         bold_font = make_ui_font(h, FW_BOLD);
         const int big_h = -static_cast<int>(std::lround(15.0 * sc * dpi / 96.0));
@@ -459,6 +463,10 @@ struct BrowserApp::Impl {
         url_font = make_face_font(big_h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         tab_font = make_face_font(h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         tab_font_active = make_face_font(h, FW_SEMIBOLD, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
+        const int sm_h = -static_cast<int>(std::lround(12.0 * sc * dpi / 96.0));
+        menu_font = make_face_font(h, FW_NORMAL, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
+        menu_key_font = make_face_font(sm_h, FW_NORMAL, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
+        menu_head_font = make_face_font(sm_h, FW_SEMIBOLD, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         // Segoe Fluent Icons (Windows 11), then Segoe MDL2 Assets (Windows 10): the same codepoints. Without either,
         // Segoe UI Symbol draws the old Unicode glyphs; a glyph that font lacks falls back to a text label.
         icon_font = make_face_font(icon_h, FW_NORMAL, {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"});
@@ -515,6 +523,9 @@ struct BrowserApp::Impl {
         if (old_url) DeleteObject(old_url);
         if (old_tab) DeleteObject(old_tab);
         if (old_tab_a) DeleteObject(old_tab_a);
+        if (old_menu) DeleteObject(old_menu);
+        if (old_menu_key) DeleteObject(old_menu_key);
+        if (old_menu_head) DeleteObject(old_menu_head);
         if (old_bg) DeleteObject(old_bg);
         if (old_bar) DeleteObject(old_bar);
         if (old_mono) DeleteObject(old_mono);
@@ -538,7 +549,7 @@ struct BrowserApp::Impl {
     HWND suggest_wnd = nullptr;
     std::vector<Suggestion> suggest_items;
     int suggest_sel = -1;
-    int suggest_row_h() const { return px(26); }
+    int suggest_row_h() const { return px(36); }
 
     void hide_suggestions() {
         suggest_items.clear();
@@ -566,6 +577,8 @@ struct BrowserApp::Impl {
         const int w = std::max<int>(px(240), url_outer.right - url_outer.left);
         const int h = static_cast<int>(suggest_items.size()) * suggest_row_h() + 2;
         SetWindowPos(suggest_wnd, HWND_TOP, at.x, at.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        const int sr = menu_radius(px(36));
+        SetWindowRgn(suggest_wnd, sr > 0 ? CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * sr, 2 * sr) : nullptr, TRUE);
         InvalidateRect(suggest_wnd, nullptr, FALSE);
     }
 
@@ -587,7 +600,7 @@ struct BrowserApp::Impl {
 
     void paint_suggestions(HDC dc, const RECT& rc) {
         fill_rc(dc, rc, col.panel);
-        frame_rc(dc, rc, col.border, 1);
+        round_box(dc, rc, menu_radius(px(36)), col.panel, col.border, 1, col.panel);
         const int rh = suggest_row_h();
         for (size_t i = 0; i < suggest_items.size(); ++i) {
             RECT r{rc.left + 1, rc.top + 1 + static_cast<int>(i) * rh, rc.right - 1, rc.top + 1 + static_cast<int>(i + 1) * rh};
@@ -599,7 +612,7 @@ struct BrowserApp::Impl {
             const bool search = it.kind == SuggestKind::Past || it.kind == SuggestKind::Recommended;
             const std::wstring label = search ? L"\x2315  " + to_wide(it.label)
                                        : it.kind == SuggestKind::Bookmark ? L"\x2605  " + to_wide(it.label) : to_wide(it.label);
-            draw_text_rc(dc, label, tr, sel ? col.accent : (search ? col.muted : col.fg), mono_font,
+            draw_text_rc(dc, label, tr, sel ? col.accent : (search ? col.muted : col.fg), menu_font,
                          DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         }
     }
@@ -647,7 +660,7 @@ struct BrowserApp::Impl {
             menu_rows.push_back(none);
         }
         MenuItem h2;
-        h2.label = L"Manage";
+        h2.label = L"";
         h2.header = true;
         menu_rows.push_back(h2);
         MenuItem manage;
@@ -673,7 +686,7 @@ struct BrowserApp::Impl {
         if (cur_url().rfind("horeyeus://settings", 0) == 0 || cur_url().rfind("horeyeus://extensions", 0) == 0) navigate(cur_url());
         show_menu(true);
     }
-    int menu_item_h() const { return px(32); }
+    int menu_item_h() const { return px(36); }
     int menu_head_h() const { return px(28); }
     int menu_sep_h() const { return px(9); }
     int menu_col_w() const { return px(320); }
@@ -785,7 +798,7 @@ struct BrowserApp::Impl {
             const int c = m.column ? 1 : 0;
             if (m.header && !first[c]) y[c] += menu_sep_h();
             first[c] = false;
-            const int h = m.header ? menu_head_h() : menu_item_h();
+            const int h = m.header ? (m.label.empty() ? px(1) : menu_head_h()) : menu_item_h();
             const int x0 = menu_pad() + c * (menu_col_w() + menu_gap());
             rects.push_back(RECT{x0, y[c], x0 + menu_col_w(), y[c] + h});
             y[c] += h;
@@ -814,6 +827,8 @@ struct BrowserApp::Impl {
         menu_hover = -1;
         hide_suggestions();
         SetWindowPos(menu_wnd, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW);
+        const int mr = menu_radius(px(36));
+        SetWindowRgn(menu_wnd, mr > 0 ? CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * mr, 2 * mr) : nullptr, TRUE);
         SetForegroundWindow(menu_wnd);
         SetFocus(menu_wnd);
         InvalidateRect(menu_wnd, nullptr, FALSE);
@@ -837,7 +852,7 @@ struct BrowserApp::Impl {
 
     void paint_menu(HDC dc, const RECT& rc) {
         fill_rc(dc, rc, col.panel);
-        frame_rc(dc, rc, col.border, 1);
+        round_box(dc, rc, menu_radius(px(36)), col.panel, col.border, 1, col.panel);
         std::vector<RECT> rr;
         int total = 0;
         menu_layout(rr, total);
@@ -848,8 +863,9 @@ struct BrowserApp::Impl {
             const int c = it.column ? 1 : 0;
             if (it.header) {
                 if (seen[c]) fill_rc(dc, RECT{r.left + px(8), r.top - px(5), r.right - px(8), r.top - px(4)}, col.border);
+                if (it.label.empty()) continue;
                 seen[c] = true;
-                draw_text_rc(dc, it.label, RECT{r.left + px(12), r.top + px(4), r.right - px(8), r.bottom}, col.muted, bold_font,
+                draw_text_rc(dc, it.label, RECT{r.left + px(12), r.top + px(4), r.right - px(8), r.bottom}, col.muted, menu_head_font,
                              DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
                 continue;
             }
@@ -866,9 +882,9 @@ struct BrowserApp::Impl {
                              col.fg, icon_font ? icon_font : bold_font, DT_CENTER | DT_VCENTER);
             const int keys_w = it.keys.empty() ? 0 : px(96);
             draw_text_rc(dc, it.label, RECT{r.left + px(36), r.top, r.right - check_w - px(8) - keys_w, r.bottom}, clickable ? col.fg : col.muted,
-                         mono_font, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+                         menu_font, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
             if (!it.keys.empty())
-                draw_text_rc(dc, it.keys, RECT{r.right - check_w - px(8) - keys_w, r.top, r.right - check_w - px(8), r.bottom}, col.muted, mono_font,
+                draw_text_rc(dc, it.keys, RECT{r.right - check_w - px(8) - keys_w, r.top, r.right - check_w - px(8), r.bottom}, col.muted, menu_key_font,
                              DT_RIGHT | DT_VCENTER);
         }
     }
@@ -971,11 +987,12 @@ struct BrowserApp::Impl {
         for (int id : fit_hidden) if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, SW_HIDE);
         if (HWND c = GetDlgItem(hwnd, kIdShare)) ShowWindow(c, SW_HIDE);
         if (downloads.empty()) if (HWND c = GetDlgItem(hwnd, kIdDl)) ShowWindow(c, SW_HIDE);
+        const int cap_h = cap_row_h();
         const int tab_h = tab_bar_h(), home_h = home_bar_h(), btn_h = px(44), url_h = px(36), gap = px(4);
-        const int top_h = tab_h + home_h, bot_h = config.vim_mode_enabled ? 52 : 24;
-        const int by = tab_h + (home_h - btn_h) / 2;
-        const int uby = tab_h + (home_h - url_h) / 2;
-        MoveWindow(tabbar, 0, 0, w, tab_h, TRUE);
+        const int top_h = cap_h + tab_h + home_h, bot_h = config.vim_mode_enabled ? 52 : 24;
+        const int by = cap_h + tab_h + (home_h - btn_h) / 2;
+        const int uby = cap_h + tab_h + (home_h - url_h) / 2;
+        MoveWindow(tabbar, 0, cap_h, w, tab_h, TRUE);
         int x = px(6);
         auto placeL = [&](int id, int bw) { if (fit_off(id)) return; MoveWindow(GetDlgItem(hwnd, id), x, by, bw, btn_h, TRUE); x += bw + gap; };
         placeL(kIdBack, px(44)); placeL(kIdFwd, px(44)); placeL(kIdReload, px(44)); placeL(kIdHome, px(44));
@@ -995,7 +1012,7 @@ struct BrowserApp::Impl {
         MoveWindow(toast_lbl, 6, h - bot_h + 2, w - 12, 18, TRUE);
         MoveWindow(cmd_edit, 4, h - 28, w - 66, 24, TRUE);
         MoveWindow(GetDlgItem(hwnd, kIdRunCmd), w - 58, h - 28, 54, 24, TRUE);
-        RECT strip{0, tab_h, w, top_h};
+        RECT strip{0, cap_h + tab_h, w, top_h};
         InvalidateRect(hwnd, &strip, FALSE);
     }
 
@@ -1934,6 +1951,38 @@ struct BrowserApp::Impl {
         return g;
     }
 
+    RECT caption_rect(int kind, int width) const {  // 1 minimize, 2 maximize, 3 close; 46x32, right-aligned
+        const int cw = px(46), h = cap_row_h();
+        const int right = width - (3 - kind) * cw;
+        return RECT{right - cw, 0, right, h};
+    }
+    int caption_at(int x, int y, int width) const {
+        const POINT p{x, y};
+        for (int k = 1; k <= 3; ++k) { const RECT r = caption_rect(k, width); if (PtInRect(&r, p)) return k; }
+        return 0;
+    }
+    void draw_caption(HDC dc, const RECT& r, int kind) {
+        const bool hov = hover_caption == kind;
+        fill_rc(dc, r, hov ? (kind == 3 ? col.danger : col.card) : col.bar);
+        const COLORREF fgc = (hov && kind == 3) ? col.on_danger : (window_active ? col.fg : col.muted);
+        const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2, s = px(5);
+        HPEN pen = CreatePen(PS_SOLID, std::max(1, px(1)), fgc);
+        HGDIOBJ op = SelectObject(dc, pen);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        if (kind == 1) { MoveToEx(dc, cx - s, cy, nullptr); LineTo(dc, cx + s + 1, cy); }
+        else if (kind == 2 && !IsZoomed(hwnd)) { Rectangle(dc, cx - s, cy - s, cx + s + 1, cy + s + 1); }
+        else if (kind == 2) {
+            const int o = px(2);
+            Rectangle(dc, cx - s, cy - s + o, cx + s - o + 1, cy + s + 1);
+            MoveToEx(dc, cx - s + o, cy - s + o, nullptr); LineTo(dc, cx - s + o, cy - s); LineTo(dc, cx + s, cy - s);
+            LineTo(dc, cx + s, cy + s - o); LineTo(dc, cx + s - o, cy + s - o);
+        } else {
+            MoveToEx(dc, cx - s, cy - s, nullptr); LineTo(dc, cx + s + 1, cy + s + 1);
+            MoveToEx(dc, cx + s, cy - s, nullptr); LineTo(dc, cx - s - 1, cy + s + 1);
+        }
+        SelectObject(dc, ob); SelectObject(dc, op); DeleteObject(pen);
+    }
+
     // Glyph from icon_font (Fluent/MDL2 codepoint), or the plain text when only the fallback face exists.
     void draw_glyph(HDC dc, const wchar_t* fluent, const wchar_t* text, const RECT& r, COLORREF c) {
         if (icons_fluent && icon_font) draw_text_rc(dc, fluent, r, c, icon_font, DT_CENTER | DT_VCENTER);
@@ -2056,9 +2105,12 @@ struct BrowserApp::Impl {
 
     void paint_main(HDC dc, const RECT& client) {
         if (is_fullscreen) return;
+        const int cap_h = cap_row_h();
         const int tab_h = tab_bar_h(), home_h = home_bar_h();
-        fill_rc(dc, RECT{0, tab_h, client.right, tab_h + home_h}, col.bar);
-        fill_rc(dc, RECT{0, tab_h + home_h - 1, client.right, tab_h + home_h}, col.border);
+        fill_rc(dc, RECT{0, 0, client.right, cap_h}, col.bar);
+        for (int k = 1; k <= 3; ++k) draw_caption(dc, caption_rect(k, client.right), k);
+        fill_rc(dc, RECT{0, cap_h + tab_h, client.right, cap_h + tab_h + home_h}, col.bar);
+        fill_rc(dc, RECT{0, cap_h + tab_h + home_h - 1, client.right, cap_h + tab_h + home_h}, col.border);
         const bool focused = GetFocus() == url_edit;  // accent only on the address focus ring
         round_box(dc, url_outer, corners::native_radius(config.corner_style, url_outer.bottom - url_outer.top), col.bg,
                   focused ? col.accent : col.border, focused ? 2 : 1, col.bar);
@@ -2328,6 +2380,55 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
     }
     if (!impl) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+        case WM_NCCALCSIZE:
+            if (wp && !impl->is_fullscreen) {
+                auto* ncp = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+                const LONG top = ncp->rgrc[0].top;
+                const LRESULT r = DefWindowProcW(hwnd, msg, wp, lp);
+                ncp->rgrc[0].top = top;  // keep the side and bottom frame (resize, snap); drop the caption
+                if (IsZoomed(hwnd)) ncp->rgrc[0].top += GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                return r;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_NCHITTEST: {
+            const LRESULT ht = DefWindowProcW(hwnd, msg, wp, lp);
+            if (impl->is_fullscreen || ht != HTCLIENT) return ht;
+            POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            ScreenToClient(hwnd, &pt);
+            RECT rc{}; GetClientRect(hwnd, &rc);
+            const int edge = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            if (!IsZoomed(hwnd) && pt.y < edge) return pt.x < edge ? HTTOPLEFT : (pt.x >= rc.right - edge ? HTTOPRIGHT : HTTOP);
+            if (pt.y < impl->cap_row_h() && impl->caption_at(pt.x, pt.y, rc.right) == 0) return HTCAPTION;
+            return HTCLIENT;
+        }
+        case WM_ACTIVATE:
+            impl->window_active = LOWORD(wp) != WA_INACTIVE;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_MOUSEMOVE: {
+            RECT rc{}; GetClientRect(hwnd, &rc);
+            const int k = impl->caption_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), rc.right);
+            if (k != impl->hover_caption) {
+                impl->hover_caption = k;
+                RECT row{0, 0, rc.right, impl->cap_row_h()}; InvalidateRect(hwnd, &row, FALSE);
+            }
+            if (!impl->caption_tracking) { TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, hwnd, 0}; TrackMouseEvent(&t); impl->caption_tracking = true; }
+            return 0;
+        }
+        case WM_MOUSELEAVE: {
+            impl->caption_tracking = false;
+            if (impl->hover_caption) { impl->hover_caption = 0; RECT rc{}; GetClientRect(hwnd, &rc); RECT row{0, 0, rc.right, impl->cap_row_h()}; InvalidateRect(hwnd, &row, FALSE); }
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            RECT rc{}; GetClientRect(hwnd, &rc);
+            switch (impl->caption_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), rc.right)) {
+                case 1: ShowWindow(hwnd, SW_MINIMIZE); return 0;
+                case 2: ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0;
+                case 3: PostMessageW(hwnd, WM_CLOSE, 0, 0); return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         case WM_SIZE: impl->hide_suggestions(); impl->layout(); return 0;
         case WM_TIMER:
             if (wp == kEngineTimer) {
@@ -2514,6 +2615,9 @@ BrowserApp::~BrowserApp() {
     if (impl_->url_font) DeleteObject(impl_->url_font);
     if (impl_->tab_font) DeleteObject(impl_->tab_font);
     if (impl_->tab_font_active) DeleteObject(impl_->tab_font_active);
+    if (impl_->menu_font) DeleteObject(impl_->menu_font);
+    if (impl_->menu_key_font) DeleteObject(impl_->menu_key_font);
+    if (impl_->menu_head_font) DeleteObject(impl_->menu_head_font);
     if (impl_->br_bg) DeleteObject(impl_->br_bg);
     if (impl_->br_bar) DeleteObject(impl_->br_bar);
     impl_->privacy.shutdown_and_delete_cache();
@@ -2554,6 +2658,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prowseir // by roman a. s. arco",
                                   WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1340, 860,
                                   nullptr, nullptr, wc.hInstance, impl_.get());
+    SetWindowPos(impl_->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     impl_->tabbar = CreateWindowExW(0, tc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 30,
                                     impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdTabBar)), wc.hInstance, impl_.get());
     impl_->suggest_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, sc.lpszClassName, L"",
