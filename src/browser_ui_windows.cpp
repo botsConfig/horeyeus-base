@@ -28,6 +28,7 @@
 #include "corner_style.hpp"
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
+#include "tab_drag.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -80,6 +81,7 @@ constexpr int kIdBookmark = 1019;
 constexpr int kIdPrivacy = 1020;
 constexpr int kIdCmdBtn = 1021;
 constexpr int kIdTabBar = 1022;
+constexpr int kIdExt = 1023;            // puzzle-piece button: installed extensions with on/off rows
 constexpr int kIdMenuNewTab = 2001;
 constexpr int kIdMenuDl = 2002;
 constexpr int kIdMenuHistory = 2003;
@@ -111,6 +113,9 @@ constexpr int kIdMenuBeta = 2028;        // Developer beta layouts
 constexpr int kIdMenuSiteModes = 2029;
 constexpr int kIdMenuExtSettings = 2030; // Extensions (.pext)
 constexpr int kIdMenuChooseReskins = 2099;
+constexpr int kIdExtToggleBase = 2300;   // + row in Impl::ext_menu_ids (Extensions popup)
+constexpr int kIdExtToggleMax = 2399;
+constexpr ULONG_PTR kTabCopyData = 0x48594554;  // WM_COPYDATA id of a tab handed over from another window ("HYET")
 constexpr int kIdMenuReskinBase = 2100;  // + index into beta::presets()
 constexpr UINT kMsgToast = WM_APP + 11;
 constexpr UINT_PTR kEngineTimer = 1;
@@ -351,7 +356,7 @@ struct BrowserApp::Impl {
     std::vector<int> homebar_fit_hidden() const {
         std::vector<int> out;
         if (homebar_fit_tier >= 1) out.insert(out.end(), {kIdShare, kIdSec});
-        if (homebar_fit_tier >= 2) out.insert(out.end(), {kIdFwd, kIdDl, kIdCmdBtn});
+        if (homebar_fit_tier >= 2) out.insert(out.end(), {kIdFwd, kIdDl, kIdCmdBtn, kIdExt});
         if (homebar_fit_tier >= 3) out.insert(out.end(), {kIdHome, kIdBookmark, kIdPrivacy});
         return out;
     }
@@ -476,7 +481,8 @@ struct BrowserApp::Impl {
                                      {kIdReload, L"\xE72C", L"\x21BB", L"R"}, {kIdHome, L"\xE80F", L"\x2302", L"H"},
                                      {kIdDl, L"\xE896", L"\x2193", L"DL"}, {kIdShare, L"\xE72D", L"\x2197", L"SH"},
                                      {kIdTheme, L"\xE713", L"\x2699", L"SET"}, {kIdMenu, L"\xE712", L"\x22EE", L"..."},
-                                     {kIdBookmark, L"\xE734", L"\x2606", L"*"}, {kIdPrivacy, L"\xEA18", L"\x2625", L"Priv"}};
+                                     {kIdBookmark, L"\xE734", L"\x2606", L"*"}, {kIdPrivacy, L"\xEA18", L"\x2625", L"Priv"},
+                                     {kIdExt, L"\xEA86", L"\x29C9", L"Ext"}};
             for (const IconBtn& ib : icons) {
                 const wchar_t* g = icons_fluent ? ib.fluent : ib.legacy;
                 if (has_glyph(g)) btn_glyph[ib.id] = g;
@@ -496,7 +502,7 @@ struct BrowserApp::Impl {
         }
         if (hwnd) {
             for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy,
-                           kIdCmdBtn, kIdTheme, kIdMenu, kIdToast, kIdCmd, kIdRunCmd}) {
+                           kIdCmdBtn, kIdExt, kIdTheme, kIdMenu, kIdToast, kIdCmd, kIdRunCmd}) {
                 HWND c = GetDlgItem(hwnd, id);
                 if (c) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(id == kIdUrl ? url_font : ((id == kIdCmd || id == kIdToast) ? mono_font : bold_font)), TRUE);
             }
@@ -512,7 +518,7 @@ struct BrowserApp::Impl {
             InvalidateRect(hwnd, nullptr, TRUE);
             if (tabbar) InvalidateRect(tabbar, nullptr, FALSE);
             for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy, kIdCmdBtn,
-                           kIdTheme, kIdMenu, kIdRunCmd}) {
+                           kIdExt, kIdTheme, kIdMenu, kIdRunCmd}) {
                 if (HWND c = GetDlgItem(hwnd, id)) InvalidateRect(c, nullptr, TRUE);
             }
         }
@@ -521,10 +527,11 @@ struct BrowserApp::Impl {
     void invalidate_tabbar() { if (tabbar) InvalidateRect(tabbar, nullptr, FALSE); }
     void invalidate_url() { if (hwnd) InvalidateRect(hwnd, &url_outer, FALSE); }
 
-    // History recommendations under the address box (history_suggest.hpp). The popup never takes the
-    // focus: typing stays in the address box, Up/Down move the highlight, Enter or a click opens one.
+    // Suggestions under the address box: past searches, pages, bookmarks and starters in one ranked list
+    // (suggest_combined in history_suggest.hpp, the same rule as the start page and Linux). The popup never takes
+    // the focus: typing stays in the address box, Up/Down move the highlight, Enter or a click opens one.
     HWND suggest_wnd = nullptr;
-    std::vector<AddressSuggestion> suggest_items;  // visited sites, then similar searches
+    std::vector<Suggestion> suggest_items;
     int suggest_sel = -1;
     int suggest_row_h() const { return px(26); }
 
@@ -544,7 +551,9 @@ struct BrowserApp::Impl {
         }
         wchar_t b[2048] = {};
         GetWindowTextW(url_edit, b, 2047);
-        suggest_items = suggest_for_address_bar(privacy.history(), to_utf8(b), 8);
+        std::vector<SuggestBookmark> marks;
+        for (const auto& bm : bookmarks.page_bookmarks()) marks.push_back(SuggestBookmark{bm.url, bm.title});
+        suggest_items = suggest_combined(privacy.history(), marks, to_utf8(b), 8);
         suggest_sel = -1;
         if (suggest_items.empty()) { hide_suggestions(); return; }
         POINT at{url_outer.left, url_outer.bottom + px(2)};
@@ -580,10 +589,12 @@ struct BrowserApp::Impl {
             const bool sel = static_cast<int>(i) == suggest_sel;
             if (sel) fill_rc(dc, r, col.card);
             RECT tr{r.left + px(10), r.top, r.right - px(8), r.bottom};
-            const AddressSuggestion& it = suggest_items[i];
-            // Searches get a magnifier mark and the muted colour, sites the normal one.
-            const std::wstring label = it.search ? L"\x2315  " + to_wide(it.label) : to_wide(it.label);
-            draw_text_rc(dc, label, tr, sel ? col.accent : (it.search ? col.muted : col.fg), mono_font,
+            const Suggestion& it = suggest_items[i];
+            // Searches (past and recommended) get a magnifier mark and the muted colour, bookmarks a star.
+            const bool search = it.kind == SuggestKind::Past || it.kind == SuggestKind::Recommended;
+            const std::wstring label = search ? L"\x2315  " + to_wide(it.label)
+                                       : it.kind == SuggestKind::Bookmark ? L"\x2605  " + to_wide(it.label) : to_wide(it.label);
+            draw_text_rc(dc, label, tr, sel ? col.accent : (search ? col.muted : col.fg), mono_font,
                          DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         }
     }
@@ -604,6 +615,59 @@ struct BrowserApp::Impl {
     HWND menu_wnd = nullptr;
     std::vector<MenuItem> menu_rows;
     int menu_hover = -1;
+    bool menu_is_ext = false;               // the popup shows the Extensions list (one column, under the puzzle button)
+    std::vector<std::string> ext_menu_ids;  // extension id per kIdExtToggleBase + n row
+    int menu_cols() const { return menu_is_ext ? 1 : 2; }
+
+    // Extensions popup (puzzle-piece button): one on/off row per installed extension, then Manage extensions.
+    void build_ext_menu() {
+        menu_rows.clear();
+        ext_menu_ids.clear();
+        MenuItem h;
+        h.label = L"Extensions";
+        h.header = true;
+        menu_rows.push_back(h);
+        for (const auto& ex : extensions.all()) {
+            if (static_cast<int>(ext_menu_ids.size()) > kIdExtToggleMax - kIdExtToggleBase) break;
+            MenuItem m;
+            m.label = to_wide(ex.name.empty() ? ex.id : ex.name);
+            m.active = ex.enabled;
+            m.cmd = kIdExtToggleBase + static_cast<int>(ext_menu_ids.size());
+            menu_rows.push_back(m);
+            ext_menu_ids.push_back(ex.id);
+        }
+        if (ext_menu_ids.empty()) {
+            MenuItem none;
+            none.label = L"No extensions installed";
+            menu_rows.push_back(none);
+        }
+        MenuItem h2;
+        h2.label = L"Manage";
+        h2.header = true;
+        menu_rows.push_back(h2);
+        MenuItem manage;
+        manage.label = L"Manage extensions";
+        manage.cmd = kIdMenuExts;
+        manage.icon = L"\xE713";
+        menu_rows.push_back(manage);
+    }
+
+    // Flips one extension from the popup, applies it to the open pages, and keeps the popup open (like the
+    // switches in the Linux popover).
+    void toggle_extension_row(int row) {
+        if (row < 0 || static_cast<size_t>(row) >= ext_menu_ids.size()) return;
+        const std::string id = ext_menu_ids[static_cast<size_t>(row)];
+        const HoreyeusExtension* ex = extensions.find(id);
+        if (!ex) return;
+        if (!extensions.set_enabled(id, !ex->enabled)) { set_toast("Extension save failed"); return; }
+        if (const HoreyeusExtension* up = extensions.find(id)) {
+            const std::wstring js = to_wide(ExtensionsManager::build_live_apply_script(*up));
+            for (auto& t : tabs)
+                if (t->webview && !t->goudp_view && !t->internal_doc) t->webview->ExecuteScript(js.c_str(), nullptr);
+        }
+        if (cur_url().rfind("horeyeus://settings", 0) == 0 || cur_url().rfind("horeyeus://extensions", 0) == 0) navigate(cur_url());
+        show_menu(true);
+    }
     int menu_item_h() const { return px(32); }
     int menu_head_h() const { return px(28); }
     int menu_sep_h() const { return px(9); }
@@ -724,15 +788,18 @@ struct BrowserApp::Impl {
         total_h = std::max(y[0], y[1]) + menu_pad();
     }
 
-    void show_menu() {
+    void show_menu(bool ext = false) {
         if (!menu_wnd || !hwnd) return;
-        build_menu();
+        menu_is_ext = ext;
+        if (ext) build_ext_menu(); else build_menu();
         std::vector<RECT> rr;
         int h = 0;
         menu_layout(rr, h);
-        const int w = menu_pad() * 2 + menu_col_w() * 2 + menu_gap();
+        const int w = menu_pad() * 2 + menu_col_w() * menu_cols() + menu_gap() * (menu_cols() - 1);
         RECT br{};
-        GetWindowRect(GetDlgItem(hwnd, kIdMenu), &br);
+        HWND anchor = GetDlgItem(hwnd, ext ? kIdExt : kIdMenu);
+        if (!anchor || !IsWindowVisible(anchor)) anchor = GetDlgItem(hwnd, kIdMenu);
+        GetWindowRect(anchor, &br);
         int x = br.right - w, y = br.bottom + px(4);
         MONITORINFO mi{sizeof(mi)};
         if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
@@ -875,7 +942,7 @@ struct BrowserApp::Impl {
         int w = rc.right - rc.left, h = rc.bottom - rc.top;
         int show_chrome = is_fullscreen ? SW_HIDE : SW_SHOW;
         for (int id : {kIdTabBar, kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy,
-                       kIdCmdBtn, kIdTheme, kIdMenu, kIdToast}) {
+                       kIdCmdBtn, kIdExt, kIdTheme, kIdMenu, kIdToast}) {
             if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, show_chrome);
         }
         int show_cmd = (!is_fullscreen && config.vim_mode_enabled) ? SW_SHOW : SW_HIDE;
@@ -910,7 +977,7 @@ struct BrowserApp::Impl {
         placeL(kIdSec, px(92));
         int xr = w - px(6);
         auto placeR = [&](int id, int bw) { if (fit_off(id)) return; xr -= bw; MoveWindow(GetDlgItem(hwnd, id), xr, by, bw, btn_h, TRUE); xr -= gap; };
-        placeR(kIdMenu, px(44)); placeR(kIdTheme, px(44)); placeR(kIdCmdBtn, px(44)); placeR(kIdPrivacy, px(64));
+        placeR(kIdMenu, px(44)); placeR(kIdExt, px(44)); placeR(kIdTheme, px(44)); placeR(kIdCmdBtn, px(44)); placeR(kIdPrivacy, px(64));
         placeR(kIdShare, px(44)); placeR(kIdDl, px(44)); placeR(kIdBookmark, px(44));
         url_outer = RECT{x, uby, std::max(x + px(100), xr), uby + url_h};
         const int eh = std::min(url_text_h, url_h - 4);
@@ -1708,6 +1775,134 @@ struct BrowserApp::Impl {
         else if (!engine_ok) SetTimer(hwnd, kEngineTimer, kEngineTimeoutMs, nullptr);  // it can die without calling back
     }
 
+    // ---- tab drag (tab_drag.hpp): press + move past 8px. The pill follows the pointer along the strip and the
+    // other tabs take their new slots as it passes them. Letting go well outside the strip or the window opens the
+    // tab in a new window; letting go over another Prowseir window's tab strip moves it there.
+    struct TabDragState {
+        int tab_id = 0;
+        bool pressed = false;   // button 1 is down on the tab
+        bool active = false;    // moved past the threshold: a drag, not a click
+        bool out = false;       // pointer is outside the strip / window
+        POINT press{0, 0};      // tab bar coordinates of the press
+        int grab = 0;           // pointer position inside the tab at the press
+        double visual = 0;      // where the dragged pill is drawn (left edge, tab bar coordinates)
+    } tab_drag;
+
+    void tab_drag_reset() {
+        tab_drag = TabDragState{};
+        invalidate_tabbar();
+    }
+
+    // Slots of every tab along the strip, in tabs order.
+    void tab_slots(std::vector<int>& starts, std::vector<int>& sizes) const {
+        starts.clear();
+        sizes.clear();
+        RECT rc{};
+        GetClientRect(tabbar, &rc);
+        const TabGeom g = tab_geom(rc.right, rc.bottom);
+        for (const RECT& r : g.tabs) { starts.push_back(r.left); sizes.push_back(r.right - r.left); }
+    }
+
+    void move_tab(size_t from, size_t to) {
+        if (from >= tabs.size() || to >= tabs.size() || from == to) return;
+        auto moving = std::move(tabs[from]);
+        tabs.erase(tabs.begin() + static_cast<std::ptrdiff_t>(from));
+        tabs.insert(tabs.begin() + static_cast<std::ptrdiff_t>(to), std::move(moving));
+        hover_tab = -1;
+        hover_close = false;
+        invalidate_tabbar();
+    }
+
+    void tab_drag_motion(int mx, int my) {
+        WinTab* t = find_tab_id(tab_drag.tab_id);
+        if (!t) { tab_drag_reset(); return; }
+        if (!tab_drag.active) {
+            if (!tabdrag::exceeds_threshold(mx - tab_drag.press.x, my - tab_drag.press.y)) return;
+            tab_drag.active = true;
+        }
+        RECT rc{};
+        GetClientRect(tabbar, &rc);
+        POINT in_main{mx, my};
+        MapWindowPoints(tabbar, hwnd, &in_main, 1);
+        RECT mrc{};
+        GetClientRect(hwnd, &mrc);
+        tab_drag.out = tabdrag::pulled_out(my, rc.bottom) || tabdrag::outside_window(in_main.x, in_main.y, mrc.right, mrc.bottom);
+        std::vector<int> starts, sizes;
+        tab_slots(starts, sizes);
+        const int idx = tab_index(t);
+        if (idx >= 0 && static_cast<size_t>(idx) < starts.size()) {
+            const size_t cur_i = static_cast<size_t>(idx);
+            tab_drag.visual = tabdrag::clamp_start(mx - tab_drag.grab, starts.front(), starts.back() + sizes.back(), sizes[cur_i]);
+            if (!tab_drag.out) move_tab(cur_i, tabdrag::target_index_visual(starts, sizes, cur_i, tab_drag.visual));
+        }
+        invalidate_tabbar();
+    }
+
+    // Starts another browser process showing `url` (a second window).
+    bool spawn_window(const std::string& url) {
+        wchar_t exe[MAX_PATH] = {};
+        const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) return false;
+        std::string arg;
+        for (char c : url) { if (c == '"') arg += "%22"; else arg.push_back(c); }  // never a quote inside the quoted argument
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" \"" + to_wide(arg) + L"\"";
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return false;
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return true;
+    }
+
+    // The dragged tab was let go outside this window's strip (screen position `at`).
+    void tab_drop_outside(WinTab* t, POINT at) {
+        if (tab_index(t) < 0) return;
+        if (config.tor_whole_browser) { set_toast("Tor tabs stay in this window."); return; }
+        // Only the address and a label travel: no cookies, no session, no bridge token (see tab_drag.hpp).
+        const std::string payload = tabdrag::encode_payload(t->url, t->title);
+        if (payload.empty()) { set_toast("This tab stays in this window."); return; }
+        HWND under = WindowFromPoint(at);
+        HWND top = under ? GetAncestor(under, GA_ROOT) : nullptr;
+        wchar_t cls[64] = {};
+        if (under && top && top != hwnd && GetClassNameW(under, cls, 63) && std::wstring(cls) == L"HoreyeusTabBar") {
+            COPYDATASTRUCT cds{};
+            cds.dwData = kTabCopyData;
+            cds.cbData = static_cast<DWORD>(payload.size());
+            cds.lpData = const_cast<char*>(payload.data());
+            DWORD_PTR taken = 0;
+            if (SendMessageTimeoutW(top, WM_COPYDATA, reinterpret_cast<WPARAM>(hwnd), reinterpret_cast<LPARAM>(&cds),
+                                    SMTO_ABORTIFHUNG, 3000, &taken) && taken == 1) {
+                if (tabs.size() > 1) close_tab(t);  // never the last tab: then the other window just got a copy
+                return;
+            }
+            set_toast("Could not move the tab to that window.");
+            return;
+        }
+        if (!spawn_window(t->url)) { set_toast("Could not open a new window."); return; }
+        set_toast("Opened in a new window");
+        if (tabs.size() > 1) close_tab(t);
+    }
+
+    // A tab handed over by another window (WM_COPYDATA): validated, opened here under this window's own privacy
+    // mode, and put in the slot under the pointer. Returns true when it was taken.
+    bool accept_tab_payload(const char* data, size_t len) {
+        const auto payload = tabdrag::decode_payload(data, len);
+        if (!payload || !env || !hwnd) return false;
+        WinTab* nt = open_tab(payload->url, true);
+        if (!nt) return false;
+        POINT cp{};
+        if (GetCursorPos(&cp) && ScreenToClient(tabbar, &cp)) {
+            std::vector<int> starts, sizes;
+            tab_slots(starts, sizes);
+            const int idx = tab_index(nt);
+            if (idx >= 0 && static_cast<size_t>(idx) < starts.size())
+                move_tab(static_cast<size_t>(idx), tabdrag::target_index(starts, sizes, static_cast<size_t>(idx), cp.x));
+        }
+        SetForegroundWindow(hwnd);
+        return true;
+    }
+
     // ---- native drawing ----
     struct TabGeom { std::vector<RECT> tabs; std::vector<RECT> closes; RECT plus{0, 0, 0, 0}; };
 
@@ -1740,10 +1935,13 @@ struct BrowserApp::Impl {
         fill_rc(dc, RECT{rc.left, rc.bottom - 1, rc.right, rc.bottom}, col.border);
         const TabGeom g = tab_geom(rc.right - rc.left, rc.bottom - rc.top);
         const int inset = px(4);
-        for (size_t i = 0; i < tabs.size(); ++i) {
+        // The dragged tab is drawn last, at the pointer; the others sit in their slots.
+        const int dragged = (tab_drag.active && find_tab_id(tab_drag.tab_id)) ? tab_index(find_tab_id(tab_drag.tab_id)) : -1;
+        auto draw_tab = [&](size_t i, int dx) {
             const bool active = tabs[i].get() == cur;
-            const bool hov = hover_tab == static_cast<int>(i);
-            const RECT& hit = g.tabs[i];
+            const bool hov = hover_tab == static_cast<int>(i) && dragged < 0;
+            RECT hit = g.tabs[i];
+            OffsetRect(&hit, dx, 0);
             const RECT pill{hit.left, hit.top + inset, hit.right, hit.bottom - inset};
             const COLORREF pill_bg = (active || hov) ? col.card : col.bar;
             if (active) round_box(dc, pill, menu_radius(pill.bottom - pill.top), col.card, col.border, 1, col.bar);
@@ -1756,8 +1954,9 @@ struct BrowserApp::Impl {
                 round_box(dc, RECT{text_left, cy - d / 2, text_left + d, cy - d / 2 + d}, d / 2, col.tor, col.tor, 1, pill_bg);
                 text_left += d + px(8);
             }
-            const RECT& c = g.closes[i];
-            const bool hc = (hover_tab == static_cast<int>(i) && hover_close);
+            RECT c = g.closes[i];
+            OffsetRect(&c, dx, 0);
+            const bool hc = (hover_tab == static_cast<int>(i) && hover_close && dragged < 0);
             const int cd = px(24);
             const RECT chip{(c.left + c.right - cd) / 2, (c.top + c.bottom - cd) / 2, (c.left + c.right + cd) / 2, (c.top + c.bottom + cd) / 2};
             if (hc) round_box(dc, chip, ctl_radius(cd), col.danger, col.danger, 1, pill_bg);
@@ -1766,7 +1965,11 @@ struct BrowserApp::Impl {
             RECT tr{text_left, pill.top, c.left, pill.bottom};
             draw_text_rc(dc, to_wide(label), tr, active ? col.fg : col.muted, active ? bold_font : mono_font,
                          DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
-        }
+        };
+        for (size_t i = 0; i < tabs.size(); ++i)
+            if (static_cast<int>(i) != dragged) draw_tab(i, 0);
+        if (dragged >= 0 && static_cast<size_t>(dragged) < g.tabs.size())
+            draw_tab(static_cast<size_t>(dragged), static_cast<int>(std::lround(tab_drag.visual)) - g.tabs[static_cast<size_t>(dragged)].left);
         const bool hp = hover_plus;
         if (hp) round_box(dc, RECT{g.plus.left, g.plus.top + inset, g.plus.right, g.plus.bottom - inset},
                           ctl_radius(g.plus.bottom - g.plus.top - 2 * inset), col.card, col.card, 1, col.bar);
@@ -1810,7 +2013,7 @@ struct BrowserApp::Impl {
         HFONT font = bold_font;
         std::wstring label = buf;
         const bool icon_btn = id == kIdBack || id == kIdFwd || id == kIdReload || id == kIdHome || id == kIdBookmark ||
-                              id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu || id == kIdPrivacy;
+                              id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu || id == kIdPrivacy || id == kIdExt;
         if (icon_btn) {
             auto fb = btn_fallback.find(id);
             if (fb != btn_fallback.end()) {
@@ -1981,6 +2184,10 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
             return 0;
         }
         case WM_MOUSEMOVE: {
+            if (impl->tab_drag.pressed) {
+                if (GetCapture() != h || !(wp & MK_LBUTTON)) impl->tab_drag_reset();
+                else { impl->tab_drag_motion(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0; }
+            }
             auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (!impl->tab_tracking) {
                 TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
@@ -2002,12 +2209,39 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
             auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (hit.tab >= 0) {
                 WinTab* t = impl->tabs[static_cast<size_t>(hit.tab)].get();
-                if (hit.close) impl->close_tab(t); else impl->select_tab(t);
+                if (hit.close) { impl->close_tab(t); return 0; }
+                impl->select_tab(t);
+                // The press may become a drag (reorder / pull out); select_tab moved the focus, capture follows the mouse.
+                RECT rc{};
+                GetClientRect(h, &rc);
+                const auto g = impl->tab_geom(rc.right, rc.bottom);
+                impl->tab_drag = BrowserApp::Impl::TabDragState{};
+                impl->tab_drag.tab_id = t->id;
+                impl->tab_drag.pressed = true;
+                impl->tab_drag.press = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                impl->tab_drag.grab = GET_X_LPARAM(lp) - g.tabs[static_cast<size_t>(hit.tab)].left;
+                impl->tab_drag.visual = g.tabs[static_cast<size_t>(hit.tab)].left;
+                SetCapture(h);
             } else if (hit.plus) {
                 impl->open_tab("horeyeus://home/", true);
             }
             return 0;
         }
+        case WM_LBUTTONUP: {
+            if (!impl->tab_drag.pressed) return 0;
+            const BrowserApp::Impl::TabDragState d = impl->tab_drag;
+            impl->tab_drag_reset();
+            if (GetCapture() == h) ReleaseCapture();
+            if (d.active && d.out) {
+                POINT at{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ClientToScreen(h, &at);
+                if (WinTab* t = impl->find_tab_id(d.tab_id)) impl->tab_drop_outside(t, at);
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            if (impl->tab_drag.pressed) impl->tab_drag_reset();  // capture lost (Alt+Tab, another window): nothing moves
+            return 0;
         case WM_MBUTTONUP: {
             auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (hit.tab >= 0) impl->close_tab(impl->tabs[static_cast<size_t>(hit.tab)].get());
@@ -2143,6 +2377,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             if (WinTab* t = impl->find_tab_id(static_cast<int>(wp))) impl->close_tab(t);
             return 0;
         }
+        case WM_COPYDATA: {  // a tab dragged here from another Prowseir window; everything in it is untrusted
+            const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+            if (!cds || cds->dwData != kTabCopyData || !cds->lpData || !*impl->alive) return 0;
+            return impl->accept_tab_payload(static_cast<const char*>(cds->lpData), cds->cbData) ? 1 : 0;
+        }
         case WM_COMMAND: {
             int id = LOWORD(wp);
             if (id == kIdUrl && HIWORD(wp) == EN_CHANGE) { impl->update_suggestions(); return 0; }
@@ -2165,6 +2404,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 if (impl->menu_wnd && IsWindowVisible(impl->menu_wnd)) impl->hide_menu();
                 else if (GetTickCount64() - impl->menu_closed_at > 250) impl->show_menu();
             }
+            else if (id == kIdExt) {
+                if (impl->menu_wnd && IsWindowVisible(impl->menu_wnd)) impl->hide_menu();
+                else if (GetTickCount64() - impl->menu_closed_at > 250) impl->show_menu(true);
+            }
+            else if (id >= kIdExtToggleBase && id <= kIdExtToggleMax) impl->toggle_extension_row(id - kIdExtToggleBase);
             else if (id == kIdMenuNewTab) impl->open_tab("horeyeus://home/", true);
             else if (id == kIdMenuReopenTab) impl->reopen_closed_tab();
             else if (id == kIdMenuCloseTab) { if (impl->cur) impl->close_tab(impl->cur); }
@@ -2313,6 +2557,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     mkBtn(kIdBack, L"\x2190"); mkBtn(kIdFwd, L"\x2192"); mkBtn(kIdReload, L"\x21BB"); mkBtn(kIdHome, L"\x2302");
     mkBtn(kIdBookmark, L"\x2606"); mkBtn(kIdDl, L"\x2193"); mkBtn(kIdShare, L"\x2197");
     mkBtn(kIdCmdBtn, L":"); mkBtn(kIdTheme, L"\x2699"); mkBtn(kIdMenu, L"\x22EE"); mkBtn(kIdRunCmd, L"Run");
+    mkBtn(kIdExt, L"Ext");
     CreateWindowW(L"STATIC", L"LOCAL", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 60, 28,
                   impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdSec)), wc.hInstance, nullptr);
     CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 100, 28,
