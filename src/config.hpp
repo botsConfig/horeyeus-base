@@ -165,6 +165,7 @@ struct UserConfig {
     bool auto_update_enabled = true;
     bool password_manager_enabled = true; // built-in "Password Manager" extension
     bool engagement_badges_enabled = true; // home page streak, rings, badges (local only)
+    bool suggestion_animation_enabled = true; // suggestion lists fade in (off, or reduced motion: instant)
     bool linux_window_buttons = true;      // Linux: macOS-style close/min/max buttons in the thin row above the tabs (on by default; off in Settings)
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
     std::string corner_style = "round"; // square | round | angle-s | angle-l (Appearance -> Corners)
@@ -623,6 +624,8 @@ struct UserConfig {
                 password_manager_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "engagement_badges_enabled") {
                 engagement_badges_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "suggestion_animation_enabled") {
+                suggestion_animation_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "linux_window_buttons") {
                 linux_window_buttons = (v == "1" || v == "true" || v == "on");
             } else if (k == "auto_update_enabled") {
@@ -667,6 +670,7 @@ struct UserConfig {
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
+            << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
@@ -721,6 +725,7 @@ struct UserConfig {
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
+            << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
