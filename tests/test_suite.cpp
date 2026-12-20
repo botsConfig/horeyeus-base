@@ -207,6 +207,91 @@ int main(int argc, char** argv) {
         bc3.import_config_text("beta_tab_style=wobbly\nbeta_preset=not-a-preset\nbeta_bogus_key=1\n");
         CHECK(bc3.beta.stored(beta::kTabStyle) == "pill" && bc3.beta.preset == "custom",
               "Invalid beta values in config.ini are ignored");
+
+        // Home progress and badges: local-only engagement stats (engagement.hpp).
+        {
+            horeyeus::UserConfig eng_cfg;
+            CHECK(eng_cfg.engagement_badges_enabled, "engagement_badges_enabled should default to on");
+
+            const std::string eng_cfg_file = (tmp_root / "horeyeus-base-test-engage.ini").string();
+            fs::remove(eng_cfg_file, ec);
+            eng_cfg.engagement_badges_enabled = false;
+            eng_cfg.save(eng_cfg_file);
+            horeyeus::UserConfig eng_cfg_loaded;
+            eng_cfg_loaded.load(eng_cfg_file);
+            CHECK(!eng_cfg_loaded.engagement_badges_enabled,
+                  "engagement_badges_enabled should survive a config.ini round-trip");
+            fs::remove(eng_cfg_file, ec);
+
+            horeyeus::UserConfig eng_cfg_text;
+            eng_cfg_text.import_config_text(eng_cfg.export_config_text());
+            CHECK(!eng_cfg_text.engagement_badges_enabled,
+                  "engagement_badges_enabled should survive config export/import text");
+
+            horeyeus::EngagementStats eng_stats;
+            horeyeus::engagement_record_page(eng_stats, 20261218);
+            horeyeus::engagement_record_page(eng_stats, 20261219);
+            horeyeus::engagement_record_page(eng_stats, 20261219);
+            bool streak_ok = eng_stats.current_streak == 2 && eng_stats.pages_total == 3 && eng_stats.days_used == 2;
+            horeyeus::engagement_mark_day(eng_stats, 20261221);
+            streak_ok = streak_ok && eng_stats.current_streak == 1 && eng_stats.best_streak == 2;
+            CHECK(streak_ok, "Engagement streak counts consecutive days and restarts after a gap");
+
+            CHECK(horeyeus::engagement_days_between(20261231, 20270101) == 1, "Engagement day gap crosses year end");
+
+            const std::string eng_file = (tmp_root / "horeyeus-base-test-engagement.ini").string();
+            fs::remove(eng_file, ec);
+            horeyeus::save_engagement(eng_stats, eng_file);
+            const horeyeus::EngagementStats eng_back = horeyeus::load_engagement(eng_file);
+            CHECK(eng_back.last_day == eng_stats.last_day && eng_back.current_streak == eng_stats.current_streak &&
+                      eng_back.best_streak == eng_stats.best_streak && eng_back.days_used == eng_stats.days_used &&
+                      eng_back.pages_total == eng_stats.pages_total && eng_back.recent_days == eng_stats.recent_days,
+                  "Engagement stats round-trip through engagement.ini");
+            fs::remove(eng_file, ec);
+
+            const horeyeus::BookmarkManager eng_bm;
+            const horeyeus::UserConfig eng_home_cfg;
+            const horeyeus::AccountSession eng_acc;
+            const std::string shown = horeyeus::build_home_page_html(eng_bm, eng_home_cfg, nullptr, eng_acc, nullptr, &eng_stats);
+            horeyeus::UserConfig eng_off_cfg;
+            eng_off_cfg.engagement_badges_enabled = false;
+            const std::string hidden_cfg = horeyeus::build_home_page_html(eng_bm, eng_off_cfg, nullptr, eng_acc, nullptr, &eng_stats);
+            const std::string hidden_null = horeyeus::build_home_page_html(eng_bm, eng_home_cfg, nullptr, eng_acc, nullptr, nullptr);
+            CHECK(shown.find("Your progress") != std::string::npos &&
+                      hidden_cfg.find("Your progress") == std::string::npos &&
+                      hidden_null.find("Your progress") == std::string::npos,
+                  "Home progress card follows engagement_badges_enabled");
+
+            CHECK(horeyeus::engagement_counts_url("https://example.org/") && !horeyeus::engagement_counts_url("horeyeus://home/") &&
+                      !horeyeus::engagement_counts_url("goudp://x") && !horeyeus::engagement_counts_url("about:blank"),
+                  "Only web pages count toward engagement stats");
+
+            const std::string ep = (tmp_root / "horeyeus-base-test-engage-hook.ini").string();
+            fs::remove(ep, ec);
+            horeyeus::UserConfig hook_cfg;
+            hook_cfg.engagement_badges_enabled = false;
+            horeyeus::engagement_note_page(hook_cfg, "https://example.org/", ep);
+            CHECK(!fs::exists(ep), "Engagement off writes no stats file");
+            hook_cfg.engagement_badges_enabled = true;
+            horeyeus::engagement_note_page(hook_cfg, "https://example.org/", ep);
+            CHECK(horeyeus::load_engagement(ep).pages_total == 1, "Engagement on counts a web page visit");
+            CHECK(horeyeus::engagement_open_home(hook_cfg, ep).days_used == 1, "Opening home on the same day does not add a day");
+            fs::remove(ep, ec);
+            hook_cfg.tor_whole_browser = true;
+            horeyeus::engagement_note_page(hook_cfg, "https://example.org/", ep);
+            horeyeus::engagement_open_home(hook_cfg, ep);
+            CHECK(!fs::exists(ep), "Whole-browser Tor mode writes no engagement stats");
+            hook_cfg.tor_whole_browser = false;
+            {
+                horeyeus::EngagementStats nb;
+                nb.last_day = 20261220;
+                nb.current_streak = 3;
+                nb.best_streak = 9;
+                CHECK(!horeyeus::engagement_badge_new("streak3", nb, 20261220), "A badge already earned is not marked New again");
+                nb.best_streak = 3;
+                CHECK(horeyeus::engagement_badge_new("streak3", nb, 20261220), "A badge earned today is marked New");
+            }
+        }
         bc3.import_config_text("beta_preset=avionics\n");
         CHECK(bc3.beta.preset == "avionics", "Known preset ids load from config.ini");
 
