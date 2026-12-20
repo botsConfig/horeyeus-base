@@ -148,6 +148,11 @@ struct UserConfig {
     bool auto_update_enabled = true;
     bool password_manager_enabled = true; // built-in "Password Manager" extension
     bool engagement_badges_enabled = true; // home page streak, rings, badges (local only)
+    // AI companion (see ai_core.hpp). Secrets are NOT kept here: they live in ai_secrets.hpp.
+    std::string ai_mode = "off";        // off | local | sub | byok
+    std::string ai_onboarded_version;   // AI options revision the user last answered (see ai_core.hpp)
+    int ai_idle_unload_min = 10;        // local model unload after N idle minutes (1..240)
+    bool debug_logs_enabled = false;    // opt-in: redacted debug log + upload triggers
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
     std::string corner_style = "round"; // square | round | angle-s | angle-l (Appearance -> Corners)
     std::string ui_language = "en"; // en | fr | de | ru | es | zh (built-in pages only)
@@ -605,6 +610,14 @@ struct UserConfig {
                 password_manager_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "engagement_badges_enabled") {
                 engagement_badges_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "ai_mode") {
+                ai_mode = (v == "local" || v == "sub" || v == "byok") ? v : "off";
+            } else if (k == "ai_onboarded_version") {
+                ai_onboarded_version = v.substr(0, 32);
+            } else if (k == "ai_idle_unload_min") {
+                try { ai_idle_unload_min = std::clamp(std::stoi(v), 1, 240); } catch (...) {}
+            } else if (k == "debug_logs_enabled") {
+                debug_logs_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "auto_update_enabled") {
                 auto_update_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "update_manifest_url" && !v.empty()) {
@@ -647,6 +660,10 @@ struct UserConfig {
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
+            << "ai_mode=" << ai_mode << "\n"
+            << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
+            << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
@@ -700,6 +717,10 @@ struct UserConfig {
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
+            << "ai_mode=" << ai_mode << "\n"
+            << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
+            << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
