@@ -1,3 +1,4 @@
+#include "../src/ai_core.hpp"
 #include "../src/bookmarks.hpp"
 #include "../src/builtin_extra_pages.hpp"
 #include "../src/builtin_pages.hpp"
@@ -36,6 +37,7 @@ namespace fs = std::filesystem;
 
 static int g_passed = 0;
 static int run_vault_tests();
+static int run_ai_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -1577,6 +1579,7 @@ int main(int argc, char** argv) {
     }
 
     if (run_vault_tests() != 0) return 1;
+    if (run_ai_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
 
@@ -2330,5 +2333,100 @@ static int run_passkey_tests() {
     }
     fs::remove_all(pk_dir, ec);
 #endif
+    return 0;
+}
+
+static int run_ai_tests() {
+    namespace ai = horeyeus::ai;
+    std::error_code ec;
+    // Config defaults and round trip
+    {
+        horeyeus::UserConfig c;
+        CHECK(c.ai_mode == "off" && !c.debug_logs_enabled && c.ai_idle_unload_min == 10 && c.ai_onboarded_version.empty(),
+              "AI config defaults: mode off, debug logs off, idle unload 10 min, not onboarded");
+        CHECK(!c.hardware_acceleration && !c.vim_mode_enabled && !c.strip_tracking_params && !c.auto_fullscreen_videos,
+              "protected defaults stay off");
+    }
+    // Redaction
+    {
+        const std::string key = "sk-ant-api03-AbCdEfGhIjKlMnOp_123456";
+        CHECK(ai::redact("my key is " + key + " ok").find("sk-ant") == std::string::npos, "sk-ant key is redacted");
+        CHECK(ai::redact("my key is " + key + " ok") == "my key is [redacted] ok", "text around a key is kept");
+        CHECK(ai::redact("Authorization: Bearer abcdef1234567890") == "Authorization: Bearer [redacted]", "Bearer value is redacted");
+        CHECK(ai::redact("x-api-key: abcdef1234567890xyz").find("abcdef") == std::string::npos, "x-api-key value is redacted");
+        CHECK(ai::redact("token hya_9f8e7d6c5b4a3210ffee here").find("hya_9f8e") == std::string::npos, "gateway token is redacted");
+        CHECK(ai::redact("The bearer of bad news and a task-list") == "The bearer of bad news and a task-list", "ordinary words are not redacted");
+        CHECK(ai::redact("") == "", "empty string stays empty");
+    }
+    // Onboarding flag
+    {
+        CHECK(ai::needs_onboarding(""), "first run asks the AI mode question");
+        CHECK(!ai::needs_onboarding(ai::onboarding_done_value()), "answered current revision does not ask again");
+        CHECK(ai::needs_onboarding("0"), "older revision asks again");
+        CHECK(ai::needs_onboarding("junk"), "unreadable flag asks again");
+    }
+    // Tier choice
+    {
+        ai::Hardware hw;
+        hw.disk_free_mb = 100000;
+        hw.ram_free_mb = 3000;
+        CHECK(!ai::pick_tier(hw).ok && ai::pick_tier(hw).reason.find("GB free RAM") != std::string::npos, "3 GB free RAM disables the free option with a reason");
+        hw.ram_free_mb = 5000;
+        CHECK(ai::pick_tier(hw).ok && ai::pick_tier(hw).tier.name == "tiny", "5 GB free picks tiny");
+        hw.ram_free_mb = 14000;
+        CHECK(ai::pick_tier(hw).tier.name == "small", "14 GB free picks small");
+        hw.ram_free_mb = 30000;
+        CHECK(ai::pick_tier(hw).tier.name == "medium", "30 GB free picks medium");
+        hw.disk_free_mb = 800;
+        CHECK(!ai::pick_tier(hw).ok && ai::pick_tier(hw).reason.find("disk") != std::string::npos, "no disk space disables the free option");
+    }
+    // Sandbox
+    {
+        const fs::path root = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-test-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+        const fs::path outside = root.parent_path() / (root.filename().string() + "-outside");
+        fs::create_directories(outside, ec);
+        ai::Sandbox sb(root / "ai-sandbox");
+        CHECK(sb.ensure_layout() && fs::exists(root / "ai-sandbox" / "claude.md") && fs::exists(root / "ai-sandbox" / "notes"), "layout and claude.md are created");
+        {
+            std::ofstream(root / "ai-sandbox" / "claude.md", std::ios::trunc) << "mine";
+            sb.ensure_layout();
+            CHECK(sb.read_file("claude.md").data == "mine", "an edited claude.md is kept");
+        }
+        for (const char* bad : {"../x", "notes/../../x", "/etc/passwd", "\\\\host\\share", "C:\\Windows\\a", "~/x", ".ai/journal.tsv", "notes/.ai/x"})
+            CHECK(!sb.resolve(std::string(bad, std::char_traits<char>::length(bad))), std::string("path refused: ") + bad);
+        CHECK(!sb.resolve(std::string("a\0b", 3)), "path with a NUL byte is refused");
+        CHECK(sb.resolve("notes/a.md").has_value(), "a normal path resolves");
+        CHECK(sb.write_file("notes/a.md", "hello").ok && sb.read_file("notes/a.md").data == "hello", "write then read");
+        const std::string wrote_secret = "key sk-ant-api03-ZZZZZZZZZZZZZZZZ end";
+        CHECK(sb.write_file("notes/s.md", wrote_secret).ok && sb.read_file("notes/s.md").data.find("sk-ant") == std::string::npos, "secrets are redacted before a file is written");
+        CHECK(!sb.write_file("big.md", std::string(ai::kMaxFileBytes + 1, 'a')).ok, "oversize write is refused");
+        CHECK(sb.list_dir("notes").data.find("a.md") != std::string::npos && sb.list_dir("").data.find(".ai") == std::string::npos, "list works and hides .ai");
+        // symlink out of the sandbox
+        fs::create_directory_symlink(outside, root / "ai-sandbox" / "docs" / "link", ec);
+        if (!ec) {
+            CHECK(!sb.write_file("docs/link/evil.md", "x").ok && !fs::exists(outside / "evil.md"), "symlink out of the sandbox is refused");
+            CHECK(!sb.resolve("docs/link").has_value(), "symlink target outside is not resolved");
+        }
+        // move, mkdir, undo
+        CHECK(sb.move_file("notes/a.md", "docs/a.md").ok && !fs::exists(root / "ai-sandbox" / "notes" / "a.md"), "move works");
+        CHECK(!sb.move_file("docs/a.md", "../escape.md").ok, "move out is refused");
+        CHECK(sb.undo_last().ok && fs::exists(root / "ai-sandbox" / "notes" / "a.md"), "undo restores a move");
+        CHECK(sb.write_file("notes/a.md", "second").ok && sb.undo_last().ok && sb.read_file("notes/a.md").data == "hello", "undo restores the previous file content");
+        CHECK(sb.write_file("notes/new.md", "n").ok && sb.undo_last().ok && !fs::exists(root / "ai-sandbox" / "notes" / "new.md"), "undo removes a new file");
+        CHECK(sb.make_dir("docs/sub").ok && sb.undo_last().ok && !fs::exists(root / "ai-sandbox" / "docs" / "sub"), "undo removes a new folder");
+        // no secret reached any file under the sandbox
+        bool leaked = false;
+        for (auto& e : fs::recursive_directory_iterator(root / "ai-sandbox", ec)) {
+            if (!e.is_regular_file()) continue;
+            std::ifstream in(e.path(), std::ios::binary);
+            std::stringstream b;
+            b << in.rdbuf();
+            if (b.str().find("sk-ant-api03") != std::string::npos) leaked = true;
+        }
+        CHECK(!leaked, "no sandbox file contains a secret");
+        CHECK(sb.clear() && fs::exists(root / "ai-sandbox" / "claude.md") && !fs::exists(root / "ai-sandbox" / "notes" / "a.md"), "clear keeps only the default layout");
+        fs::remove_all(root, ec);
+        fs::remove_all(outside, ec);
+    }
     return 0;
 }
