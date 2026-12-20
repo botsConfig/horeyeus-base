@@ -1,6 +1,7 @@
 #include <csignal>
 #include "go_native_linux.hpp"
 #include "history_suggest.hpp"
+#include "web_suggest.hpp"
 #include "navigation.hpp"
 #include "browser_ui.hpp"
 
@@ -5250,15 +5251,42 @@ void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     if (!app->url_suggest_pop_) return;
     if (app->url_suggest_quiet_ || !gtk_widget_has_focus(reinterpret_cast<GtkWidget*>(entry))) { app->url_suggest_hide(); return; }
     const gchar* txt = gtk_entry_get_text(entry);
+    const std::string typed = txt ? txt : "";
     std::vector<SuggestBookmark> marks;
     for (const auto& b : app->bookmarks_.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
-    const std::vector<Suggestion> rows = suggest_combined(app->privacy_.history(), marks, txt ? txt : "", 8);
+    const std::vector<Suggestion> rows = suggest_combined(app->privacy_.history(), marks, typed, 8);
     if (rows.empty()) app->url_suggest_hide();
     else app->url_suggest_show(rows);
+    app->url_suggest_local_ = rows;
+    const unsigned long long gen = ++app->url_suggest_gen_;
+    // Live suggestions from the search provider (setting on, never in Tor mode): fetched off the UI thread and
+    // merged in only if this is still the newest text, the entry still has focus and no row is highlighted.
+    if (!web_suggest_wanted(app->config_, typed, app->current_tab_ && app->current_tab_->tor_enabled)) return;
+    struct WebMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; unsigned long long gen; std::string typed; std::vector<std::string> web; };
+    auto alive = app_alive_flag();
+    const std::string engine = app->config_.search_engine;
+    std::thread([app, alive, gen, typed, engine]() {
+        std::vector<std::string> web = fetch_web_suggestions(engine, typed, 8);
+        if (web.empty()) return;
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<WebMsg> m(static_cast<WebMsg*>(d));
+            if (!m->alive || !m->alive->load()) return 0;
+            BrowserApp* a = m->app;
+            if (m->gen != a->url_suggest_gen_ || a->url_suggest_quiet_ || a->url_suggest_sel_ >= 0 || !a->url_entry_ ||
+                !gtk_widget_has_focus(a->url_entry_)) return 0;
+            const gchar* now = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(a->url_entry_));
+            if (m->typed != (now ? now : "")) return 0;
+            if (!web_suggest_wanted(a->config_, m->typed, a->current_tab_ && a->current_tab_->tor_enabled)) return 0;
+            const std::vector<Suggestion> merged = suggest_merge_web(a->url_suggest_local_, m->web, m->typed, 8);
+            if (!merged.empty()) a->url_suggest_show(merged, false);  // no fade replay: rows must not flicker per key
+            return 0;
+        }, new WebMsg{app, alive, gen, typed, std::move(web)});
+    }).detach();
 }
 
 void BrowserApp::url_suggest_hide() {
     url_suggest_sel_ = -1;
+    ++url_suggest_gen_;  // a web answer still on its way must not reopen the list
     if (!url_suggest_pop_ || !gtk_widget_is_visible(url_suggest_pop_)) return;
     if (suggest_animated()) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
     else gtk_widget_hide(url_suggest_pop_);  // no popover transition
@@ -5266,7 +5294,7 @@ void BrowserApp::url_suggest_hide() {
 
 bool BrowserApp::suggest_animated() const { return config_.suggestion_animation_enabled && animations_enabled(); }
 
-void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows) {
+void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows, bool animate_rows) {
     if (!url_suggest_pop_ || !url_suggest_box_) return;
     GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(url_suggest_box_));
     for (GList* l = kids; l; l = l->next) gtk_widget_destroy(static_cast<GtkWidget*>(l->data));
@@ -5319,7 +5347,7 @@ void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows) {
     gtk_widget_set_size_request(url_suggest_box_, w > 260 ? w - 10 : 250, -1);
     // Animated (setting on, motion allowed): rows start see-through (.suggest-new) and fade in over 160ms once
     // the class drops after the first frame; the popover itself uses GTK's popup transition. Otherwise instant.
-    const bool animate = suggest_animated();
+    const bool animate = animate_rows && suggest_animated();
     if (animate) {
         GList* rows_now = gtk_container_get_children(reinterpret_cast<GtkContainer*>(url_suggest_box_));
         for (GList* l = rows_now; l; l = l->next)
@@ -5632,6 +5660,38 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("ANIMATE SUGGESTIONS -> ") + (app->config_.suggestion_animation_enabled ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_websug:",0)==0) {
+        app->config_.web_suggestions_enabled=msg.substr(11)=="1";app->config_.save();
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
+        app->show_status_toast(std::string("LIVE SEARCH SUGGESTIONS -> ") + (app->config_.web_suggestions_enabled ? "ON" : "OFF"));
+    } else if (msg.rfind("websug:",0)==0) {
+        // Start page search box: same live suggestions as the address bar (trusted horeyeus:// page with the
+        // bridge token only; refused when the setting is off or Tor mode is on).
+        const std::string typed = msg.substr(7);
+        if (!web_suggest_wanted(app->config_, typed, sender->tor_enabled)) return;
+        struct WebMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; BrowserTab* tab; std::string typed; std::vector<std::string> web; };
+        auto alive = app_alive_flag();
+        const std::string engine = app->config_.search_engine;
+        BrowserTab* tab = sender;
+        std::thread([app, alive, tab, typed, engine]() {
+            std::vector<std::string> web = fetch_web_suggestions(engine, typed, 8);
+            if (web.empty()) return;
+            g_idle_add(+[](gpointer d) -> gboolean {
+                std::unique_ptr<WebMsg> m(static_cast<WebMsg*>(d));
+                if (!m->alive || !m->alive->load()) return 0;
+                for (const auto& t : m->app->tabs_) {  // the tab may be closed by now: only compare the pointer
+                    if (t.get() != m->tab) continue;
+                    const char* uri = t->web_view ? webkit_web_view_get_uri(t->web_view) : nullptr;
+                    if (!uri || std::string(uri).rfind("horeyeus://", 0) != 0 || t->udp) return 0;
+                    if (!web_suggest_wanted(m->app->config_, m->typed, t->tor_enabled)) return 0;
+                    const std::string js = home_web_suggest_reply_js(m->typed, m->web);
+                    webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+                    return 0;
+                }
+                return 0;
+            }, new WebMsg{app, alive, tab, typed, std::move(web)});
+        }).detach();
     } else if (msg.rfind("cfg_winbtn:",0)==0) {
         app->config_.linux_window_buttons=msg.substr(11)=="1";app->config_.save();
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
