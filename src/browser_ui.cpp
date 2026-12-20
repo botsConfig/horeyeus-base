@@ -15,6 +15,7 @@
 #include "gtk_icons.hpp"
 #include "corner_style.hpp"
 #include "page_actions.hpp"
+#include "tab_drag.hpp"
 #include "community_api.hpp"
 #include "community_pages.hpp"
 #include <tuple>
@@ -230,6 +231,10 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".tab-item.tab-iso .tab-dot { background-color: " << info << "; }\n"
         << ".tab-item.tab-tor .tab-dot { background-color: " << tor << "; }\n"
         << ".tab-item.tab-split .tab-dot { background-color: " << ok << "; }\n"
+        // Tab drag: the real tab is dimmed while its floating copy follows the pointer.
+        << ".tab-item.tab-dragging { opacity: 0.4; }\n"
+        << "#tab-ghost { background-color: " << card << "; color: " << fg << "; border: 1px solid " << accent << "; border-radius: " << px(8)
+        << "px; padding: 0px " << px(14) << "px; font-weight: 600; }\n"
         << "#split-bar { background-color: " << bar << "; border-bottom: 1px solid " << ok << "; border-left: 2px solid " << accent << "; padding: 3px 6px; }\n"
         << "#split-title { color: " << ok << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "#split-container { border-left: 2px solid " << accent << "; background-color: " << bg << "; }\n"
@@ -323,6 +328,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
             << " border-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }\n"
             << ".tab-item.tab-new { opacity: 0; }\n"
+            << ".tab-item.tab-snap { opacity: 0.35; }\n"
             << "popover, popover.menu-popover { transition: opacity 160ms ease-out; }\n";
     } else {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover { transition: none; }\n";
@@ -446,6 +452,38 @@ int extract_json_int_field(const std::string& json, const std::string& key, int 
     while (j < json.size() && std::isdigit(static_cast<unsigned char>(json[j]))) ++j;
     if (j == i) return fallback;
     try { return std::stoi(json.substr(i, j - i)); } catch (...) { return fallback; }
+}
+
+// Starts another window of this browser: the same binary with `url`, detached (double fork, so nothing is
+// left to reap and the new window outlives this one). Only async-signal-safe calls run between the forks.
+bool spawn_browser_window(const std::string& url) {
+#if defined(_WIN32)
+    (void)url;
+    return false;
+#else
+    char buf[4096];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return false;
+    std::string exe(buf, static_cast<size_t>(n));
+    const std::string deleted = " (deleted)";  // the binary was replaced by an update while running
+    if (exe.size() > deleted.size() && exe.compare(exe.size() - deleted.size(), deleted.size(), deleted) == 0)
+        exe.resize(exe.size() - deleted.size());
+    if (::access(exe.c_str(), X_OK) != 0) return false;
+    std::string arg = (url.empty() || url[0] == '-') ? std::string("horeyeus://home/") : url;
+    char* argv[] = {exe.data(), arg.data(), nullptr};
+    const pid_t child = ::fork();
+    if (child < 0) return false;
+    if (child == 0) {
+        ::setsid();
+        const pid_t grand = ::fork();
+        if (grand != 0) ::_exit(grand < 0 ? 1 : 0);
+        ::execv(exe.c_str(), argv);
+        ::_exit(127);
+    }
+    int status = 0;
+    if (::waitpid(child, &status, 0) < 0) return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
 }
 
 std::shared_ptr<std::atomic<bool>>& app_alive_flag() {
@@ -2939,13 +2977,34 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         auto* tc = static_cast<TabClick*>(d);
         guint button = 0;
         gdk_event_get_button(ev, &button);
-        if (button != 3 || !tc->app->tab_alive(tc->tab)) return 0;
+        if (!tc->app->tab_alive(tc->tab)) return 0;
+        if (button == 1) { tc->app->tab_drag_press(tc->tab, ev); return 0; }  // the button still sees the press
+        if (button != 3) return 0;
         tc->app->show_tab_menu(tc->tab, ev);
         return 1;
+    }), new TabClick{this, raw}, +[](gpointer d, void*) { delete static_cast<TabClick*>(d); }, 0);
+    // Drag to reorder / pull out: motion and release come to the button through its implicit pointer grab.
+    gtk_widget_add_events(raw->tab_btn, GDK_BUTTON1_MOTION_MASK);
+    g_signal_connect_data(raw->tab_btn, "motion-notify-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+        auto* tc = static_cast<TabClick*>(d);
+        if (!tc->app->tab_alive(tc->tab)) return 0;
+        return tc->app->tab_drag_motion(tc->tab, ev);
+    }), new TabClick{this, raw}, +[](gpointer d, void*) { delete static_cast<TabClick*>(d); }, 0);
+    g_signal_connect_data(raw->tab_btn, "button-release-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+        auto* tc = static_cast<TabClick*>(d);
+        guint button = 0;
+        gdk_event_get_button(ev, &button);
+        if (button != 1 || !tc->app->tab_alive(tc->tab)) return 0;
+        tc->app->tab_drag_release(tc->tab, ev);
+        return 0;  // the button must still see the release so it leaves its pressed state
     }), new TabClick{this, raw}, +[](gpointer d, void*) { delete static_cast<TabClick*>(d); }, 0);
     g_signal_connect_data(raw->tab_btn, "clicked",
                           reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
                               auto* td = static_cast<TabCbData*>(d);
+                              if (td->app->tab_drag_.suppress_click) {  // the release that ends a drag is not a click
+                                  td->app->tab_drag_.suppress_click = false;
+                                  return;
+                              }
                               td->app->select_tab(td->tab);
                           }),
                           sel, +[](gpointer d, void*) { delete static_cast<TabCbData*>(d); }, 0);
@@ -2986,6 +3045,7 @@ void BrowserApp::on_web_process_terminated(WebKitWebView* view, gint, gpointer d
 
 void BrowserApp::close_tab(BrowserTab* tab) {
     if (!tab) return;
+    if (tab_drag_.tab == tab) tab_drag_end(false);
     if (is_html_fullscreen_ && tab->web_view == fullscreen_view_) leave_media_fullscreen(false);
     if (split_tab_ && (tab == split_tab_ || tab == current_tab_)) close_split_screen();
     auto it = std::find_if(tabs_.begin(), tabs_.end(),
@@ -3067,6 +3127,204 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     update_privacy_control_buttons();
     if (privacy_panel_ && gtk_widget_is_visible(privacy_panel_)) render_privacy_panel();
     if (tab->web_view) gtk_widget_grab_focus(reinterpret_cast<GtkWidget*>(tab->web_view));
+}
+
+// ---- Tab drag (reorder / pull out) ----------------------------------------------------------------------
+// Press on a tab and move past 8px: a floating copy follows the pointer, the real tab is dimmed, and it takes
+// the slot of any neighbour whose midpoint the pointer crosses (tabs_ and the strip stay in step). Letting go
+// more than 40px off the strip, or outside the window, opens the tab in a new window. Single clicks are untouched.
+bool BrowserApp::tab_drag_pointer(BrowserTab* tab, GdkEvent* event, TabPointer& out) const {
+    if (!tab || !tab->tab_btn || !tab->tab_box || !tab_strip_ || !window_) return false;
+    double wx = 0, wy = 0;
+    if (!gdk_event_get_coords(event, &wx, &wy)) return false;
+    const gint ix = static_cast<gint>(std::lround(wx)), iy = static_cast<gint>(std::lround(wy));
+    gint sx = 0, sy = 0, bx = 0, by = 0, wnx = 0, wny = 0;
+    if (!gtk_widget_translate_coordinates(tab->tab_btn, tab_strip_, ix, iy, &sx, &sy)) return false;
+    if (!gtk_widget_translate_coordinates(tab->tab_btn, tab->tab_box, ix, iy, &bx, &by)) return false;
+    if (!gtk_widget_translate_coordinates(tab->tab_btn, window_, ix, iy, &wnx, &wny)) return false;
+    out.vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
+    out.along = out.vertical ? sy : sx;
+    out.across = out.vertical ? sx : sy;
+    out.box_x = bx;
+    out.box_y = by;
+    out.outside_window = tabdrag::outside_window(wnx, wny, gtk_widget_get_allocated_width(window_),
+                                                 gtk_widget_get_allocated_height(window_));
+    out.have_root = gdk_event_get_root_coords(event, &out.root_x, &out.root_y) != 0;
+    return true;
+}
+
+void BrowserApp::tab_drag_press(BrowserTab* tab, GdkEvent* event) {
+    if (tab_drag_.tab) tab_drag_end(false);  // a drag that never saw its release
+    tab_drag_.suppress_click = false;
+    TabPointer p;
+    if (!tab_drag_pointer(tab, event, p)) return;
+    tab_drag_.tab = tab;
+    tab_drag_.pressed = true;
+    tab_drag_.active = false;
+    tab_drag_.out = false;
+    tab_drag_.press_x = p.along;
+    tab_drag_.press_y = p.across;
+    tab_drag_.off_x = p.box_x;
+    tab_drag_.off_y = p.box_y;
+}
+
+gboolean BrowserApp::tab_drag_motion(BrowserTab* tab, GdkEvent* event) {
+    if (!tab_drag_.pressed || tab_drag_.tab != tab) return 0;
+    guint state = 0;
+    gdk_event_get_state(event, &state);
+    if (!(state & GDK_BUTTON1_MASK)) {  // the release got lost (grab broken): give up quietly
+        tab_drag_end(false);
+        return 0;
+    }
+    TabPointer p;
+    if (!tab_drag_pointer(tab, event, p)) return 0;
+    if (!tab_drag_.active) {
+        if (!tabdrag::exceeds_threshold(p.along - tab_drag_.press_x, p.across - tab_drag_.press_y)) return 0;
+        tab_drag_.active = true;
+        gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-dragging");
+        // Floating copy: a borderless popup, X11 only (a Wayland client cannot place its own windows).
+        const char* wl = std::getenv("WAYLAND_DISPLAY");
+        const char* be = std::getenv("GDK_BACKEND");
+        const bool can_float = p.have_root && (!wl || !wl[0] || (be && std::strcmp(be, "x11") == 0));
+        if (can_float) {
+            GtkWidget* ghost = gtk_window_new(GTK_WINDOW_POPUP);
+            gtk_widget_set_name(ghost, "tab-ghost");
+            GtkWidget* lbl = gtk_label_new(gtk_label_get_text(reinterpret_cast<GtkLabel*>(tab->tab_label)));
+            gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);
+            gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+            gtk_container_add(reinterpret_cast<GtkContainer*>(ghost), lbl);
+            gtk_widget_set_size_request(ghost, std::max(60, gtk_widget_get_allocated_width(tab->tab_box)),
+                                        std::max(24, gtk_widget_get_allocated_height(tab->tab_box)));
+            gtk_widget_set_opacity(ghost, 0.92);
+            gtk_window_move(reinterpret_cast<GtkWindow*>(ghost), static_cast<gint>(std::lround(p.root_x)) - tab_drag_.off_x,
+                            static_cast<gint>(std::lround(p.root_y)) - tab_drag_.off_y);
+            gtk_widget_show_all(ghost);
+            tab_drag_.ghost = ghost;
+        }
+    }
+    if (tab_drag_.ghost && p.have_root) {
+        gtk_window_move(reinterpret_cast<GtkWindow*>(tab_drag_.ghost), static_cast<gint>(std::lround(p.root_x)) - tab_drag_.off_x,
+                        static_cast<gint>(std::lround(p.root_y)) - tab_drag_.off_y);
+    }
+    const int extent = p.vertical ? gtk_widget_get_allocated_width(tab_strip_) : gtk_widget_get_allocated_height(tab_strip_);
+    tab_drag_.out = p.outside_window || tabdrag::pulled_out(p.across, extent);
+    if (!tab_drag_.out) {
+        std::vector<int> starts, sizes;
+        size_t dragged = tabs_.size();
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+            GtkWidget* box = tabs_[i]->tab_box;
+            gint bx = 0, by = 0;
+            gtk_widget_translate_coordinates(box, tab_strip_, 0, 0, &bx, &by);
+            starts.push_back(p.vertical ? by : bx);
+            sizes.push_back(p.vertical ? gtk_widget_get_allocated_height(box) : gtk_widget_get_allocated_width(box));
+            if (tabs_[i].get() == tab) dragged = i;
+        }
+        if (dragged < tabs_.size()) {
+            const size_t target = tabdrag::target_index(starts, sizes, dragged, p.along);
+            if (target != dragged) tab_drag_move_to(target);
+        }
+    }
+    return 1;
+}
+
+// Moves the dragged tab to slot `target` in tabs_ and in the strip. The tabs it jumped over (and the tab itself)
+// fade back in over 120ms via .tab-snap; with animations off the move is instant.
+void BrowserApp::tab_drag_move_to(size_t target) {
+    BrowserTab* tab = tab_drag_.tab;
+    if (!tab || target >= tabs_.size()) return;
+    size_t cur = tabs_.size();
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { cur = i; break; }
+    if (cur >= tabs_.size() || cur == target) return;
+    std::vector<GtkWidget*> faded;
+    if (animations_enabled()) {
+        const size_t lo = std::min(cur, target), hi = std::max(cur, target);
+        for (size_t i = lo; i <= hi; ++i) faded.push_back(tabs_[i]->tab_box);
+    }
+    auto moving = std::move(tabs_[cur]);
+    tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(cur));
+    tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(target), std::move(moving));
+    gtk_box_reorder_child(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, static_cast<gint>(target));
+    if (faded.empty()) return;
+    struct Snap { std::vector<GtkWidget*> boxes; std::shared_ptr<std::atomic<bool>> alive; };
+    auto* snap = new Snap{faded, app_alive_flag()};
+    for (GtkWidget* b : snap->boxes) {
+        g_object_ref(b);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "tab-snap");
+    }
+    g_timeout_add(static_cast<guint>(tabdrag::kSnapFadeMs), +[](gpointer d) -> gboolean {
+        auto* sn = static_cast<Snap*>(d);
+        const bool ok = sn->alive && sn->alive->load();
+        for (GtkWidget* b : sn->boxes) {
+            if (ok && gtk_widget_get_parent(b)) gtk_style_context_remove_class(gtk_widget_get_style_context(b), "tab-snap");
+            g_object_unref(b);
+        }
+        delete sn;
+        return 0;
+    }, snap);
+}
+
+void BrowserApp::tab_drag_release(BrowserTab* tab, GdkEvent* event) {
+    if (!tab_drag_.pressed || tab_drag_.tab != tab) return;
+    if (!tab_drag_.active) {  // a plain click: the button's own "clicked" selects the tab
+        tab_drag_.pressed = false;
+        tab_drag_.tab = nullptr;
+        return;
+    }
+    TabPointer p;
+    if (tab_drag_pointer(tab, event, p)) {
+        const int extent = p.vertical ? gtk_widget_get_allocated_width(tab_strip_) : gtk_widget_get_allocated_height(tab_strip_);
+        tab_drag_.out = p.outside_window || tabdrag::pulled_out(p.across, extent);
+    }
+    tab_drag_.suppress_click = true;  // GtkButton emits "clicked" right after this handler returns
+    tab_drag_end(true);
+    auto alive = app_alive_flag();
+    struct Clear { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
+    g_idle_add(+[](gpointer d) -> gboolean {
+        auto* c = static_cast<Clear*>(d);
+        if (c->alive && c->alive->load()) c->app->tab_drag_.suppress_click = false;
+        delete c;
+        return 0;
+    }, new Clear{this, alive});
+}
+
+void BrowserApp::tab_drag_end(bool commit_pull_out) {
+    BrowserTab* tab = tab_drag_.tab;
+    const bool was_active = tab_drag_.active;
+    const bool out = tab_drag_.out;
+    if (tab_drag_.ghost) gtk_widget_destroy(tab_drag_.ghost);
+    tab_drag_.ghost = nullptr;
+    if (tab && was_active && tab_alive(tab))
+        gtk_style_context_remove_class(gtk_widget_get_style_context(tab->tab_box), "tab-dragging");
+    tab_drag_.tab = nullptr;
+    tab_drag_.pressed = false;
+    tab_drag_.active = false;
+    tab_drag_.out = false;
+    if (!(commit_pull_out && was_active && out && tab)) return;
+    struct Out { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
+    // Deferred: closing the tab destroys the button whose release event is still being handled.
+    g_idle_add(+[](gpointer d) -> gboolean {
+        auto* o = static_cast<Out*>(d);
+        if (o->alive && o->alive->load() && o->app->tab_alive(o->tab)) o->app->open_tab_in_new_window(o->tab);
+        delete o;
+        return 0;
+    }, new Out{this, tab, app_alive_flag()});
+}
+
+// Opens `tab`'s page in a new window and closes it here (never the last tab: then the window just gets a copy).
+// Tor tabs stay: the new window starts without session privacy controls and would show the real address.
+void BrowserApp::open_tab_in_new_window(BrowserTab* tab) {
+    if (!tab_alive(tab)) return;
+    if (tab->tor_enabled || config_.tor_whole_browser) {
+        show_status_toast("Tor tabs stay in this window.", 4000);
+        return;
+    }
+    const std::string url = tab->uri.empty() ? std::string("horeyeus://home/") : tab->uri;
+    if (!spawn_browser_window(url)) {
+        show_status_toast("Could not open a new window.", 5000);
+        return;
+    }
+    show_status_toast("Opened in a new window", 4000);
+    if (tabs_.size() > 1) close_tab(tab);
 }
 
 void BrowserApp::cycle_tab(int delta) {
@@ -4188,6 +4446,7 @@ void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
     if (app_alive_flag()) app_alive_flag()->store(false);
     if(app->toast_source_id_) {g_source_remove(app->toast_source_id_);app->toast_source_id_=0;}
     app->toast_bar_=nullptr;
+    if (app->tab_drag_.ghost) { gtk_widget_destroy(app->tab_drag_.ghost); app->tab_drag_.ghost = nullptr; }
     if(app->shutdown_timer_id_) {g_source_remove(app->shutdown_timer_id_);app->shutdown_timer_id_=0;}
     app->tor_.stop_managed_tor();
     app->privacy_.shutdown_and_delete_cache();
@@ -4497,7 +4756,8 @@ void BrowserApp::on_url_activate(GtkEntry* entry, gpointer data) {
     static_cast<BrowserApp*>(data)->navigate_typed(txt ? txt : "");
 }
 
-// Typing in the address bar: visited pages that match, then similar earlier searches (history_suggest.hpp).
+// Typing in the address bar: past searches, visited pages, bookmarks, then recommended searches when nothing
+// else matches (suggest_combined in history_suggest.hpp, same rule as the start page).
 // Text the browser sets itself (the entry is not focused then) recommends nothing.
 void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
@@ -4505,8 +4765,13 @@ void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
     gtk_list_store_clear(app->url_suggestions_);
     if (!gtk_widget_has_focus(reinterpret_cast<GtkWidget*>(entry))) return;
     const gchar* txt = gtk_entry_get_text(entry);
-    for (const auto& s : suggest_for_address_bar(app->privacy_.history(), txt ? txt : "", 8)) {
-        const std::string label = s.search ? "\xE2\x8C\x95  " + s.label : s.label;  // ⌕ marks a search
+    std::vector<SuggestBookmark> marks;
+    for (const auto& b : app->bookmarks_.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
+    for (const auto& s : suggest_combined(app->privacy_.history(), marks, txt ? txt : "", 8)) {
+        // Marks: ⌕ past search, ★ bookmark, ✦ recommended search; visited pages show their address.
+        const char* mark = s.kind == SuggestKind::Past ? "\xE2\x8C\x95  " : s.kind == SuggestKind::Bookmark ? "\xE2\x98\x85  "
+                           : s.kind == SuggestKind::Recommended ? "\xE2\x9C\xA6  " : "";
+        const std::string label = std::string(mark) + s.label;
         GtkTreeIter iter{};
         gtk_list_store_insert_with_values(app->url_suggestions_, &iter, -1, 0, label.c_str(), 1, s.value.c_str(), -1);
     }

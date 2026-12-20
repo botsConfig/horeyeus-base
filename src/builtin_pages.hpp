@@ -7,6 +7,7 @@
 #include "keybinds.hpp"
 #include "site_modes.hpp"
 #include "extensions_manager.hpp"
+#include "history_suggest.hpp"
 #include "notes_page.hpp"
 #include "navigation.hpp"
 #include "page_style.hpp"
@@ -621,6 +622,115 @@ document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isC
 )HOME";
 }
 
+
+// ===== Start page search suggestions =====
+// The ranking rule is documented once in history_suggest.hpp ("ONE RULE") and mirrored in
+// home_suggest_script() below. Data is embedded at build time (nothing is fetched while typing).
+inline std::string home_suggest_data_json(const BookmarkManager& bm, const PrivacyManager* pm) {
+    std::vector<SuggestBookmark> marks;
+    for (const auto& b : bm.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
+    static const std::vector<std::string> none;
+    const std::vector<SuggestEntry> entries = suggest_entries(pm ? pm->history() : none, marks, 500);
+    std::string j = "[";
+    bool first = true;
+    for (const auto& e : entries) {
+        const char* t = e.kind == SuggestKind::Past ? "past" : e.kind == SuggestKind::Page ? "page"
+                        : e.kind == SuggestKind::Bookmark ? "bookmark" : "rec";
+        if (!first) j += ",";
+        first = false;
+        j += "{\"k\":" + ExtensionsManager::js_string_literal(e.key) + ",\"l\":" + ExtensionsManager::js_string_literal(e.label) +
+             ",\"v\":" + ExtensionsManager::js_string_literal(e.value) + ",\"t\":\"" + t + "\"";
+        if (!e.url_key.empty()) j += ",\"u\":" + ExtensionsManager::js_string_literal(e.url_key);
+        j += "}";
+    }
+    return j + "]";
+}
+
+inline const char* home_suggest_css() {
+    return R"SUGG(
+.sugg{position:absolute;left:0;right:0;top:calc(100% + 8px);z-index:20;margin:0;padding:6px;list-style:none;text-align:left;max-height:380px;overflow:auto;background:var(--panel,var(--bar));border:1px solid var(--border,var(--strong));border-radius:var(--r-card,12px);box-shadow:0 8px 24px rgba(0,0,0,.28);visibility:hidden;opacity:0;transform:translateY(-4px);pointer-events:none;transition:opacity 120ms ease-out,transform 120ms ease-out,visibility 120ms}
+.sugg.open{visibility:visible;opacity:1;transform:none;pointer-events:auto}
+.sugg-h{padding:8px 10px 2px;font-size:11px;color:var(--muted)}
+.sugg .item{display:block;margin:0;padding:8px 10px;border-radius:var(--r-ctl,8px);font-size:13px;color:var(--fg);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sugg .item:hover,.sugg .item.active{background:var(--bar)}
+.search-box{position:relative}
+@media (prefers-reduced-motion:reduce){.sugg{transition:none;transform:none}}
+)SUGG";
+}
+
+inline const char* home_suggest_markup() {
+    return "<ul class=\"sugg card\" id=\"q-sugg\" role=\"listbox\" aria-label=\"Search suggestions\"></ul>";
+}
+
+inline const char* home_suggest_script() {
+    return R"SUGG(
+document.addEventListener('DOMContentLoaded',()=>{
+const input=document.getElementById('q'),box=document.getElementById('q-sugg');
+if(!input||!box||typeof SUGGEST_DATA==='undefined')return;
+const WS=/[ \t\n\r\f\v]+/g,WSE=/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g;
+const GROUPS=[['past','Past searches',3],['page','Pages',3],['bookmark','Bookmarks',2]];
+function low(s){return s.replace(/[A-Z]/g,c=>c.toLowerCase());}
+function urlKey(s){s=low(s);if(s.startsWith('https://'))s=s.slice(8);else if(s.startsWith('http://'))s=s.slice(7);if(s.startsWith('www.'))s=s.slice(4);return s;}
+function isWord(c){return (c>=48&&c<=57)||(c>=65&&c<=90)||(c>=97&&c<=122)||c>=128;}
+function rank(h,n){if(!n)return 0;let p=h.indexOf(n);if(p<0)return 0;if(p===0)return 3;for(;p>=0;p=h.indexOf(n,p+1)){if(!isWord(h.charCodeAt(p-1)))return 2;}return 1;}
+function looksAddr(t){return t.indexOf(' ')<0&&(t.indexOf('://')>=0||t.indexOf('.')>=0||t.indexOf('/')>=0||t.indexOf(':')>=0);}
+function byRank(a,b){return b[0]-a[0];}
+function suggest(typed,max){
+ const t=low(typed).replace(WSE,'').replace(WS,' ');
+ if(!t||t.length>256)return [];
+ const u=urlKey(t),by={past:[],page:[],bookmark:[],rec:[]};
+ for(const e of SUGGEST_DATA){let r=0;
+  if(e.t==='past')r=e.k===t?0:rank(e.k,t);
+  else if(e.t==='page')r=rank(e.k,u);
+  else if(e.t==='bookmark')r=Math.max(rank(e.k,t),rank(e.u||'',u));
+  else r=rank(e.k,t);
+  if(r>0)by[e.t].push([r,e]);}
+ for(const k in by)by[k].sort(byRank);
+ const real=by.past.length+by.page.length+by.bookmark.length;
+ if(!real){
+  if(by.rec.length)return by.rec.slice(0,Math.min(max,6)).map(x=>x[1]);
+  if(t.indexOf(' ')>=0||looksAddr(t))return [];
+  return SUGGEST_DATA.filter(e=>e.t==='rec').slice(0,Math.min(max,6));}
+ const take=GROUPS.map(g=>Math.min(by[g[0]].length,g[2]));
+ let used=take[0]+take[1]+take[2];
+ for(let k=2;k>=0&&used>max;k--){const cut=Math.min(take[k],used-max);take[k]-=cut;used-=cut;}
+ for(let k=0;k<3&&used<max;k++){const extra=Math.min(max-used,by[GROUPS[k][0]].length-take[k]);take[k]+=extra;used+=extra;}
+ const out=[];
+ GROUPS.forEach((g,k)=>by[g[0]].slice(0,take[k]).forEach(x=>out.push(x[1])));
+ return out;
+}
+const TITLES={past:'Past searches',page:'Pages',bookmark:'Bookmarks',rec:'Recommended'};
+let rows=[],active=-1;
+function close(){box.classList.remove('open');input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;}
+function mark(){box.querySelectorAll('.item').forEach((li,i)=>{const on=i===active;li.classList.toggle('active',on);li.setAttribute('aria-selected',String(on));if(on){input.setAttribute('aria-activedescendant',li.id);li.scrollIntoView({block:'nearest'});}});if(active<0)input.removeAttribute('aria-activedescendant');}
+function choose(i){const e=rows[i];if(!e)return;input.value=e.v;close();goSearch();}
+function render(){
+ rows=suggest(input.value,8);box.textContent='';
+ if(!rows.length){close();return;}
+ let last='';
+ rows.forEach((e,i)=>{
+  if(e.t!==last){last=e.t;const h=document.createElement('li');h.className='sugg-h';h.setAttribute('role','presentation');h.textContent=TITLES[e.t];box.appendChild(h);}
+  const li=document.createElement('li');li.className='item';li.id='q-sugg-'+i;li.setAttribute('role','option');li.setAttribute('aria-selected','false');li.textContent=e.l;
+  li.addEventListener('mousedown',ev=>{ev.preventDefault();choose(i);});
+  li.addEventListener('mousemove',()=>{if(active!==i){active=i;mark();}});
+  box.appendChild(li);});
+ active=-1;box.classList.add('open');input.setAttribute('aria-expanded','true');
+}
+input.setAttribute('role','combobox');input.setAttribute('aria-autocomplete','list');input.setAttribute('aria-controls','q-sugg');input.setAttribute('aria-expanded','false');
+input.addEventListener('input',render);
+input.addEventListener('blur',()=>setTimeout(close,120));
+input.addEventListener('keydown',e=>{
+ const open=box.classList.contains('open');
+ if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+  if(!open){if(input.value.trim())render();if(!box.classList.contains('open'))return;e.preventDefault();return;}
+  e.preventDefault();const n=rows.length;active=e.key==='ArrowDown'?(active+1)%n:(active<=0?n-1:active-1);mark();
+ }else if(e.key==='Enter'){if(open&&active>=0){e.preventDefault();choose(active);}}
+ else if(e.key==='Escape'){if(open){e.preventDefault();e.stopPropagation();close();}}
+});
+});
+)SUGG";
+}
+
 // ===== Developer beta start page layouts (dock / centered / cards / hud / panels) =====
 inline std::string beta_icon_svg(const std::string& name, int px = 18, const std::string& cls = "i") {
     static const std::vector<std::pair<const char*, const char*>> kPaths = {
@@ -777,7 +887,7 @@ inline std::string beta_home_search_html(const UserConfig& cfg) {
       << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
       << "<span class=\"s-ic\">" << "<svg class=\"i\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M16 16l5 5\"/></svg>" << "</span>"
       << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Search or enter a web address\">"
-      << "<button class=\"go\" type=\"submit\">Go &rarr;</button></form><div class=\"engines\"><span class=\"eng-l\">Search with</span>";
+      << "<button class=\"go\" type=\"submit\">Go &rarr;</button>" << home_suggest_markup() << "</form><div class=\"engines\"><span class=\"eng-l\">Search with</span>";
     for (const auto& [key, label] : std::vector<std::pair<std::string, std::string>>{
              {"ddg", "DuckDuckGo"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
              {"brave", "Brave"}, {"startpage", "Startpage"}}) {
@@ -1054,10 +1164,12 @@ body{background-image:radial-gradient(880px 420px at 78% 12%,color-mix(in srgb,v
 .dlp-card{border-radius:20px}.dlp-card input,.dlp-row button{border-radius:10px}
 @media(prefers-reduced-motion:reduce){.workspace-card{transition:none}.workspace-card:hover{transform:none}}
 )CSS";
+    out << home_suggest_css();
     out << "</style><script>"
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
-        << home_page_script_body() << beta_home_dock_script()
+        << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
+        << home_page_script_body() << beta_home_dock_script() << home_suggest_script()
         << "</script></head><body class=\"layout-" << layout << "\">";
 
     const std::string brand = beta_home_brand_html();
@@ -1142,10 +1254,11 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 @media(max-width:640px){.home-top,.home-main,.home-foot{padding-left:16px;padding-right:16px}.hero h1{font-size:28px}}
 @media (prefers-reduced-motion:no-preference){.eng-menu{animation:eng-in var(--ease-pop) ease-out}@keyframes eng-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}.eng-opt,.go,.eng-badge{transition:background-color var(--ease-hover) ease-out,color var(--ease-hover) ease-out,filter var(--ease-hover) ease-out}}
 )HOME"
-        << "</style><script>"
+        << home_suggest_css() << "</style><script>"
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
-        << home_page_script_body()
+        << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
+        << home_page_script_body() << home_suggest_script()
         << R"HOME(
 function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
 document.addEventListener('click',e=>{const d=document.getElementById('eng');if(d&&d.open&&!d.contains(e.target))d.open=false;});
@@ -1182,7 +1295,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
     out << "</div></details>"
         << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
         << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Search or enter a web address\">"
-        << "<button class=\"go\" type=\"submit\" aria-label=\"Search\">&rarr;</button></form>"
+        << "<button class=\"go\" type=\"submit\" aria-label=\"Search\">&rarr;</button>" << home_suggest_markup() << "</form>"
         << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>";
 
     // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).

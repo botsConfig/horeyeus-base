@@ -187,7 +187,8 @@ enum GtkPositionType : int {
 };
 
 enum GtkWindowType : int {
-    GTK_WINDOW_TOPLEVEL = 0
+    GTK_WINDOW_TOPLEVEL = 0,
+    GTK_WINDOW_POPUP = 1
 };
 
 enum GtkOrientation : int {
@@ -804,5 +805,16 @@ void gtk_widget_set_opacity(GtkWidget* widget, double opacity);
 GType gtk_menu_shell_get_type(void);
 gboolean g_type_check_instance_is_a(gpointer instance, GType iface_type);
 void gtk_widget_set_no_show_all(GtkWidget* widget, gboolean no_show_all);
+
+// ==================== Tab drag (reorder / pull out into a new window) ====================
+constexpr gint GDK_BUTTON1_MOTION_MASK = 1 << 5;
+constexpr guint GDK_BUTTON1_MASK = 1u << 8;
+gboolean gdk_event_get_coords(const GdkEvent* event, double* x_win, double* y_win);
+gboolean gdk_event_get_root_coords(const GdkEvent* event, double* x_root, double* y_root);
+gboolean gtk_widget_translate_coordinates(GtkWidget* src_widget, GtkWidget* dest_widget,
+                                          gint src_x, gint src_y, gint* dest_x, gint* dest_y);
+GtkOrientation gtk_orientable_get_orientation(GtkOrientable* orientable);
+void gtk_window_move(GtkWindow* window, gint x, gint y);
+const gchar* gtk_label_get_text(GtkLabel* label);
 
 } // extern "C"

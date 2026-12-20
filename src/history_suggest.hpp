@@ -244,4 +244,203 @@ inline std::vector<AddressSuggestion> suggest_for_address_bar(const std::vector<
     return out;
 }
 
+// ---- Combined suggestions: past searches, pages, bookmarks, recommended -----------------------------
+//
+// ONE RULE, written here once and mirrored line for line in the start page script (builtin_pages.hpp,
+// home_suggest_script) -- change both together.
+//   needle  = typed text, trimmed, whitespace collapsed, ASCII lower-case (over 256 bytes: nothing).
+//   url key = needle without "http(s)://" and "www." (history_match_key); used against page and bookmark addresses.
+//   rank    = 3 when the haystack starts with the needle, 2 when it occurs at the start of a word (the
+//             character before is not a letter/digit), 1 when it occurs anywhere, 0 when it does not.
+//   past search: rank(lower-case query, needle); the exact typed search is not repeated back.
+//   page:        rank(url key, url key of needle).
+//   bookmark:    the better of rank(lower-case title, needle) and rank(url key, url key of needle).
+//   recommended: rank(starter query, needle); only used when nothing else matched. If no starter matches
+//                either, all of them are shown, but only for a single word that does not look like an
+//                address (no space, and none of "://", ".", "/", ":"); a multi-word search is left alone.
+//   Within a kind: higher rank first, then most recent first. Kinds are listed Past, Pages, Bookmarks
+//   (Recommended alone). Per-kind share of the 8 rows is 3 / 3 / 2; a share a kind does not use goes to
+//   the next kinds in that order. Nothing here talks to the network: only history and bookmarks are read.
+enum class SuggestKind { Past, Page, Bookmark, Recommended };
+
+struct Suggestion {
+    SuggestKind kind = SuggestKind::Page;
+    std::string label;  // what is shown
+    std::string value;  // what is opened/searched
+};
+
+struct SuggestBookmark {
+    std::string url;
+    std::string title;
+};
+
+// A candidate row: `key` is the lower-case match text, `url_key` (bookmarks only) the address match text.
+struct SuggestEntry {
+    SuggestKind kind = SuggestKind::Page;
+    std::string key;
+    std::string url_key;
+    std::string label;
+    std::string value;
+};
+
+inline const std::vector<std::string>& suggest_recommended_queries() {
+    static const std::vector<std::string> q = {"weather today", "latest news", "translate text", "currency converter",
+                                               "world clock", "open source software"};
+    return q;
+}
+
+inline bool suggest_is_alnum_byte(unsigned char c) { return std::isalnum(c) != 0 || c >= 0x80; }
+
+inline std::string suggest_ascii_lower(const std::string& s) {
+    std::string o;
+    o.reserve(s.size());
+    for (unsigned char c : s) o += (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : static_cast<char>(c);
+    return o;
+}
+
+// Trimmed, whitespace-collapsed, ASCII lower-case.
+inline std::string suggest_normalize(const std::string& typed) {
+    std::string o;
+    bool space = false;
+    for (unsigned char c : typed) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') { space = !o.empty(); continue; }
+        if (space) { o += ' '; space = false; }
+        o += (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : static_cast<char>(c);
+    }
+    return o;
+}
+
+// "https://www.Example.org/a" -> "example.org/a" (ASCII lower-case only, same as the start page script).
+inline std::string suggest_url_key(const std::string& s) {
+    std::string k = suggest_ascii_lower(s);
+    if (k.rfind("https://", 0) == 0) k.erase(0, 8);
+    else if (k.rfind("http://", 0) == 0) k.erase(0, 7);
+    if (k.rfind("www.", 0) == 0) k.erase(0, 4);
+    return k;
+}
+
+// 3 = starts with, 2 = starts a word, 1 = contains, 0 = no match.
+inline int suggest_rank(const std::string& hay, const std::string& needle) {
+    if (needle.empty()) return 0;
+    size_t p = hay.find(needle);
+    if (p == std::string::npos) return 0;
+    if (p == 0) return 3;
+    for (; p != std::string::npos; p = hay.find(needle, p + 1)) {
+        if (!suggest_is_alnum_byte(static_cast<unsigned char>(hay[p - 1]))) return 2;
+    }
+    return 1;
+}
+
+inline bool suggest_looks_like_address(const std::string& t) {
+    if (t.find(' ') != std::string::npos) return false;
+    return t.find("://") != std::string::npos || t.find('.') != std::string::npos || t.find('/') != std::string::npos ||
+           t.find(':') != std::string::npos;
+}
+
+// Candidate rows for the start page and the address bar, most recent first inside each kind: bookmarks
+// (newest saved first, at most 100), then the history newest first with repeated searches/pages folded.
+// `history` is oldest first (PrivacyManager); `bookmarks` is in saved order. At most `limit` rows plus the
+// recommended starters, which are always appended last.
+inline std::vector<SuggestEntry> suggest_entries(const std::vector<std::string>& history,
+                                                 const std::vector<SuggestBookmark>& bookmarks, size_t limit = 500) {
+    std::vector<SuggestEntry> out;
+    std::unordered_map<std::string, int> seen;  // "b|url" / "p|url" / "s|query"
+    size_t nb = 0;
+    for (size_t i = bookmarks.size(); i-- > 0 && nb < 100 && out.size() < limit;) {
+        const SuggestBookmark& b = bookmarks[i];
+        if (!is_history_web_url(b.url) || b.url.size() > 2048 || b.title.size() > 512) continue;
+        if (!seen.emplace("b|" + b.url, 1).second) continue;
+        SuggestEntry e;
+        e.kind = SuggestKind::Bookmark;
+        e.label = b.title.empty() ? b.url : b.title;
+        e.key = suggest_ascii_lower(b.title.empty() ? b.url : b.title);
+        e.url_key = suggest_url_key(b.url);
+        e.value = b.url;
+        out.push_back(std::move(e));
+        ++nb;
+    }
+    for (size_t i = history.size(); i-- > 0 && out.size() < limit;) {
+        const std::string& url = history[i];
+        if (!is_history_web_url(url) || url.size() > 2048) continue;
+        const std::string q = search_query_from_url(url);
+        SuggestEntry e;
+        if (!q.empty()) {
+            e.kind = SuggestKind::Past;
+            e.key = suggest_ascii_lower(q);
+            if (!seen.emplace("s|" + e.key, 1).second) continue;
+            e.label = q;
+            e.value = q;
+        } else {
+            if (seen.count("b|" + url) || !seen.emplace("p|" + url, 1).second) continue;
+            e.kind = SuggestKind::Page;
+            e.key = suggest_url_key(url);
+            e.label = url;
+            e.value = url;
+        }
+        out.push_back(std::move(e));
+    }
+    for (const std::string& q : suggest_recommended_queries()) {
+        SuggestEntry e;
+        e.kind = SuggestKind::Recommended;
+        e.key = suggest_ascii_lower(q);
+        e.label = q;
+        e.value = q;
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+// The rows to show for what is typed (rules above). `entries` come from suggest_entries().
+inline std::vector<Suggestion> suggest_rank_entries(const std::vector<SuggestEntry>& entries, const std::string& typed,
+                                                    size_t max = 8) {
+    const std::string t = suggest_normalize(typed);
+    if (t.empty() || t.size() > 256 || max == 0) return {};
+    const std::string u = suggest_url_key(t);
+    struct Hit { int rank; const SuggestEntry* e; };
+    std::vector<Hit> by[4];
+    for (const SuggestEntry& e : entries) {
+        int r = 0;
+        switch (e.kind) {
+            case SuggestKind::Past: r = e.key == t ? 0 : suggest_rank(e.key, t); break;
+            case SuggestKind::Page: r = suggest_rank(e.key, u); break;
+            case SuggestKind::Bookmark: r = std::max(suggest_rank(e.key, t), suggest_rank(e.url_key, u)); break;
+            case SuggestKind::Recommended: r = suggest_rank(e.key, t); break;
+        }
+        if (r > 0) by[static_cast<int>(e.kind)].push_back(Hit{r, &e});
+    }
+    for (auto& v : by) std::stable_sort(v.begin(), v.end(), [](const Hit& a, const Hit& b) { return a.rank > b.rank; });
+    std::vector<Suggestion> out;
+    auto push = [&](const Hit& h) { out.push_back(Suggestion{h.e->kind, h.e->label, h.e->value}); };
+    const size_t total_real = by[0].size() + by[1].size() + by[2].size();
+    if (total_real == 0) {
+        if (!by[3].empty()) {
+            for (const Hit& h : by[3]) if (out.size() < std::min<size_t>(max, 6)) push(h);
+        } else if (t.find(' ') == std::string::npos && !suggest_looks_like_address(t)) {
+            for (const SuggestEntry& e : entries) {
+                if (e.kind == SuggestKind::Recommended && out.size() < std::min<size_t>(max, 6))
+                    out.push_back(Suggestion{e.kind, e.label, e.value});
+            }
+        }
+        return out;
+    }
+    size_t take[3] = {0, 0, 0};
+    const size_t quota[3] = {3, 3, 2};
+    size_t used = 0;
+    for (int k = 0; k < 3; ++k) { take[k] = std::min(by[k].size(), quota[k]); used += take[k]; }
+    if (used > max) { for (int k = 2; k >= 0 && used > max; --k) { const size_t cut = std::min(take[k], used - max); take[k] -= cut; used -= cut; } }
+    for (int k = 0; k < 3 && used < max; ++k) {
+        const size_t extra = std::min(max - used, by[k].size() - take[k]);
+        take[k] += extra;
+        used += extra;
+    }
+    for (int k = 0; k < 3; ++k) for (size_t i = 0; i < take[k]; ++i) push(by[k][i]);
+    return out;
+}
+
+inline std::vector<Suggestion> suggest_combined(const std::vector<std::string>& history,
+                                                const std::vector<SuggestBookmark>& bookmarks, const std::string& typed,
+                                                size_t max = 8) {
+    return suggest_rank_entries(suggest_entries(history, bookmarks), typed, max);
+}
+
 } // namespace horeyeus
