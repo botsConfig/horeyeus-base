@@ -84,7 +84,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         << "<section class=\"card\"><h2>Session downloads (" << downloads.size() << ")</h2>";
 
     if (downloads.empty()) {
-        out << "<p class=\"muted\">No downloads yet in this session. Any file downloaded while browsing appears here automatically with live progress and folder location.</p>";
+        out << "<div class=\"empty\"><p class=\"empty-title\">No downloads yet</p><p class=\"muted\">Files you download while browsing show up here with live progress and their folder.</p></div>";
     } else {
         for (auto it = downloads.rbegin(); it != downloads.rend(); ++it) {
             const auto& d = *it;
@@ -142,7 +142,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         << "<span class=\"badge\" id=\"hist-cnt\">" << history_urls.size() << " entries</span></div>";
 
     if (history_urls.empty()) {
-        out << "<p class=\"muted\">No standard session history entries yet.</p>";
+        out << "<div class=\"empty\"><p class=\"empty-title\">No history yet</p><p class=\"muted\">Pages you visit show up here.</p></div>";
     } else {
         for (auto it = history_urls.rbegin(); it != history_urls.rend(); ++it) {
             const std::string safe_u = normalize_browser_input(*it, cfg);
@@ -303,7 +303,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
     if (!load_error.empty()) {
         out << "<p class=\"muted\">Could not read the passkey store: " << extra_html_escape(load_error) << "</p>";
     } else if (entries.empty()) {
-        out << "<p class=\"muted\">No passkeys yet. When a site offers &ldquo;Sign in with a passkey&rdquo;, Prowseir Passkeys creates one here " << empty_hint << ".</p>";
+        out << "<div class=\"empty\"><p class=\"muted\">No passkeys yet. When a site offers &ldquo;Sign in with a passkey&rdquo;, Prowseir Passkeys creates one here " << empty_hint << ".</p></div>";
     } else {
         for (const auto& e : entries) {
             char when[32] = "unknown";

@@ -222,7 +222,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#tab-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         // Default tab look: a 32px pill row; the active tab gets the card colour and a 2px accent indicator.
         << ".tab-item { background-color: transparent; background-image: none; border: 1px solid transparent; border-radius: " << px(8)
-        << "px; margin: " << px(2) << "px " << px(2) << "px " << px(2) << "px 0px; min-height: " << px(32) << "px; }\n"
+        << "px; margin: 0px " << px(2) << "px 0px 0px; min-height: " << px(36) << "px; }\n"
         << ".tab-item:hover { background-color: " << card << "; }\n"
         << ".tab-item.tab-active { background-color: " << card << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
         // Status dot instead of a coloured border: isolated (info), Tor, split screen (ok).
@@ -240,15 +240,15 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#split-container { border-left: 2px solid " << accent << "; background-color: " << bg << "; }\n"
         << "#ext-dialog { background-color: " << panel << "; color: " << fg << "; padding: 14px; border: 1px solid " << border << "; }\n"
         << ".tab-btn { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: 0px " << px(8)
-        << "px; min-height: " << px(30) << "px; font-weight: 500; }\n"
+        << "px; min-height: " << px(34) << "px; font-weight: 500; }\n"
         << ".tab-item.tab-active .tab-btn { color: " << fg << "; font-weight: 600; }\n"
         << ".tab-btn:hover { color: " << fg << "; }\n"
         // Close button: always laid out (44px wide target), visible on hover and on the active tab.
         << ".tab-close { background-color: transparent; background-image: none; color: " << muted << "; border: none; border-radius: " << px(8)
-        << "px; padding: 0px; min-width: " << px(44) << "px; min-height: " << px(30) << "px; opacity: 0; }\n"
+        << "px; padding: 0px; min-width: " << px(44) << "px; min-height: " << px(34) << "px; opacity: 0; }\n"
         << ".tab-item:hover .tab-close, .tab-item.tab-active .tab-close { opacity: 1; }\n"
         << ".tab-close:hover { background-color: " << border << "; color: " << fg << "; }\n"
-        << "#home-bar { background-color: " << bg << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
+        << "#home-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
         << ".plain-btn:disabled { color: " << border << "; border-color: transparent; background-color: transparent; }\n"
@@ -258,17 +258,17 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".icon-btn:hover { background-color: " << card << "; }\n"
         << ".icon-btn:active, .icon-btn.panel-active, .icon-btn.dl-active { background-color: " << card << "; }\n"
         << ".icon-btn:disabled { color: " << border << "; background-color: transparent; }\n"
-        << "#tab-bar .icon-btn { min-height: " << px(32) << "px; }\n"
+        << "#tab-bar .icon-btn { min-height: " << px(36) << "px; }\n"
         << ".icon { min-width: " << px(20) << "px; min-height: " << px(20) << "px; }\n"
         << ".icon-sm { min-width: " << px(18) << "px; min-height: " << px(18) << "px; }\n"
         // Small count pill (privacy shield, downloads).
-        << ".badge { background-color: " << border << "; color: " << fg << "; border-radius: 999px; font-size: " << px(11) << "px; font-weight: 600; padding: 0px "
+        << ".badge { background-color: " << border << "; color: " << fg << "; border-radius: 999px; font-size: " << px(12) << "px; font-weight: 600; padding: 0px "
         << px(6) << "px; min-height: " << px(16) << "px; min-width: " << px(16) << "px; margin: 0px 0px 0px " << px(2) << "px; }\n"
         << ".bm-on { color: " << fg << "; }\n"
         << ".bm-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
         // Three-dots menu: one scrollable list of grouped rows (icon, label, shortcut or switch).
-        << ".menu-group-lbl { color: " << muted << "; font-size: " << px(11) << "px; font-weight: 600; padding: " << px(10) << "px " << px(10) << "px " << px(4) << "px " << px(10) << "px; }\n"
+        << ".menu-group-lbl { color: " << muted << "; font-size: " << px(12) << "px; font-weight: 600; padding: " << px(10) << "px " << px(10) << "px " << px(4) << "px " << px(10) << "px; }\n"
         << ".menu-row { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; border-radius: " << px(8)
         << "px; padding: 0px " << px(10) << "px; min-height: " << px(36) << "px; }\n"
         << ".menu-row:hover { background-color: " << card << "; }\n"
@@ -286,13 +286,13 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".toggle-on { background-color: " << ok << "; color: " << on_ok << "; border-color: " << ok << "; }\n"
         << ".toggle-tor { background-color: " << tor << "; color: " << on_tor << "; border-color: " << tor << "; }\n"
         << ".toggle-warn { background-color: " << danger << "; color: " << on_danger << "; border-color: " << danger << "; }\n"
-        << "#sec-badge { font-size: " << px(11) << "px; font-weight: 600; padding: " << px(2) << "px " << px(8) << "px; border: 1px solid transparent; border-radius: 999px; background-color: " << card << "; color: " << muted << "; }\n"
+        << "#sec-badge { font-size: " << px(12) << "px; font-weight: 600; padding: " << px(2) << "px " << px(8) << "px; border: 1px solid transparent; border-radius: 999px; background-color: " << card << "; color: " << muted << "; }\n"
         << ".sec-https { color: " << muted << "; }\n"
         << ".sec-local { color: " << muted << "; }\n"
         << ".sec-http { color: " << on_danger << "; background-color: " << danger << "; }\n"
-        << "#url-entry { background-color: " << card << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: 999px; padding: " << px(5) << "px " << px(16) << "px; min-height: " << px(36) << "px; }\n"
+        << "#url-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: 999px; padding: " << px(5) << "px " << px(16) << "px; min-height: " << px(36) << "px; }\n"
         // Focus ring: the one accent on the address bar.
-        << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; box-shadow: 0px 0px 0px " << px(3) << "px alpha(" << accent << ", 0.25); }\n"
+        << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; box-shadow: inset 0px 0px 0px 1px " << accent << "; }\n"
         // Address text: Inter 15/500 (the chrome face, one step larger).
         << "#url-entry { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(15)
         << "px; font-weight: 500; min-height: " << px(36) << "px; }\n"
@@ -306,7 +306,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".panel-title { color: " << accent << "; font-weight: bold; font-size: " << px(13) << "px; }\n"
         << ".panel-summary { color: " << fg << "; background-color: " << card << "; border: 1px solid " << border << "; padding: " << px(8) << "px; font-size: " << px(12) << "px; }\n"
         << ".panel-meta { color: " << muted << "; font-size: " << px(12) << "px; }\n"
-        << ".theme-pill { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; font-size: " << px(11) << "px; font-weight: bold; }\n"
+        << ".theme-pill { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; font-size: " << px(12) << "px; font-weight: bold; }\n"
         << ".theme-pill:hover, .theme-pill.theme-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "#find-bar { background-color: " << bar << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#find-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(3) << "px " << px(8) << "px; }\n"
@@ -319,11 +319,11 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".switch-card.switch-sel, .switch-card:hover { border-color: " << accent << "; }\n"
         << "#site-bar { background-color: " << card << "; border-bottom: 2px solid " << accent << "; padding: " << px(5) << "px " << px(8) << "px; }\n"
         << "#site-bar-lbl { color: " << fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
-        << "#site-bar-noask { color: " << muted << "; font-size: " << px(11) << "px; }\n"
+        << "#site-bar-noask { color: " << muted << "; font-size: " << px(12) << "px; }\n"
         << "#cmd-bar { background-color: " << bg << "; border-top: 2px solid " << accent << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#cmd-prefix { color: " << accent << "; font-weight: bold; font-size: " << px(15) << "px; padding-right: 4px; }\n"
         << "#cmd-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: none; padding: 2px 4px; font-weight: bold; }\n"
-        << "#cmd-hint { color: " << muted << "; font-size: " << px(11) << "px; }\n"
+        << "#cmd-hint { color: " << muted << "; font-size: " << px(12) << "px; }\n"
         << "#toast-bar { background-color: " << accent << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(10) << "px; }\n"
         << "#toast-lbl { color: " << accent_fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "scrollbar slider { background-color: " << border << "; min-width: 6px; min-height: 6px; }\n"

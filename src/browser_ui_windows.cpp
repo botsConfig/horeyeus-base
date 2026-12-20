@@ -349,6 +349,7 @@ struct BrowserApp::Impl {
     HFONT mono_font = nullptr;
     HFONT bold_font = nullptr;
     HFONT url_font = nullptr;   // address bar: rounder, larger face
+    HFONT tab_font = nullptr; HFONT tab_font_active = nullptr;
     int url_text_h = 20;
     // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
     // Same tiers as Linux, in unscaled pixels of the window's client width.
@@ -361,7 +362,7 @@ struct BrowserApp::Impl {
         return out;
     }
     // Homebar geometry (shared by layout() and paint_main()).
-    int home_bar_h() const { return px(46); }
+    int home_bar_h() const { return px(52); }
     int tab_bar_h() const { return px(44); }  // tab strip: 44px hit areas (the visible pills are 36px)
     HBRUSH br_bg = nullptr;
     HBRUSH br_bar = nullptr;
@@ -450,12 +451,14 @@ struct BrowserApp::Impl {
         if (dpi <= 0) dpi = 96;
         const double sc = std::clamp(config.ui_scale, 0.75, 2.0);
         const int h = -static_cast<int>(std::lround(13.0 * sc * dpi / 96.0));
-        HFONT old_mono = mono_font, old_bold = bold_font, old_icon = icon_font, old_url = url_font;
+        HFONT old_mono = mono_font, old_bold = bold_font, old_icon = icon_font, old_url = url_font, old_tab = tab_font, old_tab_a = tab_font_active;
         mono_font = make_ui_font(h, FW_NORMAL);
         bold_font = make_ui_font(h, FW_BOLD);
         const int big_h = -static_cast<int>(std::lround(15.0 * sc * dpi / 96.0));
         const int icon_h = -static_cast<int>(std::lround(18.0 * sc * dpi / 96.0));
         url_font = make_face_font(big_h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
+        tab_font = make_face_font(h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
+        tab_font_active = make_face_font(h, FW_SEMIBOLD, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         // Segoe Fluent Icons (Windows 11), then Segoe MDL2 Assets (Windows 10): the same codepoints. Without either,
         // Segoe UI Symbol draws the old Unicode glyphs; a glyph that font lacks falls back to a text label.
         icon_font = make_face_font(icon_h, FW_NORMAL, {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"});
@@ -510,6 +513,8 @@ struct BrowserApp::Impl {
         }
         if (old_icon) DeleteObject(old_icon);
         if (old_url) DeleteObject(old_url);
+        if (old_tab) DeleteObject(old_tab);
+        if (old_tab_a) DeleteObject(old_tab_a);
         if (old_bg) DeleteObject(old_bg);
         if (old_bar) DeleteObject(old_bar);
         if (old_mono) DeleteObject(old_mono);
@@ -966,7 +971,7 @@ struct BrowserApp::Impl {
         for (int id : fit_hidden) if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, SW_HIDE);
         if (HWND c = GetDlgItem(hwnd, kIdShare)) ShowWindow(c, SW_HIDE);
         if (downloads.empty()) if (HWND c = GetDlgItem(hwnd, kIdDl)) ShowWindow(c, SW_HIDE);
-        const int tab_h = tab_bar_h(), home_h = home_bar_h(), btn_h = px(44), url_h = px(40), gap = px(4);
+        const int tab_h = tab_bar_h(), home_h = home_bar_h(), btn_h = px(44), url_h = px(36), gap = px(4);
         const int top_h = tab_h + home_h, bot_h = config.vim_mode_enabled ? 52 : 24;
         const int by = tab_h + (home_h - btn_h) / 2;
         const int uby = tab_h + (home_h - url_h) / 2;
@@ -1949,8 +1954,8 @@ struct BrowserApp::Impl {
             OffsetRect(&hit, dx, 0);
             const RECT pill{hit.left, hit.top + inset, hit.right, hit.bottom - inset};
             const COLORREF pill_bg = (active || hov) ? col.card : col.bar;
-            if (active) round_box(dc, pill, menu_radius(pill.bottom - pill.top), col.card, col.border, 1, col.bar);
-            else if (hov) round_box(dc, pill, menu_radius(pill.bottom - pill.top), col.card, col.card, 1, col.bar);
+            if (active) round_box(dc, pill, ctl_radius(pill.bottom - pill.top), col.card, col.card, 1, col.bar);
+            else if (hov) round_box(dc, pill, ctl_radius(pill.bottom - pill.top), col.card, col.card, 1, col.bar);
             if (active)  // 2px accent indicator along the bottom of the active pill
                 fill_rc(dc, RECT{pill.left + px(12), pill.bottom - px(2), pill.right - px(12), pill.bottom}, col.accent);
             int text_left = pill.left + px(12);
@@ -1964,11 +1969,11 @@ struct BrowserApp::Impl {
             const bool hc = (hover_tab == static_cast<int>(i) && hover_close && dragged < 0);
             const int cd = px(24);
             const RECT chip{(c.left + c.right - cd) / 2, (c.top + c.bottom - cd) / 2, (c.left + c.right + cd) / 2, (c.top + c.bottom + cd) / 2};
-            if (hc) round_box(dc, chip, ctl_radius(cd), col.danger, col.danger, 1, pill_bg);
-            draw_glyph(dc, L"\xE8BB", L"\x00D7", c, hc ? col.on_danger : (active ? col.fg : col.muted));
+            if (hc) round_box(dc, chip, ctl_radius(cd), col.border, col.border, 1, pill_bg);
+            draw_glyph(dc, L"\xE8BB", L"\x00D7", c, hc ? col.fg : (active ? col.fg : col.muted));
             std::string label = tabs[i]->title.empty() ? tabs[i]->url : tabs[i]->title;
             RECT tr{text_left, pill.top, c.left, pill.bottom};
-            draw_text_rc(dc, to_wide(label), tr, active ? col.fg : col.muted, active ? bold_font : mono_font,
+            draw_text_rc(dc, to_wide(label), tr, active ? col.fg : col.muted, active ? tab_font_active : tab_font,
                          DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         };
         for (size_t i = 0; i < tabs.size(); ++i)
@@ -2014,11 +2019,11 @@ struct BrowserApp::Impl {
             fill = col.bar;
             text = sec_kind == 1 ? col.ok : (sec_kind == 2 ? col.danger : col.muted);
         }
-        round_box(dc, r, ctl_radius(r.bottom - r.top), fill, fill, 1, col.bar);
-        HFONT font = bold_font;
-        std::wstring label = buf;
         const bool icon_btn = id == kIdBack || id == kIdFwd || id == kIdReload || id == kIdHome || id == kIdBookmark ||
                               id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu || id == kIdPrivacy || id == kIdExt;
+        round_box(dc, r, icon_btn ? corners::native_radius(config.corner_style, r.bottom - r.top) : ctl_radius(r.bottom - r.top), fill, fill, 1, col.bar);
+        HFONT font = bold_font;
+        std::wstring label = buf;
         if (icon_btn) {
             auto fb = btn_fallback.find(id);
             if (fb != btn_fallback.end()) {
@@ -2507,6 +2512,8 @@ BrowserApp::~BrowserApp() {
     if (impl_->bold_font) DeleteObject(impl_->bold_font);
     if (impl_->icon_font) DeleteObject(impl_->icon_font);
     if (impl_->url_font) DeleteObject(impl_->url_font);
+    if (impl_->tab_font) DeleteObject(impl_->tab_font);
+    if (impl_->tab_font_active) DeleteObject(impl_->tab_font_active);
     if (impl_->br_bg) DeleteObject(impl_->br_bg);
     if (impl_->br_bar) DeleteObject(impl_->br_bar);
     impl_->privacy.shutdown_and_delete_cache();
