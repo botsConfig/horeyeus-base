@@ -813,6 +813,10 @@ gboolean gdk_event_get_coords(const GdkEvent* event, double* x_win, double* y_wi
 gboolean gdk_event_get_root_coords(const GdkEvent* event, double* x_root, double* y_root);
 gboolean gtk_widget_translate_coordinates(GtkWidget* src_widget, GtkWidget* dest_widget,
                                           gint src_x, gint src_y, gint* dest_x, gint* dest_y);
+// Pointer position relative to the widget's allocation, computed by GTK (deprecated in GTK3 but present). Valid in
+// press, motion and release handlers, including under an implicit grab, unlike raw event coordinates.
+void gtk_widget_get_pointer(GtkWidget* widget, gint* x, gint* y);
+gboolean gtk_widget_get_realized(GtkWidget* widget);
 GtkOrientation gtk_orientable_get_orientation(GtkOrientable* orientable);
 void gtk_window_move(GtkWindow* window, gint x, gint y);
 const gchar* gtk_label_get_text(GtkLabel* label);
