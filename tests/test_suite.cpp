@@ -1058,6 +1058,21 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::build_account_page_html(acc, clean_cfg).find("@horus_dev") != std::string::npos &&
                   horeyeus::build_account_page_html(acc, clean_cfg).find("Karma: 42") != std::string::npos,
               "Account page should render active session username and karma");
+        {
+            // Redesign: every built-in page shares page_base_css (Inter, tokens) and never shouts in capitals.
+            const std::string shared_marker = "--font:Inter";
+            const std::string pages[] = {horeyeus::build_downloads_page_html(dls, clean_cfg),
+                                         horeyeus::build_history_page_html({"https://example.com"}, clean_cfg),
+                                         horeyeus::build_account_page_html(acc, clean_cfg),
+                                         horeyeus::build_reskins_page_html(clean_cfg, false)};
+            bool shared = true, no_caps = true;
+            for (const auto& pg : pages) {
+                shared = shared && pg.find(shared_marker) != std::string::npos;
+                no_caps = no_caps && pg.find("text-transform:uppercase") == std::string::npos;
+            }
+            CHECK(shared, "Downloads, history, account and reskins pages use the shared stylesheet");
+            CHECK(no_caps, "Built-in pages use sentence case, not text-transform:uppercase");
+        }
 
         // 4. Auto-Updating Launcher (horeyeus::updater)
         CHECK(horeyeus::updater::sha256_string("") ==

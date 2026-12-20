@@ -470,41 +470,35 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
     std::ostringstream o;
     o << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
       << "<title>" << (first_run ? "Choose your look" : "Reskins") << " // Prowseir</title><style>"
-      << ":root{--bg:" << pal.bg << ";--bar:" << pal.bar << ";--card:" << pal.card << ";--fg:" << pal.fg << ";--muted:" << pal.muted
-      << ";--border:" << pal.border << ";--strong:" << pal.strong << ";--accent:" << pal.accent << ";--afg:" << pal.accent_fg << ";--ok:" << pal.ok << ";}"
-      << "*{box-sizing:border-box}html{scroll-behavior:auto}body{margin:0;background:var(--bg);background-image:radial-gradient(860px 400px at 85% 0%,color-mix(in srgb," << pal.info << " 20%,transparent),transparent 65%);color:var(--fg);font:14px/1.5 'DejaVu Sans',system-ui,sans-serif;font-variant-numeric:tabular-nums}"
-      << ".wrap{max-width:1120px;margin:0 auto;padding:28px clamp(16px,4vw,40px) 120px}"
-      << "h1{margin:0 0 6px;font-size:28px;letter-spacing:-.5px}.lead{margin:0 0 22px;color:var(--muted);max-width:640px}"
-      << ".eyebrow{font:11px 'DejaVu Sans Mono',monospace;letter-spacing:1.6px;text-transform:uppercase;color:var(--accent);margin-bottom:10px}"
-      << "a{color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}"
-      << "fieldset{border:0;margin:0;padding:0;min-width:0}legend{padding:0}.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}"
+      << page_base_css(pal)
+      // The colour preview (JS, set on <html>) drives --afg; the shared sheet reads --accent-fg, so link them.
+      << ":root{--afg:" << pal.accent_fg << ";--accent-fg:var(--afg)}"
+      << ".wrap{max-width:1120px;padding-bottom:120px}"
+      << "fieldset{border:0;margin:0;padding:0;min-width:0}legend{padding:0}"
       << ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:16px}"
-      << ".rk-card{border:1px solid var(--border);background:var(--card);padding:16px;display:flex;flex-direction:column;gap:10px;border-radius:16px}"
+      << ".rk-card{background:var(--card);margin:0;display:flex;flex-direction:column;gap:12px}"
       << ".rk-card.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}"
-      << ".rk-card h2{margin:0;font-size:16px}.rk-card p{margin:0;color:var(--muted);font-size:12.5px;flex:1}"
-      << ".rk-sw{display:flex;height:14px;border:1px solid var(--border);border-radius:999px;overflow:hidden}.rk-sw i{flex:1}"
-      << ".rk-ctl{display:flex;gap:18px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:10px}"
-      << ".rk-ctl label,.vote label{display:flex;align-items:center;gap:7px;cursor:pointer}.rk-ctl label:has(:disabled){cursor:not-allowed;color:var(--muted)}"
-      << "input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:16px;height:16px;margin:0}"
-      << ".vote{border:1px solid var(--border);background:var(--card);padding:18px;margin-top:20px;border-radius:16px}.vote h2{margin:0 0 6px;font-size:16px}"
-      << ".vote .favs{display:flex;flex-wrap:wrap;gap:8px 22px;margin:10px 0 14px}.vote p{margin:8px 0;color:var(--muted);font-size:12.5px;max-width:720px}"
-      << ".vote .consent{font-weight:700}.vote[hidden],#votebody[hidden]{display:none}"
-      << ".btn{font:inherit;font-weight:700;padding:10px 20px;border:1px solid var(--border);background:var(--bg);color:var(--fg);cursor:pointer;border-radius:999px}"
-      << ".btn:hover{border-color:var(--accent)}.btn.pri{background:var(--accent);color:var(--afg);border-color:var(--accent)}.btn.sm{padding:6px 12px;font-size:12px}"
-      << ".actions{position:sticky;bottom:0;display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:14px 0;margin-top:18px;background:var(--bg);border-top:1px solid var(--border)}"
-      << "#status{color:var(--ok);font-size:13px}.note{color:var(--muted);font-size:12px;margin-top:14px}"
+      << ".rk-card>h2{margin:0}.rk-card p{margin:0;color:var(--muted);font-size:12px;flex:1}"
+      << ".rk-sw{display:flex;height:16px;border:1px solid var(--border);border-radius:999px;overflow:hidden}.rk-sw i{flex:1}"
+      << ".rk-ctl{display:flex;gap:16px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:12px}"
+      << ".rk-ctl label,.vote label{display:flex;align-items:center;gap:8px;cursor:pointer}.rk-ctl label:has(:disabled){cursor:not-allowed;color:var(--muted)}"
+      << ".vote{background:var(--card);margin:24px 0 0}.vote h2{font-size:18px}"
+      << ".vote .favs{display:flex;flex-wrap:wrap;gap:8px 24px;margin:12px 0 16px}.vote p{margin:8px 0;color:var(--muted);font-size:12px;max-width:720px}"
+      << ".vote .consent{font-weight:600}.vote[hidden],#votebody[hidden]{display:none}"
+      << ".actions.sticky{position:sticky;bottom:0;padding:16px 0;margin-top:24px;background:var(--bg);border-top:1px solid var(--border)}"
+      << "#status{color:var(--ok);font-size:13px}.note{color:var(--muted);font-size:12px;margin-top:16px}"
       << reskin_preview_css() << "</style></head><body><main class=\"wrap\">"
-      << "<div class=\"eyebrow\">Prowseir // by roman a. s. arco</div>"
+      << "<header class=\"page-head\"><div><span class=\"eyebrow\">Prowseir // by roman a. s. arco</span>"
       << "<h1>" << (first_run ? "Choose your look" : "Reskins") << "</h1>"
-      << "<p class=\"lead\">" << (first_run ? "Pick the reskins you want. You can switch any time in Settings &rarr; Reskins."
-                                            : "Install the reskins you like and switch between them. Original is always installed.") << "</p>"
+      << "<p>" << (first_run ? "Pick the reskins you want. You can switch any time in Settings &rarr; Reskins."
+                             : "Install the reskins you like and switch between them. Original is always installed.") << "</p></div></header>"
       << "<form id=\"rk\" onsubmit=\"return false\"><fieldset><legend class=\"sr-only\">Available reskins</legend><div class=\"grid\">";
     for (const auto& p : beta::presets()) {
         const std::string id = p.id;
         const bool inst = cfg.beta.is_installed(id);
         const bool is_use = id == use;
         const std::string name = html_escape(reskin_display_name(id));
-        o << "<article class=\"rk-card" << (is_use ? " on" : "") << "\" data-card=\"" << id << "\"><h2>" << name << "</h2><p>" << html_escape(reskin_display_blurb(p)) << "</p>"
+        o << "<article class=\"rk-card card" << (is_use ? " on" : "") << "\" data-card=\"" << id << "\"><h2>" << name << "</h2><p>" << html_escape(reskin_display_blurb(p)) << "</p>"
           << reskin_preview_html(p) << reskin_strip_html(p)
           << "<div class=\"rk-ctl\"><label><input type=\"checkbox\" data-install=\"" << id << "\"" << (inst ? " checked" : "") << (id == "classic" ? " disabled" : "")
           << "> Install<span class=\"sr-only\"> " << name << "</span></label>"
@@ -513,7 +507,7 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
     }
     o << "</div></fieldset>";
     // Step 2: colours are chosen separately from the layout.
-    o << "<section class=\"vote\" id=\"colors\" aria-labelledby=\"colors-h\"><h2 id=\"colors-h\">Colours</h2>"
+    o << "<section class=\"vote card\" id=\"colors\" aria-labelledby=\"colors-h\"><h2 id=\"colors-h\">Colours</h2>"
       << "<p>Use the reskin's own colours, or pick any theme. You can change this any time in Settings &rarr; Themes.</p><div class=\"favs\">"
       << "<label><input type=\"radio\" name=\"colors\" value=\"reskin\"" << (cfg.theme_follows_reskin ? " checked" : "") << "> Reskin's own colours</label>";
     for (const auto& [tk, tl] : UserConfig::all_themes()) {
@@ -529,10 +523,10 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
           << tp.fg << "\"></i><i style=\"background:" << tp.accent << "\"></i></span> " << html_escape(tl) << "</label>";
     }
     o << "</div></section>"
-      << "<section class=\"vote\" id=\"vote\" aria-labelledby=\"vote-h\"><h2 id=\"vote-h\">Help choose the favourite (optional)</h2>";
+      << "<section class=\"vote card\" id=\"vote\" aria-labelledby=\"vote-h\"><h2 id=\"vote-h\">Help choose the favourite (optional)</h2>";
     if (voted) {
         o << "<p>Your last vote: <strong>" << html_escape(reskin_display_name(last_fav)) << "</strong>. "
-          << "<button type=\"button\" class=\"btn sm\" id=\"revote\">Vote again</button></p>";
+          << "<button type=\"button\" class=\"btn btn-sm\" id=\"revote\">Vote again</button></p>";
     }
     o << "<div id=\"votebody\"" << (voted ? " hidden" : "") << "><fieldset><legend>Favourite</legend><div class=\"favs\">";
     for (const auto& p : beta::presets()) {
@@ -544,9 +538,9 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
       << "<p>Nothing is sent unless this box is ticked and you press the button below. A vote contains exactly four things: a random vote id, the reskins you picked, your favourite, "
       << "and the app version. Nothing else is sent and your IP address is not stored. Tick it again later to replace your vote. "
       << "<a href=\"https://horeyeus.com/reskins\" target=\"_blank\" rel=\"noopener\">See the results on horeyeus.com/reskins</a>.</p></div></section>"
-      << "<div class=\"actions\"><button type=\"button\" class=\"btn pri\" id=\"save\">" << (first_run ? "Save and start browsing" : "Save") << "</button>";
-    if (first_run) o << "<button type=\"button\" class=\"btn\" id=\"keep\">Keep the Original</button>";
-    else o << "<a class=\"btn\" style=\"text-decoration:none;color:var(--fg)\" href=\"horeyeus://settings/?tab=reskins\">Back to Settings</a>";
+      << "<div class=\"actions sticky\"><button type=\"button\" class=\"btn btn-primary\" id=\"save\">" << (first_run ? "Save and start browsing" : "Save") << "</button>";
+    if (first_run) o << "<button type=\"button\" class=\"btn\" id=\"keep\">Keep the original</button>";
+    else o << "<a class=\"btn\" href=\"horeyeus://settings/?tab=reskins\">Back to settings</a>";
     o << "<span id=\"status\" role=\"status\" aria-live=\"polite\"></span></div></form>"
 #if defined(__APPLE__) || defined(_WIN32)
       << "<p class=\"note\">Tab and toolbar arrangements are Linux-only for now; colours, start page and extension looks apply everywhere.</p>"
@@ -665,7 +659,7 @@ inline std::string beta_home_nav_html(const AccountSession& acc, size_t hist_cnt
         {"03", "history", "horeyeus://history/", "History (" + std::to_string(hist_cnt) + ")"},
         {"04", "bookmark", "horeyeus://bookmarks/", "Bookmarks"},
         {"05", "note", "horeyeus://notes/", "Notes &amp; mindmap"},
-        {"06", "user", "horeyeus://account/", acc.is_signed_in() ? ("@" + html_escape(acc.username)) : std::string("Project Account")},
+        {"06", "user", "horeyeus://account/", acc.is_signed_in() ? ("@" + html_escape(acc.username)) : std::string("Project account")},
         {"07", "puzzle", "horeyeus://extensions/", "Extensions"},
         {"08", "gear", "horeyeus://settings/", "Settings"},
     };
@@ -679,14 +673,14 @@ inline std::string beta_home_nav_html(const AccountSession& acc, size_t hist_cnt
     return o.str();
 }
 
-inline std::string beta_home_brand_html(const std::string& edition = "BASE &middot; FREE &middot; NO AI") {
+inline std::string beta_home_brand_html(const std::string& edition = "Base &middot; free &middot; no AI") {
     return "<a class=\"brand\" href=\"horeyeus://home/\" aria-label=\"Prowseir home\">" + build_horeyeus_mark_svg(44) +
            "<div class=\"bt\">Prowseir<span class=\"edition\">" + edition + "</span></div></a>";
 }
 
 inline std::string beta_home_rail_note_html(const AccountSession& acc, size_t saved_sites_cnt, const std::string& fg) {
     std::ostringstream o;
-    o << "<div class=\"rail-note\"><strong><i class=\"status-dot\" aria-hidden=\"true\"></i>100% Free &amp; Built-In Privacy.</strong>"
+    o << "<div class=\"rail-note\"><strong><i class=\"status-dot\" aria-hidden=\"true\"></i>100% free &amp; built-in privacy.</strong>"
       << "Choose what works for you in Settings. Saved sites (" << saved_sites_cnt
       << ").<a class=\"signin\" href=\"horeyeus://account/\">"
       << (acc.is_signed_in() ? ("Signed in as @" + html_escape(acc.username) + " &rarr;") : std::string("Sign in to your account &rarr;"))
@@ -762,15 +756,15 @@ inline std::string beta_home_topline_html(const UserConfig& cfg, const AccountSe
     o << "<header class=\"topline\"><span class=\"eyebrow\">" << eyebrow << "</span><div class=\"toplinks\">"
       << "<a class=\"theme-link\" href=\"horeyeus://settings/?tab=reskins\">Reskin: " << html_escape(reskin_display_name(cfg.beta.preset)) << " &middot; Switch</a>"
       << "<a class=\"theme-link\" href=\"horeyeus://account/\">"
-      << (acc.is_signed_in() ? ("@" + html_escape(acc.username) + " &middot; Karma " + std::to_string(acc.karma)) : std::string("SIGN IN / ACCOUNT"))
-      << "</a><a class=\"theme-link\" href=\"horeyeus://settings/?tab=themes\">THEME / " << html_escape(cfg.theme_display_label()) << "</a>"
+      << (acc.is_signed_in() ? ("@" + html_escape(acc.username) + " &middot; Karma " + std::to_string(acc.karma)) : std::string("Sign in / account"))
+      << "</a><a class=\"theme-link\" href=\"horeyeus://settings/?tab=themes\">Theme / " << html_escape(cfg.theme_display_label()) << "</a>"
       << driftline_button_html() << "</div></header>";
     return o.str();
 }
 
 inline std::string beta_home_hero_html(const std::string& layout) {
     std::ostringstream o;
-    o << "<section class=\"hero\" aria-labelledby=\"welcome\"><span class=\"eyebrow\">YOUR SPACE ON THE WEB</span>"
+    o << "<section class=\"hero\" aria-labelledby=\"welcome\"><span class=\"eyebrow\">Your space on the web</span>"
       << "<h1 id=\"welcome\">The web looks<br><span>good on you.</span></h1>"
       << "<p>Find your favorite places, gather your ideas, and make every day a little more colorful.</p></section>";
     (void)layout;
@@ -783,7 +777,7 @@ inline std::string beta_home_search_html(const UserConfig& cfg) {
       << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
       << "<span class=\"s-ic\">" << "<svg class=\"i\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M16 16l5 5\"/></svg>" << "</span>"
       << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Search or enter a web address\">"
-      << "<button class=\"go\" type=\"submit\">Go &rarr;</button></form><div class=\"engines\"><span class=\"eng-l\">SEARCH WITH</span>";
+      << "<button class=\"go\" type=\"submit\">Go &rarr;</button></form><div class=\"engines\"><span class=\"eng-l\">Search with</span>";
     for (const auto& [key, label] : std::vector<std::pair<std::string, std::string>>{
              {"ddg", "DuckDuckGo"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
              {"brave", "Brave"}, {"startpage", "Startpage"}}) {
@@ -796,10 +790,10 @@ inline std::string beta_home_search_html(const UserConfig& cfg) {
 }
 
 inline std::string beta_home_workspace_html() {
-    return "<div class=\"section-head\"><h2>Make room for your ideas</h2><span class=\"count\">BUILT IN</span></div>"
+    return "<div class=\"section-head\"><h2>Make room for your ideas</h2><span class=\"count\">Built in</span></div>"
            "<section class=\"workspace-grid\" aria-label=\"Workspace tools\">"
-           "<a class=\"workspace-card\" href=\"horeyeus://notes/\"><span class=\"number\">01 / THINK IT THROUGH</span><h3>Connect the dots.</h3><p>Notes, images, and red-string connections on an infinite canvas. Keep it local or export your board.</p><span class=\"cta\">OPEN NOTES &amp; MINDMAP &rarr;</span></a>"
-           "<a class=\"workspace-card\" href=\"horeyeus://extensions/\"><span class=\"number\">02 / MAKE IT YOURS</span><h3>Your browser, your tools.</h3><p>Manage your extensions and choose which websites they run on.</p><span class=\"cta\">MANAGE EXTENSIONS &rarr;</span></a></section>";
+           "<a class=\"workspace-card\" href=\"horeyeus://notes/\"><span class=\"number\">01 / Think it through</span><h3>Connect the dots.</h3><p>Notes, images, and red-string connections on an infinite canvas. Keep it local or export your board.</p><span class=\"cta\">Open notes &amp; mindmap &rarr;</span></a>"
+           "<a class=\"workspace-card\" href=\"horeyeus://extensions/\"><span class=\"number\">02 / Make it yours</span><h3>Your browser, your tools.</h3><p>Manage your extensions and choose which websites they run on.</p><span class=\"cta\">Manage extensions &rarr;</span></a></section>";
 }
 
 inline std::string beta_home_library_html(const BookmarkManager& bm, const UserConfig& cfg) {
@@ -831,8 +825,8 @@ inline std::string beta_home_shortcuts_html() {
 }
 
 inline std::string beta_home_footer_html() {
-    return "<footer><span>Prowseir &middot; 100% FREE DESKTOP BROWSER &middot; NO BUILT-IN AI</span>"
-           "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All Rights Reserved</span></footer>";
+    return "<footer><span>Prowseir &middot; 100% free desktop browser &middot; no built-in AI</span>"
+           "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer>";
 }
 
 // Extension dock: one card per installed extension (all text escaped; ids only in data- attributes).
@@ -897,7 +891,7 @@ a{color:inherit;text-decoration:none}button,input{font:inherit}button{color:inhe
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 svg.i{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 kbd{font:11px var(--fm);border:1px solid var(--border);padding:1px 5px;border-radius:calc(var(--r)/3);color:var(--fg)}
-.eyebrow{font:11px var(--fm);letter-spacing:1.6px;text-transform:uppercase;color:var(--muted)}
+.eyebrow{font:12px var(--f);color:var(--muted)}
 .brand{display:flex;gap:11px;align-items:center;letter-spacing:2px;font-size:14px;font-weight:800}.brand svg,.brand img{flex:none}.edition{display:block;font:10px var(--fm);letter-spacing:1.2px;color:var(--muted);margin-top:2px}
 nav{display:grid;gap:4px}nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;font-size:13px;border:1px solid transparent;border-radius:var(--r)}nav a:hover{border-color:var(--border)}
 nav .n{font:11px var(--fm);color:var(--muted);min-width:20px}nav .ic{flex:none}
@@ -914,7 +908,7 @@ nav .n{font:11px var(--fm);color:var(--muted);min-width:20px}nav .ic{flex:none}
 .bookmark-row{display:flex;align-items:center;gap:14px;padding:13px 16px;border-top:1px solid var(--border);min-width:0}.bookmark-row:hover{background:var(--panel)}.bookmark-row[hidden]{display:none}.bookmark-mark{font:11px var(--fm);color:var(--muted);width:22px;flex-shrink:0}.bookmark-copy{min-width:0;flex:1}.bookmark-title{font-size:13px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bookmark-url{font:10px var(--fm);color:var(--muted);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.arrow{color:var(--accent);font-size:17px}.empty{margin:0;padding:22px 16px;color:var(--muted);font-size:12px;border-top:1px solid var(--border)}.empty[hidden]{display:none}
 .shortcuts{margin:26px 0;display:flex;flex-wrap:wrap;gap:10px 20px;font-size:11px;color:var(--muted)}
 footer{border-top:1px solid var(--border);padding:18px 0 4px;font:10px var(--fm);color:var(--muted);display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap}
-.dock-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 12px}.dock-head h2{margin:0;font-size:12px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:var(--muted)}.dock-head a{font:11px var(--fm);color:var(--accent)}.dock-head a:hover{text-decoration:underline}
+.dock-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 12px}.dock-head h2{margin:0;font-size:13px;font-weight:600;color:var(--muted)}.dock-head a{font:11px var(--fm);color:var(--accent)}.dock-head a:hover{text-decoration:underline}
 .dock-list{display:grid;gap:12px}.dock-note{font-size:11px;color:var(--muted);margin:12px 0 0}
 .xc{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"i b s" "a a a" "m m m";gap:6px 12px;align-items:center;padding:14px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r);min-width:0}
 .xc.xc-empty{grid-template-areas:"i b b";}.xc.xc-empty:hover{border-color:var(--accent)}
@@ -930,7 +924,7 @@ footer{border-top:1px solid var(--border);padding:18px 0 4px;font:10px var(--fm)
 
 inline const char* beta_home_css_dock() {
     return R"CSS(
-:root{--r:10px;--f:'DejaVu Sans',system-ui,sans-serif;--fm:'DejaVu Sans Mono',monospace}
+:root{--r:10px;--f:var(--font);--fm:'DejaVu Sans Mono',monospace}
 .shell{display:grid;grid-template-columns:230px minmax(0,1fr) 310px;min-height:100vh;max-width:1640px;margin:auto}
 .rail{padding:30px 20px;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:30px;background:var(--bar)}
 nav a{font-size:14px;padding:11px 12px}nav a .ic{display:none}nav a[aria-current]{background:var(--panel);color:var(--accent);border-color:var(--border)}nav a:hover{background:var(--panel)}
@@ -947,7 +941,7 @@ main{min-width:0;padding:28px clamp(22px,4vw,60px)}.topline{padding-bottom:16px;
 
 inline const char* beta_home_css_centered() {
     return R"CSS(
-:root{--r:6px;--f:'DejaVu Sans',system-ui,sans-serif;--fm:'DejaVu Sans Mono',monospace}
+:root{--r:6px;--f:var(--font);--fm:'DejaVu Sans Mono',monospace}
 .shell{display:grid;grid-template-columns:86px minmax(0,1fr) 280px;min-height:100vh;max-width:1640px;margin:auto}
 .rail{padding:18px 8px;border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:22px;background:var(--bar)}
 .rail .brand .bt,.rail .rail-note{display:none}.rail nav{width:100%}
@@ -967,7 +961,7 @@ footer{margin-top:auto;width:100%;max-width:900px;margin-left:auto;margin-right:
 
 inline const char* beta_home_css_cards() {
     return R"CSS(
-:root{--r:18px;--f:'DejaVu Sans',system-ui,sans-serif;--fm:'DejaVu Sans Mono',monospace}
+:root{--r:18px;--f:var(--font);--fm:'DejaVu Sans Mono',monospace}
 .bar{display:flex;align-items:center;gap:26px;padding:14px clamp(18px,4vw,48px);border-bottom:2px solid var(--strong);background:var(--bar);flex-wrap:wrap}
 .bar nav{display:flex;flex-wrap:wrap;gap:2px;flex:1}.bar nav a{padding:8px 13px;border-radius:999px;font-size:13px}.bar nav a .n,.bar nav a .ic{display:none}.bar nav a[aria-current]{background:var(--accent);color:var(--accent-fg)}.bar nav a:hover{border-color:var(--strong)}
 .page{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:28px;max-width:1500px;margin:auto;padding:30px clamp(18px,4vw,48px) 12px}
@@ -990,22 +984,21 @@ inline const char* beta_home_css_cards() {
 inline const char* beta_home_css_hud() {
     return R"CSS(
 :root{--r:4px;--f:'DejaVu Sans Mono','JetBrains Mono',monospace;--fm:'DejaVu Sans Mono','JetBrains Mono',monospace}
-body{text-transform:none}.eyebrow,.edition,nav a,.section-head h2,.dock-head h2,.count,.pill,.go,.ac,.xm,.workspace-card .number,.workspace-card .cta,.theme-link,.shortcuts,footer,.eng-l,.rail-note strong{text-transform:uppercase;letter-spacing:1.2px}
 .shell{display:grid;grid-template-columns:200px minmax(0,1fr) 320px;gap:0;min-height:100vh;max-width:1700px;margin:auto}
 .rail{padding:22px 0;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:24px;background:var(--bg)}.rail .brand{padding:0 18px}
 nav{gap:0}nav a{padding:10px 18px;font-size:12px;border:0;border-left:2px solid transparent;border-radius:0}nav a .ic{display:none}nav a[aria-current]{background:var(--bar);border-left-color:var(--accent);color:var(--accent)}nav a:hover{background:var(--bar)}
-.rail-note{margin-top:auto;padding:16px 18px 0;border-top:1px solid var(--border);font-size:11px;text-transform:none}.rail-note strong{font-size:10px}
+.rail-note{margin-top:auto;padding:16px 18px 0;border-top:1px solid var(--border);font-size:12px}.rail-note strong{font-size:12px}
 .reg{position:relative}.reg::before{content:"";position:absolute;inset:8px;pointer-events:none;opacity:.35;
 background:linear-gradient(var(--accent),var(--accent)) top left/10px 1px no-repeat,linear-gradient(var(--accent),var(--accent)) top left/1px 10px no-repeat,
 linear-gradient(var(--accent),var(--accent)) top right/10px 1px no-repeat,linear-gradient(var(--accent),var(--accent)) top right/1px 10px no-repeat,
 linear-gradient(var(--accent),var(--accent)) bottom left/10px 1px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom left/1px 10px no-repeat,
 linear-gradient(var(--accent),var(--accent)) bottom right/10px 1px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom right/1px 10px no-repeat}
 main{min-width:0;padding:26px clamp(22px,3.5vw,54px);background:var(--bg)}.topline{padding-bottom:14px;border-bottom:1px solid var(--border)}
-.hero{padding:40px 0 22px;max-width:760px}.hero h1{font-size:clamp(24px,3vw,38px);font-weight:500;letter-spacing:-.5px;text-transform:uppercase}.hero p{font-size:12px}
+.hero{padding:40px 0 22px;max-width:760px}.hero h1{font-size:clamp(24px,3vw,38px);font-weight:500;letter-spacing:-.5px}.hero p{font-size:13px}
 .search-box input{padding:14px;font-size:14px;background:var(--bar)}.go{padding:14px 24px;font-size:12px}.pill{padding:6px 10px;font-size:11px}
-.workspace-card,.library,.theme-link,.xc,.pill,.ac,kbd{border-radius:var(--r)}.workspace-card{background:var(--bar)}.workspace-card h3{text-transform:none;font-size:16px}
+.workspace-card,.library,.theme-link,.xc,.pill,.ac,kbd{border-radius:var(--r)}.workspace-card{background:var(--bar)}.workspace-card h3{font-size:16px}
 .dock{padding:26px 22px;border-left:1px solid var(--border);background:var(--bg)}.dock-head{padding-bottom:10px;border-bottom:1px solid var(--border)}
-.xc{background:var(--bar);padding:14px}.xi{border-radius:var(--r);width:36px;height:36px}.xb h3{font-size:13px;text-transform:uppercase;letter-spacing:.8px}.xb p{font-size:11px}
+.xc{background:var(--bar);padding:14px}.xi{border-radius:var(--r);width:36px;height:36px}.xb h3{font-size:13px}.xb p{font-size:11px}
 .sw{border-radius:var(--r);width:40px;height:20px}.sw i{border-radius:2px;top:2px;left:2px;width:14px;height:14px}.sw[aria-checked=true] i{left:22px}
 @media(max-width:1100px){.shell{grid-template-columns:180px minmax(0,1fr)}.dock{grid-column:1/-1;border-left:0;border-top:1px solid var(--border)}.dock-list{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}}
 @media(max-width:760px){.shell{grid-template-columns:1fr}.rail{padding:14px 0;border-right:0;border-bottom:1px solid var(--border);gap:12px}.rail nav{display:flex;flex-wrap:wrap}.rail nav a{padding:6px 12px;border-left:0}.rail nav .n,.rail-note{display:none}main{padding:18px}.dock{padding:18px}}
@@ -1014,7 +1007,7 @@ main{min-width:0;padding:26px clamp(22px,3.5vw,54px);background:var(--bg)}.topli
 
 inline const char* beta_home_css_panels() {
     return R"CSS(
-:root{--r:4px;--f:'DejaVu Sans',system-ui,sans-serif;--fm:'DejaVu Sans Mono',monospace}
+:root{--r:4px;--f:var(--font);--fm:'DejaVu Sans Mono',monospace}
 body{padding:12px}.shell{display:grid;grid-template-columns:250px minmax(0,1fr) 320px;gap:12px;min-height:calc(100vh - 24px);max-width:1700px;margin:auto}
 .panel{background:var(--bar);border:1px solid var(--border);border-radius:var(--r);min-width:0;display:flex;flex-direction:column}
 .p-nav{padding:22px 14px;gap:22px}.p-nav .brand{justify-content:center;flex-direction:column;text-align:center;gap:8px}.p-nav .brand svg{width:64px;height:64px}
@@ -1044,10 +1037,8 @@ inline std::string build_beta_home_html(const std::string& layout,
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Workspace</title><style>:root{"
-        << "--bg:" << pal.bg << ";--bar:" << pal.bar << ";--panel:" << pal.panel << ";--card:" << pal.card << ";--fg:" << pal.fg
-        << ";--muted:" << pal.muted << ";--accent:" << pal.accent << ";--accent-fg:" << pal.accent_fg
-        << ";--border:" << pal.border << ";--strong:" << pal.strong << ";--ok:" << pal.ok << ";--info:" << pal.info << ";}"
+        << "<title>Prowseir // Workspace</title><style>"
+        << page_vars_css(pal)
         << beta_home_css_base() << page_motion_css();
     if (layout == "dock") out << beta_home_css_dock();
     else if (layout == "centered") out << beta_home_css_centered();
@@ -1091,7 +1082,7 @@ body{background-image:radial-gradient(880px 420px at 78% 12%,color-mix(in srgb,v
             << "<div class=\"page-foot\">" << note << beta_home_footer_html() << "</div>";
     } else if (layout == "hud") {
         out << "<div class=\"shell\"><aside class=\"rail\">" << brand << nav << note << "</aside><main class=\"reg\">"
-            << beta_home_topline_html(cfg, acc, "SYS // Prowseir // Workspace") << hero << search << body_tail << beta_home_footer_html()
+            << beta_home_topline_html(cfg, acc, "Sys // Prowseir // Workspace") << hero << search << body_tail << beta_home_footer_html()
             << "</main><aside class=\"dock reg\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Instruments") << "</aside></div>";
     } else {
         out << "<div class=\"shell\"><aside class=\"panel p-nav\">" << brand << nav << note << "</aside><main class=\"panel p-centre\">"
@@ -1239,7 +1230,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
         << "</details></div></main>"
         << "<footer class=\"home-foot\"><span>Prowseir &middot; Free desktop browser &middot; no built-in AI</span>"
         << build_creator_arch_svg(pal.fg)
-        << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All Rights Reserved</span></footer></div>"
+        << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></div>"
         << driftline_panel_html() << "</body></html>";
     return out.str();
 }
@@ -1280,7 +1271,7 @@ function updateLibrary(){const q=document.getElementById('library-search').value
     out << "</section><p class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
         << (order ? "No bookmarks match your search. Try a different title or address." : "No bookmarks yet. Press Ctrl+D or click the bookmark button while viewing a page to save it here.")
         << "</p><footer>" << build_creator_arch_svg(pal.fg)
-        << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All Rights Reserved</span></footer></main></body></html>";
+        << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></main></body></html>";
     return out.str();
 }
 

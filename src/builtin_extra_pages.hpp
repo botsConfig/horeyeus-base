@@ -68,7 +68,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Downloads Manager</title><style>"
+        << "<title>Downloads manager // Prowseir</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -76,12 +76,12 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         << "function copyPath(p,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(p);if(btn){const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>{btn.textContent=o;},1200);}}catch(_){}}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; Transfers</span><h1>Downloads Manager</h1>"
-        << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; Auto-refresh or inspect paths below</div></div></div>"
+        << "<div><span class=\"eyebrow\">Prowseir &middot; Transfers</span><h1>Downloads manager</h1>"
+        << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; auto-refresh or inspect paths below</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_downloads')\">Clear Finished</button></div></header>"
-        << "<section class=\"card\"><h2>Session Downloads (" << downloads.size() << ")</h2>";
+        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_downloads')\">Clear finished</button></div></header>"
+        << "<section class=\"card\"><h2>Session downloads (" << downloads.size() << ")</h2>";
 
     if (downloads.empty()) {
         out << "<p class=\"muted\">No downloads yet in this session. Any file downloaded while browsing appears here automatically with live progress and folder location.</p>";
@@ -94,7 +94,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
             sz << std::fixed << std::setprecision(1);
             if (kb >= 1024.0) sz << (kb / 1024.0) << " MB";
             else sz << kb << " KB";
-            out << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\">"
+            out << "<div class=\"row\"><div>"
                 << "<strong>" << extra_html_escape(d.filename.empty() ? "download" : d.filename) << "</strong> "
                 << "<span class=\"badge " << (d.status == "completed" ? "badge-ok" : "") << "\">"
                 << extra_html_escape(d.status) << " &middot; " << sz.str() << "</span>"
@@ -107,13 +107,13 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
             }
             if (!d.dest_path.empty()) {
                 out << "<button type=\"button\" class=\"btn\" data-path=\"" << extra_html_escape(d.dest_path)
-                    << "\" onclick=\"copyPath(this.dataset.path,this)\">Copy Path</button>";
+                    << "\" onclick=\"copyPath(this.dataset.path,this)\">Copy path</button>";
             }
             out << "</div></div>";
         }
     }
 
-    out << "</section><footer><span>Prowseir &middot; Downloads Manager</span><span>by roman a. s. arco</span></footer>"
+    out << "</section><footer><span>Prowseir &middot; Downloads manager</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -124,7 +124,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Session History</title><style>"
+        << "<title>Session history // Prowseir</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -132,12 +132,12 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         << "function filterHist(){const q=(document.getElementById('hist-q').value||'').toLowerCase().trim();let n=0;document.querySelectorAll('[data-hist]').forEach(el=>{const ok=!q||el.textContent.toLowerCase().includes(q);el.style.display=ok?'flex':'none';if(ok)n++;});document.getElementById('hist-cnt').textContent=n+' entries';}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; History</span><h1>Browsing History</h1>"
-        << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; Cache always auto-deletes on close</div></div></div>"
+        << "<div><span class=\"eyebrow\">Prowseir &middot; History</span><h1>Browsing history</h1>"
+        << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; the cache is always deleted on close</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
-        << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved Sites</a>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_history')\">Clear History</button></div></header>"
-        << "<section class=\"card\"><div style=\"display:flex;gap:10px;align-items:center;margin-bottom:12px;\">"
+        << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved sites</a>"
+        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_history')\">Clear history</button></div></header>"
+        << "<section class=\"card\"><div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"hist-q\" type=\"search\" placeholder=\"Filter session history URLs...\" oninput=\"filterHist()\">"
         << "<span class=\"badge\" id=\"hist-cnt\">" << history_urls.size() << " entries</span></div>";
 
@@ -169,7 +169,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Unified Project Account</title><style>"
+        << "<title>Unified project account // Prowseir</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -191,37 +191,37 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "function signOutAccount(){post('account_signout:');setStatus('Signed out across browser.',true);setTimeout(()=>location.reload(),200);}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(64)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; Unified account</span><h1>Forum &amp; Project Account</h1>"
-        << "<div class=\"muted\">One account signs you into this Browser, the Website, Extensions Market &amp; Community Forum (no email or phone required)</div></div></div>"
+        << "<div><span class=\"eyebrow\">Prowseir &middot; Unified account</span><h1>Forum &amp; project account</h1>"
+        << "<div class=\"muted\">One account signs you into this browser, the website, the extensions market &amp; the community forum (no email or phone required)</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>";
 
     if (acc.is_signed_in()) {
-        out << "<section class=\"card\"><h2>Active Session</h2>"
+        out << "<section class=\"card\"><h2>Active session</h2>"
             << "<div class=\"row\"><div><strong style=\"font-size:18px;\">@" << extra_html_escape(acc.username) << "</strong> "
             << "<span class=\"badge badge-ok\">Signed in</span> "
             << "<span class=\"badge\">Karma: " << acc.karma << "</span>"
-            << "<div class=\"muted\" style=\"margin-top:6px;\">Synced automatically with " << extra_html_escape(origin)
+            << "<div class=\"muted\" style=\"margin-top:8px;\">Synced automatically with " << extra_html_escape(origin)
             << " &mdash; your Forum, Extensions Store, and Browser share this session.</div></div>"
             << "<div class=\"actions\">"
-            << "<a class=\"btn btn-gold\" href=\"" << extra_html_escape(cfg.forum_url) << "\">Open Forum</a>"
-            << "<a class=\"btn btn-ok\" href=\"" << extra_html_escape(cfg.extensions_store_url) << "\">Open Extensions Market</a>"
-            << "<button type=\"button\" class=\"btn btn-del\" onclick=\"signOutAccount()\">Sign Out</button>"
+            << "<a class=\"btn btn-gold\" href=\"" << extra_html_escape(cfg.forum_url) << "\">Open forum</a>"
+            << "<a class=\"btn btn-ok\" href=\"" << extra_html_escape(cfg.extensions_store_url) << "\">Open extensions market</a>"
+            << "<button type=\"button\" class=\"btn btn-del\" onclick=\"signOutAccount()\">Sign out</button>"
             << "</div></div>"
             << "<div id=\"acc-msg\" class=\"muted\" style=\"margin-top:8px;\"></div></section>";
     } else {
-        out << "<section class=\"card\"><h2>Sign In or Create Account</h2>"
+        out << "<section class=\"card\"><h2>Sign in or create account</h2>"
             << "<div class=\"muted\" style=\"margin-bottom:12px;\">Uses the official Prowseir Community / Forum account (username + password only). Never exported to config.ini.</div>"
             << "<div class=\"grid-2\" style=\"margin-bottom:12px;\">"
             << "<div><div class=\"muted\" style=\"margin-bottom:4px;\">Username (3&ndash;24 chars: letters, numbers, _ -)</div><input id=\"acc-user\" type=\"text\" autocomplete=\"username\" placeholder=\"your_handle\"></div>"
             << "<div><div class=\"muted\" style=\"margin-bottom:4px;\">Password (6+ characters)</div><input id=\"acc-pass\" type=\"password\" autocomplete=\"current-password\" placeholder=\"********\"></div></div>"
             << "<div class=\"actions\">"
-            << "<button type=\"button\" class=\"btn btn-gold\" onclick=\"submitAccount('login')\">Sign In</button>"
-            << "<button type=\"button\" class=\"btn btn-ok\" onclick=\"submitAccount('signup')\">Create Account</button></div>"
-            << "<div id=\"acc-msg\" class=\"muted\" style=\"margin-top:10px;\"></div></section>";
+            << "<button type=\"button\" class=\"btn btn-gold\" onclick=\"submitAccount('login')\">Sign in</button>"
+            << "<button type=\"button\" class=\"btn btn-ok\" onclick=\"submitAccount('signup')\">Create account</button></div>"
+            << "<div id=\"acc-msg\" class=\"muted\" style=\"margin-top:8px;\"></div></section>";
     }
 
-    out << "<section class=\"card\"><h2>Why One Unified Account?</h2>"
+    out << "<section class=\"card\"><h2>Why one unified account?</h2>"
         << "<div class=\"muted\">Publish custom AI-scaffolded <code>.pext</code> extensions and <code>PTHEME1:</code> themes, vote and comment on the Community Forum, and keep your identity synced seamlessly inside the native browser.</div></section>"
         << "<footer><span>Prowseir &middot; Unified Account</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
@@ -285,7 +285,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Passkeys</title><style>"
+        << "<title>Passkeys // Prowseir</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -314,7 +314,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
 #else
             if (e.created_at > 0 && gmtime_r(&t, &tmv)) std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M UTC", &tmv);
 #endif
-            out << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\">"
+            out << "<div class=\"row\"><div>"
                 << "<strong>" << extra_html_escape(e.rp_id) << "</strong> "
                 << "<span class=\"badge\">" << extra_html_escape(passkeys::account_label(e.user_name, e.display_name)) << "</span>"
                 << "<div class=\"muted\" style=\"margin-top:4px;\">Created " << when << " &middot; used " << e.sign_count << " time(s)</div>"
@@ -341,7 +341,7 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Passwords</title><style>"
+        << "<title>Passwords // Prowseir</title><style>"
         << build_extra_page_css(pal)
         << "form.vf{display:flex;gap:8px;flex-wrap:wrap;align-items:center;width:100%;}"
         << "form.vf input{flex:1;min-width:180px;width:auto!important;}form.vf[hidden]{display:none;}"
@@ -365,8 +365,8 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
     if (unlocked && !off) out << "<button type=\"button\" class=\"btn\" onclick=\"post('vault_lock:')\">Lock</button>";
     out << "</div></header>";
     if (off) {
-        out << "<section class=\"card\"><h2>Password Manager is turned off</h2><p class=\"muted\">Your saved passwords "
-            << "are kept, encrypted, on this computer. <a href=\"horeyeus://extensions/\" style=\"color:inherit;\">Turn it on in Extensions</a> "
+        out << "<section class=\"card\"><h2>Password manager is turned off</h2><p class=\"muted\">Your saved passwords "
+            << "are kept, encrypted, on this computer. <a href=\"horeyeus://extensions/\">Turn it on in Extensions</a> "
             << "to use them.</p></section></main></body></html>";
         return out.str();
     }
@@ -392,7 +392,7 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         else if (entries.empty()) out << "<p class=\"muted\">Nothing saved yet.</p>";
         for (const auto& e : entries) {
             const std::string id = extra_html_escape(e.id), host = extra_html_escape(e.host), user = extra_html_escape(e.username);
-            out << "<div class=\"row\"><div style=\"flex:1;min-width:240px;\"><strong>" << host << "</strong> "
+            out << "<div class=\"row\"><div><strong>" << host << "</strong> "
                 << "<span class=\"badge\">" << (user.empty() ? std::string("no username") : user) << "</span></div>"
                 << "<div class=\"actions\"><button type=\"button\" class=\"btn\" onclick=\"vEdit(this)\">Edit</button>"
                 << "<button type=\"button\" class=\"btn btn-del\" data-id=\"" << id << "\" data-site=\"" << host
