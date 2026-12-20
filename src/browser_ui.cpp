@@ -655,6 +655,8 @@ void BrowserApp::apply_beta_layout() {
     } else if (pos == "left") {
         beta_move_into_box(tab_bar_, content_row_, 0, false, 0);
     }  // "inline" is placed by arrange_toolbar() between the nav buttons and the address bar.
+    // The window-button row always stays the first row, above the tabs.
+    if (win_row_) gtk_box_reorder_child(reinterpret_cast<GtkBox*>(root_box_), win_row_, 0);
 
     // ---- New-tab button ----
     if (newtab == "start") beta_move_into_box(new_tab_btn_, tab_row_, 0, false, 2);
