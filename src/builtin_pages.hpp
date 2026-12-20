@@ -595,7 +595,15 @@ if(location.hash==='#vote')openVote();else{try{history.scrollRestoration='manual
 }
 
 inline std::string build_tor_blocked_page_html(const UserConfig& cfg) {
-    return "<!doctype html><title>Tor Blocked (Fail-Closed)</title><style>body{background:#10141c;color:white;font:18px system-ui;max-width:680px;margin:12vh auto}button{padding:14px;margin:12px}</style><h1>Tor Blocked (Fail-Closed)</h1><p>The requested address has not been opened. Restore Tor and retry, or explicitly choose a clearnet connection.</p><button onclick=\"post('tor_retry')\">Retry Tor</button><button onclick=\"post('tor_direct')\">Open Directly (Clearnet)</button><script>function post(m){window.webkit.messageHandlers.horeyeus.postMessage(" + ExtensionsManager::js_string_literal("@internal:" + cfg.bridge_token + ":") + "+m)}</script>";
+    std::string h = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Tor blocked</title><style>";
+    h += page_base_css(cfg.palette());
+    h += "</style></head><body><main class=\"page\" style=\"max-width:640px\"><div class=\"card\"><h2>Tor is not reachable</h2>"
+         "<p class=\"muted\">This address was not opened, so nothing left your computer outside Tor. Retry Tor, or choose a direct (clearnet) connection on purpose.</p>"
+         "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"post('tor_retry')\">Retry Tor</button>"
+         "<button type=\"button\" class=\"btn btn-danger\" onclick=\"post('tor_direct')\">Open directly (clearnet)</button></div></div></main>"
+         "<script>function post(m){window.webkit.messageHandlers.horeyeus.postMessage(" +
+         ExtensionsManager::js_string_literal("@internal:" + cfg.bridge_token + ":") + "+m)}</script></body></html>";
+    return h;
 }
 
 inline const char* home_page_script_body() {
@@ -647,6 +655,13 @@ inline std::string home_suggest_data_json(const BookmarkManager& bm, const Priva
     return j + "]";
 }
 
+// The browser's answer to the start page's "websug:<text>" message: a call of the page's hyWebSug().
+inline std::string home_web_suggest_reply_js(const std::string& typed, const std::vector<std::string>& web) {
+    std::string js = "if(window.hyWebSug)window.hyWebSug(" + ExtensionsManager::js_string_literal(typed) + ",[";
+    for (size_t i = 0; i < web.size(); ++i) js += (i ? "," : "") + ExtensionsManager::js_string_literal(web[i]);
+    return js + "]);";
+}
+
 inline const char* home_suggest_css() {
     // Self-contained: own class names (no .card/.item/.pill rules of any layout apply) and only the palette
     // variables page_vars_css() defines for every layout (--panel --border --card --fg --muted --accent --font).
@@ -660,13 +675,17 @@ inline const char* home_suggest_css() {
 .hy-sg-i{flex:none;width:16px;height:16px;fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .hy-sg.active .hy-sg-i{stroke:var(--accent)}
 .hy-sg-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hy-sg-k{flex:none;font-size:11px;color:var(--muted)}
+.hy-sg-k{flex:none;font-size:12px;color:var(--muted)}
 @media (prefers-reduced-motion:reduce){.hy-sugg{transition:none;transform:none}}
+@media (prefers-reduced-motion:no-preference){.hy-sugg.hy-anim .hy-sg{animation:hy-sg-in 160ms ease-out both}@keyframes hy-sg-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}}
 )SUGG";
 }
 
-inline const char* home_suggest_markup() {
-    return "<ul class=\"hy-sugg\" id=\"q-sugg\" role=\"listbox\" aria-label=\"Search suggestions\"></ul>";
+// animate (UserConfig::suggestion_animation_enabled): rows fade and slide in whenever the list opens or is
+// rebuilt (every typed key). The CSS runs only under prefers-reduced-motion:no-preference.
+inline const char* home_suggest_markup(bool animate) {
+    return animate ? "<ul class=\"hy-sugg hy-anim\" id=\"q-sugg\" role=\"listbox\" aria-label=\"Search suggestions\"></ul>"
+                   : "<ul class=\"hy-sugg\" id=\"q-sugg\" role=\"listbox\" aria-label=\"Search suggestions\"></ul>";
 }
 
 inline const char* home_suggest_script() {
@@ -712,11 +731,32 @@ let rows=[],active=-1;
 function close(){box.classList.remove('open');input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;}
 function mark(){box.querySelectorAll('.hy-sg').forEach((li,i)=>{const on=i===active;li.classList.toggle('active',on);li.setAttribute('aria-selected',String(on));if(on){input.setAttribute('aria-activedescendant',li.id);li.scrollIntoView({block:'nearest'});}});if(active<0)input.removeAttribute('aria-activedescendant');}
 function choose(i){const e=rows[i];if(!e)return;input.value=e.v;close();goSearch();}
+// Live suggestions from the search provider (WEB_SUG: the setting is on and Tor mode is off). The page only
+// posts the typed text; the browser fetches and answers with hyWebSug(text,[...]). Same merge rule as
+// suggest_merge_web (web_suggest.hpp): local past/page/bookmark rows first (at most 4), then the web rows.
+function norm(s){return low(s).replace(WSE,'').replace(WS,' ');}
+function webWanted(v){const t=norm(v);if(t.length<2||t.length>256)return false;return !['horeyeus://','goudp://','go://','file:','about:','?w','?s','?b'].some(p=>t.startsWith(p));}
+function mergeWeb(local,web,typed,max){
+ const out=[],seen=[norm(typed)];let added=0;
+ local.forEach(e=>{if(e.t==='rec'||out.length>=4||out.length>=max)return;out.push(e);seen.push(norm(e.l),norm(e.v));});
+ web.forEach(w=>{if(out.length>=max||typeof w!=='string')return;const k=norm(w);if(!k||seen.indexOf(k)>=0)return;seen.push(k);out.push({t:'rec',k:k,l:w,v:w});added++;});
+ return added?out:local;
+}
+window.hyWebSug=function(q,list){
+ if(typeof WEB_SUG==='undefined'||!WEB_SUG||!Array.isArray(list)||q!==input.value||document.activeElement!==input||active>=0)return;
+ const merged=mergeWeb(suggest(input.value,8),list,q,8);
+ if(merged.length)draw(merged,true);
+};
 function render(){
- rows=suggest(input.value,8);box.textContent='';
+ const local=suggest(input.value,8);
+ if(typeof WEB_SUG!=='undefined'&&WEB_SUG&&webWanted(input.value))post('websug:'+input.value);
+ draw(local,false);
+}
+function draw(list,still){
+ rows=list;box.textContent='';
  if(!rows.length){close();return;}
  rows.forEach((e,i)=>{
-  const li=document.createElement('li');li.className='hy-sg';li.id='q-sugg-'+i;li.setAttribute('role','option');li.setAttribute('aria-selected','false');
+  const li=document.createElement('li');li.className='hy-sg';if(still)li.style.animation='none';li.id='q-sugg-'+i;li.setAttribute('role','option');li.setAttribute('aria-selected','false');
   const ic=document.createElementNS('http://www.w3.org/2000/svg','svg');ic.setAttribute('class','hy-sg-i');ic.setAttribute('viewBox','0 0 24 24');ic.setAttribute('aria-hidden','true');ic.innerHTML=ICON[e.t];
   const tx=document.createElement('span');tx.className='hy-sg-t';tx.textContent=shown(e);
   const kd=document.createElement('span');kd.className='hy-sg-k';kd.textContent=LABEL[e.t];
@@ -897,7 +937,7 @@ inline std::string beta_home_search_html(const UserConfig& cfg) {
       << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
       << "<span class=\"s-ic\">" << "<svg class=\"i\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M16 16l5 5\"/></svg>" << "</span>"
       << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Search or enter a web address\">"
-      << "<button class=\"go\" type=\"submit\">Go &rarr;</button>" << home_suggest_markup() << "</form><div class=\"engines\"><span class=\"eng-l\">Search with</span>";
+      << "<button class=\"go\" type=\"submit\">Go &rarr;</button>" << home_suggest_markup(cfg.suggestion_animation_enabled) << "</form><div class=\"engines\"><span class=\"eng-l\">Search with</span>";
     for (const auto& [key, label] : std::vector<std::pair<std::string, std::string>>{
              {"ddg", "DuckDuckGo"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
              {"brave", "Brave"}, {"startpage", "Startpage"}}) {
@@ -1005,37 +1045,37 @@ top0();addEventListener('load',top0);addEventListener('pageshow',top0);})();
 
 inline const char* beta_home_css_base() {
     return R"CSS(
-*{box-sizing:border-box}html{overflow-anchor:none;scroll-behavior:auto}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--f);line-height:1.5;font-variant-numeric:tabular-nums;overflow-anchor:none}
+*{box-sizing:border-box}html{overflow-anchor:none;scroll-behavior:auto}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--f);font-size:14px;line-height:1.5;font-variant-numeric:tabular-nums;overflow-anchor:none}
 a{color:inherit;text-decoration:none}button,input{font:inherit}button{color:inherit;cursor:pointer}button:disabled{cursor:not-allowed;opacity:.45}
 :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 svg.i{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-kbd{font:11px var(--fm);border:1px solid var(--border);padding:1px 5px;border-radius:calc(var(--r)/3);color:var(--fg)}
+kbd{font:12px var(--fm);border:1px solid var(--border);padding:1px 5px;border-radius:calc(var(--r)/3);color:var(--fg)}
 .eyebrow{font:12px var(--f);color:var(--muted)}
-.brand{display:flex;gap:11px;align-items:center;letter-spacing:2px;font-size:14px;font-weight:800}.brand svg,.brand img{flex:none}.edition{display:block;font:10px var(--fm);letter-spacing:1.2px;color:var(--muted);margin-top:2px}
+.brand{display:flex;gap:11px;align-items:center;letter-spacing:2px;font-size:14px;font-weight:800}.brand svg,.brand img{flex:none}.edition{display:block;font:12px var(--fm);letter-spacing:1.2px;color:var(--muted);margin-top:2px}
 nav{display:grid;gap:4px}nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;font-size:13px;border:1px solid transparent;border-radius:var(--r)}nav a:hover{border-color:var(--border)}
-nav .n{font:11px var(--fm);color:var(--muted);min-width:20px}nav .ic{flex:none}
-.rail-note{font-size:12px;color:var(--muted)}.rail-note strong{color:var(--fg);display:block;margin-bottom:6px}.status-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ok);margin-right:7px}.rail-note .signin{display:block;margin-top:10px;font:11px var(--fm);color:var(--accent)}.creator-arch{display:block;width:150px;height:auto;margin-top:16px}
-.topline{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}.toplinks{display:flex;gap:8px;flex-wrap:wrap}.theme-link{font:11px var(--fm);color:var(--muted);border:1px solid var(--border);padding:6px 10px;border-radius:var(--r)}.theme-link:hover{color:var(--fg);border-color:var(--accent)}
+nav .n{font:12px var(--fm);color:var(--muted);min-width:20px}nav .ic{flex:none}
+.rail-note{font-size:12px;color:var(--muted)}.rail-note strong{color:var(--fg);display:block;margin-bottom:6px}.status-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ok);margin-right:7px}.rail-note .signin{display:block;margin-top:10px;font:12px var(--fm);color:var(--accent)}.creator-arch{display:block;width:150px;height:auto;margin-top:16px}
+.topline{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}.toplinks{display:flex;gap:8px;flex-wrap:wrap}.theme-link{font:12px var(--fm);color:var(--muted);border:1px solid var(--border);padding:6px 10px;border-radius:var(--r)}.theme-link:hover{color:var(--fg);border-color:var(--accent)}
 .hero h1{font-weight:600;line-height:1.1;margin:14px 0 16px}.hero h1 span{color:var(--accent)}.hero p{font-size:14px;color:var(--muted);max-width:570px;margin:0}
 .search-box{display:flex;gap:8px;align-items:center}.search-box input{min-width:0;flex:1;background:var(--bg);border:1px solid var(--border);color:var(--fg);padding:15px 16px;font-size:15px;border-radius:var(--r)}.s-ic{display:none}
 .go{padding:12px 24px;background:var(--accent);color:var(--accent-fg);border:1px solid var(--accent);font-weight:700;border-radius:var(--r)}
-.engines{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}.eng-l{font:11px var(--fm);color:var(--muted);padding:4px 7px}.pill{background:transparent;border:1px solid var(--border);padding:6px 11px;font-size:12px;color:var(--muted);border-radius:var(--r)}.pill:hover{color:var(--fg);border-color:var(--accent)}.pill.active{color:var(--accent);border-color:var(--accent)}
-.search-hint{font:11px var(--fm);color:var(--muted);margin:10px 0 24px}
-.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 0 12px}.section-head h2{font-size:14px;margin:0;font-weight:600}.section-head a,.count{font:11px var(--fm);color:var(--muted)}.section-head a:hover{color:var(--accent)}
-.workspace-grid{display:grid;grid-template-columns:1.3fr 1fr;gap:12px}.workspace-card{border:1px solid var(--border);background:var(--panel);padding:20px;display:block;min-width:0;border-radius:var(--r)}.workspace-card:hover{border-color:var(--accent)}.workspace-card .number{font:11px var(--fm);color:var(--accent)}.workspace-card h3{font-size:18px;margin:14px 0 8px;letter-spacing:-.3px}.workspace-card p{font-size:12px;color:var(--muted);margin:0;max-width:340px}.workspace-card .cta{display:block;margin-top:18px;font:11px var(--fm);color:var(--accent)}
+.engines{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}.eng-l{font:12px var(--fm);color:var(--muted);padding:4px 7px}.pill{background:transparent;border:1px solid var(--border);padding:6px 11px;font-size:12px;color:var(--muted);border-radius:var(--r)}.pill:hover{color:var(--fg);border-color:var(--accent)}.pill.active{color:var(--accent);border-color:var(--accent)}
+.search-hint{font:12px var(--fm);color:var(--muted);margin:10px 0 24px}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 0 12px}.section-head h2{font-size:14px;margin:0;font-weight:600}.section-head a,.count{font:12px var(--fm);color:var(--muted)}.section-head a:hover{color:var(--accent)}
+.workspace-grid{display:grid;grid-template-columns:1.3fr 1fr;gap:12px}.workspace-card{border:1px solid var(--border);background:var(--panel);padding:20px;display:block;min-width:0;border-radius:var(--r)}.workspace-card:hover{border-color:var(--accent)}.workspace-card .number{font:12px var(--fm);color:var(--accent)}.workspace-card h3{font-size:18px;margin:14px 0 8px;letter-spacing:-.3px}.workspace-card p{font-size:12px;color:var(--muted);margin:0;max-width:340px}.workspace-card .cta{display:block;margin-top:18px;font:12px var(--fm);color:var(--accent)}
 .library{border:1px solid var(--border);border-radius:var(--r);overflow:hidden}.library-tools{padding:12px;background:var(--panel);display:flex;gap:12px;align-items:center}.library-tools input{min-width:0;flex:1;background:var(--bg);color:var(--fg);border:1px solid var(--border);padding:9px 12px;font-size:12px;border-radius:calc(var(--r)/1.5)}
-.bookmark-row{display:flex;align-items:center;gap:14px;padding:13px 16px;border-top:1px solid var(--border);min-width:0}.bookmark-row:hover{background:var(--panel)}.bookmark-row[hidden]{display:none}.bookmark-mark{font:11px var(--fm);color:var(--muted);width:22px;flex-shrink:0}.bookmark-copy{min-width:0;flex:1}.bookmark-title{font-size:13px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bookmark-url{font:10px var(--fm);color:var(--muted);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.arrow{color:var(--accent);font-size:17px}.empty{margin:0;padding:22px 16px;color:var(--muted);font-size:12px;border-top:1px solid var(--border)}.empty[hidden]{display:none}
-.shortcuts{margin:26px 0;display:flex;flex-wrap:wrap;gap:10px 20px;font-size:11px;color:var(--muted)}
-footer{border-top:1px solid var(--border);padding:18px 0 4px;font:10px var(--fm);color:var(--muted);display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap}
-.dock-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 12px}.dock-head h2{margin:0;font-size:13px;font-weight:600;color:var(--muted)}.dock-head a{font:11px var(--fm);color:var(--accent)}.dock-head a:hover{text-decoration:underline}
-.dock-list{display:grid;gap:12px}.dock-note{font-size:11px;color:var(--muted);margin:12px 0 0}
+.bookmark-row{display:flex;align-items:center;gap:14px;padding:13px 16px;border-top:1px solid var(--border);min-width:0}.bookmark-row:hover{background:var(--panel)}.bookmark-row[hidden]{display:none}.bookmark-mark{font:12px var(--fm);color:var(--muted);width:22px;flex-shrink:0}.bookmark-copy{min-width:0;flex:1}.bookmark-title{font-size:13px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bookmark-url{font:12px var(--fm);color:var(--muted);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.arrow{color:var(--accent);font-size:17px}.empty{margin:0;padding:22px 16px;color:var(--muted);font-size:12px;border-top:1px solid var(--border)}.empty[hidden]{display:none}
+.shortcuts{margin:26px 0;display:flex;flex-wrap:wrap;gap:10px 20px;font-size:12px;color:var(--muted)}
+footer{border-top:1px solid var(--border);padding:18px 0 4px;font:12px var(--fm);color:var(--muted);display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap}
+.dock-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 12px}.dock-head h2{margin:0;font-size:13px;font-weight:600;color:var(--muted)}.dock-head a{font:12px var(--fm);color:var(--accent)}.dock-head a:hover{text-decoration:underline}
+.dock-list{display:grid;gap:12px}.dock-note{font-size:12px;color:var(--muted);margin:12px 0 0}
 .xc{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"i b s" "a a a" "m m m";gap:6px 12px;align-items:center;padding:14px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r);min-width:0}
 .xc.xc-empty{grid-template-areas:"i b b";}.xc.xc-empty:hover{border-color:var(--accent)}
 .xi{grid-area:i;width:40px;height:40px;display:grid;place-items:center;color:var(--accent);border:1px solid var(--border);border-radius:var(--r)}.xl{font:700 18px var(--f);text-transform:uppercase}
 .xb{grid-area:b;min-width:0}.xb h3{margin:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.xb p{margin:2px 0 0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .xa{grid-area:a;display:flex;flex-wrap:wrap;gap:6px}.xa:empty{display:none}.ac{background:transparent;border:1px solid var(--border);padding:5px 11px;font-size:12px;border-radius:var(--r)}.ac:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
-.xm{grid-area:m;font:11px var(--fm);color:var(--muted)}.xm:hover{color:var(--accent)}
+.xm{grid-area:m;font:12px var(--fm);color:var(--muted)}.xm:hover{color:var(--accent)}
 .sw{grid-area:s;position:relative;width:38px;height:22px;padding:0;border:1px solid var(--strong);background:var(--bg);border-radius:11px}.sw i{position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--muted)}.sw[aria-checked=true]{background:var(--accent);border-color:var(--accent)}.sw[aria-checked=true] i{left:19px;background:var(--accent-fg)}
 .xc.off .xi,.xc.off .xb{opacity:.7}
 @media(max-width:760px){.workspace-grid{grid-template-columns:1fr}.hero h1{letter-spacing:-1px}.go{padding:12px 15px}.search-box input{padding:12px;font-size:13px}.search-hint{line-height:1.9}}
@@ -1065,17 +1105,17 @@ inline const char* beta_home_css_centered() {
 .shell{display:grid;grid-template-columns:86px minmax(0,1fr) 280px;min-height:100vh;max-width:1640px;margin:auto}
 .rail{padding:18px 8px;border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:22px;background:var(--bar)}
 .rail .brand .bt,.rail .rail-note{display:none}.rail nav{width:100%}
-nav a{flex-direction:column;gap:3px;padding:9px 2px;font-size:10px;text-align:center;border-radius:var(--r)}nav a .n{display:none}nav a .t{display:block;line-height:1.2}nav a[aria-current]{background:var(--panel);color:var(--accent)}nav a:hover{background:var(--panel);border-color:transparent}
+nav a{flex-direction:column;gap:3px;padding:9px 2px;font-size:12px;text-align:center;border-radius:var(--r)}nav a .n{display:none}nav a .t{display:block;line-height:1.2}nav a[aria-current]{background:var(--panel);color:var(--accent)}nav a:hover{background:var(--panel);border-color:transparent}
 main{min-width:0;padding:22px clamp(20px,4vw,56px);display:flex;flex-direction:column}.topline{padding-bottom:14px}
 .hero{text-align:center;padding:64px 0 20px;max-width:760px;margin:0 auto}.hero h1{font-size:clamp(34px,4.4vw,54px);letter-spacing:-1.5px}.hero p{margin:0 auto}
 .search,.main-col{width:100%;max-width:700px;margin:0 auto}.search-panel{padding:0}.search-box input{padding:16px 18px}.engines{justify-content:center}.search-hint{text-align:center}
 .workspace-grid,.library,.section-head,.shortcuts{width:100%;max-width:900px;margin-left:auto;margin-right:auto}.workspace-card{background:transparent}.library-tools{background:transparent}
 footer{margin-top:auto;width:100%;max-width:900px;margin-left:auto;margin-right:auto}
 .dock{padding:22px 18px;border-left:1px solid var(--border);background:var(--bar)}
-.xc{grid-template-columns:auto minmax(0,1fr) auto;padding:10px 12px;background:transparent;gap:4px 10px}.xi{width:32px;height:32px;border:0}.xi svg{width:22px;height:22px}.xb h3{font-size:13px}.xb p{font-size:11px}.ac{padding:3px 9px;font-size:11px}
+.xc{grid-template-columns:auto minmax(0,1fr) auto;padding:10px 12px;background:transparent;gap:4px 10px}.xi{width:32px;height:32px;border:0}.xi svg{width:22px;height:22px}.xb h3{font-size:13px}.xb p{font-size:12px}.ac{padding:3px 9px;font-size:12px}
 .dock-list{gap:8px}
 @media(max-width:1100px){.shell{grid-template-columns:86px minmax(0,1fr)}.dock{grid-column:1/-1;border-left:0;border-top:1px solid var(--border)}.dock-list{grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}}
-@media(max-width:760px){.shell{grid-template-columns:1fr}.rail{flex-direction:row;flex-wrap:wrap;justify-content:center;padding:10px;border-right:0;border-bottom:1px solid var(--border)}.rail nav{display:flex;flex-wrap:wrap;justify-content:center}.rail nav a{flex-direction:row;padding:6px 8px;font-size:11px}.rail nav a .ic{display:none}main{padding:16px}.hero{padding:34px 0 16px}}
+@media(max-width:760px){.shell{grid-template-columns:1fr}.rail{flex-direction:row;flex-wrap:wrap;justify-content:center;padding:10px;border-right:0;border-bottom:1px solid var(--border)}.rail nav{display:flex;flex-wrap:wrap;justify-content:center}.rail nav a{flex-direction:row;padding:6px 8px;font-size:12px}.rail nav a .ic{display:none}main{padding:16px}.hero{padding:34px 0 16px}}
 )CSS";
 }
 
@@ -1115,10 +1155,10 @@ linear-gradient(var(--accent),var(--accent)) bottom left/10px 1px no-repeat,line
 linear-gradient(var(--accent),var(--accent)) bottom right/10px 1px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom right/1px 10px no-repeat}
 main{min-width:0;padding:26px clamp(22px,3.5vw,54px);background:var(--bg)}.topline{padding-bottom:14px;border-bottom:1px solid var(--border)}
 .hero{padding:40px 0 22px;max-width:760px}.hero h1{font-size:clamp(24px,3vw,38px);font-weight:500;letter-spacing:-.5px}.hero p{font-size:13px}
-.search-box input{padding:14px;font-size:14px;background:var(--bar)}.go{padding:14px 24px;font-size:12px}.pill{padding:6px 10px;font-size:11px}
+.search-box input{padding:14px;font-size:14px;background:var(--bar)}.go{padding:14px 24px;font-size:12px}.pill{padding:6px 10px;font-size:12px}
 .workspace-card,.library,.theme-link,.xc,.pill,.ac,kbd{border-radius:var(--r)}.workspace-card{background:var(--bar)}.workspace-card h3{font-size:16px}
 .dock{padding:26px 22px;border-left:1px solid var(--border);background:var(--bg)}.dock-head{padding-bottom:10px;border-bottom:1px solid var(--border)}
-.xc{background:var(--bar);padding:14px}.xi{border-radius:var(--r);width:36px;height:36px}.xb h3{font-size:13px}.xb p{font-size:11px}
+.xc{background:var(--bar);padding:14px}.xi{border-radius:var(--r);width:36px;height:36px}.xb h3{font-size:13px}.xb p{font-size:12px}
 .sw{border-radius:var(--r);width:40px;height:20px}.sw i{border-radius:2px;top:2px;left:2px;width:14px;height:14px}.sw[aria-checked=true] i{left:22px}
 @media(max-width:1100px){.shell{grid-template-columns:180px minmax(0,1fr)}.dock{grid-column:1/-1;border-left:0;border-top:1px solid var(--border)}.dock-list{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}}
 @media(max-width:760px){.shell{grid-template-columns:1fr}.rail{padding:14px 0;border-right:0;border-bottom:1px solid var(--border);gap:12px}.rail nav{display:flex;flex-wrap:wrap}.rail nav a{padding:6px 12px;border-left:0}.rail nav .n,.rail-note{display:none}main{padding:18px}.dock{padding:18px}}
@@ -1131,7 +1171,7 @@ inline const char* beta_home_css_panels() {
 body{padding:12px}.shell{display:grid;grid-template-columns:250px minmax(0,1fr) 320px;gap:12px;min-height:calc(100vh - 24px);max-width:1700px;margin:auto}
 .panel{background:var(--bar);border:1px solid var(--border);border-radius:var(--r);min-width:0;display:flex;flex-direction:column}
 .p-nav{padding:22px 14px;gap:22px}.p-nav .brand{justify-content:center;flex-direction:column;text-align:center;gap:8px}.p-nav .brand svg{width:64px;height:64px}
-nav a{padding:10px 12px;border-radius:0;border-left:3px solid transparent;font-size:14px}nav a .n{font-size:11px;min-width:18px}nav a .ic{color:var(--accent)}nav a[aria-current]{background:var(--panel);border-left-color:var(--accent);color:var(--fg)}nav a:hover{background:var(--panel)}
+nav a{padding:10px 12px;border-radius:0;border-left:3px solid transparent;font-size:14px}nav a .n{font-size:12px;min-width:18px}nav a .ic{color:var(--accent)}nav a[aria-current]{background:var(--panel);border-left-color:var(--accent);color:var(--fg)}nav a:hover{background:var(--panel)}
 .p-nav .rail-note{margin-top:auto;padding-top:14px;border-top:1px solid var(--border)}
 .p-centre{padding:24px clamp(18px,3vw,40px);background:var(--panel)}.topline{padding-bottom:14px;border-bottom:1px solid var(--border)}
 .hero{text-align:center;padding:48px 0 18px;max-width:700px;margin:0 auto}.hero h1{font-size:clamp(30px,3.6vw,46px);letter-spacing:-1px}.hero p{margin:0 auto}
@@ -1276,8 +1316,8 @@ inline std::string build_beta_home_html(const std::string& layout,
     out << R"CSS(
 body{background-image:radial-gradient(880px 420px at 78% 12%,color-mix(in srgb,var(--info) 20%,transparent),transparent 65%),radial-gradient(640px 320px at 14% 0%,color-mix(in srgb,var(--accent) 11%,transparent),transparent 60%)}
 .hero h1{font-weight:700;letter-spacing:-.05em}.hero .eyebrow{color:var(--accent)}
-.workspace-card{border-radius:18px;transition:border-color .2s ease,transform .2s ease}
-.workspace-card:hover{transform:translateY(-3px)}.library{border-radius:18px;overflow:hidden}
+.workspace-card{border-radius:16px;transition:border-color .2s ease,transform .2s ease}
+.workspace-card:hover{transform:translateY(-3px)}.library{border-radius:16px;overflow:hidden}
 .creator-arch{width:112px;opacity:.75}
 .dlp-card{border-radius:20px}.dlp-card input,.dlp-row button{border-radius:10px}
 @media(prefers-reduced-motion:reduce){.workspace-card{transition:none}.workspace-card:hover{transform:none}}
@@ -1288,6 +1328,7 @@ body{background-image:radial-gradient(880px 420px at 78% 12%,color-mix(in srgb,v
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
+        << "const WEB_SUG=" << ((cfg.web_suggestions_enabled && !cfg.tor_whole_browser) ? "true" : "false") << ";"
         << home_page_script_body() << beta_home_dock_script() << home_suggest_script()
         << "</script></head><body class=\"layout-" << layout << "\">";
 
@@ -1379,6 +1420,7 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
+        << "const WEB_SUG=" << ((cfg.web_suggestions_enabled && !cfg.tor_whole_browser) ? "true" : "false") << ";"
         << home_page_script_body() << home_suggest_script()
         << R"HOME(
 function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
@@ -1416,7 +1458,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
     out << "</div></details>"
         << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
         << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Search or enter a web address\">"
-        << "<button class=\"go\" type=\"submit\" aria-label=\"Search\">&rarr;</button>" << home_suggest_markup() << "</form>"
+        << "<button class=\"go\" type=\"submit\" aria-label=\"Search\">&rarr;</button>" << home_suggest_markup(cfg.suggestion_animation_enabled) << "</form>"
         << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>";
 
     // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).
@@ -1650,9 +1692,9 @@ inline const char* settings_page_css() {
     return R"CSS(
 .settings{display:grid;grid-template-columns:220px minmax(0,1fr);gap:32px;max-width:1120px;margin:0 auto;padding:32px}
 .side{position:sticky;top:16px;align-self:start;display:flex;flex-direction:column;gap:16px}
-.side-head{display:flex;align-items:center;gap:8px;font-size:18px;font-weight:600}
+.side-head{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:600}
 .side nav{display:flex;flex-direction:column;gap:2px}
-.navlink{display:flex;align-items:center;min-height:36px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--fg);font:500 13px var(--font);text-align:left;cursor:pointer}
+.navlink{display:flex;align-items:center;min-height:36px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--fg);font:500 14px var(--font);text-align:left;cursor:pointer}
 .navlink:hover{background:var(--bar)}
 .navlink[aria-current=page]{background:var(--accent);color:var(--accent-fg)}
 .side-links{display:flex;flex-wrap:wrap;gap:4px}
@@ -1666,7 +1708,7 @@ inline const char* settings_page_css() {
 .theme-tile:hover{border-color:var(--strong)}
 .theme-tile.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 .theme-tile-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
-.theme-tile-name{font-size:13px;font-weight:500}
+.theme-tile-name{font-size:14px;font-weight:500}
 .swatches{display:flex;height:14px;border-radius:999px;overflow:hidden;border:1px solid var(--border)}.swatches i{flex:1}
 .theme-tile-foot{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .theme-preview{display:grid;grid-template-rows:auto auto 1fr;min-height:132px;max-width:420px;margin-bottom:16px;border:1px solid var(--pv-border);border-radius:var(--r-card);overflow:hidden;background:var(--pv-bg);color:var(--pv-fg)}
@@ -1675,7 +1717,7 @@ inline const char* settings_page_css() {
 .pv-page{display:flex;flex-direction:column;gap:6px;padding:12px}.pv-page strong{font-size:13px;font-weight:600}.pv-page em{display:block;width:70%;height:6px;border-radius:3px;background:var(--pv-muted);opacity:.5}.pv-page u{display:block;width:72px;height:20px;border-radius:8px;background:var(--pv-accent)}
 .skin-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px;margin-bottom:12px}
 .skin-card{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg)}.skin-card.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
-.skin-card h3{margin:0;font-size:15px}.skin-card p{margin:0;flex:1}
+.skin-card h3{margin:0;font-size:16px}.skin-card p{margin:0;flex:1}
 .rk-sw{display:flex;height:14px;border:1px solid var(--border);border-radius:999px;overflow:hidden}.rk-sw i{flex:1}
 .studio{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;margin-bottom:12px}.studio label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
 .field{display:flex;flex-direction:column;gap:4px;margin-bottom:12px}.field>span{font-size:12px;color:var(--muted)}
@@ -1685,7 +1727,7 @@ inline const char* settings_page_css() {
 .ext-edit{margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
 .ext-edit .row-ctl{justify-content:flex-start;margin-bottom:8px}
 .kb-list{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
-.kb-chip{display:inline-flex;gap:4px;align-items:center}.kb-chip .btn{min-height:20px;padding:0 4px;font-size:12px}
+.kb-chip{display:inline-flex;gap:4px;align-items:center}.kb-chip .btn{min-height:24px;padding:0 8px;font-size:12px}
 .file-btn input{display:none}
 .config-note{align-self:center}
 @media(max-width:900px){.settings{grid-template-columns:1fr;gap:16px;padding:16px}.side{position:static}.side nav{flex-direction:row;flex-wrap:wrap}}
@@ -1728,7 +1770,8 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "let CUR_SEC=SETTINGS_INITIAL;"
         // Remember the section so a bridge call that reloads this page returns to it.
         << "function post(m){try{sessionStorage.setItem('hy_sec',JSON.stringify({s:CUR_SEC,t:Date.now()}));}catch(_){}try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
-        << "function toggle(el){if(el.dataset.msg){post(el.dataset.msg);if(el.dataset.reload!=='0')setTimeout(()=>location.reload(),150);}else post(el.dataset.post+':'+(el.checked?'1':'0'));}"
+        << "function toggle(el){if(el.dataset.msg){post(el.dataset.msg);if(el.dataset.reload!=='0')setTimeout(()=>location.reload(),150);}else{post(el.dataset.post+':'+(el.checked?'1':'0'));flashSaved();}}"
+        << "let HY_SAVED_T=0;function flashSaved(){const t=document.getElementById('hy-saved');if(!t)return;t.hidden=false;clearTimeout(HY_SAVED_T);HY_SAVED_T=setTimeout(()=>{t.hidden=true;},1600);}"
         << "const EXT_LIST = " << exts.export_all_json() << ";"
         << "const ACTIVE_THEME_SHARE = " << ExtensionsManager::js_string_literal(cfg.export_theme_share_code()) << ";"
         << "const ACTIVE_PTHEME_TEXT = " << ExtensionsManager::js_string_literal(cfg.export_ptheme_text()) << ";"
@@ -1834,7 +1877,8 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<a class=\"btn btn-ghost btn-sm\" href=\"https://horeyeus.com/#docs\">Docs</a></div>"
         << build_creator_arch_svg(pal.fg) << "</aside><main class=\"main\">"
         << "<header class=\"page-head\"><div><h1 id=\"sec-title\">" << active_title << "</h1><p>Make Prowseir feel right for you.</p></div></header>"
-        << "<p class=\"nores\" id=\"no-results\" hidden>No settings match your search.</p>";
+        << "<p class=\"nores\" id=\"no-results\" hidden>No settings match your search.</p>"
+        << "<div id=\"hy-saved\" class=\"toast\" role=\"status\" aria-live=\"polite\" hidden><span class=\"tick\" aria-hidden=\"true\">&#10003;</span><span>Saved</span></div>";
 
     // ===== General =====
     out << sec_open("general", "General")
@@ -1852,7 +1896,7 @@ document.addEventListener('DOMContentLoaded',()=>{
             << settings_row("Home page", "The page new windows open on",
                             "homepage startup start page url",
                             "<input id=\"cfg-home\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.homepage) + "\" aria-label=\"Home page address\">"
-                            "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_homepage:'+document.getElementById('cfg-home').value)\">Save</button>")
+                            "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_homepage:'+document.getElementById('cfg-home').value);flashSaved()\">Save</button>")
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>");
     }
@@ -1913,7 +1957,21 @@ document.addEventListener('DOMContentLoaded',()=>{
         const bool on = static_cast<int>(std::round(cfg.ui_scale * 100.0)) == spct;
         out << "<button type=\"button\"" << (on ? " class=\"on\"" : "") << " aria-pressed=\"" << (on ? "true" : "false") << "\" onclick=\"post('priv_scale:" << spct << "')\">" << spct << "%</button>";
     }
-    out << "</div></div></div></div>"
+    out << "</div></div></div>";
+    out << settings_row("Animate suggestions", "Suggestion lists fade in as you type. Turn off for instant lists.",
+                        "suggestions animation motion",
+                        settings_switch("cfg_suganim", cfg.suggestion_animation_enabled, "Animate suggestions"));
+    out << settings_row("Live search suggestions",
+                        "Sends what you type in the address bar to your search provider to get suggestions. Off while Tor mode is on.",
+                        "suggestions live search web provider autocomplete privacy",
+                        settings_switch("cfg_websug", cfg.web_suggestions_enabled, "Live search suggestions"));
+#if defined(__linux__) && !defined(__APPLE__)
+    out << settings_row("Window buttons above the tabs",
+                        "Shows macOS-style close, minimize and maximize buttons in the thin row above the tabs. Takes effect the next time Prowseir starts.",
+                        "window buttons title bar decorations close minimize maximize macos",
+                        settings_switch("cfg_winbtn", cfg.linux_window_buttons, "Window buttons above the tabs"));
+#endif
+    out << "</div>"
         << "<div class=\"card\" data-keywords=\"custom theme studio create colours\"><h2>Custom theme studio</h2>"
         << "<div class=\"field\"><span>Theme name</span><input id=\"ct-name\" class=\"ctl-wide\" type=\"text\" value=\"" << html_escape(cfg.has_custom_theme ? cfg.custom_theme_label : "Midnight Gold") << "\"></div>"
         << "<div class=\"studio\">"
@@ -1928,7 +1986,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<div class=\"card\" data-keywords=\"share import export ptheme theme code market publish\"><h2>Share or import a theme</h2>"
         << "<p class=\"muted\">Share code for the active theme (<strong>" << html_escape(cfg.theme_display_label()) << "</strong>). Paste it in chat, the forum or the market.</p>"
         << "<div class=\"field\"><input id=\"theme-share-active\" type=\"text\" readonly aria-label=\"Share code\" value=\"" << html_escape(cfg.export_theme_share_code()) << "\"></div>"
-        << "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-ok\" onclick=\"copyThemeCode(ACTIVE_THEME_SHARE,this)\">Copy share code</button>"
+        << "<div class=\"btn-row\"><button type=\"button\" class=\"btn\" onclick=\"copyThemeCode(ACTIVE_THEME_SHARE,this)\">Copy share code</button>"
         << "<button type=\"button\" class=\"btn\" onclick=\"exportPthemeFile()\">Export .ptheme file</button>"
         << "<button type=\"button\" class=\"btn\" onclick=\"exportThemeJsonFile()\">Export .json theme</button>"
         << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"shareThemeToStore()\">Publish theme to the market</button></div>"
@@ -1969,7 +2027,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "<input id=\"cfg-tor-port\" class=\"ctl-short\" type=\"text\" value=\"" + std::to_string(cfg.tor_socks_port) + "\" aria-label=\"Tor SOCKS5 port\">"
                         "<button type=\"button\" class=\"btn" + std::string(cfg.tor_socks_port == 9050 ? " btn-primary" : "") + "\" onclick=\"post('cfg_tor_port:9050')\">9050</button>"
                         "<button type=\"button\" class=\"btn" + std::string(cfg.tor_socks_port == 9150 ? " btn-primary" : "") + "\" onclick=\"post('cfg_tor_port:9150')\">9150</button>"
-                        "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_tor_port:'+document.getElementById('cfg-tor-port').value)\">Save port</button>")
+                        "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_tor_port:'+document.getElementById('cfg-tor-port').value);flashSaved()\">Save port</button>")
         << "</div>";
     {
         // Site modes: how typed links to each site open (isolated / Tor / standard).
@@ -2032,7 +2090,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         out << "<div class=\"row\"><div><span class=\"row-title\">Signed in as @" << html_escape(acc.username) << "</span>"
             << "<span class=\"row-desc\"><span class=\"pill ok\">Active session</span> <span class=\"pill accent\">Karma: " << acc.karma << "</span></span>"
             << "<span class=\"row-desc\">Your account stays signed in across this browser, the website, the extensions market and the community forum.</span></div>"
-            << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"horeyeus://account/\">Manage account</a><a class=\"btn btn-ok\" href=\"horeyeus://forum/\">Open forum</a>"
+            << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"horeyeus://account/\">Manage account</a><a class=\"btn\" href=\"horeyeus://forum/\">Open forum</a>"
             << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('account_signout:')\">Sign out</button></div></div>";
     } else {
         out << "<div class=\"row\"><div><span class=\"row-title\">Not signed in yet</span>"
@@ -2045,16 +2103,16 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
     out << sec_open("extensions", "Extensions")
         << "<div class=\"card\" data-keywords=\"extensions themes market store forum docs\"><h2>Extensions and themes</h2>"
         << "<p class=\"muted\">Add useful tools and choose where they can run. You can change your choices whenever you like.</p>"
-        << "<div class=\"btn-row\"><a class=\"btn btn-ok\" href=\"horeyeus://market/\">Open extensions and themes market</a>"
-        << "<a class=\"btn btn-primary\" href=\"https://horeyeus.com/#docs\">Docs</a>"
-        << "<a class=\"btn\" href=\"" << html_escape(cfg.forum_url) << "\">Open Prowseir forum</a></div></div>"
+        << "<div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"horeyeus://market/\">Open extensions and themes market</a>"
+        << "<a class=\"btn\" href=\"https://horeyeus.com/#docs\">Docs</a>"
+        << "<a class=\"btn btn-ghost\" href=\"" << html_escape(cfg.forum_url) << "\">Open Prowseir forum</a></div></div>"
         << "<details class=\"card\" data-keywords=\"docs extension reference pext api\"><summary>Docs: extension reference</summary>"
         << "<div class=\"muted\">Every <code>.pext</code> file in <code>" << html_escape(exts.storage_dir()) << "</code> auto-loads on startup and receives <code>horeyeusExt</code>: "
         << "<code>horeyeusExt.appendCSS(css)</code>, <code>horeyeusExt.appendHTML(selector, html)</code>, <code>horeyeusExt.onCleanup(fn)</code>, "
         << "plus <code>window.horeyeusBridge.installExtension(obj)</code> and <code>window.horeyeusBridge.installTheme(code)</code>. "
         << "Download the free <strong>Extension Scaffold (.zip)</strong> on the Extensions Store to start building your own extensions.</div></details>"
         << "<div class=\"card\" data-keywords=\"installed extensions import export\"><div class=\"ext-head\"><h2>Installed extensions (" << exts.all().size() + (builtin_passwords ? 1 : 0) << ")</h2>"
-        << "<div class=\"btn-row\" style=\"margin:0\"><label class=\"btn btn-ok file-btn\">Import .pext / .json<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label>"
+        << "<div class=\"btn-row\" style=\"margin:0\"><label class=\"btn file-btn\">Import .pext / .json<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label>"
         << "<button type=\"button\" class=\"btn\" onclick=\"exportAllExtJson()\">Export all (.json)</button></div></div>";
 
     if (builtin_passwords) {
@@ -2062,7 +2120,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         out << "<div class=\"ext-item\" id=\"builtin-passwords\"><div class=\"ext-head\">"
             << "<div><strong>Password manager</strong> <span class=\"pill accent\">Built in</span> "
             << "<span class=\"pill" << (on ? " ok" : "") << "\">" << (on ? "Live" : "Disabled") << "</span></div>"
-            << "<div class=\"btn-row\" style=\"margin:0\"><button class=\"btn btn-ok" << (on ? " on" : "") << "\" onclick=\"post('pwm_toggle')\">"
+            << "<div class=\"btn-row\" style=\"margin:0\"><button class=\"btn\" onclick=\"post('pwm_toggle')\">"
             << (on ? "Disable" : "Enable") << "</button>";
         if (on) out << "<a class=\"btn\" href=\"horeyeus://passwords/\">Open passwords</a>";
         out << "</div></div><div class=\"muted\">Saved passwords, encrypted on this computer and filled only when you ask, on https pages of the same site.</div></div>";
@@ -2077,7 +2135,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                 << "<span class=\"pill" << (e.enabled ? " ok" : "") << "\">" << (e.enabled ? "Live" : "Disabled") << "</span> "
                 << "<span class=\"pill accent\">" << (e.global ? "Global (all sites)" : ("Site: " + html_escape(e.site_pattern))) << "</span></div>"
                 << "<div class=\"btn-row\" style=\"margin:0\">"
-                << "<button class=\"btn btn-ok" << (e.enabled ? " on" : "") << "\" onclick=\"post('ext_toggle:" << html_escape(e.id) << "')\">" << (e.enabled ? "Disable" : "Enable") << "</button>"
+                << "<button class=\"btn\" onclick=\"post('ext_toggle:" << html_escape(e.id) << "')\">" << (e.enabled ? "Disable" : "Enable") << "</button>"
                 << "<button class=\"btn\" onclick=\"const box=document.getElementById('ed-box-" << html_escape(e.id)
                 << "');box.style.display=box.style.display==='none'?'block':'none';\">Edit live code</button>"
                 << "<button type=\"button\" class=\"btn\" onclick=\"exportExtPext('" << html_escape(e.id) << "')\">Export .pext</button>"
@@ -2105,9 +2163,9 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << "<div class=\"field\"><span>JavaScript code (added to the site through the live bridge)</span>"
         << "<textarea id=\"nx-js\" placeholder=\"// Example: horeyeusExt.appendCSS('body { outline: 2px solid #FFD400; }');\"></textarea></div>"
         << "<div class=\"field\"><span>CSS code (optional)</span><textarea id=\"nx-css\" placeholder=\"/* Optional live CSS */\"></textarea></div>"
-        << "<div class=\"btn-row\"><button class=\"btn btn-ok\" onclick=\"installLocalExt()\">Install extension</button>"
+        << "<div class=\"btn-row\"><button class=\"btn btn-primary\" onclick=\"installLocalExt()\">Install extension</button>"
         << "<button type=\"button\" class=\"btn\" onclick=\"exportDraftPext()\">Export draft .pext</button>"
-        << "<label class=\"btn btn-primary file-btn\">Import .pext file<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label></div>"
+        << "<label class=\"btn file-btn\">Import .pext file<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label></div>"
         << "</details></section>";
 
     // ===== Shortcuts =====
@@ -2145,14 +2203,14 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << "</div><div class=\"card\"><h2>Service addresses</h2>"
         << settings_row("Extensions store URL", "", "extensions store url market",
                         "<input id=\"cfg-store-url\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.extensions_store_url) + "\" aria-label=\"Extensions store URL\">"
-                        "<button class=\"btn\" onclick=\"post('cfg_store_url:'+document.getElementById('cfg-store-url').value)\">Save store URL</button>")
+                        "<button class=\"btn\" onclick=\"post('cfg_store_url:'+document.getElementById('cfg-store-url').value);flashSaved()\">Save store URL</button>")
         << settings_row("Community forum URL", "", "forum community url",
                         "<input id=\"cfg-forum-url\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.forum_url) + "\" aria-label=\"Community forum URL\">"
-                        "<button class=\"btn\" onclick=\"post('cfg_forum_url:'+document.getElementById('cfg-forum-url').value)\">Save forum URL</button>")
+                        "<button class=\"btn\" onclick=\"post('cfg_forum_url:'+document.getElementById('cfg-forum-url').value);flashSaved()\">Save forum URL</button>")
         << "</div><div class=\"card\" data-keywords=\"config ini export import backup edit raw\"><h2>Export and import config (config.ini)</h2>"
         << "<p class=\"muted\">Reflects the browser settings on these pages (account credentials are never included). Export to save or share your setup, or edit and import to apply it immediately.</p>"
         << "<textarea id=\"cfg-export-box\" class=\"ctl-raw\" aria-label=\"config.ini\">" << html_escape(cfg_export_text) << "</textarea>"
-        << "<div class=\"btn-row\"><button class=\"btn btn-ok\" onclick=\"downloadConfigIni()\">Export config (.ini)</button>"
+        << "<div class=\"btn-row\"><button class=\"btn\" onclick=\"downloadConfigIni()\">Export config (.ini)</button>"
         << "<label class=\"btn file-btn\">Import .ini file<input type=\"file\" accept=\".ini,.cfg,.txt\" onchange=\"loadConfigIniFile(this)\"></label>"
         << "<button class=\"btn btn-primary\" onclick=\"importConfigIni()\">Import and apply config</button>"
         << "<span class=\"muted config-note\">Active file: " << html_escape(cfg.config_path()) << "</span></div></div>";

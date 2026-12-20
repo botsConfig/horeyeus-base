@@ -105,6 +105,7 @@ struct GdkScreen;
 struct GdkEvent;
 struct GdkEventKey;
 struct GdkPixbuf;
+struct GdkWindow;
 
 GdkPixbuf* gdk_pixbuf_new_from_file_at_scale(const char* filename,
                                              int width,
@@ -121,6 +122,17 @@ enum GdkModifierType : guint {
 
 constexpr gint GDK_ENTER_NOTIFY_MASK = 1 << 12;
 constexpr gint GDK_LEAVE_NOTIFY_MASK = 1 << 13;
+constexpr gint GDK_BUTTON_PRESS_MASK = 1 << 8;
+constexpr gint GDK_2BUTTON_PRESS = 5;
+// GdkWindowEdge (gtk_window_begin_resize_drag)
+constexpr gint GDK_WINDOW_EDGE_NORTH_WEST = 0;
+constexpr gint GDK_WINDOW_EDGE_NORTH = 1;
+constexpr gint GDK_WINDOW_EDGE_NORTH_EAST = 2;
+constexpr gint GDK_WINDOW_EDGE_WEST = 3;
+constexpr gint GDK_WINDOW_EDGE_EAST = 4;
+constexpr gint GDK_WINDOW_EDGE_SOUTH_WEST = 5;
+constexpr gint GDK_WINDOW_EDGE_SOUTH = 6;
+constexpr gint GDK_WINDOW_EDGE_SOUTH_EAST = 7;
 
 constexpr guint GDK_KEY_colon = 0x03a;
 constexpr guint GDK_KEY_Escape = 0xff1b;
@@ -229,6 +241,12 @@ void gtk_window_fullscreen(GtkWindow* window);
 void gtk_window_unfullscreen(GtkWindow* window);
 void gtk_window_present(GtkWindow* window);
 gboolean gtk_window_is_active(GtkWindow* window);
+void gtk_window_iconify(GtkWindow* window);
+void gtk_window_maximize(GtkWindow* window);
+void gtk_window_unmaximize(GtkWindow* window);
+gboolean gtk_window_is_maximized(GtkWindow* window);
+void gtk_window_begin_move_drag(GtkWindow* window, gint button, gint root_x, gint root_y, uint32_t timestamp);
+void gtk_window_begin_resize_drag(GtkWindow* window, gint edge, gint button, gint root_x, gint root_y, uint32_t timestamp);
 void gtk_window_set_resizable(GtkWindow* window, gboolean resizable);
 void gtk_window_set_destroy_with_parent(GtkWindow* window, gboolean setting);
 
@@ -321,6 +339,17 @@ void gtk_label_set_xalign(GtkLabel* label, float xalign);
 void gtk_label_set_selectable(GtkLabel* label, gboolean setting);
 void gtk_label_set_ellipsize(GtkLabel* label, int mode);
 void gtk_label_set_max_width_chars(GtkLabel* label, gint n_chars);
+void gtk_label_set_width_chars(GtkLabel* label, gint n_chars);
+
+// GtkRevealer (new-tab slide-in)
+struct GtkRevealer;
+constexpr int GTK_REVEALER_TRANSITION_TYPE_NONE = 0;
+constexpr int GTK_REVEALER_TRANSITION_TYPE_SLIDE_RIGHT = 2;
+constexpr int GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN = 5;
+GtkWidget* gtk_revealer_new(void);
+void gtk_revealer_set_transition_type(GtkRevealer* revealer, int transition);
+void gtk_revealer_set_transition_duration(GtkRevealer* revealer, guint duration);
+void gtk_revealer_set_reveal_child(GtkRevealer* revealer, gboolean reveal_child);
 
 struct GtkComboBox;
 struct GtkComboBoxText;
@@ -351,6 +380,12 @@ void gtk_widget_set_vexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_halign(GtkWidget* widget, GtkAlign align);
 void gtk_widget_set_name(GtkWidget* widget, const gchar* name);
 void gtk_widget_add_events(GtkWidget* widget, gint events);
+struct GtkAllocation { int x; int y; int width; int height; };
+gboolean gtk_widget_get_visible(GtkWidget* widget);
+GdkWindow* gtk_widget_get_window(GtkWidget* widget);
+void gtk_widget_get_allocation(GtkWidget* widget, GtkAllocation* allocation);
+gint gdk_event_get_event_type(const GdkEvent* event);
+gint gdk_window_get_origin(GdkWindow* window, gint* x, gint* y);
 GtkWidget* gtk_widget_get_parent(GtkWidget* widget);
 gint gtk_widget_get_allocated_width(GtkWidget* widget);
 GtkStyleContext* gtk_widget_get_style_context(GtkWidget* widget);
