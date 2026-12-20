@@ -28,7 +28,7 @@ elseif(WIN32)
         target_include_directories(horeyeus-base PRIVATE "${WEBVIEW2_DIR}/build/native/include")
         target_link_libraries(horeyeus-base PRIVATE "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
     endif()
-    target_link_libraries(horeyeus-base PRIVATE user32 gdi32 ole32 shlwapi advapi32)
+    target_link_libraries(horeyeus-base PRIVATE user32 gdi32 ole32 shlwapi advapi32 winhttp crypt32 bcrypt ws2_32)
 
     add_executable(horeyeus-launcher src/launcher.cpp)
     add_executable(horeyeus_base_tests ${CORE_SOURCES} tests/test_suite.cpp)

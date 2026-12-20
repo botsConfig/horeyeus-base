@@ -1,3 +1,18 @@
+#if defined(_WIN32)
+// Same macros as below, set before winsock2.h (which pulls in windows.h): it must come before any other windows.h
+// because ai_agent.hpp needs getaddrinfo.
+#ifndef NOMINMAX
+  #define NOMINMAX
+#endif
+#ifndef UNICODE
+  #define UNICODE
+#endif
+#ifndef _UNICODE
+  #define _UNICODE
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
 #include "navigation.hpp"
 #if defined(_WIN32)
 
@@ -16,8 +31,12 @@
 #include <objbase.h>
 #include <shlwapi.h>
 #include <wrl.h>
+#include <shellapi.h>
 #include "WebView2.h"
 
+#include "ai_bridge.hpp"
+#include "ai_service.hpp"
+#include "ai_win.hpp"
 #include "browser_ui.hpp"
 #include "builtin_pages.hpp"
 #include "extensions_manager.hpp"
@@ -112,12 +131,14 @@ constexpr int kIdMenuLanguage = 2027;
 constexpr int kIdMenuBeta = 2028;        // Developer beta layouts
 constexpr int kIdMenuSiteModes = 2029;
 constexpr int kIdMenuExtSettings = 2030; // Extensions (.pext)
+constexpr int kIdMenuAi = 2031;           // Prowseir AI
 constexpr int kIdMenuChooseReskins = 2099;
 constexpr int kIdExtToggleBase = 2300;   // + row in Impl::ext_menu_ids (Extensions popup)
 constexpr int kIdExtToggleMax = 2399;
 constexpr ULONG_PTR kTabCopyData = 0x48594554;  // WM_COPYDATA id of a tab handed over from another window ("HYET")
 constexpr int kIdMenuReskinBase = 2100;  // + index into beta::presets()
 constexpr UINT kMsgToast = WM_APP + 11;
+constexpr UINT kMsgRunFn = WM_APP + 16;  // LPARAM: std::function<void()>* (heap, owned by the receiver); AI bridge callbacks
 constexpr UINT_PTR kEngineTimer = 1;
 constexpr UINT kEngineTimeoutMs = 20000;
 constexpr UINT kMsgVoteDone = WM_APP + 12;  // LPARAM: VoteDone* (heap, owned by the receiver)
@@ -387,6 +408,12 @@ struct BrowserApp::Impl {
     uint64_t local_chatd_serial = 0;
     std::vector<std::string> closed_tabs;  // capped at 30, like Linux closed_tabs_stack_
     std::string fallback_url = "horeyeus://home/";
+    // AI companion (ai_bridge.hpp). Secrets: Windows crypto + DPAPI; declared early, destroyed explicitly in ~BrowserApp.
+    passkeys::WinCryptoBackend ai_crypto;
+    std::unique_ptr<passkeys::DpapiOsSecretStore> ai_os_secret;
+    std::unique_ptr<ai::SecretStore> ai_secrets;
+    std::unique_ptr<ai::AiService> ai_service;
+    std::unique_ptr<ai::AiBridge> ai_bridge;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);  // cleared in WM_DESTROY
     std::string initial_url;
     bool is_fullscreen = false;
@@ -407,6 +434,32 @@ struct BrowserApp::Impl {
         if (ui_i18n::consume_language_seed(config, UserConfig::data_root_dir())) config.save();
         account = load_account_session(UserConfig::data_root_dir());
         extensions.init(config.extensions_dir());
+        init_ai();
+    }
+
+    void init_ai() {
+        const std::string data = config.data_root_dir();
+        ai_os_secret = std::make_unique<passkeys::DpapiOsSecretStore>(std::filesystem::path(data) / "ai-dpapi");
+        ai_secrets = std::make_unique<ai::SecretStore>(ai_crypto, ai_os_secret.get(), data);
+        ai_service = std::make_unique<ai::AiService>(*ai_secrets, data);
+        ai::BridgeHost h;
+        h.toast = [this](const std::string& t) { set_toast(t); };
+        h.open_tab = [this](const std::string& u) { open_tab(u, true); };
+        h.open_folder = [](const std::string& path) {
+            ShellExecuteW(nullptr, L"open", to_wide(path).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        };
+        h.run_on_ui = [this](std::function<void()> fn) {
+            if (!hwnd) return;
+            auto* f = new std::function<void()>(std::move(fn));
+            if (!PostMessageW(hwnd, kMsgRunFn, 0, reinterpret_cast<LPARAM>(f))) delete f;  // window gone
+        };
+        h.save_config = [this]() { config.save(); };
+        h.last_page = [this]() -> std::string {
+            for (auto it = tabs.rbegin(); it != tabs.rend(); ++it)
+                if ((*it)->url.rfind("http://", 0) == 0 || (*it)->url.rfind("https://", 0) == 0) return (*it)->url;
+            return std::string();
+        };
+        ai_bridge = std::make_unique<ai::AiBridge>(config, account, *ai_service, *ai_secrets, std::move(h));
     }
 
     std::string build_user_agent() const {
@@ -731,6 +784,7 @@ struct BrowserApp::Impl {
         add(L"History", false, kIdMenuHistory, L"\xE81C");
         add(L"Downloads", false, kIdMenuDl, L"\xE896");
         add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
+        add(L"Prowseir AI", false, kIdMenuAi, L"\xE8BD");
         add(L"Extensions", false, kIdMenuExts, L"\xE80A");
         add(account.is_signed_in() ? L"Account (@" + to_wide(account.username) + L")" : std::wstring(L"Account (sign in)"), false, kIdMenuAccount);
 
@@ -1065,6 +1119,7 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
             else if (u.find("horeyeus://notes") == 0) html = build_notes_page_html(config);
+            else if (u.find("horeyeus://ai") == 0) html = build_ai_page_html(config);
             else if (u.find("horeyeus://reskins") == 0) html = build_reskins_page_html(config, !config.beta.prompted);
             else if (u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0) {
                 std::string tab = "general";
@@ -1359,6 +1414,13 @@ struct BrowserApp::Impl {
         else if(msg.rfind("theme_install:",0)==0 && msg.size()<=65536 && source.rfind("https://",0)==0) {}
         else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && origin_of_win(source)==allowedProj) {}
         else return;
+        if(trusted && ai::AiBridge::wants(msg, tab->url)) {  // AI page: all logic is in ai_bridge.hpp
+            if(ai_bridge && tab->webview) {
+                const std::string js=ai_bridge->handle(std::move(msg));
+                if(!js.empty())tab->webview->ExecuteScript(to_wide(js).c_str(),nullptr);
+            }
+            return;
+        }
         if(msg=="tor_retry") {set_toast("Tor still blocked: no verified per-view SOCKS routing in this build");return;}
         if(msg=="tor_direct") {config.tor_whole_browser=false;auto target=tab->pending_tor_url;tab->pending_tor_url.clear();if(!target.empty())navigate(target);return;}
         if(msg=="devtools" || msg=="cfg_devtools") {if(wv())wv()->OpenDevToolsWindow();return;}
@@ -1376,10 +1438,10 @@ struct BrowserApp::Impl {
         }
         if(msg.rfind("account_sync:",0)==0) {
             std::string p=msg.substr(13),u=extract_json_str_win(p,"username"),t=extract_json_str_win(p,"token");
-            if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(tab->internal_doc)navigate("horeyeus://account/");set_toast("Signed in -> @"+u);}
+            if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(ai_bridge)ai_bridge->apply();if(tab->internal_doc)navigate("horeyeus://account/");set_toast("Signed in -> @"+u);}
             return;
         }
-        if(msg=="account_signout:") {account=AccountSession{};clear_account_session(UserConfig::data_root_dir());if(tab->internal_doc)navigate("horeyeus://account/");set_toast("Signed out");return;}
+        if(msg=="account_signout:") {account=AccountSession{};if(ai_bridge)ai_bridge->apply();clear_account_session(UserConfig::data_root_dir());if(tab->internal_doc)navigate("horeyeus://account/");set_toast("Signed out");return;}
         if(trusted && msg.rfind("reskins_install:",0)==0) {
             std::vector<std::string> ids;
             if(!reskin::parse_ids_csv(msg.substr(16),ids)) {set_toast("Unknown reskin selection.");return;}
@@ -1411,6 +1473,7 @@ struct BrowserApp::Impl {
         }
         else if(msg.rfind("cfg_hardware:",0)==0)config.hardware_acceleration=msg.substr(13)=="1";
         else if(msg.rfind("cfg_cleantrack:",0)==0)config.strip_tracking_params=msg.substr(15)=="1";
+        else if(msg.rfind("cfg_debuglogs:",0)==0) {if(ai_bridge)ai_bridge->set_debug_logs(msg.substr(14)=="1");return;}
         else if(msg.rfind("cfg_engage:",0)==0)config.engagement_badges_enabled=msg.substr(11)=="1";
         else if(msg.rfind("cfg_engine:",0)==0)config.search_engine=msg.substr(11);
         else if(msg.rfind("cfg_theme:",0)==0) {
@@ -1579,6 +1642,7 @@ struct BrowserApp::Impl {
         std::vector<std::string> reuse;
         if (url.rfind("horeyeus://settings", 0) == 0 || url.rfind("horeyeus://extensions", 0) == 0) reuse = {"horeyeus://settings", "horeyeus://extensions"};
         else if (url.rfind("horeyeus://reskins", 0) == 0) reuse = {"horeyeus://reskins"};
+        else if (url.rfind("horeyeus://ai", 0) == 0) reuse = {"horeyeus://ai"};
         for (auto& t : tabs)
             for (const std::string& pre : reuse)
                 if (t->url.rfind(pre, 0) == 0) { select_tab(t.get()); navigate_tab(t.get(), url); return; }
@@ -1774,6 +1838,8 @@ struct BrowserApp::Impl {
                     // First run (fresh install, or first launch after updating from a build without reskins).
                     if(!config.beta.prompted) open_tab("horeyeus://reskins/", true);
                     else open_tab(initial_url.empty() ? config.homepage : initial_url, true);
+                    // The AI choice is offered once per options revision; it never blocks the first tab.
+                    if(ai::needs_onboarding(config.ai_onboarded_version)) open_tab("horeyeus://ai/", false);
                     return S_OK;
                 }).Get());
         if (FAILED(started)) engine_failed(started);
@@ -2421,6 +2487,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuHistory) impl->open_page("horeyeus://history/");
             else if (id == kIdMenuBm) impl->open_page("horeyeus://bookmarks/");
             else if (id == kIdMenuNotes) impl->open_page("horeyeus://notes/");
+            else if (id == kIdMenuAi) impl->open_page("horeyeus://ai/");
             else if (id == kIdMenuAccount) impl->open_page("horeyeus://settings/?tab=account");
             else if (id == kIdMenuSaveSite) {
                 std::string host = PrivacyManager::extract_site_host(impl->cur_url());
@@ -2468,6 +2535,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             if (done) impl->on_vote_done(done.get());
             return 0;
         }
+        case kMsgRunFn: {
+            std::unique_ptr<std::function<void()>> fn(reinterpret_cast<std::function<void()>*>(lp));
+            if (fn && *fn) (*fn)();
+            return 0;
+        }
         case kMsgToast: {
             auto* s = reinterpret_cast<std::string*>(lp);
             if (s) { SetWindowTextW(impl->toast_lbl, to_wide(*s).c_str()); delete s; }
@@ -2503,6 +2575,10 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
     : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
 BrowserApp::~BrowserApp() {
+    impl_->ai_bridge.reset();  // then the AI service (joins its threads) and its secret store
+    impl_->ai_service.reset();
+    impl_->ai_secrets.reset();
+    impl_->ai_os_secret.reset();
     if (impl_->mono_font) DeleteObject(impl_->mono_font);
     if (impl_->bold_font) DeleteObject(impl_->bold_font);
     if (impl_->icon_font) DeleteObject(impl_->icon_font);

@@ -19,6 +19,10 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/socket.h>
+#else
+// winsock2.h must come before windows.h; browser_ui_windows.cpp includes it first.
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #endif
 
 namespace horeyeus::ai {
@@ -75,8 +79,11 @@ inline bool is_public_http_url(const std::string& url, bool resolve) {
         if (std::sscanf(h.c_str(), "%u.%u.%u.%u%c", &a, &b, &c, &d, &tail) != 4 || a > 255 || b > 255 || c > 255 || d > 255) return false;
         return ipv4_is_public(a, b);
     }
-#if !defined(_WIN32)
     if (resolve) {
+#if defined(_WIN32)
+        static const bool wsa_ok = [] { WSADATA d; return WSAStartup(MAKEWORD(2, 2), &d) == 0; }();
+        if (!wsa_ok) return false; // cannot check the address, so refuse
+#endif
         addrinfo hints{}, *res = nullptr;
         hints.ai_socktype = SOCK_STREAM;
         if (getaddrinfo(h.c_str(), nullptr, &hints, &res) != 0 || !res) return false;
@@ -97,9 +104,6 @@ inline bool is_public_http_url(const std::string& url, bool resolve) {
         freeaddrinfo(res);
         return ok;
     }
-#else
-    (void)resolve;
-#endif
     return true;
 }
 

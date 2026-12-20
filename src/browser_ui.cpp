@@ -10,6 +10,7 @@
 #include "passkeys_openssl.hpp"
 #include "vault.hpp"
 #include "ai_service.hpp"
+#include "ai_bridge.hpp"
 #include "ai_secrets.hpp"
 #include "debug_log.hpp"
 #include "passkeys_libsecret.hpp"
@@ -514,6 +515,7 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
 BrowserApp::~BrowserApp() {
     if (app_alive_flag()) app_alive_flag()->store(false);
     passkeys_.reset();  // cancels open passkey ceremonies and joins their worker threads
+    ai_bridge_.reset();
     ai_.reset();        // joins the AI worker, download and reaper threads before the secret store goes
     privacy_.shutdown_and_delete_cache();
     if (toast_source_id_) g_source_remove(toast_source_id_);
@@ -2297,9 +2299,35 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     ai_os_secret_ = std::make_unique<passkeys::LibsecretOsSecretStore>();
     ai_secrets_ = std::make_unique<ai::SecretStore>(*vault_crypto_, ai_os_secret_.get(), config_.data_root_dir());
     ai_ = std::make_unique<ai::AiService>(*ai_secrets_, config_.data_root_dir());
-    ai_->on_error = [this](const std::string&) { upload_debug_log("ai-error", false, false); };
-    apply_ai_settings();
-    refresh_debug_log(true);
+    {
+        ai::BridgeHost h;
+        h.toast = [this](const std::string& t) { show_status_toast(t, 5000); };
+        h.open_tab = [this](const std::string& u) { open_tab(u, true); };
+        h.open_folder = [](const std::string& path) {
+            const pid_t child = ::fork();
+            if (child == 0) {
+                ::setsid();
+                if (::fork() != 0) ::_exit(0);
+                char* argv[] = {const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
+                ::execvp("xdg-open", argv);
+                ::_exit(127);
+            } else if (child > 0) {
+                int st = 0;
+                ::waitpid(child, &st, 0);
+            }
+        };
+        h.run_on_ui = [](std::function<void()> fn) {
+            // Called from worker threads; the work runs on the GTK main loop. The bridge checks its own alive flag.
+            g_idle_add(+[](gpointer d) -> gboolean {
+                std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(d));
+                (*f)();
+                return 0;
+            }, new std::function<void()>(std::move(fn)));
+        };
+        h.save_config = [this]() { config_.save(); };
+        h.last_page = [this]() { return ai_last_page_; };
+        ai_bridge_ = std::make_unique<ai::AiBridge>(config_, account_, *ai_, *ai_secrets_, std::move(h));
+    }
 
     passkeys_ = std::make_unique<passkeys::GtkPasskeyBridge>(
         [this](WebKitUserContentManager* manager) {
@@ -3843,180 +3871,20 @@ void BrowserApp::open_ai_page() {
 }
 
 void BrowserApp::apply_ai_settings() {
-    if (!ai_) return;
-    const ai::AiSettings st = ai::settings_from(config_, account_);
-    ai_->apply_settings(st);
-    std::lock_guard<std::mutex> g(ai_copy_mutex_);
-    ai_origin_copy_ = st.origin;
-    ai_mode_copy_ = config_.ai_mode;
-}
-
-void BrowserApp::upload_debug_log(const std::string& reason, bool force, bool report) {
-    std::string origin, mode;
-    {
-        std::lock_guard<std::mutex> g(ai_copy_mutex_);
-        origin = ai_origin_copy_;
-        mode = ai_mode_copy_;
-    }
-    auto alive = app_alive_flag();
-    BrowserApp* app = this;
-    std::thread([app, alive, origin, mode, reason, force, report] {
-        if (!alive || !alive->load()) return;
-        const bool ok = debuglog::DebugLog::instance().upload(ai::http_curl, origin, reason, mode, force);
-        if (!report) return;
-        struct UiMsg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; bool ok; };
-        g_idle_add(+[](gpointer d) -> gboolean {
-            std::unique_ptr<UiMsg> m(static_cast<UiMsg*>(d));
-            if (m->alive && m->alive->load())
-                m->app->show_status_toast(m->ok ? "Debug log sent." : "Debug log could not be sent (server not reachable or sending too often).", 6000);
-            return 0;
-        }, new UiMsg{app, alive, ok});
-    }).detach();
-}
-
-// Debug logs are strictly opt-in. Turning the setting on installs the crash trigger; turning it off empties the log.
-void BrowserApp::refresh_debug_log(bool at_startup) {
-    auto& dl = debuglog::DebugLog::instance();
-    const char* home = std::getenv("HOME");
-    dl.configure(config_.debug_logs_enabled, config_.data_root_dir(), home ? home : "", updater::kHorEyeUsVersion,
-#if defined(__APPLE__)
-                 "macos"
-#elif defined(_WIN32)
-                 "windows"
-#else
-                 "linux"
-#endif
-    );
-    if (!config_.debug_logs_enabled) return;
-    dl.install_crash_trigger();
-    dl.log("app", at_startup ? "start" : "debug logs enabled");
-    if (at_startup && dl.collect_previous_crash()) upload_debug_log("crash", false, false);
+    if (ai_bridge_) ai_bridge_->apply();
 }
 
 void BrowserApp::push_ai_status(BrowserTab* tab, bool detailed) {
-    if (!ai_ || !tab || !tab->web_view) return;
-    const std::string js = "if(window.__aiUpdate)window.__aiUpdate(" + ai_->status_json(config_, detailed) + ");";
+    if (!ai_bridge_ || !tab || !tab->web_view) return;
+    const std::string js = ai_bridge_->status_js(detailed);
     webkit_web_view_evaluate_javascript(tab->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
-// Messages from horeyeus://ai/ only (checked by the caller: token + horeyeus:// origin). Text after the first ':'
-// is percent-encoded by the page. Secrets arrive here once and are wiped; they never go back to the page.
+// Messages from horeyeus://ai/ only (checked by the caller: token + horeyeus:// origin). All logic is in ai_bridge.hpp.
 void BrowserApp::handle_ai_message(BrowserTab* sender, std::string msg) {
-    if (!ai_ || msg.size() > 20000) { passkeys::secure_wipe(msg); return; }
-    const size_t colon = msg.find(':');
-    const std::string cmd = msg.substr(0, colon);
-    std::string arg = colon == std::string::npos ? std::string() : ai::url_decode(msg.substr(colon + 1));
-    passkeys::secure_wipe(msg);
-    struct Wipe { std::string& s; ~Wipe() { passkeys::secure_wipe(s); } } wipe{arg};
-
-    auto toast = [this](const std::string& t) { show_status_toast(t, 5000); };
-    bool changed = false;
-    if (cmd == "ai_status") {
-        push_ai_status(sender, arg == "d");
-        return;
-    } else if (cmd == "ai_send" || cmd == "ai_send_page") {
-        const std::string page = cmd == "ai_send_page" ? ai_last_page_ : std::string();
-        if (cmd == "ai_send_page" && page.empty()) { toast("Open a web page first, then press Research this page."); return; }
-        ai_->send(arg.substr(0, 4000), page);
-    } else if (cmd == "ai_cancel") {
-        ai_->cancel();
-    } else if (cmd == "ai_clear") {
-        ai_->clear_chat();
-    } else if (cmd == "ai_undo") {
-        std::string what;
-        if (!ai_->undo_last(what)) toast("Nothing to undo: " + what);
-    } else if (cmd == "ai_set_mode") {
-        static const char* kModes[] = {"off", "local", "sub", "byok"};
-        bool valid = false;
-        for (const char* m : kModes) valid = valid || arg == m;
-        if (!valid) return;
-        if (arg == "local") {
-            const auto choice = ai_->local_choice(ai::settings_from(config_, account_));
-            if (!choice.ok) { toast("Free local AI is not available on this computer: " + choice.reason); return; }
-        }
-        config_.ai_mode = arg;
-        changed = true;
-        if (arg == "sub" && account_.is_signed_in()) ai_->link_subscription_async(account_);
-    } else if (cmd == "ai_set_local_model") {
-        bool valid = arg.empty();
-        for (const auto& t : ai::tiers()) valid = valid || t.model == arg;
-        if (!valid) return;
-        config_.ai_local_model = arg;
-        changed = true;
-    } else if (cmd == "ai_idle") {
-        try { config_.ai_idle_unload_min = std::clamp(std::stoi(arg), 1, 240); changed = true; } catch (...) { return; }
-    } else if (cmd == "ai_download_model") {
-        ai_->download_model();
-    } else if (cmd == "ai_cancel_download") {
-        ai_->cancel_pull();
-    } else if (cmd == "ai_unload") {
-        ai_->unload_model();
-    } else if (cmd == "ai_save_key") {
-        std::string key = arg;
-        key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char c) { return std::isspace(c) != 0; }), key.end());
-        if (key.rfind("sk-ant-", 0) != 0 || key.size() < 20 || key.size() > 400) {
-            toast("That does not look like an Anthropic key (it starts with sk-ant-).");
-        } else if (ai_secrets_->set("byok_key", key)) {
-            toast("Key saved.");
-            config_.ai_mode = "byok";
-            changed = true;
-        } else {
-            toast("Could not save the key.");
-        }
-        passkeys::secure_wipe(key);
-    } else if (cmd == "ai_remove_key") {
-        ai_secrets_->remove("byok_key");
-        if (config_.ai_mode == "byok") { config_.ai_mode = "off"; changed = true; }
-        toast("Key removed.");
-    } else if (cmd == "ai_link_sub") {
-        if (!account_.is_signed_in()) { toast("Sign in to your Prowseir account first."); open_tab(account_.api_origin + "/", true); }
-        else ai_->link_subscription_async(account_);
-    } else if (cmd == "ai_signout_sub") {
-        ai_->sign_out_subscription_async(account_.api_origin);
-        if (config_.ai_mode == "sub") { config_.ai_mode = "off"; changed = true; }
-    } else if (cmd == "ai_open_checkout") {
-        open_tab(account_.api_origin + "/prowseir-ai", true);
-    } else if (cmd == "ai_onboard_done") {
-        config_.ai_onboarded_version = ai::onboarding_done_value();
-        changed = true;
-    } else if (cmd == "ai_debug") {
-        config_.debug_logs_enabled = (arg == "1");
-        changed = true;
-        refresh_debug_log(false);
-    } else if (cmd == "ai_debug_send") {
-        if (!config_.debug_logs_enabled) { toast("Turn on debug logs first."); return; }
-        upload_debug_log("manual", true, true);
-    } else if (cmd == "ai_open_folder") {
-        const std::string path = ai_->sandbox_path().string();
-#if !defined(_WIN32) && !defined(__APPLE__)
-        const pid_t child = ::fork();
-        if (child == 0) {
-            ::setsid();
-            if (::fork() != 0) ::_exit(0);
-            char* argv[] = {const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
-            ::execvp("xdg-open", argv);
-            ::_exit(127);
-        } else if (child > 0) {
-            int st = 0;
-            ::waitpid(child, &st, 0);
-        }
-#endif
-        toast("AI folder: " + path);
-    } else if (cmd == "ai_export") {
-        std::string err;
-        const std::time_t now = std::time(nullptr);
-        const fs::path dest = platform::downloads_dir() / ("Prowseir-AI-export-" + std::to_string(static_cast<long long>(now)));
-        toast(ai_->export_sandbox(dest, err) ? "Exported to " + dest.string() : "Export failed: " + err);
-    } else if (cmd == "ai_clear_sandbox") {
-        toast(ai_->clear_sandbox() ? "AI folder cleared." : "Wait for the AI to finish first.");
-    } else {
-        return;
-    }
-    if (changed) {
-        config_.save();
-        apply_ai_settings();
-    }
-    push_ai_status(sender, true);
+    if (!ai_bridge_ || !sender || !sender->web_view) { passkeys::secure_wipe(msg); return; }
+    const std::string js = ai_bridge_->handle(std::move(msg));
+    if (!js.empty()) webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
 void BrowserApp::on_passwords_btn_clicked(GtkButton*, gpointer data) {
@@ -5690,10 +5558,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("HOME PROGRESS AND BADGES -> ") + (app->config_.engagement_badges_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_debuglogs:", 0) == 0) {
-        app->config_.debug_logs_enabled = (msg.substr(14) == "1");
-        app->config_.save();
-        app->refresh_debug_log(false);
-        app->show_status_toast(std::string("DEBUG LOGS -> ") + (app->config_.debug_logs_enabled ? "ON" : "OFF"));
+        if (app->ai_bridge_) app->ai_bridge_->set_debug_logs(msg.substr(14) == "1");
     } else if (msg.rfind("cfg_autofs:", 0) == 0) {
         app->config_.auto_fullscreen_videos = (msg.substr(11) == "1");
         app->config_.save();

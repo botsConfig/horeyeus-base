@@ -115,13 +115,9 @@ inline ThemePalette with_derived_colors(ThemePalette p) {
     return p;
 }
 
-// The AI companion and the debug-log setting are implemented in the Linux UI only so far. The other ports hide their
-// Settings rows and the horeyeus://ai shortcut until their browser_ui_* files handle the ai_* bridge messages.
-#if defined(__linux__)
+// The AI companion and the debug-log setting exist in all three UIs (browser_ui.cpp, browser_ui_macos.mm,
+// browser_ui_windows.cpp). A port that lacks them sets this to false to hide the Settings rows and the ai shortcut.
 inline constexpr bool kAiCompanionAvailable = true;
-#else
-inline constexpr bool kAiCompanionAvailable = false;
-#endif
 
 struct UserConfig {
     // Transient per-session capability token (never persisted to config.ini or exposed to external origins)
