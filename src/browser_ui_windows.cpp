@@ -1012,7 +1012,7 @@ struct BrowserApp::Impl {
         MoveWindow(toast_lbl, 6, h - bot_h + 2, w - 12, 18, TRUE);
         MoveWindow(cmd_edit, 4, h - 28, w - 66, 24, TRUE);
         MoveWindow(GetDlgItem(hwnd, kIdRunCmd), w - 58, h - 28, 54, 24, TRUE);
-        RECT strip{0, cap_h + tab_h, w, top_h};
+        RECT strip{0, 0, w, top_h};  // caption row too: its buttons move with the width
         InvalidateRect(hwnd, &strip, FALSE);
     }
 
