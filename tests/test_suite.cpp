@@ -2859,6 +2859,51 @@ static int run_ai_service_tests() {
         const std::string detailed = svc.status_json(cfg, true);
         CHECK(detailed.find("\"hw\"") != std::string::npos && detailed.find("\"ollama\":true") != std::string::npos, "detailed status includes hardware and Ollama state");
     }
+    {
+        // Pressing Send just as a reply arrives must never reuse a joinable worker thread (that would std::terminate).
+        ai::AiService svc(secrets, base, http);
+        ai::AiSettings st;
+        st.mode = "off"; // answers at once, so tasks finish while the next send is being issued
+        svc.apply_settings(st);
+        int accepted = 0;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (std::chrono::steady_clock::now() < until && accepted < 400) if (svc.send("x", "")) ++accepted;
+        CHECK(accepted >= 20 && wait_idle(svc), "rapid sends neither crash nor hang");
+    }
+    {
+        // Signing out while a link is still running cancels the link and still revokes and deletes the token.
+        CHECK(secrets.set("gateway_token", "hya_previoustokenpreviousto"), "an old token is stored");
+        std::mutex m2;
+        bool revoke_seen = false;
+        ai::HttpFn slow = [&](const ai::HttpRequest& r) {
+            ai::HttpResult x;
+            if (r.url.find("/api/ai/token") != std::string::npos) {
+                for (int i = 0; i < 300; ++i) {
+                    if (ai::tl_cancel && ai::tl_cancel->load()) { x.error = "stopped"; return x; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                x.status = 200;
+                x.body = R"({"token":"hya_0123456789abcdef0123"})";
+                return x;
+            }
+            if (r.url.find("/api/ai/revoke") != std::string::npos) { std::lock_guard<std::mutex> g(m2); revoke_seen = true; x.status = 200; x.body = "{}"; }
+            return x;
+        };
+        ai::AiService svc(secrets, base, slow);
+        horeyeus::AccountSession acc;
+        acc.username = "u";
+        acc.token = "acctoken";
+        acc.api_origin = "https://horeyeus.com";
+        svc.link_subscription_async(acc);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        svc.sign_out_subscription_async(acc.api_origin);
+        for (int i = 0; i < 200; ++i) {
+            { std::lock_guard<std::mutex> g(m2); if (revoke_seen) break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        std::lock_guard<std::mutex> g(m2);
+        CHECK(revoke_seen && !secrets.has("gateway_token"), "sign out during a running link revokes and leaves no token");
+    }
     fs::remove_all(base, ec);
     return 0;
 }
