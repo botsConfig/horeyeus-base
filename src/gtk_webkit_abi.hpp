@@ -768,6 +768,17 @@ void cairo_set_line_join(cairo_t* cr, int line_join);
 void cairo_set_source_rgba(cairo_t* cr, double red, double green, double blue, double alpha);
 void cairo_fill_preserve(cairo_t* cr);
 void cairo_stroke(cairo_t* cr);
+// Thumbnail downscale on the cairo side (no full-size pixbuf copy)
+struct cairo_pattern_t;
+cairo_surface_t* cairo_image_surface_create(int format, int width, int height);
+cairo_t* cairo_create(cairo_surface_t* target);
+void cairo_destroy(cairo_t* cr);
+void cairo_set_source_surface(cairo_t* cr, cairo_surface_t* surface, double x, double y);
+cairo_pattern_t* cairo_get_source(cairo_t* cr);
+void cairo_pattern_set_filter(cairo_pattern_t* pattern, int filter);
+void cairo_paint(cairo_t* cr);
+constexpr int CAIRO_FORMAT_ARGB32 = 0;
+constexpr int CAIRO_FILTER_GOOD = 1;
 constexpr int CAIRO_LINE_CAP_ROUND = 1;
 constexpr int CAIRO_LINE_JOIN_ROUND = 1;
 GtkWidget* gtk_drawing_area_new(void);

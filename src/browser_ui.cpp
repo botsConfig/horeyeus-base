@@ -322,6 +322,7 @@ std::string build_theme_css(const UserConfig& cfg) {
     if (animations_enabled()) {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
             << " border-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }\n"
+            << ".tab-item.tab-new { opacity: 0; }\n"
             << "popover, popover.menu-popover { transition: opacity 160ms ease-out; }\n";
     } else {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover { transition: none; }\n";
@@ -631,7 +632,7 @@ std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
     std::vector<GtkWidget*> out;
     if (homebar_fit_tier_ >= 1) out.insert(out.end(), {share_btn_, sec_badge_});
     if (homebar_fit_tier_ >= 2) out.insert(out.end(), {forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_});
-    if (homebar_fit_tier_ >= 3) out.insert(out.end(), {home_btn_, bookmark_btn_, privacy_btn_});
+    if (homebar_fit_tier_ >= 3) out.insert(out.end(), {home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_});
     return out;
 }
 
@@ -671,27 +672,28 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     if (toolbar == "centered") {
         for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
         address(true);
-        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, menu_btn_}) add(w);
+        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, extensions_btn_, menu_btn_}) add(w);
     } else if (toolbar == "split") {
-        for (GtkWidget* w : {settings_btn_, menu_btn_, privacy_btn_, downloads_btn_, share_btn_, passwords_btn_, cmd_toggle_btn_}) add(w);
+        for (GtkWidget* w : {settings_btn_, extensions_btn_, menu_btn_, privacy_btn_, downloads_btn_, share_btn_, passwords_btn_, cmd_toggle_btn_}) add(w);
         address(true);
         for (GtkWidget* w : {bookmark_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
     } else if (toolbar == "minimal") {
         for (GtkWidget* w : {back_btn_, reload_btn_}) add(w);
         address(false);
+        add(extensions_btn_);
         add(menu_btn_);
         // Everything hidden here stays reachable from the three-dots menu (see rebuild_three_dots_menu).
         hidden = {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_,
-                  cmd_toggle_btn_, settings_btn_};
+                  cmd_toggle_btn_, settings_btn_, extensions_btn_};  // Extensions: Library > Extensions in the menu
     } else if (toolbar == "cockpit") {
         for (GtkWidget* w : {privacy_btn_, downloads_btn_, sec_badge_}) add(w);
         address(false);
         for (GtkWidget* w : {bookmark_btn_, share_btn_, passwords_btn_, cmd_toggle_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_,
-                             settings_btn_, menu_btn_}) add(w);
+                             settings_btn_, extensions_btn_, menu_btn_}) add(w);
     } else {  // classic
         for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
         address(true);
-        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, menu_btn_}) add(w);
+        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, extensions_btn_, menu_btn_}) add(w);
     }
 
     for (size_t i = 0; i < order.size(); ++i) {
@@ -704,7 +706,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : 8);
     gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
 
-    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, privacy_btn_, settings_btn_}) {
+    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, privacy_btn_, settings_btn_, extensions_btn_}) {
         if (w) gtk_widget_show(w);
     }
     if (cmd_toggle_btn_) {
@@ -1366,6 +1368,110 @@ void BrowserApp::open_three_dots_menu() {
     if (!menu_popover_ || !menu_box_) return;
     rebuild_three_dots_menu();
     gtk_popover_popup(reinterpret_cast<GtkPopover*>(menu_popover_));
+}
+
+// Puzzle-piece button: a small popover with every installed extension and an on/off switch (the same
+// ExtensionsManager::set_enabled path the extensions page uses), then a "Manage extensions" row.
+void BrowserApp::open_extensions_popover() {
+    if (!extensions_btn_) return;
+    if (extensions_popover_) { gtk_widget_destroy(extensions_popover_); extensions_popover_ = nullptr; }
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    const gint width = static_cast<gint>(std::lround(320 * sc));
+    extensions_popover_ = gtk_popover_new(extensions_btn_);
+    gtk_style_context_add_class(gtk_widget_get_style_context(extensions_popover_), "menu-popover");
+    gtk_popover_set_position(reinterpret_cast<GtkPopover*>(extensions_popover_), GTK_POS_BOTTOM);
+    GtkWidget* outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_start(outer, 6);
+    gtk_widget_set_margin_end(outer, 6);
+    gtk_widget_set_margin_top(outer, 6);
+    gtk_widget_set_margin_bottom(outer, 6);
+    GtkWidget* title = gtk_label_new("Extensions");
+    gtk_style_context_add_class(gtk_widget_get_style_context(title), "menu-group-lbl");
+    gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(title), 0.0f);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), title, 0, 1, 0);
+
+    GtkWidget* list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_size_request(list, width, -1);
+    struct ExtSw { BrowserApp* app; std::string id; };
+    const auto& exts = extensions_.all();
+    if (exts.empty()) {
+        GtkWidget* empty = gtk_label_new("No extensions installed");
+        gtk_style_context_add_class(gtk_widget_get_style_context(empty), "menu-key");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(empty), 0.0f);
+        gtk_widget_set_margin_start(empty, 10);
+        gtk_widget_set_margin_end(empty, 10);
+        gtk_widget_set_margin_top(empty, 8);
+        gtk_widget_set_margin_bottom(empty, 8);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(list), empty, 0, 1, 0);
+    }
+    for (const auto& ex : exts) {
+        GtkWidget* b = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "menu-row");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget* lbl = gtk_label_new((ex.name.empty() ? ex.id : ex.name).c_str());
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 30);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+        GtkWidget* sw = gtk_switch_new();
+        gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
+        gtk_switch_set_active(reinterpret_cast<GtkSwitch*>(sw), ex.enabled ? 1 : 0);  // before connecting: no callback
+        g_signal_connect_data(sw, "notify::active", reinterpret_cast<GCallback>(+[](gpointer swp, gpointer, gpointer d) {
+            auto* e = static_cast<ExtSw*>(d);
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            BrowserApp* app = e->app;
+            const HoreyeusExtension* cur = app->extensions_.find(e->id);
+            if (!cur) return;
+            const bool want = gtk_switch_get_active(reinterpret_cast<GtkSwitch*>(swp));
+            if (cur->enabled == want) return;
+            if (!app->extensions_.set_enabled(e->id, want)) { app->show_status_toast("Extension save failed"); return; }
+            app->rebuild_user_scripts();
+            if (const HoreyeusExtension* up = app->extensions_.find(e->id)) app->apply_extension_live_to_all_tabs(*up);
+            if (app->current_tab_ && (app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0 ||
+                                      app->current_tab_->uri.rfind("horeyeus://extensions", 0) == 0))
+                app->load_uri_in_tab(app->current_tab_, "horeyeus://extensions/");
+        }), new ExtSw{this, ex.id}, +[](gpointer d, void*) { delete static_cast<ExtSw*>(d); }, 0);
+        gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), sw, 0, 0, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        // Clicking the row (not the switch itself) flips the switch.
+        g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            GtkWidget* s = static_cast<GtkWidget*>(d);
+            gtk_switch_set_active(reinterpret_cast<GtkSwitch*>(s), !gtk_switch_get_active(reinterpret_cast<GtkSwitch*>(s)));
+        }), sw, nullptr, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(list), b, 0, 1, 0);
+    }
+    GtkWidget* scroller = gtk_scrolled_window_new(nullptr, nullptr);
+    auto* ssw = reinterpret_cast<GtkScrolledWindow*>(scroller);
+    gtk_scrolled_window_set_policy(ssw, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_width(ssw, width);
+    gtk_scrolled_window_set_max_content_width(ssw, width);
+    gtk_scrolled_window_set_propagate_natural_height(ssw, 1);
+    gtk_scrolled_window_set_max_content_height(ssw, static_cast<gint>(std::lround(360 * sc)));
+    gtk_container_add(reinterpret_cast<GtkContainer*>(scroller), list);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), scroller, 1, 1, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), 0, 0, 4);
+
+    GtkWidget* manage = gtk_button_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(manage), "menu-row");
+    GtkWidget* mrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget* mic = gtk_icons::make("sliders", false, 18);
+    gtk_style_context_add_class(gtk_widget_get_style_context(mic), "icon-sm");
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(mrow), mic, 0, 0, 0);
+    GtkWidget* mlbl = gtk_label_new("Manage extensions");
+    gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(mlbl), 0.0f);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(mrow), mlbl, 1, 1, 0);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(manage), mrow);
+    horeyeus_signal_connect(manage, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        if (app->extensions_popover_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(app->extensions_popover_));
+        app->open_settings("extensions");
+    }), this);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), manage, 0, 1, 0);
+
+    gtk_container_add(reinterpret_cast<GtkContainer*>(extensions_popover_), outer);
+    gtk_widget_show_all(outer);
+    gtk_popover_popup(reinterpret_cast<GtkPopover*>(extensions_popover_));
 }
 
 namespace {
@@ -2373,6 +2479,9 @@ void BrowserApp::build_window() {
     settings_btn_ = make_plain("sliders", "Settings (Ctrl+,)",
                                reinterpret_cast<GCallback>(on_settings_btn_clicked), this);
 
+    extensions_btn_ = make_plain("puzzle", "Extensions", reinterpret_cast<GCallback>(on_extensions_btn_clicked), this);
+    gtk_widget_set_name(extensions_btn_, "extensions-btn");
+
     menu_btn_ = make_plain("ellipsis-vertical", "Menu", reinterpret_cast<GCallback>(on_menu_btn_clicked), this);
     gtk_widget_set_name(menu_btn_, "menu-btn");
 
@@ -2399,6 +2508,7 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), privacy_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), cmd_toggle_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), settings_btn_, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), extensions_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), menu_btn_, 0, 0, 0);
 
     // Flexible spacers for the beta "centered" toolbar; hidden (zero width) otherwise.
@@ -2789,7 +2899,22 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab->tab_btn, 1, 1, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab->close_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, 0, 0, 0);
+    // New tabs fade in: start transparent (.tab-new), then drop the class after the first frame so the
+    // 120ms opacity transition runs. GTK3 CSS cannot animate width. Skipped when animations are off.
+    const bool fade_in = ui_ready_ && animations_enabled();
+    if (fade_in) {
+        gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-new");
+        g_object_ref(tab->tab_box);
+    }
     gtk_widget_show_all(tab->tab_box);
+    if (fade_in) {
+        g_idle_add(+[](gpointer d) -> gboolean {
+            GtkWidget* box = static_cast<GtkWidget*>(d);
+            gtk_style_context_remove_class(gtk_widget_get_style_context(box), "tab-new");
+            g_object_unref(box);
+            return 0;
+        }, tab->tab_box);
+    }
 
     BrowserTab* raw = tab.get();
     // Beta "next to current": insert right after the active tab in tabs_ and in tab_strip_ so
@@ -3925,8 +4050,13 @@ void BrowserApp::reload_shortcuts_pages() {
 
 // ==================== TAB SWITCHER WITH PREVIEWS (Right Shift by default) ====================
 
-void BrowserApp::capture_tab_thumb(BrowserTab* tab) {
+// Preview for the tab switcher. A snapshot costs a full render of the page, so a plain tab switch only
+// asks for one when the last is older than 5 s; opening the switcher forces one for the current tab.
+void BrowserApp::capture_tab_thumb(BrowserTab* tab, bool force) {
     if (!tab || !tab->web_view) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && now - tab->last_thumb < std::chrono::seconds(5)) return;
+    tab->last_thumb = now;
     struct Snap { BrowserApp* app; BrowserTab* tab; };
     webkit_web_view_get_snapshot(
         tab->web_view, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE, nullptr,
@@ -3941,16 +4071,21 @@ void BrowserApp::capture_tab_thumb(BrowserTab* tab) {
             for (auto& t : snap->app->tabs_) if (t.get() == snap->tab) tab = t.get();
             const int w = cairo_image_surface_get_width(surf), h = cairo_image_surface_get_height(surf);
             if (tab && w > 0 && h > 0) {
-                GdkPixbuf* full = gdk_pixbuf_get_from_surface(surf, 0, 0, w, h);
-                if (full) {
-                    const int tw = 260, th = std::max(1, h * tw / w);
-                    GdkPixbuf* small = gdk_pixbuf_scale_simple(full, tw, std::min(th, 170), GDK_INTERP_BILINEAR);
-                    g_object_unref(full);
-                    if (small) {
-                        if (tab->thumb) g_object_unref(tab->thumb);
-                        tab->thumb = small;
-                        snap->app->switcher_refresh_card(tab);
-                    }
+                // Scale on the cairo side so only the 260px thumbnail is ever copied into a pixbuf.
+                const int tw = 260, th = std::min(170, std::max(1, h * tw / w));
+                cairo_surface_t* small_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, tw, th);
+                cairo_t* cr = cairo_create(small_surf);
+                cairo_scale(cr, static_cast<double>(tw) / w, static_cast<double>(th) / h);
+                cairo_set_source_surface(cr, surf, 0, 0);
+                cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+                cairo_paint(cr);
+                cairo_destroy(cr);
+                GdkPixbuf* small = gdk_pixbuf_get_from_surface(small_surf, 0, 0, tw, th);
+                cairo_surface_destroy(small_surf);
+                if (small) {
+                    if (tab->thumb) g_object_unref(tab->thumb);
+                    tab->thumb = small;
+                    snap->app->switcher_refresh_card(tab);
                 }
             }
             cairo_surface_destroy(surf);
@@ -3990,7 +4125,7 @@ void BrowserApp::close_tab_switcher(bool activate) {
 
 void BrowserApp::open_tab_switcher() {
     if (switcher_win_ || tabs_.empty()) return;
-    capture_tab_thumb(current_tab_);
+    capture_tab_thumb(current_tab_, true);
     switcher_win_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(switcher_win_, "tab-switcher");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(switcher_win_), "Tabs");
@@ -4138,6 +4273,10 @@ void BrowserApp::on_share_btn_clicked(GtkButton*, gpointer data) {
 
 void BrowserApp::on_menu_btn_clicked(GtkButton*, gpointer data) {
     static_cast<BrowserApp*>(data)->open_three_dots_menu();
+}
+
+void BrowserApp::on_extensions_btn_clicked(GtkButton*, gpointer data) {
+    static_cast<BrowserApp*>(data)->open_extensions_popover();
 }
 
 void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download, gpointer data) {

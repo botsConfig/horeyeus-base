@@ -1252,7 +1252,7 @@ int main(int argc, char** argv) {
             if (!horeyeus::gtk_icons::parse_path(icon.d, c) || c.segs < 2 || !c.inside) all_ok = false;
         }
         CHECK(all_ok, "every embedded toolbar icon path parses inside the 24x24 grid");
-        CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && !horeyeus::gtk_icons::find("nope"),
+        CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && horeyeus::gtk_icons::find("puzzle") && !horeyeus::gtk_icons::find("nope"),
               "icon table lookup by name");
     }
 
