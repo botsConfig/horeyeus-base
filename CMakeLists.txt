@@ -18,6 +18,7 @@ if(APPLE)
 
     add_executable(horeyeus-launcher src/launcher.cpp)
     add_executable(horeyeus_base_tests ${CORE_SOURCES} tests/test_suite.cpp)
+    target_link_libraries(horeyeus_base_tests PRIVATE ws2_32 winhttp crypt32 bcrypt advapi32)
 elseif(WIN32)
     set(WEBVIEW2_DIR "" CACHE PATH "Path to extracted Microsoft.Web.WebView2 NuGet package")
     add_executable(horeyeus-base WIN32 ${CORE_SOURCES} src/browser_ui_windows.cpp src/main.cpp)
