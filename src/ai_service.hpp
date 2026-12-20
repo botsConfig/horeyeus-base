@@ -3,6 +3,7 @@
 // shows status_json(). All slow work (model calls, downloads) runs on worker threads; shared state sits behind a mutex.
 // Secrets are read from the SecretStore only inside the worker, for one request, and never enter status_json().
 #include "ai_agent.hpp"
+#include "ai_notes_board.hpp"
 #include "ai_secrets.hpp"
 #include "config.hpp"
 #include "debug_log.hpp"
@@ -67,6 +68,10 @@ public:
 
     // Called (outside any lock, on a worker thread) when a task, download or link fails. Used for debug-log triggers.
     std::function<void(const std::string&)> on_error;
+    using RenderFn = std::function<bool(const std::string&, std::string&, std::string&)>;
+    // The host's hidden browser window (set once at startup, before any task). Without it browse_page reports "not available".
+    void set_renderer(RenderFn fn) { std::lock_guard<std::mutex> lk(m_); render_ = std::move(fn); }
+
     AiService(const AiService&) = delete;
     AiService& operator=(const AiService&) = delete;
 
@@ -342,6 +347,7 @@ private:
     fs::path data_dir_;
     Sandbox sandbox_;
     HttpFn http_;
+    RenderFn render_;
     AiSettings settings_;
     mutable std::mutex m_;
     std::condition_variable cv_;
@@ -393,6 +399,13 @@ private:
         struct Wipe { std::string& k; ~Wipe() { passkeys::secure_wipe(k); } } wipe_guard{key};
         ToolEnv env;
         env.http = http_;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            env.render = render_;
+        }
+        env.board_note = [this](const std::string& t, const std::string& x, const std::string& u) {
+            return add_note_to_board(data_dir_ / "notes_boards.json", t, x, u);
+        };
         env.tor = s.tor;
         if (s.tor) env.proxy = "socks5h://127.0.0.1:" + std::to_string(s.tor_port);
         const std::time_t t = std::time(nullptr);

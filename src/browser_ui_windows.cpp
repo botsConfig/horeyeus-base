@@ -59,6 +59,8 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -437,8 +439,127 @@ struct BrowserApp::Impl {
         init_ai();
     }
 
+    void post_ui(std::function<void()> fn) {
+        if (!hwnd) return;
+        auto* f = new std::function<void()>(std::move(fn));
+        if (!PostMessageW(hwnd, kMsgRunFn, 0, reinterpret_cast<LPARAM>(f))) delete f;  // window gone
+    }
+
+    // ---- Invisible browser window for the AI companion (browse_page tool) ----
+    // A WebView2 in its own private profile (fresh temp folder: no cookies or logins of the user's tabs), on a window that
+    // is never shown, no popups. All WebView2 work runs on the UI thread; the agent thread only waits (with a timeout).
+    struct HiddenJob {
+        std::mutex m;
+        std::condition_variable cv;
+        bool done = false, ok = false, loaded = false;
+        std::string text, err;
+        ComPtr<ICoreWebView2Controller> ctrl;
+        ComPtr<ICoreWebView2> wv;
+        HWND host = nullptr;
+    };
+    void hidden_finish(const std::shared_ptr<HiddenJob>& job, bool ok, std::string text, std::string err) {  // UI thread
+        {
+            std::lock_guard<std::mutex> lk(job->m);
+            if (job->done) return;
+            job->done = true; job->ok = ok; job->text = std::move(text); job->err = std::move(err);
+        }
+        if (job->ctrl) { job->ctrl->Close(); job->ctrl.Reset(); }
+        job->wv.Reset();
+        if (job->host) { DestroyWindow(job->host); job->host = nullptr; }
+        job->cv.notify_all();
+    }
+    bool render_hidden(const std::string& url, std::string& text, std::string& err) {  // agent thread
+        auto job = std::make_shared<HiddenJob>();
+        std::shared_ptr<bool> ia = alive;
+        post_ui([this, job, url, ia] {
+            if (!*ia) { hidden_finish(job, false, "", "the browser is closing"); return; }
+            const std::wstring dir = to_wide(config.data_root_dir() + "\\ai-hidden-" + std::to_string(GetTickCount64()));
+            const HRESULT started = CreateCoreWebView2EnvironmentWithOptions(
+                nullptr, dir.c_str(), nullptr,
+                Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                    [this, job, url, ia](HRESULT hr, ICoreWebView2Environment* e) -> HRESULT {
+                        if (!*ia) { hidden_finish(job, false, "", "the browser is closing"); return S_OK; }
+                        if (FAILED(hr) || !e) { hidden_finish(job, false, "", "the hidden browser could not start"); return S_OK; }
+                        job->host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1280, 800, nullptr, nullptr,
+                                                    GetModuleHandleW(nullptr), nullptr);
+                        e->CreateCoreWebView2Controller(
+                            job->host,
+                            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                                [this, job, url, ia](HRESULT hr2, ICoreWebView2Controller* c) -> HRESULT {
+                                    if (!*ia || FAILED(hr2) || !c) { hidden_finish(job, false, "", "the hidden browser could not start"); return S_OK; }
+                                    job->ctrl = c;
+                                    c->put_IsVisible(FALSE);
+                                    c->get_CoreWebView2(&job->wv);
+                                    if (!job->wv) { hidden_finish(job, false, "", "the hidden browser could not start"); return S_OK; }
+                                    ComPtr<ICoreWebView2Settings> st;
+                                    if (SUCCEEDED(job->wv->get_Settings(&st)) && st) {
+                                        st->put_AreDefaultScriptDialogsEnabled(FALSE);
+                                        st->put_AreDevToolsEnabled(FALSE);
+                                    }
+                                    EventRegistrationToken t1{}, t2{};
+                                    job->wv->add_NewWindowRequested(
+                                        Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                                            [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* a) -> HRESULT { a->put_Handled(TRUE); return S_OK; }).Get(), &t1);
+                                    job->wv->add_NavigationCompleted(
+                                        Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                                            [this, job, ia](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* a) -> HRESULT {
+                                                BOOL good = FALSE;
+                                                a->get_IsSuccess(&good);
+                                                if (!good) { hidden_finish(job, false, "", "the page could not be loaded"); return S_OK; }
+                                                if (job->loaded) return S_OK;
+                                                job->loaded = true;
+                                                // Let the page's own scripts build the content before reading it.
+                                                std::thread([this, job, ia] {
+                                                    Sleep(1800);
+                                                    post_ui([this, job, ia] { hidden_read(job, ia); });
+                                                }).detach();
+                                                return S_OK;
+                                            }).Get(), &t2);
+                                    job->wv->Navigate(to_wide(url).c_str());
+                                    return S_OK;
+                                }).Get());
+                        return S_OK;
+                    }).Get());
+            if (FAILED(started)) hidden_finish(job, false, "", "the hidden browser could not start");
+        });
+        std::unique_lock<std::mutex> lk(job->m);
+        if (!job->cv.wait_for(lk, std::chrono::seconds(30), [&] { return job->done; })) {
+            lk.unlock();
+            post_ui([this, job] { hidden_finish(job, false, "", "the page took too long"); });
+            err = "the page took too long";
+            return false;
+        }
+        text = job->text; err = job->err;
+        return job->ok;
+    }
+    void hidden_read(const std::shared_ptr<HiddenJob>& job, const std::shared_ptr<bool>& ia) {  // UI thread
+        if (!*ia || !job->wv) return;
+        LPWSTR src = nullptr;
+        std::string final_url;
+        if (SUCCEEDED(job->wv->get_Source(&src)) && src) { final_url = to_utf8(src); CoTaskMemFree(src); }
+        if (!ai::is_public_http_url(final_url, false)) {
+            hidden_finish(job, false, "", "the page redirected to a blocked address");
+            return;
+        }
+        job->wv->ExecuteScript(
+            L"(function(){try{return document.body?document.body.innerText:'';}catch(_){return '';}})()",
+            Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                [this, job](HRESULT, LPCWSTR json) -> HRESULT {
+                    std::string out;
+                    passkeys::Json v;
+                    if (json && passkeys::json_parse(to_utf8(json), v) && v.is_string()) out = v.string;
+                    hidden_finish(job, true, std::move(out), "");
+                    return S_OK;
+                }).Get());
+    }
+
     void init_ai() {
         const std::string data = config.data_root_dir();
+        {  // private profiles of earlier hidden-browser runs
+            std::error_code ec;
+            for (const auto& e : std::filesystem::directory_iterator(data, ec))
+                if (e.is_directory(ec) && e.path().filename().string().rfind("ai-hidden-", 0) == 0) std::filesystem::remove_all(e.path(), ec);
+        }
         ai_os_secret = std::make_unique<passkeys::DpapiOsSecretStore>(std::filesystem::path(data) / "ai-dpapi");
         ai_secrets = std::make_unique<ai::SecretStore>(ai_crypto, ai_os_secret.get(), data);
         ai_service = std::make_unique<ai::AiService>(*ai_secrets, data);
@@ -448,11 +569,7 @@ struct BrowserApp::Impl {
         h.open_folder = [](const std::string& path) {
             ShellExecuteW(nullptr, L"open", to_wide(path).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         };
-        h.run_on_ui = [this](std::function<void()> fn) {
-            if (!hwnd) return;
-            auto* f = new std::function<void()>(std::move(fn));
-            if (!PostMessageW(hwnd, kMsgRunFn, 0, reinterpret_cast<LPARAM>(f))) delete f;  // window gone
-        };
+        h.run_on_ui = [this](std::function<void()> fn) { post_ui(std::move(fn)); };
         h.save_config = [this]() { config.save(); };
         h.last_page = [this]() -> std::string {
             for (auto it = tabs.rbegin(); it != tabs.rend(); ++it)
@@ -460,6 +577,9 @@ struct BrowserApp::Impl {
             return std::string();
         };
         ai_bridge = std::make_unique<ai::AiBridge>(config, account, *ai_service, *ai_secrets, std::move(h));
+        ai_service->set_renderer([this](const std::string& url, std::string& text, std::string& err) {
+            return render_hidden(url, text, err);
+        });
     }
 
     std::string build_user_agent() const {
