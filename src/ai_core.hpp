@@ -330,7 +330,7 @@ public:
         std::vector<std::string> names;
         for (const auto& e : fs::directory_iterator(*p, ec)) {
             const std::string n = e.path().filename().string();
-            if (n == ".ai" || n.size() > 4 && n.compare(n.size() - 4, 4, ".tmp") == 0) continue;
+            if (n == ".ai" || (n.size() > 4 && n.compare(n.size() - 4, 4, ".tmp") == 0)) continue;
             names.push_back(e.is_directory(ec) ? n + "/" : n);
             if (names.size() >= 500) break;
         }
