@@ -1477,7 +1477,7 @@ int main(int argc, char** argv) {
             std::ofstream bf(upd_data / "app" / expected_bin_name, std::ios::binary | std::ios::trunc);
             bf << "stub";
         }
-        CHECK(horeyeus::updater::write_installed_version(upd_data.string(), "2.5.1", parsed.sha256),
+        CHECK(horeyeus::updater::write_installed_version(upd_data.string(), "999.0.0", parsed.sha256),
               "write_installed_version should record staged version metadata");
         CHECK(horeyeus::updater::resolve_browser_binary(bin_dir, upd_data.string()) ==
                   (upd_data / "app" / expected_bin_name),
@@ -1510,9 +1510,9 @@ int main(int argc, char** argv) {
                   "read_installed_sha256 must ignore sha256 recorded for versions older than kHorEyeUsVersion");
 
             const fs::path rec_dir = tmp_hyu / "rec_ver_data";
-            CHECK(horeyeus::updater::write_installed_version(rec_dir.string(), "2.5.1", new_sha),
+            CHECK(horeyeus::updater::write_installed_version(rec_dir.string(), "999.0.0", new_sha),
                   "write_installed_version should persist newer version fixture");
-            CHECK(horeyeus::updater::read_installed_version(rec_dir.string()) == "2.5.1" &&
+            CHECK(horeyeus::updater::read_installed_version(rec_dir.string()) == "999.0.0" &&
                       horeyeus::updater::read_installed_sha256(rec_dir.string()) == new_sha,
                   "read_installed_version and read_installed_sha256 must return recorded newer metadata");
         }
