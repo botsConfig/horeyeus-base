@@ -17,6 +17,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <mach/mach.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #endif
@@ -96,6 +97,10 @@ inline bool needs_onboarding(const std::string& onboarded) {
 }
 inline std::string onboarding_done_value() { return std::to_string(kOnboardingRevision); }
 
+// The paid Claude subscription needs the gateway on horeyeus.com, which is not live yet: the option is shown as
+// "coming soon" and every path that would use it is refused. Flip this when the gateway ships.
+inline constexpr bool kSubscriptionAvailable = false;
+
 // ---------- Hardware and local-model tiers -------------------------------------------------------------------
 struct Hardware {
     std::uint64_t ram_total_mb = 0;
@@ -114,6 +119,7 @@ struct Tier {
 inline const std::vector<Tier>& tiers() {
     static const std::vector<Tier> kTiers = {
         {"tiny", "qwen2.5:1.5b", 2000, 1000},
+        {"light", "qwen2.5:3b", 3500, 1900},
         {"small", "qwen2.5:7b", 6000, 4700},
         {"medium", "qwen2.5:14b", 11000, 9000},
     };
@@ -165,7 +171,15 @@ inline Hardware scan_hardware(const std::string& disk_path) {
     std::size_t len = sizeof(mem);
     if (sysctlbyname("hw.memsize", &mem, &len, nullptr, 0) == 0) {
         hw.ram_total_mb = mem / (1024 * 1024);
-        hw.ram_free_mb = hw.ram_total_mb / 2; // no cheap "available" figure; assume half
+        // Available = free + inactive + speculative pages (what the system hands out without swapping).
+        vm_statistics64_data_t vm{};
+        mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
+        if (host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &cnt) == KERN_SUCCESS) {
+            const std::uint64_t pages = static_cast<std::uint64_t>(vm.free_count) + vm.inactive_count + vm.speculative_count;
+            hw.ram_free_mb = pages * static_cast<std::uint64_t>(vm_page_size) / (1024 * 1024);
+        } else {
+            hw.ram_free_mb = hw.ram_total_mb / 2;
+        }
     }
 #else
     std::ifstream in("/proc/meminfo");

@@ -67,7 +67,10 @@ namespace fs = std::filesystem;
 @property (nonatomic, copy) void (^done)(BOOL ok, NSString* text, NSString* err);
 @property (nonatomic, assign) BOOL finished;
 @property (nonatomic, assign) BOOL loaded;
-- (void)startWithURL:(NSString*)url userAgent:(NSString*)ua;
+@property (nonatomic, strong) NSWindow* win;      // never shown: gives the view a size to render into
+@property (nonatomic, copy) NSString* shotPath;   // PNG to write, or nil
+@property (nonatomic, copy) NSString* pageText;
+- (void)startWithURL:(NSString*)url userAgent:(NSString*)ua shot:(NSString*)shot;
 @end
 
 namespace horeyeus {
@@ -1035,7 +1038,7 @@ struct BrowserApp::Impl {
             return std::string();
         };
         ai_bridge = std::make_unique<ai::AiBridge>(config, account, *ai_service, *ai_secrets, std::move(h));
-        ai_service->set_renderer([this](const std::string& url, std::string& text, std::string& err) -> bool {
+        ai_service->set_renderer([this](const std::string& url, const std::string& shot, std::string& text, std::string& err) -> bool {
             struct State { std::mutex m; std::condition_variable cv; bool done = false, ok = false; std::string text, err; };
             auto st = std::make_shared<State>();
             const std::string ua = build_user_agent();
@@ -1048,7 +1051,8 @@ struct BrowserApp::Impl {
                       st->err = e ? std::string(e.UTF8String ?: "") : std::string(); }
                     st->cv.notify_all();
                 };
-                [loader startWithURL:[NSString stringWithUTF8String:url.c_str()] userAgent:[NSString stringWithUTF8String:ua.c_str()]];
+                [loader startWithURL:[NSString stringWithUTF8String:url.c_str()] userAgent:[NSString stringWithUTF8String:ua.c_str()]
+                                shot:shot.empty() ? nil : [NSString stringWithUTF8String:shot.c_str()]];
             });
             std::unique_lock<std::mutex> lk(st->m);
             if (!st->cv.wait_for(lk, std::chrono::seconds(35), [&] { return st->done; })) { err = "the page took too long"; return false; }
@@ -1442,7 +1446,8 @@ struct BrowserApp::Impl {
 
 @implementation HoreyeusHiddenLoader
 static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKWebView holds its delegate weakly)
-- (void)startWithURL:(NSString*)url userAgent:(NSString*)ua {
+- (void)startWithURL:(NSString*)url userAgent:(NSString*)ua shot:(NSString*)shot {
+    self.shotPath = shot.length ? shot : nil;
     if (!gHiddenLoaders) gHiddenLoaders = [NSMutableSet set];
     [gHiddenLoaders addObject:self];
     WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
@@ -1451,6 +1456,10 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     self.view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800) configuration:cfg];
     self.view.navigationDelegate = self;
     self.view.customUserAgent = ua;
+    self.win = [[NSWindow alloc] initWithContentRect:NSMakeRect(-20000, -20000, 1280, 800) styleMask:NSWindowStyleMaskBorderless
+                                             backing:NSBackingStoreBuffered defer:NO];
+    self.win.releasedWhenClosed = NO;
+    self.win.contentView = self.view;  // never ordered front, so it never appears
     NSURL* u = [NSURL URLWithString:url];
     if (!u) { [self finishOk:NO text:nil err:@"bad address"]; return; }
     [self.view loadRequest:[NSURLRequest requestWithURL:u]];
@@ -1465,6 +1474,8 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     self.view.navigationDelegate = nil;
     [self.view stopLoading];
     self.view = nil;
+    [self.win close];
+    self.win = nil;
     if (self.done) self.done(ok, t, e);
     self.done = nil;
     [gHiddenLoaders removeObject:self];
@@ -1485,7 +1496,31 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
         if (!horeyeus::ai::is_public_http_url(finalUrl, false)) { [me finishOk:NO text:nil err:@"the page redirected to a blocked address"]; return; }
         [me.view evaluateJavaScript:@"(function(){try{return document.body?document.body.innerText:'';}catch(_){return '';}})()"
                   completionHandler:^(id result, NSError* error) {
-            [me finishOk:YES text:([result isKindOfClass:[NSString class]] ? result : @"") err:nil];
+            NSString* text = [result isKindOfClass:[NSString class]] ? result : @"";
+            if (!me.shotPath) { [me finishOk:YES text:text err:nil]; return; }
+            me.pageText = text;
+            // Make the view as tall as the page (up to a limit), give it a moment to draw, then take the picture.
+            [me.view evaluateJavaScript:@"Math.max(document.documentElement.scrollHeight, document.body?document.body.scrollHeight:0)"
+                      completionHandler:^(id h, NSError* e2) {
+                const CGFloat height = std::min<CGFloat>(std::max<CGFloat>([h isKindOfClass:[NSNumber class]] ? [h doubleValue] : 800, 800), 12000);
+                if (me.finished || !me.view) return;
+                [me.win setContentSize:NSMakeSize(1280, height)];
+                me.view.frame = NSMakeRect(0, 0, 1280, height);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (me.finished || !me.view) return;
+                    WKSnapshotConfiguration* sc = [[WKSnapshotConfiguration alloc] init];
+                    [me.view takeSnapshotWithConfiguration:sc completionHandler:^(NSImage* image, NSError* e3) {
+                        BOOL saved = NO;
+                        if (image) {
+                            NSData* tiff = [image TIFFRepresentation];
+                            NSBitmapImageRep* rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+                            NSData* png = rep ? [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+                            saved = png && [png writeToFile:me.shotPath atomically:YES];
+                        }
+                        [me finishOk:saved text:me.pageText err:saved ? nil : @"could not take a picture of the page"];
+                    }];
+                });
+            }];
         }];
     });
 }
@@ -1763,6 +1798,9 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 @end
 
 @implementation HoreyeusBaseMacController
+- (void)webView:(WKWebView*)wv didFailProvisionalNavigation:(WKNavigation*)nav withError:(NSError*)error {
+    horeyeus::debuglog::log("load", "load failed, code " + std::to_string((long)error.code));
+}
 
 - (WKWebView*)makeWebViewIsolated:(BOOL)iso tor:(BOOL)useTor {
     WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
@@ -2743,7 +2781,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     } else if (msg == "cfg_export") {
         self.impl->show_toast("Exported config -> " + self.impl->config.export_config_to_file());
     } else if (msg.rfind("notes_sync:", 0) == 0) {
-        horeyeus::save_notes_store_json(msg.substr(11));
+        horeyeus::ai::save_notes_store_keep_ai(msg.substr(11));
     } else if (msg.rfind("notes_save:", 0) == 0) {
         std::string saved = horeyeus::handle_notes_save_file_message(msg.substr(11));
         if (!saved.empty()) self.impl->show_toast("Saved note file -> " + saved);

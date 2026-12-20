@@ -6,7 +6,16 @@
 #include "ai_http.hpp"
 #include "passkeys.hpp" // Json
 
+#include <cstdlib>
+#include <filesystem>
 #include <functional>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <spawn.h>
+extern char** environ;
+#endif
 #include <map>
 #include <string>
 #include <vector>
@@ -306,6 +315,73 @@ inline Reply call_ollama(const HttpFn& http, const std::string& body) {
     req.timeout_ms = 300000; // first call loads the model into RAM
     req.headers = {"content-type: application/json"};
     return parse_ollama_reply(http(req));
+}
+
+// ---- Finding and starting a user-installed Ollama (never installs anything) ----
+inline std::string find_ollama_binary() {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> dirs;
+#if defined(_WIN32)
+    const char sep = ';';
+    const char* exe = "ollama.exe";
+    if (const char* la = std::getenv("LOCALAPPDATA")) dirs.push_back(fs::path(la) / "Programs" / "Ollama");
+#else
+    const char sep = ':';
+    const char* exe = "ollama";
+    for (const char* d : {"/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/Applications/Ollama.app/Contents/Resources"}) dirs.push_back(d);
+#endif
+    if (const char* path = std::getenv("PATH")) {
+        std::string p = path;
+        std::size_t i = 0;
+        while (i <= p.size()) {
+            const std::size_t e = p.find(sep, i);
+            const std::string part = p.substr(i, e == std::string::npos ? std::string::npos : e - i);
+            if (!part.empty()) dirs.insert(dirs.begin(), fs::path(part));
+            if (e == std::string::npos) break;
+            i = e + 1;
+        }
+    }
+    std::error_code ec;
+    for (const auto& d : dirs) {
+        const fs::path f = d / exe;
+        if (fs::is_regular_file(f, ec)) return f.string();
+    }
+    return "";
+}
+
+// Starts `ollama serve` detached (the server then outlives the browser, like when the user starts it). false + error if not possible.
+inline bool start_ollama_server(const std::string& bin, std::string& error) {
+    if (bin.empty()) { error = "Ollama is not installed. Install it from ollama.com, then press Set up again."; return false; }
+#if defined(_WIN32)
+    std::wstring cmd = L"\"" + std::filesystem::path(bin).wstring() + L"\" serve";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+        error = "Could not start Ollama.";
+        return false;
+    }
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return true;
+#else
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawnattr_t at;
+    posix_spawnattr_init(&at);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);  // not tied to the browser's terminal or process group
+    posix_spawnattr_setpgroup(&at, 0);
+    char* argv[] = {const_cast<char*>(bin.c_str()), const_cast<char*>("serve"), nullptr};
+    pid_t pid = 0;
+    const int rc = posix_spawn(&pid, bin.c_str(), &fa, &at, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&at);
+    if (rc != 0) { error = "Could not start Ollama."; return false; }
+    return true;
+#endif
 }
 
 struct OllamaStatus {

@@ -51,6 +51,7 @@ static int run_ai_service_tests();
 static int run_ai_page_tests();
 static int run_ai_bridge_tests();
 static int run_ai_browse_notes_tests();
+static int run_ai_local_setup_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -1599,6 +1600,7 @@ int main(int argc, char** argv) {
     if (run_ai_page_tests() != 0) return 1;
     if (run_ai_bridge_tests() != 0) return 1;
     if (run_ai_browse_notes_tests() != 0) return 1;
+    if (run_ai_local_setup_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
 
@@ -2368,12 +2370,12 @@ static int run_ai_tests() {
     }
     // Redaction
     {
-        const std::string key = "sk-ant-api03-AbCdEfGhIjKlMnOp_123456";
+        const std::string key = "sk-ant-" "api03-AbCdEfGhIjKlMnOp_123456";
         CHECK(ai::redact("my key is " + key + " ok").find("sk-ant") == std::string::npos, "sk-ant key is redacted");
         CHECK(ai::redact("my key is " + key + " ok") == "my key is [redacted] ok", "text around a key is kept");
-        CHECK(ai::redact("Authorization: Bearer abcdef1234567890") == "Authorization: Bearer [redacted]", "Bearer value is redacted");
-        CHECK(ai::redact("x-api-key: abcdef1234567890xyz").find("abcdef") == std::string::npos, "x-api-key value is redacted");
-        CHECK(ai::redact("token hya_9f8e7d6c5b4a3210ffee here").find("hya_9f8e") == std::string::npos, "gateway token is redacted");
+        CHECK(ai::redact("Authorization: Bearer " "abcdef1234567890") == "Authorization: Bearer [redacted]", "Bearer value is redacted");
+        CHECK(ai::redact("x-api-key: " "abcdef1234567890xyz").find("abcdef") == std::string::npos, "x-api-key value is redacted");
+        CHECK(ai::redact("token hya" "_9f8e7d6c5b4a3210ffee here").find("hya" "_9f8e") == std::string::npos, "gateway token is redacted");
         CHECK(ai::redact("The bearer of bad news and a task-list") == "The bearer of bad news and a task-list", "ordinary words are not redacted");
         CHECK(ai::redact("") == "", "empty string stays empty");
     }
@@ -2416,7 +2418,7 @@ static int run_ai_tests() {
         CHECK(!sb.resolve(std::string("a\0b", 3)), "path with a NUL byte is refused");
         CHECK(sb.resolve("notes/a.md").has_value(), "a normal path resolves");
         CHECK(sb.write_file("notes/a.md", "hello").ok && sb.read_file("notes/a.md").data == "hello", "write then read");
-        const std::string wrote_secret = "key sk-ant-api03-ZZZZZZZZZZZZZZZZ end";
+        const std::string wrote_secret = "key sk-ant-" "api03-ZZZZZZZZZZZZZZZZ end";
         CHECK(sb.write_file("notes/s.md", wrote_secret).ok && sb.read_file("notes/s.md").data.find("sk-ant") == std::string::npos, "secrets are redacted before a file is written");
         CHECK(!sb.write_file("big.md", std::string(ai::kMaxFileBytes + 1, 'a')).ok, "oversize write is refused");
         CHECK(sb.list_dir("notes").data.find("a.md") != std::string::npos && sb.list_dir("").data.find(".ai") == std::string::npos, "list works and hides .ai");
@@ -2508,14 +2510,14 @@ static int run_ai_net_tests() {
         CHECK(!c.ok && c.cap_hit && c.cap_window == "week" && c.cap_reset == 1800000000, "a cap answer is recognised");
         ai::HttpResult bad;
         bad.status = 401;
-        bad.body = "invalid x-api-key sk-ant-api03-LEAKEDLEAKEDLEAKED";
+        bad.body = "invalid x-api-key sk-ant-" "api03-LEAKEDLEAKEDLEAKED";
         CHECK(ai::parse_anthropic_reply(bad).error.find("sk-ant") == std::string::npos, "an auth error never echoes the response body");
         std::string seen_header;
         ai::HttpFn spy = [&](const ai::HttpRequest& q) { for (auto& h : q.headers) if (h.rfind("x-api-key:", 0) == 0 || h.rfind("authorization:", 0) == 0) seen_header = h; ai::HttpResult x; x.status = 200; x.body = ok.body; return x; };
         ai::call_anthropic(spy, "KEY12345678", false, "", "{}");
         CHECK(seen_header == "x-api-key: KEY12345678", "BYOK key goes in the x-api-key header");
-        ai::call_anthropic(spy, "hya_TOKEN12345678", true, "https://horeyeus.com", "{}");
-        CHECK(seen_header == "authorization: Bearer hya_TOKEN12345678", "gateway token goes in the authorization header");
+        ai::call_anthropic(spy, "hya" "_TOKEN12345678", true, "https://horeyeus.com", "{}");
+        CHECK(seen_header == "authorization: Bearer hya" "_TOKEN12345678", "gateway token goes in the authorization header");
     }
     // ---- Ollama
     {
@@ -2606,7 +2608,7 @@ static int run_ai_net_tests() {
                 for (const auto& t : h) if (t.role == ai::Turn::Role::User) seen_user = t.text;
                 ai::ToolCall w;
                 w.id = "c1"; w.name = "write_file";
-                w.args.set("path", "research/x.md").set("content", "found sk-ant-api03-SECRETSECRETSECRET");
+                w.args.set("path", "research/x.md").set("content", "found sk-ant-" "api03-SECRETSECRETSECRET");
                 ai::ToolCall f;
                 f.id = "c2"; f.name = "fetch_url";
                 f.args.set("url", "https://example.com/r");
@@ -2623,7 +2625,7 @@ static int run_ai_net_tests() {
             (void)tools;
             return r;
         };
-        const ai::RunResult rr = ai::run_task(chat, sb, env, history, "please use my key sk-ant-api03-USERPASTEDKEYKEY now", false, "", nullptr);
+        const ai::RunResult rr = ai::run_task(chat, sb, env, history, "please use my key sk-ant-" "api03-USERPASTEDKEYKEY now", false, "", nullptr);
         CHECK(rr.ok && rr.text == "done" && rr.files_written.size() == 2, "the tool loop finishes with the files it wrote");
         CHECK(seen_user.find("sk-ant") == std::string::npos, "a key pasted into the chat never reaches the model");
         CHECK(sb.read_file("research/x.md").data.find("sk-ant") == std::string::npos, "model-written file is redacted");
@@ -2654,7 +2656,7 @@ static int run_ai_net_tests() {
         const fs::path dir = base / "secrets";
         ai::SecretStore file_only(crypto, nullptr, dir);
         CHECK(!file_only.has("byok_key"), "no secret stored yet");
-        const std::string key = "sk-ant-api03-FILEFALLBACKKEY0000";
+        const std::string key = "sk-ant-" "api03-FILEFALLBACKKEY0000";
         CHECK(file_only.set("byok_key", key) && file_only.has("byok_key"), "secret is stored in the file fallback");
         std::string got;
         CHECK(file_only.get("byok_key", got) && got == key, "secret reads back");
@@ -2662,7 +2664,7 @@ static int run_ai_net_tests() {
         std::stringstream raw;
         raw << in.rdbuf();
         CHECK(raw.str().find("FILEFALLBACK") == std::string::npos, "the secret file holds no plaintext");
-        CHECK(file_only.set("gateway_token", "hya_abcdef0123456789") && file_only.has("byok_key"), "a second secret does not replace the first");
+        CHECK(file_only.set("gateway_token", "hya" "_abcdef0123456789") && file_only.has("byok_key"), "a second secret does not replace the first");
         CHECK(file_only.remove("byok_key") && !file_only.has("byok_key") && file_only.has("gateway_token"), "remove deletes one secret only");
         CHECK(!file_only.set("Bad Name", "x") && !file_only.set("byok_key", ""), "bad names and empty values are refused");
         std::error_code pec;
@@ -2679,7 +2681,7 @@ static int run_ai_net_tests() {
         // keyring path
         FakeKeyring kr;
         ai::SecretStore with_kr(crypto, &kr, base / "secrets2");
-        CHECK(with_kr.set("gateway_token", "hya_keyring0123456789") && !fs::exists(with_kr.data_path()) && with_kr.has("gateway_token"), "with a keyring nothing is written to a file");
+        CHECK(with_kr.set("gateway_token", "hya" "_keyring0123456789") && !fs::exists(with_kr.data_path()) && with_kr.has("gateway_token"), "with a keyring nothing is written to a file");
         CHECK(with_kr.remove("gateway_token") && !with_kr.has("gateway_token"), "removing a keyring secret works");
     }
 #endif
@@ -2710,7 +2712,7 @@ static int run_debug_log_tests() {
         CHECK(!c.debug_logs_enabled, "debug logs default to off");
     }
     log.configure(true, dir.string(), home, "9.9.9", "linux", [&] { return fake_now; });
-    log.log("ai", "failed with key sk-ant-api03-DEBUGKEYDEBUGKEY in /home/someone/.config/x");
+    log.log("ai", "failed with key sk-ant-" "api03-DEBUGKEYDEBUGKEY in /home/someone/.config/x");
     log.log("net", std::string(1000, 'x'));
     log.log("ui", "line1\nline2\x01");
     const std::string snap = log.snapshot("local");
@@ -2777,7 +2779,7 @@ static int run_ai_service_tests() {
         seen.push_back(r);
         ai::HttpResult x;
         x.status = 200;
-        if (r.url.find("/api/ai/token") != std::string::npos) { x.body = R"({"token":"hya_0123456789abcdef0123"})"; return x; }
+        if (r.url.find("/api/ai/token") != std::string::npos) { x.body = R"({"token":"hya)" "_0123456789abcdef0123" R"("})"; return x; }
         if (r.url.find("/api/ai/revoke") != std::string::npos) { x.body = "{}"; return x; }
         if (r.url.find("/api/tags") != std::string::npos) { x.body = R"({"models":[{"name":"qwen2.5:1.5b"},{"name":"qwen2.5:7b"},{"name":"qwen2.5:14b"}]})"; return x; }
         if (r.url.find("/api/chat") != std::string::npos) { x.body = R"({"message":{"role":"assistant","content":"local says hi"}})"; return x; }
@@ -2812,7 +2814,7 @@ static int run_ai_service_tests() {
         svc.apply_settings(st);
         svc.clear_chat();
         CHECK(svc.send("make a doc", "") && wait_idle(svc) && svc.status_json(cfg, false).find("No API key saved") != std::string::npos, "BYOK without a key says so");
-        CHECK(secrets.set("byok_key", "sk-ant-api03-SERVICEKEYSERVICEKEY") , "key saved");
+        CHECK(secrets.set("byok_key", "sk-ant-" "api03-SERVICEKEYSERVICEKEY") , "key saved");
         svc.invalidate_secrets();
         svc.clear_chat();
         CHECK(svc.send("make a doc", "") && wait_idle(svc), "BYOK task runs");
@@ -2821,7 +2823,7 @@ static int run_ai_service_tests() {
         CHECK(status.find("sk-ant") == std::string::npos && status.find("SERVICEKEY") == std::string::npos && status.find("\"has_key\":true") != std::string::npos, "status never contains the key");
         CHECK(fs::exists(base / "ai-sandbox" / "docs" / "a.md"), "the tool wrote into the sandbox");
         bool key_header = false;
-        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) for (auto& h : r.headers) if (h == "x-api-key: sk-ant-api03-SERVICEKEYSERVICEKEY") key_header = true; }
+        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) for (auto& h : r.headers) if (h == "x-api-key: sk-ant-" "api03-SERVICEKEYSERVICEKEY") key_header = true; }
         CHECK(key_header, "the key was sent as a header");
         std::string what;
         CHECK(svc.undo_last(what) && !fs::exists(base / "ai-sandbox" / "docs" / "a.md"), "undo removes the file the AI wrote");
@@ -2845,7 +2847,7 @@ static int run_ai_service_tests() {
         svc.clear_chat();
         CHECK(svc.send("hi", "") && wait_idle(svc), "subscription task runs");
         bool bearer = false, body_has_model = false;
-        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) { if (r.url == "https://horeyeus.com/api/ai/claude") { body_has_model = r.body.find("\"model\"") != std::string::npos; for (auto& h : r.headers) if (h == "authorization: Bearer hya_0123456789abcdef0123") bearer = true; } } }
+        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) { if (r.url == "https://horeyeus.com/api/ai/claude") { body_has_model = r.body.find("\"model\"") != std::string::npos; for (auto& h : r.headers) if (h == "authorization: Bearer hya" "_0123456789abcdef0123") bearer = true; } } }
         CHECK(bearer && !body_has_model, "the gateway call carries the token and leaves model and effort to the server");
         CHECK(svc.status_json(cfg, false).find("hya_") == std::string::npos, "status never contains the gateway token");
         svc.sign_out_subscription("https://horeyeus.com");
@@ -2877,7 +2879,7 @@ static int run_ai_service_tests() {
     }
     {
         // Signing out while a link is still running cancels the link and still revokes and deletes the token.
-        CHECK(secrets.set("gateway_token", "hya_previoustokenpreviousto"), "an old token is stored");
+        CHECK(secrets.set("gateway_token", "hya" "_previoustokenpreviousto"), "an old token is stored");
         std::mutex m2;
         bool revoke_seen = false;
         ai::HttpFn slow = [&](const ai::HttpRequest& r) {
@@ -2888,7 +2890,7 @@ static int run_ai_service_tests() {
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
                 x.status = 200;
-                x.body = R"({"token":"hya_0123456789abcdef0123"})";
+                x.body = R"({"token":"hya)" "_0123456789abcdef0123" R"("})";
                 return x;
             }
             if (r.url.find("/api/ai/revoke") != std::string::npos) { std::lock_guard<std::mutex> g(m2); revoke_seen = true; x.status = 200; x.body = "{}"; }
@@ -2972,7 +2974,7 @@ static int run_ai_bridge_tests() {
         toasts.clear();
         br.handle("ai_save_key:not-a-key");
         CHECK(!secrets.has("byok_key") && !toasts.empty() && toasts.back().find("does not look") != std::string::npos, "a wrong key is refused");
-        const std::string js = br.handle("ai_save_key:sk-ant-api03-BRIDGEKEYBRIDGEKEY123");
+        const std::string js = br.handle("ai_save_key:sk-ant-" "api03-BRIDGEKEYBRIDGEKEY123");
         CHECK(secrets.has("byok_key") && js.find("BRIDGEKEY") == std::string::npos && js.find("\"has_key\":true") != std::string::npos,
               "a good key is stored and never echoed to the page");
         br.handle("ai_remove_key");
@@ -2988,11 +2990,15 @@ static int run_ai_bridge_tests() {
         CHECK(cfg.ai_idle_unload_min == 240, "idle minutes are clamped");
         br.handle("ai_open_folder");
         CHECK(folder == svc.sandbox_path().string(), "the sandbox folder is opened");
+        toasts.clear();
         br.handle("ai_open_checkout");
-        CHECK(!tabs.empty() && tabs.back().size() > 14 && tabs.back().find("/prowseir-ai") != std::string::npos, "subscribe opens the site page");
+        CHECK(tabs.empty() && !toasts.empty() && toasts.back().find("coming soon") != std::string::npos, "the subscription says coming soon");
         toasts.clear();
         br.handle("ai_link_sub");
-        CHECK(!toasts.empty() && toasts.back().find("Sign in") != std::string::npos, "linking without an account asks to sign in");
+        CHECK(!toasts.empty() && toasts.back().find("coming soon") != std::string::npos && br.handle("ai_set_mode:sub").empty() && cfg.ai_mode != "sub",
+              "the subscription cannot be linked or chosen yet");
+        br.handle("ai_open_ollama");
+        CHECK(!tabs.empty() && tabs.back() == "https://ollama.com/download", "Install Ollama opens the download page");
         toasts.clear();
         br.handle("ai_send_page:hello");
         CHECK(!toasts.empty() && toasts.back().find("Open a web page") != std::string::npos, "research needs a page");
@@ -3038,6 +3044,30 @@ static int run_ai_browse_notes_tests() {
     }
     CHECK(!ai::add_note_to_board(store, "t", "x", "").empty(), "a broken store is not overwritten");
 
+    // The Notes page saves its whole store: the companion's cards must survive, the user's edits too.
+    fs::remove(store, ec);
+    CHECK(ai::add_note_to_board(store, "AI card", "found", "").empty(), "fresh AI card");
+    pk::Json disk;
+    pk::json_parse(horeyeus::load_notes_store_json(store), disk);
+    const std::string ai_id = disk.find("boards")->items[0].find("elements")->items[0].get_string("id");
+    // the page opened before the AI card existed and saves a store with only the user's board
+    const std::string page_store = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","elements":[{"id":"e1","type":"note","title":"edited"}],"links":[]}]})";
+    CHECK(ai::save_notes_store_keep_ai(page_store, store), "merged save works");
+    pk::Json merged;
+    pk::json_parse(horeyeus::load_notes_store_json(store), merged);
+    CHECK(merged.find("boards")->items.size() == 2 && merged.find("boards")->items[0].get_string("id") == "u1" &&
+              merged.find("boards")->items[0].find("elements")->items[0].get_string("title") == "edited" &&
+              merged.find("boards")->items[1].get_string("id") == ai::kAiBoardId &&
+              merged.find("boards")->items[1].find("elements")->items[0].get_string("id") == ai_id,
+          "user edits and the companion's board both survive a page save");
+    // a page that has the AI board with a user-moved card and a user-added card
+    const std::string page2 = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","elements":[],"links":[]},{"id":"brd-prowseir-ai","name":"Prowseir AI research","elements":[{"id":")" + ai_id + R"(","type":"note","title":"HACKED"},{"id":"mine1","type":"note","title":"user card"}],"links":[]}]})";
+    CHECK(ai::save_notes_store_keep_ai(page2, store), "second merged save");
+    pk::Json m2;
+    pk::json_parse(horeyeus::load_notes_store_json(store), m2);
+    const pk::Json& els2 = *m2.find("boards")->items[1].find("elements");
+    CHECK(els2.items.size() == 2 && els2.items[0].get_string("title") == "AI card" && els2.items[1].get_string("id") == "mine1",
+          "companion cards stay as written, user cards on that board are kept");
     // The agent tools.
     ai::Sandbox sb(base / "sb");
     sb.ensure_layout();
@@ -3046,7 +3076,7 @@ static int run_ai_browse_notes_tests() {
     env.today = "2026-12-20";
     env.now_hm = "10:00";
     std::string asked;
-    env.render = [&](const std::string& u, std::string& t, std::string&) { asked = u; t = "Hello from JS page sk-ant-api03-ABCDEFGHIJKLMNOP"; return true; };
+    env.render = [&](const std::string& u, const std::string&, std::string& t, std::string&) { asked = u; t = "Hello from JS page sk-ant-" "api03-ABCDEFGHIJKLMNOP"; return true; };
     std::string board_args;
     env.board_note = [&](const std::string& t, const std::string& x, const std::string& u) { board_args = t + "|" + x + "|" + u; return std::string(); };
     ai::ToolCall bp;
@@ -3069,9 +3099,122 @@ static int run_ai_browse_notes_tests() {
     bn.args.set("title", "T").set("text", "X").set("source_url", "https://example.com/");
     out = ai::run_tool(env, bn);
     CHECK(out.find("added") != std::string::npos && board_args == "T|X|https://example.com/", "add_board_note calls the board");
+    // see_page: picture + OCR
+    {
+        std::string shot_seen;
+        env.render = [&](const std::string&, const std::string& shot, std::string& t, std::string&) {
+            shot_seen = shot;
+            if (!shot.empty()) { std::ofstream o(shot, std::ios::binary); o << "PNG"; }
+            t = "";
+            return true;
+        };
+        ai::ToolCall sp;
+        sp.name = "see_page";
+        sp.args.set("url", "https://example.com/drawn");
+        env.tesseract = "";
+        const std::string no_ocr = ai::run_tool(env, sp);
+        CHECK(!shot_seen.empty() && shot_seen.find("research") != std::string::npos && fs::exists(shot_seen) && no_ocr.find("Picture saved: research/shots/") != std::string::npos,
+              "see_page saves the picture in the sandbox");
+        CHECK(no_ocr.rfind("error:", 0) != 0 && no_ocr.find("UNTRUSTED") != std::string::npos, "see_page works without OCR and says so");
+        sp.args.set("url", "http://localhost/");
+        CHECK(ai::run_tool(env, sp).rfind("error:", 0) == 0, "see_page refuses private addresses");
+#if !defined(_WIN32)
+        const fs::path fake = base / "tesseract";
+        { std::ofstream o(fake); o << "#!/bin/sh\necho \"Words read from picture sk-ant-" "api03-OCRSECRETOCRSECRET\"\n"; }
+        fs::permissions(fake, fs::perms::owner_all, ec);
+        env.tesseract = fake.string();
+        sp.args.set("url", "https://example.com/drawn");
+        const std::string with_ocr = ai::run_tool(env, sp);
+        CHECK(with_ocr.find("Words read from picture") != std::string::npos && with_ocr.find("OCRSECRET") == std::string::npos,
+              "see_page returns the OCR text with secrets removed");
+#endif
+        env.tesseract = "";
+    }
     bool has_tool = false, has_board = false;
     for (const auto& d : ai::tool_defs(false)) { if (d.name == "browse_page") has_tool = true; if (d.name == "add_board_note") has_board = true; }
-    CHECK(has_tool && has_board, "both tools are offered to the model");
+    bool has_see = false;
+    for (const auto& d : ai::tool_defs(false)) if (d.name == "see_page") has_see = true;
+    CHECK(has_tool && has_board && has_see, "the browse, picture and board tools are offered to the model");
+    fs::remove_all(base, ec);
+    return 0;
+}
+
+// Free local AI: hardware tiers and the one-press setup (start Ollama, download the fitting model).
+static int run_ai_local_setup_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    {
+        ai::Hardware hw;
+        hw.ram_free_mb = 8000; hw.disk_free_mb = 50000;
+        CHECK(ai::pick_tier(hw).ok && ai::pick_tier(hw).tier.name == "light", "8 GB free picks the 3B tier");
+        hw.ram_free_mb = 8000; hw.disk_free_mb = 1200;
+        CHECK(!ai::pick_tier(hw).ok, "not enough disk for any model disables the option");
+        hw.ram_free_mb = 12000; hw.disk_free_mb = 3000;
+        CHECK(ai::pick_tier(hw).ok && ai::pick_tier(hw).tier.name == "light", "the model must also fit the disk");
+        const ai::Hardware real = ai::scan_hardware(horeyeus::platform::temp_root_dir().string());
+        CHECK(real.ram_total_mb > 256 && real.ram_free_mb > 0 && real.ram_free_mb <= real.ram_total_mb && real.cores >= 1 && real.disk_free_mb > 0,
+              "the hardware scan reports this computer");
+    }
+    CHECK(ai::find_ollama_binary().empty() || std::filesystem::exists(ai::find_ollama_binary()), "an Ollama path found is a real file");
+    std::string e;
+    CHECK(!ai::start_ollama_server("", e) && e.find("not installed") != std::string::npos, "starting without a binary explains how to install");
+
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-local-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    std::error_code ec;
+    pk::OpenSslCryptoBackend crypto;
+    ai::SecretStore secrets(crypto, nullptr, base / "sec");
+    std::atomic<bool> up{false};
+    std::atomic<int> pulls{0}, starts{0};
+    std::mutex mm;
+    std::string pulled_model;
+    ai::HttpFn http = [&](const ai::HttpRequest& r) {
+        ai::HttpResult x;
+        if (r.url.find("/api/tags") != std::string::npos) {
+            if (!up) { x.error = "connection refused"; return x; }
+            x.status = 200; x.body = R"({"models":[]})"; return x;
+        }
+        if (r.url.find("/api/pull") != std::string::npos) {
+            ++pulls;
+            pk::Json b;
+            pk::json_parse(r.body, b);
+            { std::lock_guard<std::mutex> g(mm); pulled_model = b.get_string("model"); }
+            const std::string chunk = "{\"status\":\"pulling\",\"total\":100,\"completed\":50}\n{\"status\":\"success\"}\n";
+            if (r.on_data) r.on_data(chunk.data(), chunk.size());
+            x.status = 200; return x;
+        }
+        x.status = 404; return x;
+    };
+    auto wait_idle = [&](ai::AiService& svc) {
+        for (int i = 0; i < 100; ++i) {
+            if (svc.status_json(false).find("\"active\":true") == std::string::npos) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    };
+    {   // installed but not running: setup starts it, then downloads
+        ai::AiService svc(secrets, base, http);
+        svc.set_ollama_starter([&](std::string&) { ++starts; up = true; return true; });
+        ai::AiSettings s;
+        s.mode = "local";
+        svc.apply_settings(s);
+        if (svc.local_choice(s).ok) {
+            svc.download_model();
+            wait_idle(svc);
+            CHECK(starts == 1 && pulls == 1 && !pulled_model.empty(), "setup starts Ollama and downloads the model");
+        }
+    }
+    {   // not installed: a clear error, nothing downloaded
+        up = false; pulls = 0;
+        ai::AiService svc(secrets, base, http);
+        svc.set_ollama_starter([&](std::string& err) { err = "Ollama is not installed. Install it from ollama.com, then press Set up again."; return false; });
+        ai::AiSettings s;
+        s.mode = "local";
+        svc.apply_settings(s);
+        if (svc.local_choice(s).ok) {
+            svc.download_model();
+            wait_idle(svc);
+            CHECK(pulls == 0 && svc.status_json(false).find("not installed") != std::string::npos, "a missing Ollama is reported, no download");
+        }
+    }
     fs::remove_all(base, ec);
     return 0;
 }
