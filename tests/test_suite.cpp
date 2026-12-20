@@ -3074,6 +3074,8 @@ static int run_ai_page_tests() {
 }
 
 // The shared page-to-native bridge that all three UIs use (ai_bridge.hpp).
+// These need the OpenSSL crypto backend (Linux); macOS and Windows have their own secret stores.
+#if defined(__linux__)
 static int run_ai_bridge_tests() {
     namespace ai = horeyeus::ai;
     namespace pk = horeyeus::passkeys;
@@ -3140,6 +3142,9 @@ static int run_ai_bridge_tests() {
     fs::remove_all(base, ec);
     return 0;
 }
+#else
+static int run_ai_bridge_tests() { return 0; }
+#endif
 
 // Hidden-browser and Notes-board tools of the agent.
 static int run_ai_browse_notes_tests() {
@@ -3273,6 +3278,8 @@ static int run_ai_browse_notes_tests() {
 }
 
 // Free local AI: hardware tiers and the one-press setup (start Ollama, download the fitting model).
+// These need the OpenSSL crypto backend (Linux); macOS and Windows have their own secret stores.
+#if defined(__linux__)
 static int run_ai_local_setup_tests() {
     namespace ai = horeyeus::ai;
     namespace pk = horeyeus::passkeys;
@@ -3351,3 +3358,6 @@ static int run_ai_local_setup_tests() {
     fs::remove_all(base, ec);
     return 0;
 }
+#else
+static int run_ai_local_setup_tests() { return 0; }
+#endif
