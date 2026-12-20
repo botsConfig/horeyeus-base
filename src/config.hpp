@@ -148,7 +148,7 @@ struct UserConfig {
     bool auto_update_enabled = true;
     bool password_manager_enabled = true; // built-in "Password Manager" extension
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
-    std::string corner_style = "theme"; // theme | square | round | angle-s | angle-l (Themes -> Corners)
+    std::string corner_style = "round"; // square | round | angle-s | angle-l (Appearance -> Corners)
     std::string ui_language = "en"; // en | fr | de | ru | es | zh (built-in pages only)
     std::string homepage = "horeyeus://home/";
     std::string extensions_store_url = std::string(kDefaultOrigin) + "/extensions";
@@ -587,7 +587,7 @@ struct UserConfig {
             } else if (k == "theme_follows_reskin") {
                 theme_follows_reskin = !(v == "0" || v == "false" || v == "off");
             } else if (k == "corner_style") {
-                corner_style = (v == "square" || v == "round" || v == "angle-s" || v == "angle-l") ? v : "theme";
+                corner_style = (v == "square" || v == "round" || v == "angle-s" || v == "angle-l") ? v : "round";
             } else if (k == "ui_language") {
                 ui_language = (v == "fr" || v == "de" || v == "ru" || v == "es" || v == "zh") ? v : "en";
             } else if (k == "vim_mode_enabled") {
