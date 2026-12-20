@@ -912,8 +912,9 @@ struct HiddenJob {
     std::condition_variable cv;
     bool done = false, ok = false, loaded = false;
     std::string text, err;
-    std::string url, ua;
+    std::string url, ua, shot;  // shot: PNG path when a picture of the page is wanted
     WebKitWebView* view = nullptr;
+    GtkWidget* win = nullptr;   // offscreen window that gives the view a size (never on screen)
     guint t_total = 0, t_read = 0;
     std::shared_ptr<std::atomic<bool>> alive;
 };
@@ -934,7 +935,8 @@ void hidden_finish(const std::shared_ptr<HiddenJob>& job, uintptr_t id, bool ok,
     }
     if (job->t_total) { g_source_remove(job->t_total); job->t_total = 0; }
     if (job->t_read) { g_source_remove(job->t_read); job->t_read = 0; }
-    if (job->view) { gtk_widget_destroy(reinterpret_cast<GtkWidget*>(job->view)); job->view = nullptr; }
+    if (job->win) { gtk_widget_destroy(job->win); job->win = nullptr; job->view = nullptr; }
+    else if (job->view) { gtk_widget_destroy(reinterpret_cast<GtkWidget*>(job->view)); job->view = nullptr; }
     { std::lock_guard<std::mutex> lk(g_hidden_mu); g_hidden_jobs.erase(id); }
     job->cv.notify_all();
 }
@@ -942,6 +944,10 @@ void hidden_start(const std::shared_ptr<HiddenJob>& job, uintptr_t id) {
     WebKitWebContext* ctx = webkit_web_context_new_with_website_data_manager(webkit_website_data_manager_new_ephemeral());
     job->view = reinterpret_cast<WebKitWebView*>(g_object_new(webkit_web_view_get_type(), "web-context", ctx, nullptr));
     g_object_unref(ctx);
+    job->win = gtk_offscreen_window_new();
+    gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(job->win), 1280, 900);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(job->win), reinterpret_cast<GtkWidget*>(job->view));
+    gtk_widget_show_all(job->win);
     if (WebKitSettings* st = webkit_web_view_get_settings(job->view)) {
         webkit_settings_set_user_agent(st, job->ua.c_str());
         webkit_settings_set_javascript_can_open_windows_automatically(st, 0);
@@ -973,7 +979,27 @@ void hidden_start(const std::shared_ptr<HiddenJob>& job, uintptr_t id) {
                         gchar* c = jsc_value_to_string(val);
                         if (c) { txt = c; g_free(c); }
                     }
-                    if (j3) hidden_finish(j3, reinterpret_cast<uintptr_t>(p3), true, std::move(txt), "");
+                    if (!j3) return;
+                    if (j3->shot.empty()) { hidden_finish(j3, reinterpret_cast<uintptr_t>(p3), true, std::move(txt), ""); return; }
+                    j3->text = std::move(txt);  // kept until the picture is taken
+                    webkit_web_view_get_snapshot(
+                        j3->view, WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_OPTIONS_NONE, nullptr,
+                        +[](GObject* src2, GAsyncResult* res2, gpointer p4) {
+                            auto j4 = hidden_find(p4);
+                            if (!j4) return;
+                            GError* e2 = nullptr;
+                            cairo_surface_t* surf = webkit_web_view_get_snapshot_finish(reinterpret_cast<WebKitWebView*>(src2), res2, &e2);
+                            if (e2) g_error_free(e2);
+                            bool saved = false;
+                            if (surf) {
+                                // Very tall pages are cut off instead of eating all memory.
+                                saved = cairo_image_surface_get_height(surf) <= 20000 && cairo_surface_write_to_png(surf, j4->shot.c_str()) == 0;
+                                cairo_surface_destroy(surf);
+                            }
+                            std::string t2 = j4->text;
+                            hidden_finish(j4, reinterpret_cast<uintptr_t>(p4), saved, std::move(t2), saved ? "" : "could not take a picture of the page");
+                        },
+                        p3);
                 },
                 p2);
             return 0;
@@ -2416,10 +2442,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         h.last_page = [this]() { return ai_last_page_; };
         ai_bridge_ = std::make_unique<ai::AiBridge>(config_, account_, *ai_, *ai_secrets_, std::move(h));
     }
-    ai_->set_renderer([this](const std::string& url, std::string& text, std::string& err) -> bool {
+    ai_->set_renderer([this](const std::string& url, const std::string& shot, std::string& text, std::string& err) -> bool {
         static std::atomic<uintptr_t> next_id{1};
         auto job = std::make_shared<HiddenJob>();
         job->url = url;
+        job->shot = shot;
         job->alive = app_alive_flag();
         const uintptr_t id = next_id++;
         struct Start { BrowserApp* app; std::shared_ptr<HiddenJob> job; uintptr_t id; };
@@ -5800,7 +5827,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg == "cfg_export") {
         app->show_status_toast("CONFIG EXPORTED -> " + app->config_.export_config_to_file(), 8000);
     } else if (msg.rfind("notes_sync:", 0) == 0) {
-        if(!save_notes_store_json(msg.substr(11)))app->show_status_toast("Notes save failed");
+        if(!ai::save_notes_store_keep_ai(msg.substr(11)))app->show_status_toast("Notes save failed");
     } else if (msg.rfind("notes_save:", 0) == 0) {
         std::string saved = handle_notes_save_file_message(msg.substr(11));
         if (!saved.empty()) app->show_status_toast("SAVED NOTE FILE -> " + saved, 8000);

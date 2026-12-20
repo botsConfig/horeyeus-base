@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <mutex>
+#include <set>
 #include <string>
 
 namespace horeyeus::ai {
@@ -63,6 +64,49 @@ inline std::string add_note_to_board(const std::filesystem::path& store_file, st
     if (!store.find("activeBoardId")) store.set("activeBoardId", kAiBoardId);
     if (!save_notes_store_json(store.dump(), store_file)) return "could not save the notes board";
     return "";
+}
+
+// The Notes page saves its whole in-memory store, which would drop cards the companion wrote while the page was open
+// (the page never saw them). Every UI therefore saves through this: the companion's own cards (ids starting "ai") and
+// its board always stay as they are on disk; everything else comes from the page, so the user's edits to their own
+// notes are untouched and the companion never edits a note the user has open.
+inline bool save_notes_store_keep_ai(const std::string& page_json, const std::filesystem::path& store_file = {}) {
+    using passkeys::Json;
+    const std::filesystem::path file = store_file.empty() ? notes_store_file_path() : store_file;
+    std::lock_guard<std::mutex> lock(notes_board_mutex());
+    Json disk, page;
+    const std::string raw = load_notes_store_json(file);
+    if (raw.empty() || !passkeys::json_parse(raw, disk) || !passkeys::json_parse(page_json, page) || !page.is_object())
+        return save_notes_store_json(page_json, file);
+    const Json* db = disk.find("boards");
+    const Json* pb = page.find("boards");
+    if (!db || !db->is_array() || !pb || !pb->is_array()) return save_notes_store_json(page_json, file);
+    const Json* ai_disk = nullptr;
+    for (const auto& b : db->items)
+        if (b.is_object() && b.get_string("id") == kAiBoardId) { ai_disk = &b; break; }
+    if (!ai_disk) return save_notes_store_json(page_json, file);
+    Json boards = Json::array();
+    bool placed = false;
+    for (const auto& b : pb->items) {
+        if (!(b.is_object() && b.get_string("id") == kAiBoardId)) { boards.push(b); continue; }
+        Json merged = b;  // the page's version: user-added cards and layout of the board
+        Json els = Json::array();
+        if (const Json* de = ai_disk->find("elements"); de && de->is_array()) els = *de;
+        std::set<std::string> have;
+        for (const auto& e : els.items) have.insert(e.get_string("id"));
+        if (const Json* pe = b.find("elements"); pe && pe->is_array())
+            for (const auto& e : pe->items) {
+                const std::string id = e.get_string("id");
+                if (id.rfind("ai", 0) == 0 && have.count(id)) continue;  // companion cards: disk wins
+                if (!have.count(id)) { els.push(e); have.insert(id); }   // cards the user added to that board
+            }
+        merged.set("elements", std::move(els));
+        boards.push(std::move(merged));
+        placed = true;
+    }
+    if (!placed) boards.push(*ai_disk);  // the page never knew the board
+    page.set("boards", std::move(boards));
+    return save_notes_store_json(page.dump(), file);
 }
 
 }  // namespace horeyeus::ai

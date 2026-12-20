@@ -448,6 +448,7 @@ struct BrowserApp::Impl {
     // ---- Invisible browser window for the AI companion (browse_page tool) ----
     // A WebView2 in its own private profile (fresh temp folder: no cookies or logins of the user's tabs), on a window that
     // is never shown, no popups. All WebView2 work runs on the UI thread; the agent thread only waits (with a timeout).
+    ComPtr<ICoreWebView2Environment> hidden_env;
     struct HiddenJob {
         std::mutex m;
         std::condition_variable cv;
@@ -456,6 +457,7 @@ struct BrowserApp::Impl {
         ComPtr<ICoreWebView2Controller> ctrl;
         ComPtr<ICoreWebView2> wv;
         HWND host = nullptr;
+        std::string shot;  // PNG path when a picture of the page is wanted
     };
     void hidden_finish(const std::shared_ptr<HiddenJob>& job, bool ok, std::string text, std::string err) {  // UI thread
         {
@@ -468,56 +470,62 @@ struct BrowserApp::Impl {
         if (job->host) { DestroyWindow(job->host); job->host = nullptr; }
         job->cv.notify_all();
     }
-    bool render_hidden(const std::string& url, std::string& text, std::string& err) {  // agent thread
+    void hidden_open(const std::shared_ptr<HiddenJob>& job, const std::string& url, const std::shared_ptr<bool>& ia) {  // UI thread
+        job->host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1280, 800, nullptr, nullptr,
+                                    GetModuleHandleW(nullptr), nullptr);
+        hidden_env->CreateCoreWebView2Controller(
+            job->host,
+            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [this, job, url, ia](HRESULT hr2, ICoreWebView2Controller* c) -> HRESULT {
+                    if (!*ia || FAILED(hr2) || !c) { hidden_finish(job, false, "", "the hidden browser could not start"); return S_OK; }
+                    job->ctrl = c;
+                    c->put_IsVisible(FALSE);
+                    c->get_CoreWebView2(&job->wv);
+                    if (!job->wv) { hidden_finish(job, false, "", "the hidden browser could not start"); return S_OK; }
+                    ComPtr<ICoreWebView2Settings> st;
+                    if (SUCCEEDED(job->wv->get_Settings(&st)) && st) {
+                        st->put_AreDefaultScriptDialogsEnabled(FALSE);
+                        st->put_AreDevToolsEnabled(FALSE);
+                    }
+                    EventRegistrationToken t1{}, t2{};
+                    job->wv->add_NewWindowRequested(
+                        Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                            [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* a) -> HRESULT { a->put_Handled(TRUE); return S_OK; }).Get(), &t1);
+                    job->wv->add_NavigationCompleted(
+                        Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                            [this, job, ia](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* a) -> HRESULT {
+                                BOOL good = FALSE;
+                                a->get_IsSuccess(&good);
+                                if (!good) { hidden_finish(job, false, "", "the page could not be loaded"); return S_OK; }
+                                if (job->loaded) return S_OK;
+                                job->loaded = true;
+                                // Let the page's own scripts build the content before reading it.
+                                std::thread([this, job, ia] {
+                                    Sleep(1800);
+                                    post_ui([this, job, ia] { hidden_read(job, ia); });
+                                }).detach();
+                                return S_OK;
+                            }).Get(), &t2);
+                    job->wv->Navigate(to_wide(url).c_str());
+                    return S_OK;
+                }).Get());
+    }
+    bool render_hidden(const std::string& url, const std::string& shot, std::string& text, std::string& err) {  // agent thread
         auto job = std::make_shared<HiddenJob>();
+        job->shot = shot;
         std::shared_ptr<bool> ia = alive;
         post_ui([this, job, url, ia] {
             if (!*ia) { hidden_finish(job, false, "", "the browser is closing"); return; }
-            const std::wstring dir = to_wide(config.data_root_dir() + "\\ai-hidden-" + std::to_string(GetTickCount64()));
+            if (hidden_env) { hidden_open(job, url, ia); return; }
+            const std::wstring dir = to_wide(config.data_root_dir() + "\\ai-hidden-profile");
             const HRESULT started = CreateCoreWebView2EnvironmentWithOptions(
                 nullptr, dir.c_str(), nullptr,
                 Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                     [this, job, url, ia](HRESULT hr, ICoreWebView2Environment* e) -> HRESULT {
                         if (!*ia) { hidden_finish(job, false, "", "the browser is closing"); return S_OK; }
                         if (FAILED(hr) || !e) { hidden_finish(job, false, "", "the hidden browser could not start"); return S_OK; }
-                        job->host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1280, 800, nullptr, nullptr,
-                                                    GetModuleHandleW(nullptr), nullptr);
-                        e->CreateCoreWebView2Controller(
-                            job->host,
-                            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                                [this, job, url, ia](HRESULT hr2, ICoreWebView2Controller* c) -> HRESULT {
-                                    if (!*ia || FAILED(hr2) || !c) { hidden_finish(job, false, "", "the hidden browser could not start"); return S_OK; }
-                                    job->ctrl = c;
-                                    c->put_IsVisible(FALSE);
-                                    c->get_CoreWebView2(&job->wv);
-                                    if (!job->wv) { hidden_finish(job, false, "", "the hidden browser could not start"); return S_OK; }
-                                    ComPtr<ICoreWebView2Settings> st;
-                                    if (SUCCEEDED(job->wv->get_Settings(&st)) && st) {
-                                        st->put_AreDefaultScriptDialogsEnabled(FALSE);
-                                        st->put_AreDevToolsEnabled(FALSE);
-                                    }
-                                    EventRegistrationToken t1{}, t2{};
-                                    job->wv->add_NewWindowRequested(
-                                        Callback<ICoreWebView2NewWindowRequestedEventHandler>(
-                                            [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* a) -> HRESULT { a->put_Handled(TRUE); return S_OK; }).Get(), &t1);
-                                    job->wv->add_NavigationCompleted(
-                                        Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                            [this, job, ia](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* a) -> HRESULT {
-                                                BOOL good = FALSE;
-                                                a->get_IsSuccess(&good);
-                                                if (!good) { hidden_finish(job, false, "", "the page could not be loaded"); return S_OK; }
-                                                if (job->loaded) return S_OK;
-                                                job->loaded = true;
-                                                // Let the page's own scripts build the content before reading it.
-                                                std::thread([this, job, ia] {
-                                                    Sleep(1800);
-                                                    post_ui([this, job, ia] { hidden_read(job, ia); });
-                                                }).detach();
-                                                return S_OK;
-                                            }).Get(), &t2);
-                                    job->wv->Navigate(to_wide(url).c_str());
-                                    return S_OK;
-                                }).Get());
+                        hidden_env = e;  // one private browser process group for all hidden pages (reused)
+                        hidden_open(job, url, ia);
                         return S_OK;
                     }).Get());
             if (FAILED(started)) hidden_finish(job, false, "", "the hidden browser could not start");
@@ -548,7 +556,39 @@ struct BrowserApp::Impl {
                     std::string out;
                     passkeys::Json v;
                     if (json && passkeys::json_parse(to_utf8(json), v) && v.is_string()) out = v.string;
-                    hidden_finish(job, true, std::move(out), "");
+                    if (job->shot.empty()) { hidden_finish(job, true, std::move(out), ""); return S_OK; }
+                    // Picture of the page: size the view to the page (up to a limit), then capture it as PNG.
+                    job->wv->ExecuteScript(
+                        L"Math.max(document.documentElement.scrollHeight, document.body?document.body.scrollHeight:0)",
+                        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                            [this, job, out](HRESULT, LPCWSTR hjson) mutable -> HRESULT {
+                                int h = 800;
+                                if (hjson) { try { h = std::stoi(to_utf8(hjson)); } catch (...) {} }
+                                h = std::min(std::max(h, 800), 12000);
+                                if (job->ctrl) { RECT rc{0, 0, 1280, h}; job->ctrl->put_Bounds(rc); }
+                                std::thread([this, job, out]() mutable {
+                                    Sleep(600);  // let the page draw at the new size
+                                    post_ui([this, job, out]() mutable {
+                                        if (!job->wv) return;
+                                        IStream* stream = nullptr;
+                                        if (FAILED(SHCreateStreamOnFileW(to_wide(job->shot).c_str(), STGM_CREATE | STGM_WRITE, &stream)) || !stream) {
+                                            hidden_finish(job, false, "", "could not take a picture of the page");
+                                            return;
+                                        }
+                                        const HRESULT cp = job->wv->CapturePreview(
+                                            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream,
+                                            Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+                                                [this, job, out, stream](HRESULT hr) mutable -> HRESULT {
+                                                    stream->Commit(STGC_DEFAULT);
+                                                    stream->Release();
+                                                    hidden_finish(job, SUCCEEDED(hr), std::move(out), SUCCEEDED(hr) ? "" : "could not take a picture of the page");
+                                                    return S_OK;
+                                                }).Get());
+                                        if (FAILED(cp)) { stream->Release(); hidden_finish(job, false, "", "could not take a picture of the page"); }
+                                    });
+                                }).detach();
+                                return S_OK;
+                            }).Get());
                     return S_OK;
                 }).Get());
     }
@@ -577,8 +617,8 @@ struct BrowserApp::Impl {
             return std::string();
         };
         ai_bridge = std::make_unique<ai::AiBridge>(config, account, *ai_service, *ai_secrets, std::move(h));
-        ai_service->set_renderer([this](const std::string& url, std::string& text, std::string& err) {
-            return render_hidden(url, text, err);
+        ai_service->set_renderer([this](const std::string& url, const std::string& shot, std::string& text, std::string& err) {
+            return render_hidden(url, shot, text, err);
         });
     }
 
@@ -1625,7 +1665,7 @@ struct BrowserApp::Impl {
         else if(msg.rfind("cfg_tor_port:",0)==0) {try{int port=std::stoi(msg.substr(13));if(port>0&&port<=65535)config.tor_socks_port=port;}catch(...) {}}
         else if(msg=="cfg_export")set_toast("Config exported -> "+config.export_config_to_file());
         else if(msg.rfind("cfg_import:",0)==0) {config.import_config_text(msg.substr(11));layout();apply_scale();}
-        else if(msg.rfind("notes_sync:",0)==0) {if(!save_notes_store_json(msg.substr(11)))set_toast("Notes save failed");}
+        else if(msg.rfind("notes_sync:",0)==0) {if(!ai::save_notes_store_keep_ai(msg.substr(11)))set_toast("Notes save failed");}
         else if(msg.rfind("notes_save:",0)==0) {if(handle_notes_save_file_message(msg.substr(11)).empty())set_toast("Note export failed");}
         else if(msg.rfind("bm_del_page:",0)==0) {bookmarks.remove_page(msg.substr(12));navigate("horeyeus://bookmarks/");}
         else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
@@ -1932,7 +1972,7 @@ struct BrowserApp::Impl {
         wvp->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
             [this, t, ta](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                 if (!*ta || !t->webview) return S_OK;
-                BOOL ok=FALSE;args->get_IsSuccess(&ok);t->internal_doc=t->pending_internal_doc && ok;
+                BOOL ok=FALSE;args->get_IsSuccess(&ok);if(!ok)debuglog::log("load","load failed");t->internal_doc=t->pending_internal_doc && ok;
                 if(ok && !t->internal_doc && !t->goudp_view)t->webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
                 if(ok && !t->goudp_view)t->webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
                 // History (address-bar recommendations, horeyeus://history): visited web pages, never with Tor.
@@ -2695,6 +2735,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
     : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
 BrowserApp::~BrowserApp() {
+    impl_->hidden_env.Reset();
     impl_->ai_bridge.reset();  // then the AI service (joins its threads) and its secret store
     impl_->ai_service.reset();
     impl_->ai_secrets.reset();

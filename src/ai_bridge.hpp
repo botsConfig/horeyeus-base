@@ -48,6 +48,10 @@ public:
 
     // Call after the config or the account changes (sign-in, sign-out).
     void apply() {
+        if (!kSubscriptionAvailable && cfg_.ai_mode == "sub") {  // saved by a build that had it; not usable yet
+            cfg_.ai_mode = "off";
+            if (host_.save_config) host_.save_config();
+        }
         const AiSettings st = settings_from(cfg_, acc_);
         svc_.apply_settings(st);
         std::lock_guard<std::mutex> g(copy_m_);
@@ -116,7 +120,7 @@ public:
         struct Wipe { std::string& s; ~Wipe() { passkeys::secure_wipe(s); } } wipe{arg};
 
         auto toast = [this](const std::string& t) { if (host_.toast) host_.toast(t); };
-        bool changed = false;
+        bool changed = false, auto_setup = false;
         if (cmd == "ai_status") {
             return status_js(arg == "d");
         } else if (cmd == "ai_send" || cmd == "ai_send_page") {
@@ -138,12 +142,14 @@ public:
             bool valid = false;
             for (const char* m : kModes) valid = valid || arg == m;
             if (!valid) return "";
+            if (arg == "sub" && !kSubscriptionAvailable) { toast("The subscription is coming soon."); return ""; }
             if (arg == "local") {
                 const TierChoice choice = svc_.local_choice(settings_from(cfg_, acc_));
                 if (!choice.ok) { toast("Free local AI is not available on this computer: " + choice.reason); return ""; }
             }
             cfg_.ai_mode = arg;
             changed = true;
+            auto_setup = (arg == "local");
             if (arg == "sub" && acc_.is_signed_in()) svc_.link_subscription_async(acc_);
         } else if (cmd == "ai_set_local_model") {
             bool valid = arg.empty();
@@ -151,10 +157,11 @@ public:
             if (!valid) return "";
             cfg_.ai_local_model = arg;
             changed = true;
+            auto_setup = (cfg_.ai_mode == "local");
         } else if (cmd == "ai_idle") {
             try { cfg_.ai_idle_unload_min = std::clamp(std::stoi(arg), 1, 240); changed = true; } catch (...) { return ""; }
         } else if (cmd == "ai_download_model") {
-            svc_.download_model();
+            auto_setup = true;
         } else if (cmd == "ai_cancel_download") {
             svc_.cancel_pull();
         } else if (cmd == "ai_unload") {
@@ -178,6 +185,11 @@ public:
             svc_.invalidate_secrets();
             if (cfg_.ai_mode == "byok") { cfg_.ai_mode = "off"; changed = true; }
             toast("Key removed.");
+        } else if (cmd == "ai_open_ollama") {
+            if (host_.open_tab) host_.open_tab("https://ollama.com/download");
+        } else if ((cmd == "ai_link_sub" || cmd == "ai_open_checkout" || cmd == "ai_signout_sub") && !kSubscriptionAvailable) {
+            toast("The subscription is coming soon.");
+            return "";
         } else if (cmd == "ai_link_sub") {
             if (!acc_.is_signed_in()) {
                 toast("Sign in to your Prowseir account first.");
@@ -217,6 +229,7 @@ public:
             if (host_.save_config) host_.save_config();
             apply();
         }
+        if (auto_setup) svc_.download_model();  // finds or starts Ollama, then fetches the model that fits this computer
         return status_js(true);
     }
 

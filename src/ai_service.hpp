@@ -68,7 +68,7 @@ public:
 
     // Called (outside any lock, on a worker thread) when a task, download or link fails. Used for debug-log triggers.
     std::function<void(const std::string&)> on_error;
-    using RenderFn = std::function<bool(const std::string&, std::string&, std::string&)>;
+    using RenderFn = std::function<bool(const std::string& url, const std::string& shot_png, std::string& text, std::string& err)>;
     // The host's hidden browser window (set once at startup, before any task). Without it browse_page reports "not available".
     void set_renderer(RenderFn fn) { std::lock_guard<std::mutex> lk(m_); render_ = std::move(fn); }
 
@@ -172,6 +172,18 @@ public:
         puller_ = std::thread([this, model = c.tier.model] {
             tl_cancel = &cancel_pull_;
             std::string err;
+            // 1. Ollama must be answering: if it is installed but not running, start it.
+            if (!ollama_status(http_).running) {
+                set_pull_text("starting Ollama");
+                if (!starter_(err)) { finish_pull(false, err); return; }
+                bool up = false;
+                for (int i = 0; i < 60 && !cancel_pull_.load() && !stop_ && !(up = ollama_status(http_).running); ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                if (!up) { finish_pull(false, cancel_pull_.load() ? "" : "Ollama did not start. Open it once by hand, then press Set up again."); return; }
+            }
+            // 2. Nothing to download when the model is already there.
+            if (ollama_has_model(ollama_status(http_), model)) { finish_pull(true, ""); return; }
+            set_pull_text("downloading " + model);
             const bool ok = ollama_pull(http_, model, [this](int pct, const std::string& st) {
                 std::lock_guard<std::mutex> g(m_);
                 pull_pct_ = pct;
@@ -182,6 +194,8 @@ public:
         });
     }
     void cancel_pull() { cancel_pull_.store(true); }
+    // Replaceable for tests: starts a user-installed Ollama. Default finds `ollama` and runs `ollama serve`.
+    void set_ollama_starter(std::function<bool(std::string&)> fn) { starter_ = std::move(fn); }
     // Call after a secret was saved, removed or linked, so the next status shows it.
     void invalidate_secrets() { std::lock_guard<std::mutex> g(m_); secret_check_ = 0; }
 
@@ -336,7 +350,8 @@ public:
             h.set("cores", static_cast<int>(hw.cores)).set("ok", c.ok).set("tier", c.tier.name).set("model", c.tier.model).set("reason", c.reason);
             h.set("size_mb", static_cast<long long>(c.tier.disk_mb));
             const OllamaStatus os = ollama_status(http_);
-            h.set("ollama", os.running).set("downloaded", c.ok && ollama_has_model(os, c.tier.model));
+            h.set("ollama", os.running).set("ollama_installed", os.running || !find_ollama_binary().empty());
+            h.set("downloaded", c.ok && ollama_has_model(os, c.tier.model));
             j.set("hw", h);
         }
         return j.dump();
@@ -348,6 +363,7 @@ private:
     Sandbox sandbox_;
     HttpFn http_;
     RenderFn render_;
+    std::function<bool(std::string&)> starter_ = [](std::string& e) { return start_ollama_server(find_ollama_binary(), e); };
     AiSettings settings_;
     mutable std::mutex m_;
     std::condition_variable cv_;
@@ -371,6 +387,10 @@ private:
     void join_pull() { if (puller_.joinable()) puller_.join(); }
     bool busy_snapshot() { std::lock_guard<std::mutex> g(m_); return busy_; }
 
+    void set_pull_text(const std::string& t) {
+        std::lock_guard<std::mutex> g(m_);
+        pull_text_ = t.substr(0, 60);
+    }
     void finish_pull(bool ok, const std::string& err) {
         std::lock_guard<std::mutex> g(m_);
         pulling_ = false;
