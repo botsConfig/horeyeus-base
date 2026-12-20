@@ -1,0 +1,7 @@
+{
+  "enabledPlugins": {
+    "superpowers@claude-plugins-official": false,
+    "paddle@claude-community": false
+  },
+  "disableClaudeAiConnectors": true
+}
