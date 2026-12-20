@@ -15,6 +15,7 @@
 #include "corner_style.hpp"
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
+#include "tab_drag.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -1543,10 +1544,50 @@ struct BrowserApp::Impl {
 }
 @end
 
-@interface HoreyeusBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSComboBoxDelegate>
+// A tab on its way to another window travels as this pasteboard type: "url\ntitle" (tab_drag.hpp), nothing else.
+static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.tab";
+
+@interface HoreyeusBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSComboBoxDelegate, NSDraggingSource>
 @property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
 @property (nonatomic, strong) HoreyeusBaseSchemeHandler* schemeHandler;
 @property (nonatomic, strong) HoreyeusPasskeyHandler* passkeyHandler;
+// Tab drag (see -trackTabPress:event:): the web view of the tab being carried by a drag session, and whether
+// that session ended on this window's own strip (then the tab was only reordered).
+@property (nonatomic, strong) WKWebView* dragView;
+@property (nonatomic, assign) BOOL dragDroppedHere;
+- (void)trackTabPress:(NSButton*)button event:(NSEvent*)down;
+- (BOOL)acceptTabDrop:(id<NSDraggingInfo>)info;
+@end
+
+// Title area of a tab pill: a press selects the tab and may turn into a drag (reorder / pull out).
+@interface HoreyeusTabButton : NSButton
+@end
+
+@implementation HoreyeusTabButton
+- (void)mouseDown:(NSEvent*)event {
+    id t = self.target;
+    if ([t isKindOfClass:[HoreyeusBaseMacController class]]) [(HoreyeusBaseMacController*)t trackTabPress:self event:event];
+    else [super mouseDown:event];
+}
+@end
+
+// The tab strip is a drop target for tabs dragged from this or another Prowseir window.
+@interface HoreyeusTabStrip : NSStackView
+@property (nonatomic, weak) HoreyeusBaseMacController* controller;
+@end
+
+@implementation HoreyeusTabStrip
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return [[sender draggingPasteboard] availableTypeFromArray:@[kHoreyeusTabPasteboardType]] ? NSDragOperationMove : NSDragOperationNone;
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    return [[sender draggingPasteboard] availableTypeFromArray:@[kHoreyeusTabPasteboardType]] ? NSDragOperationMove : NSDragOperationNone;
+}
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender { return YES; }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    HoreyeusBaseMacController* c = self.controller;
+    return c ? [c acceptTabDrop:sender] : NO;
+}
 @end
 
 @implementation HoreyeusBaseMacController
@@ -1718,7 +1759,7 @@ struct BrowserApp::Impl {
     NSMutableParagraphStyle* ps = [[NSMutableParagraphStyle alloc] init];
     ps.lineBreakMode = NSLineBreakByTruncatingTail;
     ps.alignment = NSTextAlignmentLeft;
-    NSButton* tb = [NSButton buttonWithTitle:@"" target:self action:@selector(onSelectTab:)];
+    NSButton* tb = [HoreyeusTabButton buttonWithTitle:@"" target:self action:@selector(onSelectTab:)];
     tb.bordered = NO;
     tb.tag = static_cast<NSInteger>(i);
     tb.alignment = NSTextAlignmentLeft;
@@ -1752,25 +1793,236 @@ struct BrowserApp::Impl {
     auto* impl = self.impl;
     NSStackView* strip = impl->tab_strip;
     if (!strip) return;
-    for (NSView* v in [strip.arrangedSubviews copy]) {
+    NSArray<NSView*>* old = [strip.arrangedSubviews copy];
+    for (NSView* v in old) {
         [strip removeArrangedSubview:v];
         [v removeFromSuperview];
     }
+    // A rebuild often runs inside a click or drag on one of the old pills: they stay alive until that returns.
+    if (old.count) dispatch_async(dispatch_get_main_queue(), ^{ (void)old.count; });
     const horeyeus::ThemePalette p = impl->config.palette();
     const size_t active = impl->active_index();
     for (size_t i = 0; i < impl->tabs.size(); ++i)
         [strip addArrangedSubview:[self makeTabPillAt:i active:(i == active) palette:p]];
 }
 
-- (void)onSelectTab:(NSButton*)sender {
+- (void)selectTabAtIndex:(NSInteger)idx {
     auto* impl = self.impl;
-    const NSInteger idx = sender.tag;
     if (idx < 0 || static_cast<size_t>(idx) >= impl->tabs.size()) return;
     [impl->tab_view selectTabViewItemAtIndex:idx];
     WKWebView* wv = impl->tabs[static_cast<size_t>(idx)];
     if (impl->url_field && wv.URL.absoluteString) [impl->url_field setStringValue:wv.URL.absoluteString];
     [self rebuildTabStrip];
     impl->update_toolbar_state();
+}
+
+- (void)onSelectTab:(NSButton*)sender { [self selectTabAtIndex:sender.tag]; }
+
+// ---- Tab drag (tab_drag.hpp; same rules as Linux) ----
+// Slots of the pills along the strip, in tab order (strip coordinates).
+- (void)tabSlotsStarts:(std::vector<int>&)starts sizes:(std::vector<int>&)sizes {
+    starts.clear();
+    sizes.clear();
+    NSStackView* strip = self.impl->tab_strip;
+    [strip layoutSubtreeIfNeeded];
+    for (NSView* v in strip.arrangedSubviews) {
+        starts.push_back(static_cast<int>(std::lround(NSMinX(v.frame))));
+        sizes.push_back(static_cast<int>(std::lround(NSWidth(v.frame))));
+    }
+}
+
+// Moves the tab at `from` to slot `to`: the page list, the per-tab state and the strip.
+- (void)moveTabFrom:(size_t)from to:(size_t)to {
+    auto* impl = self.impl;
+    const size_t n = impl->tabs.size();
+    if (from >= n || to >= n || from == to) return;
+    if (impl->tab_goudp.size() != n || impl->tab_isolated.size() != n || impl->tab_tor.size() != n || impl->pending_tor_urls.size() != n) return;
+    NSTabViewItem* selected = [impl->tab_view selectedTabViewItem];
+    NSTabViewItem* item = [impl->tab_view tabViewItemAtIndex:static_cast<NSInteger>(from)];
+    [impl->tab_view removeTabViewItem:item];
+    [impl->tab_view insertTabViewItem:item atIndex:static_cast<NSInteger>(to)];
+    if (selected) [impl->tab_view selectTabViewItem:selected];
+    const std::ptrdiff_t f = static_cast<std::ptrdiff_t>(from), t = static_cast<std::ptrdiff_t>(to);
+    { WKWebView* x = impl->tabs[from]; impl->tabs.erase(impl->tabs.begin() + f); impl->tabs.insert(impl->tabs.begin() + t, x); }
+    { HoreyeusGoUdpTab* x = impl->tab_goudp[from]; impl->tab_goudp.erase(impl->tab_goudp.begin() + f); impl->tab_goudp.insert(impl->tab_goudp.begin() + t, x); }
+    { const bool x = impl->tab_isolated[from]; impl->tab_isolated.erase(impl->tab_isolated.begin() + f); impl->tab_isolated.insert(impl->tab_isolated.begin() + t, x); }
+    { const bool x = impl->tab_tor[from]; impl->tab_tor.erase(impl->tab_tor.begin() + f); impl->tab_tor.insert(impl->tab_tor.begin() + t, x); }
+    { const std::string x = impl->pending_tor_urls[from]; impl->pending_tor_urls.erase(impl->pending_tor_urls.begin() + f); impl->pending_tor_urls.insert(impl->pending_tor_urls.begin() + t, x); }
+    [self rebuildTabStrip];
+}
+
+- (NSInteger)indexOfTabView:(WKWebView*)wv {
+    auto* impl = self.impl;
+    auto it = std::find(impl->tabs.begin(), impl->tabs.end(), wv);
+    return (wv && it != impl->tabs.end()) ? static_cast<NSInteger>(it - impl->tabs.begin()) : -1;
+}
+
+// A press on a tab title: selects the tab, then follows the pointer while the button is held. Past 8pt it is a
+// drag: the tab takes the slot under the pointer as it passes its neighbours. Once the pointer leaves the strip
+// (or the window) the press becomes a real drag session, so the tab can be dropped on another window's strip or,
+// dropped anywhere else, opened in a new window.
+- (void)trackTabPress:(NSButton*)button event:(NSEvent*)down {
+    auto* impl = self.impl;
+    const NSInteger tag = button.tag;
+    if (tag < 0 || static_cast<size_t>(tag) >= impl->tabs.size()) return;
+    WKWebView* wv = impl->tabs[static_cast<size_t>(tag)];
+    NSWindow* win = impl->window;
+    NSStackView* strip = impl->tab_strip;
+    [self selectTabAtIndex:tag];
+    if (!win || !strip) return;
+    std::vector<int> starts, sizes;
+    [self tabSlotsStarts:starts sizes:sizes];
+    const NSPoint start = down.locationInWindow;
+    const double press_x = [strip convertPoint:start fromView:nil].x;
+    const double grab = static_cast<size_t>(tag) < starts.size() ? press_x - starts[static_cast<size_t>(tag)] : 0.0;
+    BOOL dragging = NO;
+    for (;;) {
+        NSEvent* ev = [win nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)];
+        if (!ev || ev.type == NSEventTypeLeftMouseUp) break;
+        const NSPoint w = ev.locationInWindow;
+        if (!dragging) {
+            if (!horeyeus::tabdrag::exceeds_threshold(w.x - start.x, w.y - start.y)) continue;
+            dragging = YES;
+        }
+        const NSInteger cur = [self indexOfTabView:wv];
+        if (cur < 0) break;  // the tab went away meanwhile
+        const size_t idx = static_cast<size_t>(cur);
+        const NSPoint s = [strip convertPoint:w fromView:nil];
+        NSView* content = win.contentView;
+        const NSPoint c = [content convertPoint:w fromView:nil];
+        const bool out = horeyeus::tabdrag::pulled_out(s.y, static_cast<int>(NSHeight(strip.bounds))) ||
+                         horeyeus::tabdrag::outside_window(c.x, c.y, static_cast<int>(NSWidth(content.bounds)),
+                                                           static_cast<int>(NSHeight(content.bounds)));
+        if (out) {
+            [self beginTabHandoverAt:idx event:ev];
+            return;
+        }
+        [self tabSlotsStarts:starts sizes:sizes];
+        if (idx >= starts.size()) continue;
+        const double visual = horeyeus::tabdrag::clamp_start(s.x - grab, starts.front(), starts.back() + sizes.back(), sizes[idx]);
+        const size_t target = horeyeus::tabdrag::target_index_visual(starts, sizes, idx, visual);
+        if (target != idx) [self moveTabFrom:idx to:target];
+    }
+}
+
+// The pointer left the strip with a tab: carry it as a drag session (payload: address + label only).
+- (void)beginTabHandoverAt:(size_t)idx event:(NSEvent*)ev {
+    auto* impl = self.impl;
+    NSStackView* strip = impl->tab_strip;
+    if (idx >= impl->tabs.size() || !strip) return;
+    if ((idx < impl->tab_tor.size() && impl->tab_tor[idx]) || impl->config.tor_whole_browser) {
+        impl->show_toast("Tor tabs stay in this window.");
+        return;
+    }
+    WKWebView* wv = impl->tabs[idx];
+    const std::string url = wv.URL.absoluteString.UTF8String ?: "";
+    const std::string title = wv.title.UTF8String ?: "";
+    const std::string payload = horeyeus::tabdrag::encode_payload(url, title);
+    NSArray<NSView*>* pills = strip.arrangedSubviews;
+    if (payload.empty() || idx >= pills.count) {
+        impl->show_toast("This tab stays in this window.");
+        return;
+    }
+    NSView* pill = pills[idx];
+    NSPasteboardItem* pb = [[NSPasteboardItem alloc] init];
+    [pb setData:[NSData dataWithBytes:payload.data() length:payload.size()] forType:kHoreyeusTabPasteboardType];
+    NSDraggingItem* item = [[NSDraggingItem alloc] initWithPasteboardWriter:pb];
+    NSImage* img = [[NSImage alloc] initWithData:[pill dataWithPDFInsideRect:pill.bounds]];
+    [item setDraggingFrame:[strip convertRect:pill.bounds fromView:pill] contents:img];
+    self.dragView = wv;
+    self.dragDroppedHere = NO;
+    NSDraggingSession* session = [strip beginDraggingSessionWithItems:@[item] event:ev source:self];
+    session.animatesToStartingPositionsOnCancelOrFail = NO;
+}
+
+- (NSDragOperation)draggingSession:(NSDraggingSession*)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    return NSDragOperationMove;
+}
+
+// The drag session is over: reordered here (nothing more to do), taken by another window (close it here), or
+// dropped on nothing (open it in a new window).
+- (void)draggingSession:(NSDraggingSession*)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
+    WKWebView* wv = self.dragView;
+    const BOOL here = self.dragDroppedHere;
+    self.dragView = nil;
+    self.dragDroppedHere = NO;
+    const NSInteger idx = [self indexOfTabView:wv];
+    if (idx < 0 || here) return;
+    if (operation != NSDragOperationNone) {
+        if (self.impl->tabs.size() > 1) [self closeTabAtIndex:idx];  // never the last tab: the other window got a copy
+        return;
+    }
+    [self openTabInNewWindow:static_cast<size_t>(idx)];
+}
+
+// A tab dropped on this window's strip. From this window: it goes to the slot under the pointer. From another
+// window (another process): everything in the payload is untrusted, so it is validated and then opened here as a
+// new tab under this window's own privacy mode.
+- (BOOL)acceptTabDrop:(id<NSDraggingInfo>)info {
+    auto* impl = self.impl;
+    NSStackView* strip = impl->tab_strip;
+    NSData* data = [[info draggingPasteboard] dataForType:kHoreyeusTabPasteboardType];
+    if (!data || !strip) return NO;
+    const auto payload = horeyeus::tabdrag::decode_payload(static_cast<const char*>(data.bytes), static_cast<size_t>(data.length));
+    if (!payload) return NO;
+    const double along = [strip convertPoint:[info draggingLocation] fromView:nil].x;
+    std::vector<int> starts, sizes;
+    [self tabSlotsStarts:starts sizes:sizes];
+    if ([info draggingSource] == self) {
+        const NSInteger cur = [self indexOfTabView:self.dragView];
+        if (cur < 0) return NO;
+        self.dragDroppedHere = YES;
+        if (static_cast<size_t>(cur) < starts.size())
+            [self moveTabFrom:static_cast<size_t>(cur)
+                           to:horeyeus::tabdrag::target_index(starts, sizes, static_cast<size_t>(cur), along)];
+        return YES;
+    }
+    const size_t before = impl->tabs.size();
+    size_t slot = before;
+    if (!starts.empty() && starts.size() == before) {
+        starts.push_back(starts.back() + sizes.back());  // a stand-in for the new tab at the end
+        sizes.push_back(100);
+        slot = horeyeus::tabdrag::target_index(starts, sizes, before, along);
+    }
+    NSString* url = [[NSString alloc] initWithBytes:payload->url.data() length:payload->url.size() encoding:NSUTF8StringEncoding];
+    if (!url.length) return NO;
+    [self createTabWithUrl:url isolated:NO tor:NO];
+    if (impl->tabs.size() != before + 1) return NO;
+    [self moveTabFrom:before to:std::min(slot, before)];
+    [NSApp activateIgnoringOtherApps:YES];
+    [impl->window makeKeyAndOrderFront:nil];
+    return YES;
+}
+
+// Opens the tab's page in a new window (another browser process) and closes it here; the last tab stays, so
+// the window then just gets a copy. Tor tabs stay: a new window starts without this session's privacy controls.
+- (void)openTabInNewWindow:(size_t)idx {
+    auto* impl = self.impl;
+    if (idx >= impl->tabs.size()) return;
+    if ((idx < impl->tab_tor.size() && impl->tab_tor[idx]) || impl->config.tor_whole_browser) {
+        impl->show_toast("Tor tabs stay in this window.");
+        return;
+    }
+    WKWebView* wv = impl->tabs[idx];
+    std::string url = wv.URL.absoluteString.UTF8String ?: "";
+    if (!horeyeus::tabdrag::transferable_url(url)) url = "horeyeus://home/";
+    const std::string exe = (horeyeus::platform::executable_dir() / "horeyeus-base").string();
+    NSString* exePath = [NSString stringWithUTF8String:exe.c_str()];
+    NSString* arg = [NSString stringWithUTF8String:url.c_str()];
+    BOOL started = NO;
+    if (exePath && arg && [[NSFileManager defaultManager] isExecutableFileAtPath:exePath]) {
+        NSTask* task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:exePath];
+        task.arguments = @[arg];
+        NSError* err = nil;
+        started = [task launchAndReturnError:&err];
+    }
+    if (!started) {
+        impl->show_toast("Could not open a new window.");
+        return;
+    }
+    impl->show_toast("Opened in a new window");
+    if (impl->tabs.size() > 1) [self closeTabAtIndex:static_cast<NSInteger>(idx)];
 }
 
 - (void)onCloseTab:(NSButton*)sender { [self closeTabAtIndex:sender.tag]; }
@@ -2104,14 +2356,60 @@ struct BrowserApp::Impl {
     addItem([NSString stringWithFormat:@"About Prowseir %s", horeyeus::updater::kHorEyeUsVersion], nil, @selector(onAbout:), -1);
     [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, sender.bounds.size.height + 2) inView:sender];
 }
+// Puzzle-piece button: one on/off row per installed extension, then Manage extensions (the Linux popover).
+- (void)onExtensionsMenu:(NSButton*)sender {
+    auto* impl = self.impl;
+    NSMenu* m = [[NSMenu alloc] initWithTitle:@"Extensions"];
+    m.autoenablesItems = NO;
+    NSMenuItem* head = [[NSMenuItem alloc] initWithTitle:@"Extensions" action:nil keyEquivalent:@""];
+    head.enabled = NO;
+    [m addItem:head];
+    const auto& exts = impl->extensions.all();
+    for (const auto& ex : exts) {
+        NSString* title = horeyeus::passkeys::mac::ns_utf8(ex.name.empty() ? ex.id : ex.name);
+        NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:(title.length ? title : @"Extension") action:@selector(onToggleExtension:) keyEquivalent:@""];
+        it.target = self;
+        it.representedObject = horeyeus::passkeys::mac::ns_utf8(ex.id);
+        it.state = ex.enabled ? NSControlStateValueOn : NSControlStateValueOff;
+        [m addItem:it];
+    }
+    if (exts.empty()) {
+        NSMenuItem* none = [[NSMenuItem alloc] initWithTitle:@"No extensions installed" action:nil keyEquivalent:@""];
+        none.enabled = NO;
+        [m addItem:none];
+    }
+    [m addItem:[NSMenuItem separatorItem]];
+    NSMenuItem* manage = [[NSMenuItem alloc] initWithTitle:@"Manage extensions" action:@selector(onOpenPage:) keyEquivalent:@""];
+    manage.target = self;
+    manage.representedObject = @"horeyeus://extensions/";
+    NSImage* img = horeyeus::hy_symbol(@"slider.horizontal.3", @"Manage extensions", 14);
+    if (img) manage.image = img;
+    [m addItem:manage];
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, sender.bounds.size.height + 2) inView:sender];
+}
+- (void)onToggleExtension:(NSMenuItem*)sender {
+    auto* impl = self.impl;
+    if (![sender.representedObject isKindOfClass:[NSString class]]) return;
+    const std::string id = [(NSString*)sender.representedObject UTF8String] ?: "";
+    const auto* ex = impl->extensions.find(id);
+    if (!ex) return;
+    if (!impl->extensions.set_enabled(id, !ex->enabled)) { impl->show_toast("Extension save failed"); return; }
+    if (const auto* up = impl->extensions.find(id)) {
+        NSString* njs = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_apply_script(*up).c_str()];
+        if (njs) for (WKWebView* wv : impl->web_tabs()) [wv evaluateJavaScript:njs completionHandler:nil];
+    }
+    WKWebView* cur = impl->active_view();
+    NSString* at = cur.URL.absoluteString ?: @"";
+    if ([at hasPrefix:@"horeyeus://settings"] || [at hasPrefix:@"horeyeus://extensions"]) impl->navigate("horeyeus://extensions/");
+}
 - (void)onOpenBeta:(id)sender { [self openPageTab:@"horeyeus://settings/?tab=beta" reusing:@[@"horeyeus://settings", @"horeyeus://extensions"]]; }
 - (void)onUrlEnter:(NSTextField*)sender {
     [self showSuggestions:NO];
     self.impl->navigate(std::string([[sender stringValue] UTF8String] ?: ""));
 }
 
-// History recommendations: the address field is an NSComboBox whose list holds up to 8 visited pages
-// that match what is typed (history_suggest.hpp). Picking one (click, or arrows + Return) sends the
+// Suggestions: the address field is an NSComboBox whose list holds up to 8 rows that match what is typed
+// (history_suggest.hpp); it follows the window appearance, which follows the theme. Picking one (click, or arrows + Return) sends the
 // field's action, which opens it.
 - (void)showSuggestions:(BOOL)show {
     NSTextField* field = self.impl->url_field;
@@ -2127,9 +2425,12 @@ struct BrowserApp::Impl {
     if (note.object != field || ![field isKindOfClass:[NSComboBox class]]) return;
     NSComboBox* box = (NSComboBox*)field;
     const std::string typed = field.stringValue.UTF8String ?: "";
-    // Visited sites, then similar earlier searches. The combo box puts the chosen row into the field,
-    // so a search row is the plain search words: Enter runs them through the normal search handling.
-    const auto rows = horeyeus::suggest_for_address_bar(self.impl->privacy.history(), typed, 8);
+    // Past searches, pages, bookmarks and starters in one ranked list (suggest_combined: the same rule as the
+    // start page and Linux). The combo box puts the chosen row into the field, so a search row is the plain
+    // search words: Enter runs them through the normal search handling.
+    std::vector<horeyeus::SuggestBookmark> marks;
+    for (const auto& b : self.impl->bookmarks.page_bookmarks()) marks.push_back(horeyeus::SuggestBookmark{b.url, b.title});
+    const auto rows = horeyeus::suggest_combined(self.impl->privacy.history(), marks, typed, 8);
     NSMutableArray<NSString*>* items = [NSMutableArray arrayWithCapacity:rows.size()];
     for (const auto& r : rows) {
         NSString* s = [NSString stringWithUTF8String:r.value.c_str()];
@@ -2475,17 +2776,18 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->downloads_btn = addBtn(@"arrow.down.circle", @"Downloads", @"\xE2\x86\x93", @selector(onDownloads:));
         impl_->downloads_btn.hidden = YES;               // shown once a download exists (update_toolbar_state)
         addBtn(@"plus", @"New tab", @"+", @selector(onNewTab:));
+        addBtn(@"puzzlepiece", @"Extensions", @"Ext", @selector(onExtensionsMenu:));
         addBtn(@"gearshape", @"Settings", @"\xE2\x9A\x99", @selector(onSettings:));
         addBtn(@"ellipsis", @"Menu", @"\xE2\x8B\xAE", @selector(onMenu:));
         // Narrow windows: the stack view detaches the least-used buttons first (they stay in the ⋮ menu).
-        // Order of bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, new tab, settings, menu.
+        // Order of bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, new tab, extensions, settings, menu.
         // (Share lives in the menu; onMenu's detached-button check uses indices 1 = forward, 3 = home.)
         bar.detachesHiddenViews = YES;
         [bar setClippingResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         {
             auto& bb = impl_->bar_buttons;
             const float prio[] = {NSStackViewVisibilityPriorityMustHold, 500, NSStackViewVisibilityPriorityMustHold, 300,
-                                  400, 350, 450, 250, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
+                                  400, 350, 450, 250, 200, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
             for (size_t i = 0; i < bb.size() && i < sizeof(prio) / sizeof(prio[0]); ++i)
                 [bar setVisibilityPriority:prio[i] forView:bb[i]];
             [urlField setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
@@ -2496,9 +2798,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;
-        tv.tabViewType = NSTabViewTypeNoTabs;  // pages only: the pill tab strip below the toolbar replaces the native tabs
+        tv.tabViewType = NSNoTabsNoBorder;  // pages only: the pill tab strip below the toolbar replaces the native tabs
         impl_->tab_view = tv;
-        NSStackView* strip = [[NSStackView alloc] initWithFrame:NSZeroRect];
+        HoreyeusTabStrip* strip = [[HoreyeusTabStrip alloc] initWithFrame:NSZeroRect];
+        strip.controller = ctrl;
+        [strip registerForDraggedTypes:@[kHoreyeusTabPasteboardType]];
         strip.orientation = NSUserInterfaceLayoutOrientationHorizontal;
         strip.alignment = NSLayoutAttributeCenterY;
         strip.spacing = 4;
