@@ -1,4 +1,6 @@
+#include "../src/ai_agent.hpp"
 #include "../src/ai_core.hpp"
+#include "../src/ai_secrets.hpp"
 #include "../src/bookmarks.hpp"
 #include "../src/builtin_extra_pages.hpp"
 #include "../src/builtin_pages.hpp"
@@ -30,6 +32,8 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -38,6 +42,7 @@ namespace fs = std::filesystem;
 static int g_passed = 0;
 static int run_vault_tests();
 static int run_ai_tests();
+static int run_ai_net_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -1580,6 +1585,7 @@ int main(int argc, char** argv) {
 
     if (run_vault_tests() != 0) return 1;
     if (run_ai_tests() != 0) return 1;
+    if (run_ai_net_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
 
@@ -2428,5 +2434,233 @@ static int run_ai_tests() {
         fs::remove_all(root, ec);
         fs::remove_all(outside, ec);
     }
+    return 0;
+}
+
+namespace {
+struct FakeKeyring final : horeyeus::passkeys::OsSecretStore {
+    std::map<std::string, horeyeus::passkeys::Bytes> m;
+    std::string provider() const override { return "fake"; }
+    bool available() override { return true; }
+    bool store(const std::string& id, const horeyeus::passkeys::Bytes& s) override { m[id] = s; return true; }
+    bool load(const std::string& id, horeyeus::passkeys::Bytes& s) override {
+        auto it = m.find(id);
+        if (it == m.end()) return false;
+        s = it->second;
+        return true;
+    }
+};
+}  // namespace
+
+static int run_ai_net_tests() {
+    namespace ai = horeyeus::ai;
+    std::error_code ec;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-net-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    fs::create_directories(base, ec);
+    // ---- request and reply shapes
+    {
+        ai::ToolDef t{"read_file", "d", ai::schema_obj({{"path", "p"}})};
+        ai::Turn u;
+        u.text = "hi";
+        const std::string byok = ai::build_anthropic_body("sys", {u}, {t}, false);
+        CHECK(byok.find("\"model\":\"claude-sonnet-5-5\"") != std::string::npos && byok.find("\"effort\":\"medium\"") != std::string::npos &&
+                  byok.find("output_config") != std::string::npos,
+              "BYOK request pins Sonnet 5.5 at medium effort");
+        const std::string gw = ai::build_anthropic_body("sys", {u}, {t}, true);
+        CHECK(gw.find("\"model\"") == std::string::npos && gw.find("output_config") == std::string::npos,
+              "gateway request leaves model and effort to the server");
+        ai::Turn a;
+        a.role = ai::Turn::Role::Assistant;
+        a.calls = {{"id1", "read_file", ai::Json::object()}, {"id2", "list_dir", ai::Json::object()}};
+        ai::Turn r1, r2;
+        r1.role = r2.role = ai::Turn::Role::ToolResult;
+        r1.call_id = "id1"; r2.call_id = "id2";
+        const std::string multi = ai::build_anthropic_body("s", {u, a, r1, r2}, {}, true);
+        std::size_t users = 0;
+        for (std::size_t p = 0; (p = multi.find("\"role\":\"user\"", p)) != std::string::npos; ++p) ++users;
+        CHECK(users == 2, "tool results of one assistant turn share one user message");
+    }
+    {
+        ai::HttpResult ok;
+        ok.status = 200;
+        ok.body = R"({"content":[{"type":"text","text":"hello"},{"type":"tool_use","id":"t1","name":"read_file","input":{"path":"a.md"}}],"stop_reason":"tool_use"})";
+        ok.headers = {{"x-hyai-5h-cap", "500000"}, {"x-hyai-5h-used", "1000"}, {"x-hyai-week-cap", "1500000"}};
+        const ai::Reply r = ai::parse_anthropic_reply(ok);
+        CHECK(r.ok && r.text == "hello" && r.calls.size() == 1 && r.calls[0].args.get_string("path") == "a.md", "text and tool_use are parsed");
+        CHECK(r.quota.known && r.quota.cap_5h == 500000 && r.quota.used_5h == 1000, "quota headers are parsed");
+        ai::HttpResult cap;
+        cap.status = 429;
+        cap.body = R"({"error":"cap","window":"week","reset":1800000000})";
+        const ai::Reply c = ai::parse_anthropic_reply(cap);
+        CHECK(!c.ok && c.cap_hit && c.cap_window == "week" && c.cap_reset == 1800000000, "a cap answer is recognised");
+        ai::HttpResult bad;
+        bad.status = 401;
+        bad.body = "invalid x-api-key sk-ant-api03-LEAKEDLEAKEDLEAKED";
+        CHECK(ai::parse_anthropic_reply(bad).error.find("sk-ant") == std::string::npos, "an auth error never echoes the response body");
+        std::string seen_header;
+        ai::HttpFn spy = [&](const ai::HttpRequest& q) { for (auto& h : q.headers) if (h.rfind("x-api-key:", 0) == 0 || h.rfind("authorization:", 0) == 0) seen_header = h; ai::HttpResult x; x.status = 200; x.body = ok.body; return x; };
+        ai::call_anthropic(spy, "KEY12345678", false, "", "{}");
+        CHECK(seen_header == "x-api-key: KEY12345678", "BYOK key goes in the x-api-key header");
+        ai::call_anthropic(spy, "hya_TOKEN12345678", true, "https://horeyeus.com", "{}");
+        CHECK(seen_header == "authorization: Bearer hya_TOKEN12345678", "gateway token goes in the authorization header");
+    }
+    // ---- Ollama
+    {
+        ai::HttpResult n;
+        n.status = 200;
+        n.body = R"({"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"list_dir","arguments":{"path":"notes"}}}]}})";
+        const ai::Reply r = ai::parse_ollama_reply(n);
+        CHECK(r.ok && r.calls.size() == 1 && r.calls[0].name == "list_dir" && r.calls[0].args.get_string("path") == "notes", "native Ollama tool call is parsed");
+        ai::HttpResult t;
+        t.status = 200;
+        t.body = R"({"message":{"role":"assistant","content":"```tool\n{\"name\":\"read_file\",\"args\":{\"path\":\"a.md\"}}\n```"}})";
+        const ai::Reply r2 = ai::parse_ollama_reply(t);
+        CHECK(r2.ok && r2.calls.size() == 1 && r2.calls[0].name == "read_file" && r2.text.empty(), "text-format tool call is accepted for models without tool support");
+        ai::HttpResult down;
+        CHECK(ai::parse_ollama_reply(down).error.find("not running") != std::string::npos, "Ollama not running gives a clear error");
+        ai::ToolDef td{"read_file", "d", ai::schema_obj({{"path", "p"}})};
+        ai::Turn u;
+        u.text = "hi";
+        const std::string body = ai::build_ollama_body("qwen2.5:7b", "sys", {u}, {td}, 10);
+        CHECK(body.find("\"keep_alive\":\"10m\"") != std::string::npos && body.find("\"stream\":false") != std::string::npos, "chat body sets keep_alive and no streaming");
+        ai::HttpFn tags = [](const ai::HttpRequest&) { ai::HttpResult x; x.status = 200; x.body = R"({"models":[{"name":"qwen2.5:7b"},{"name":"llama3:latest"}]})"; return x; };
+        const ai::OllamaStatus st = ai::ollama_status(tags);
+        CHECK(st.running && ai::ollama_has_model(st, "qwen2.5:7b") && ai::ollama_has_model(st, "llama3") && !ai::ollama_has_model(st, "qwen2.5:14b"), "model list detection");
+        ai::HttpFn none = [](const ai::HttpRequest&) { return ai::HttpResult{}; };
+        CHECK(!ai::ollama_status(none).running, "no Ollama means not running");
+        // streaming pull with progress and cancel
+        ai::HttpFn pull = [](const ai::HttpRequest& q) {
+            const std::string chunks = "{\"status\":\"pulling\",\"total\":100,\"completed\":25}\n{\"status\":\"pulling\",\"total\":100,\"completed\":100}\n{\"status\":\"success\"}\n";
+            if (q.on_data) q.on_data(chunks.data(), 40), q.on_data(chunks.data() + 40, chunks.size() - 40);
+            ai::HttpResult x;
+            x.status = 200;
+            return x;
+        };
+        std::vector<int> pct;
+        std::string err;
+        CHECK(ai::ollama_pull(pull, "m", [&](int p, const std::string&) { pct.push_back(p); return true; }, err) && pct.size() == 3 && pct[0] == 25 && pct[1] == 100,
+              "pull reports progress across split chunks and ends on success");
+        CHECK(!ai::ollama_pull(pull, "m", [](int, const std::string&) { return false; }, err), "pull can be cancelled");
+        ai::HttpFn perr = [](const ai::HttpRequest& q) { const std::string c = "{\"error\":\"pull model manifest: file does not exist\"}\n"; if (q.on_data) q.on_data(c.data(), c.size()); ai::HttpResult x; x.status = 200; return x; };
+        CHECK(!ai::ollama_pull(perr, "nope", [](int, const std::string&) { return true; }, err) && err.find("does not exist") != std::string::npos, "pull error text is passed on");
+    }
+    // ---- web safety
+    {
+        for (const char* bad : {"http://localhost/", "http://127.0.0.1/", "http://10.0.0.5/x", "http://192.168.1.1/", "http://172.20.0.1/", "http://169.254.169.254/latest",
+                                "http://2130706433/", "http://0x7f.1/", "http://[::1]/", "http://user@example.com/", "http://example.com:8080/", "ftp://example.com/",
+                                "http://intranet/", "http://printer.local/", "file:///etc/passwd", "horeyeus://settings/", "http://100.64.0.1/"})
+            CHECK(!ai::is_public_http_url(bad, false), std::string("address refused: ") + bad);
+        CHECK(ai::is_public_http_url("https://example.com/a?b=1", false) && ai::is_public_http_url("http://93.184.216.34/", false), "public addresses pass");
+        CHECK(ai::html_to_text("<html><script>evil()</script><p>Hi &amp; <b>there</b></p><style>x{}</style></html>", 100) == "Hi & there ", "html is reduced to text");
+        const std::string ddg = "<a rel=\"nofollow\" class=\"result__a\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fp&amp;rut=1\">Example <b>Org</b></a>"
+                                "<a class=\"result__a\" href=\"//duckduckgo.com/l/?uddg=http%3A%2F%2F127.0.0.1%2Fx\">Local</a>";
+        const std::string found = ai::parse_search_results(ddg, 5);
+        CHECK(found.find("https://example.org/p") != std::string::npos && found.find("127.0.0.1") == std::string::npos, "search results parsed and private links dropped");
+    }
+    // ---- agent loop, tools and secrets
+    {
+        ai::Sandbox sb(base / "ai-sandbox");
+        sb.ensure_layout();
+        int fetches = 0;
+        ai::ToolEnv env;
+        env.tor = true; // skips DNS in tests
+        env.today = "2026-12-20";
+        env.now_hm = "10:00";
+        env.http = [&](const ai::HttpRequest& q) {
+            ++fetches;
+            ai::HttpResult x;
+            if (q.url == "https://example.com/r") { x.status = 302; x.headers["location"] = "http://127.0.0.1/admin"; return x; }
+            x.status = 200;
+            x.body = "<p>page text</p>";
+            return x;
+        };
+        std::vector<ai::Turn> history;
+        int calls = 0;
+        std::string seen_user;
+        ai::ChatFn chat = [&](const std::string&, const std::vector<ai::Turn>& h, const std::vector<ai::ToolDef>& tools) {
+            ai::Reply r;
+            r.ok = true;
+            if (calls++ == 0) {
+                for (const auto& t : h) if (t.role == ai::Turn::Role::User) seen_user = t.text;
+                ai::ToolCall w;
+                w.id = "c1"; w.name = "write_file";
+                w.args.set("path", "research/x.md").set("content", "found sk-ant-api03-SECRETSECRETSECRET");
+                ai::ToolCall f;
+                f.id = "c2"; f.name = "fetch_url";
+                f.args.set("url", "https://example.com/r");
+                ai::ToolCall e;
+                e.id = "c3"; e.name = "read_file";
+                e.args.set("path", "../outside");
+                ai::ToolCall n;
+                n.id = "c4"; n.name = "save_note";
+                n.args.set("title", "T").set("text", "body").set("source_url", "https://example.com");
+                r.calls = {w, f, e, n};
+                return r;
+            }
+            r.text = "done";
+            (void)tools;
+            return r;
+        };
+        const ai::RunResult rr = ai::run_task(chat, sb, env, history, "please use my key sk-ant-api03-USERPASTEDKEYKEY now", false, "", nullptr);
+        CHECK(rr.ok && rr.text == "done" && rr.files_written.size() == 2, "the tool loop finishes with the files it wrote");
+        CHECK(seen_user.find("sk-ant") == std::string::npos, "a key pasted into the chat never reaches the model");
+        CHECK(sb.read_file("research/x.md").data.find("sk-ant") == std::string::npos, "model-written file is redacted");
+        CHECK(sb.read_file("notes/2026-12-20.md").data.find("Source: https://example.com") != std::string::npos, "save_note writes the dated note with its source");
+        bool tool_err_seen = false, ssrf_seen = false, hist_secret = false;
+        for (const auto& t : history) {
+            if (t.role == ai::Turn::Role::ToolResult && t.text.find("error: path not allowed") != std::string::npos) tool_err_seen = true;
+            if (t.role == ai::Turn::Role::ToolResult && t.call_name == "fetch_url" && t.text.find("address not allowed") != std::string::npos) ssrf_seen = true;
+            if (t.text.find("sk-ant") != std::string::npos) hist_secret = true;
+        }
+        CHECK(tool_err_seen, "a path escape through a tool call is refused");
+        CHECK(ssrf_seen, "a redirect to a private address is refused");
+        CHECK(!hist_secret, "chat history holds no secret");
+        // page budget
+        env.pages_left = 0;
+        ai::ToolCall f;
+        f.name = "fetch_url";
+        f.args.set("url", "https://example.com/ok");
+        CHECK(ai::run_tool(env, f).find("limit") != std::string::npos, "page budget stops fetches");
+        // cancel
+        std::atomic<bool> cancel{true};
+        std::vector<ai::Turn> h2;
+        CHECK(ai::run_task(chat, sb, env, h2, "x", false, "", &cancel).cancelled, "a task can be cancelled");
+    }
+#if defined(__linux__)
+    {
+        horeyeus::passkeys::OpenSslCryptoBackend crypto;
+        const fs::path dir = base / "secrets";
+        ai::SecretStore file_only(crypto, nullptr, dir);
+        CHECK(!file_only.has("byok_key"), "no secret stored yet");
+        const std::string key = "sk-ant-api03-FILEFALLBACKKEY0000";
+        CHECK(file_only.set("byok_key", key) && file_only.has("byok_key"), "secret is stored in the file fallback");
+        std::string got;
+        CHECK(file_only.get("byok_key", got) && got == key, "secret reads back");
+        std::ifstream in(file_only.data_path(), std::ios::binary);
+        std::stringstream raw;
+        raw << in.rdbuf();
+        CHECK(raw.str().find("FILEFALLBACK") == std::string::npos, "the secret file holds no plaintext");
+        CHECK(file_only.set("gateway_token", "hya_abcdef0123456789") && file_only.has("byok_key"), "a second secret does not replace the first");
+        CHECK(file_only.remove("byok_key") && !file_only.has("byok_key") && file_only.has("gateway_token"), "remove deletes one secret only");
+        CHECK(!file_only.set("Bad Name", "x") && !file_only.set("byok_key", ""), "bad names and empty values are refused");
+        std::error_code pec;
+        CHECK((fs::status(file_only.key_path(), pec).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none, "the key file is private (0600)");
+        // tampering is detected
+        {
+            std::fstream f(file_only.data_path(), std::ios::in | std::ios::out | std::ios::binary);
+            f.seekp(25);
+            f.put('\x7f');
+        }
+        ai::SecretStore again(crypto, nullptr, dir);
+        std::string t;
+        CHECK(!again.get("gateway_token", t), "a tampered secret file is rejected");
+        // keyring path
+        FakeKeyring kr;
+        ai::SecretStore with_kr(crypto, &kr, base / "secrets2");
+        CHECK(with_kr.set("gateway_token", "hya_keyring0123456789") && !fs::exists(with_kr.data_path()) && with_kr.has("gateway_token"), "with a keyring nothing is written to a file");
+        CHECK(with_kr.remove("gateway_token") && !with_kr.has("gateway_token"), "removing a keyring secret works");
+    }
+#endif
+    fs::remove_all(base, ec);
     return 0;
 }
