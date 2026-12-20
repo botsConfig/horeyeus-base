@@ -18,7 +18,6 @@ namespace horeyeus::corners {
 
 inline const std::vector<std::pair<std::string, std::string>>& styles() {
     static const std::vector<std::pair<std::string, std::string>> k = {
-        {"theme", "Theme default"},
         {"square", "Square"},
         {"round", "Round"},
         {"angle-s", "Angled (small cut)"},

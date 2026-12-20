@@ -100,6 +100,16 @@ constexpr int kIdMenuCloseTab = 2017;
 constexpr int kIdMenuZoomIn = 2018;
 constexpr int kIdMenuZoomOut = 2019;
 constexpr int kIdMenuZoomReset = 2020;
+constexpr int kIdMenuScale = 2021;       // Interface size (cycles 85 / 100 / 125 / 150 %)
+constexpr int kIdMenuAbout = 2022;
+constexpr int kIdMenuDocs = 2023;
+constexpr int kIdMenuContact = 2024;
+constexpr int kIdMenuConfig = 2025;      // View or edit config
+constexpr int kIdMenuShortcuts = 2026;
+constexpr int kIdMenuLanguage = 2027;
+constexpr int kIdMenuBeta = 2028;        // Developer beta layouts
+constexpr int kIdMenuSiteModes = 2029;
+constexpr int kIdMenuExtSettings = 2030; // Extensions (.pext)
 constexpr int kIdMenuChooseReskins = 2099;
 constexpr int kIdMenuReskinBase = 2100;  // + index into beta::presets()
 constexpr UINT kMsgToast = WM_APP + 11;
@@ -587,6 +597,7 @@ struct BrowserApp::Impl {
         bool active = false;   // check mark
         int cmd = 0;           // 0 on a non-header row = plain info text (not clickable)
         std::wstring keys;     // shortcut text, right-aligned
+        std::wstring icon;     // Fluent/MDL2 glyph (drawn only when icon_font is Fluent/MDL2)
         bool header = false;
         int column = 0;
     };
@@ -596,7 +607,7 @@ struct BrowserApp::Impl {
     int menu_item_h() const { return px(32); }
     int menu_head_h() const { return px(28); }
     int menu_sep_h() const { return px(9); }
-    int menu_col_w() const { return px(290); }
+    int menu_col_w() const { return px(320); }
     int menu_gap() const { return px(8); }
     int menu_pad() const { return px(8); }
     int menu_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h), px(12)); }
@@ -613,59 +624,66 @@ struct BrowserApp::Impl {
             h.column = column;
             menu_rows.push_back(h);
         };
-        auto add = [&](const std::wstring& l, bool on, int cmd, const wchar_t* keys = L"") {
+        auto add = [&](const std::wstring& l, bool on, int cmd, const wchar_t* icon = L"", const wchar_t* keys = L"") {
             MenuItem m;
             m.label = l;
             m.active = on;
             m.cmd = cmd;
+            m.icon = icon;
             m.keys = keys;
             m.column = column;
             menu_rows.push_back(m);
         };
+        // Same groups, order and sentence-case labels as the Linux menu. Left out because this port has no action for
+        // them: New isolated tab, New Tor tab, Tab switcher, Duplicate tab, Split screen, Mute tab, Reader mode, Find in
+        // page, Market, Forum, Passkeys, Passwords, Open PDF, Isolate every new tab (WebView2 has one profile), Privacy
+        // panel, Check for updates. The two columns replace Linux's scrolling list so the popup fits a laptop screen.
         group(L"New", 0);
-        add(L"New tab", false, kIdMenuNewTab, L"Ctrl+T");
-        add(L"Reopen closed tab", false, kIdMenuReopenTab, L"Ctrl+Shift+T");
-        add(L"Close tab", false, kIdMenuCloseTab, L"Ctrl+W");
+        add(L"New tab", false, kIdMenuNewTab, L"\xE710", L"Ctrl+T");
+        add(L"Reopen closed tab", false, kIdMenuReopenTab, L"\xE72C", L"Ctrl+Shift+T");
+
+        group(L"Tabs", 0);
+        add(L"Close tab", false, kIdMenuCloseTab, L"\xE711", L"Ctrl+W");
 
         group(L"Page", 0);
         // Buttons a narrow window hides from the bar stay one click away here.
         for (int id : homebar_fit_hidden()) {
-            if (id == kIdFwd) add(L"Forward", false, kIdFwd);
-            else if (id == kIdHome) add(L"Home", false, kIdHome);
+            if (id == kIdFwd) add(L"Forward", false, kIdFwd, L"\xE72A");
+            else if (id == kIdHome) add(L"Home", false, kIdHome, L"\xE80F");
         }
-        const bool marked = bookmarks.is_bookmarked(cur_url());
-        add(marked ? L"Remove bookmark" : L"Bookmark this page", marked, kIdBookmark, L"Ctrl+D");
-        add(L"Zoom in", false, kIdMenuZoomIn);
+        const std::string host = PrivacyManager::extract_site_host(cur_url());
+        add(L"Bookmark this page", bookmarks.is_bookmarked(cur_url()), kIdBookmark, L"\xE734", L"Ctrl+D");
+        const bool saved = !host.empty() && privacy.is_site_saved(host);
+        add(host.empty() ? std::wstring(L"Save site data (open a site first)") : L"Always save data for " + to_wide(host),
+            saved, kIdMenuSaveSite, L"\xE72E");
+        add(L"Zoom in", false, kIdMenuZoomIn, L"\xE8A3");
         add(L"Zoom out", false, kIdMenuZoomOut);
         add(L"Reset zoom", false, kIdMenuZoomReset);
-        add(L"Print or save as PDF", false, kIdMenuPrint);
-        add(L"Share page\x2026", false, kIdShare);
+        add(L"Print or save as PDF", false, kIdMenuPrint, L"\xE749");
+        add(L"Share page\x2026", false, kIdShare, L"\xE72D");
 
         group(L"Library", 0);
-        add(L"Bookmarks", false, kIdMenuBm);
-        add(L"History", false, kIdMenuHistory);
-        add(L"Downloads", false, kIdMenuDl);
-        add(L"Notes and mindmap", false, kIdMenuNotes);
-        add(L"Extensions", false, kIdMenuExts);
+        add(L"Bookmarks", false, kIdMenuBm, L"\xE734");
+        add(L"History", false, kIdMenuHistory, L"\xE81C");
+        add(L"Downloads", false, kIdMenuDl, L"\xE896");
+        add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
+        add(L"Extensions", false, kIdMenuExts, L"\xE80A");
+        add(account.is_signed_in() ? L"Account (@" + to_wide(account.username) + L")" : std::wstring(L"Account (sign in)"), false, kIdMenuAccount);
 
         group(L"Privacy", 1);
-        add(L"Tab isolation for new tabs", config.isolate_tabs, kIdMenuIso);
-        add(L"Tor for the whole browser", config.tor_whole_browser, kIdMenuTor);
-        add(L"JavaScript blocker", config.js_blocker_enabled, kIdMenuJs);
-        const std::string host = PrivacyManager::extract_site_host(cur_url());
-        const bool saved = !host.empty() && privacy.is_site_saved(host);
-        add(host.empty() ? L"Save site data (open a site first)" : (saved ? L"Stop saving data for " + to_wide(host) : L"Always save data for " + to_wide(host)),
-            saved, kIdMenuSaveSite);
-        add(L"Delete browsing data\x2026", false, kIdPrivacy);
+        add(L"Tor for the whole browser", config.tor_whole_browser, kIdMenuTor, L"\xE774");
+        add(L"JavaScript blocker", config.js_blocker_enabled, kIdMenuJs, L"\xE756");
+        add(L"Site modes (isolated, Tor, standard)\x2026", false, kIdMenuSiteModes);
+        add(L"Delete browsing data\x2026", false, kIdPrivacy, L"\xE74D");
         {
-            const auto& st = privacy.stats();  // full counts (the bar button shows only the tracker count)
+            const auto& st = privacy.stats();  // full counts (the bar button shows only the tracker count; no panel on this port)
             add(std::to_wstring(static_cast<unsigned long long>(st.observed_trackers)) + L" trackers seen, " +
                     std::to_wstring(static_cast<unsigned long long>(st.cookie_count)) + L" cookies",
                 false, 0);
         }
 
         group(L"Appearance", 1);
-        add(L"Themes and custom studio", false, kIdMenuThemes);
+        add(L"Themes and corners", false, kIdMenuThemes, L"\xE790");
         const auto& reskins = beta::presets();
         for (size_t i = 0; i < reskins.size(); ++i) {
             const std::string rid = reskins[i].id;
@@ -674,11 +692,19 @@ struct BrowserApp::Impl {
             add(to_wide(reskin::display_name(rid)), on, kIdMenuReskinBase + static_cast<int>(i));
         }
         add(L"Choose reskins\x2026", false, kIdMenuChooseReskins);
+        add(L"Interface size (" + std::to_wstring(static_cast<int>(std::lround(config.ui_scale * 100.0))) + L"%)", false, kIdMenuScale);
+        add(L"Language", false, kIdMenuLanguage);
+        if (beta::dev_enabled()) add(L"Developer beta layouts", config.beta.active(), kIdMenuBeta);
 
         group(L"Settings and help", 1);
-        add(L"All settings", false, kIdMenuSettings);
-        add(L"Account", false, kIdMenuAccount);
-        add(L"DevTools inspector", false, kIdMenuDevtools, L"F12");
+        add(L"All settings", false, kIdMenuSettings, L"\xE713");
+        add(L"View or edit config", false, kIdMenuConfig);
+        add(L"Extensions (.pext)", false, kIdMenuExtSettings);
+        add(L"Keyboard shortcuts", false, kIdMenuShortcuts);
+        add(L"Documentation", false, kIdMenuDocs, L"\xE897");
+        add(L"Contact and support", false, kIdMenuContact);
+        add(L"Developer tools", false, kIdMenuDevtools, L"\xE756", L"F12");
+        add(L"About Prowseir " + to_wide(updater::kHorEyeUsVersion), false, kIdMenuAbout);
     }
 
     // Row rectangles (client coordinates) and the popup height.
@@ -759,14 +785,18 @@ struct BrowserApp::Impl {
             const bool clickable = it.cmd != 0;
             const bool hov = clickable && static_cast<int>(i) == menu_hover;
             if (hov) round_box(dc, r, std::min(corners::native_radius(config.corner_style, r.bottom - r.top), px(8)), col.card, col.card, 1, col.panel);
-            if (it.active)  // check glyph (Fluent/MDL2 E73E, else the Unicode check mark)
-                draw_text_rc(dc, std::wstring(icons_fluent ? L"\xE73E" : L"\x2713"), RECT{r.left + px(6), r.top, r.left + px(28), r.bottom},
+            if (!it.icon.empty() && icons_fluent && icon_font)
+                draw_text_rc(dc, it.icon, RECT{r.left + px(8), r.top, r.left + px(30), r.bottom}, clickable ? col.fg : col.muted, icon_font,
+                             DT_CENTER | DT_VCENTER);
+            const int check_w = px(24);
+            if (it.active)  // check at the right edge (Fluent/MDL2 E73E, else the Unicode check mark)
+                draw_text_rc(dc, std::wstring(icons_fluent ? L"\xE73E" : L"\x2713"), RECT{r.right - check_w - px(6), r.top, r.right - px(6), r.bottom},
                              col.fg, icon_font ? icon_font : bold_font, DT_CENTER | DT_VCENTER);
-            const int keys_w = it.keys.empty() ? 0 : px(100);
-            draw_text_rc(dc, it.label, RECT{r.left + px(30), r.top, r.right - px(10) - keys_w, r.bottom}, clickable ? col.fg : col.muted,
+            const int keys_w = it.keys.empty() ? 0 : px(96);
+            draw_text_rc(dc, it.label, RECT{r.left + px(36), r.top, r.right - check_w - px(8) - keys_w, r.bottom}, clickable ? col.fg : col.muted,
                          mono_font, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
             if (!it.keys.empty())
-                draw_text_rc(dc, it.keys, RECT{r.right - px(10) - keys_w, r.top, r.right - px(10), r.bottom}, col.muted, mono_font,
+                draw_text_rc(dc, it.keys, RECT{r.right - check_w - px(8) - keys_w, r.top, r.right - check_w - px(8), r.bottom}, col.muted, mono_font,
                              DT_RIGHT | DT_VCENTER);
         }
     }
@@ -971,14 +1001,17 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://reskins") == 0) html = build_reskins_page_html(config, !config.beta.prompted);
             else if (u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0) {
                 std::string tab = "general";
-                if (u.find("horeyeus://extensions") == 0 || u.find("tab=extensions") != std::string::npos) tab = "extensions";
-                else if (u.find("tab=privacy") != std::string::npos) tab = "privacy";
-                else if (u.find("tab=account") != std::string::npos) tab = "account";
-                else if (u.find("tab=themes") != std::string::npos) tab = "themes";
-                else if (u.find("tab=advanced") != std::string::npos) tab = "advanced";
-                else if (u.find("tab=reskins") != std::string::npos) tab = "reskins";
-                else if (u.find("tab=beta") != std::string::npos) tab = "beta";
-                else if (u.find("tab=shortcuts") != std::string::npos) tab = "shortcuts";
+                if (u.find("horeyeus://extensions") == 0) tab = "extensions";
+                // ?tab=<id>: any settings section or old tab id (build_settings_page_html maps it to its section).
+                static const char* const kTabs[] = {"general", "appearance", "privacy", "browsing", "account", "extensions", "shortcuts",
+                                                    "advanced", "themes", "reskins", "corners", "site-modes", "security", "tabs", "beta"};
+                const size_t at = u.find("tab=");
+                if (at != std::string::npos) {
+                    size_t end = at + 4;
+                    while (end < u.size() && (std::isalnum(static_cast<unsigned char>(u[end])) || u[end] == '-')) ++end;
+                    const std::string want = u.substr(at + 4, end - (at + 4));
+                    for (const char* t2 : kTabs) if (want == t2) { tab = want; break; }
+                }
                 html = build_settings_page_html(config, extensions, tab, &privacy, account);
             } else html = build_home_page_html(bookmarks, config, &privacy, account);
             html = ui_i18n::localize(corners::apply_to_page(html, config.corner_style), config.ui_language, lang_page);
@@ -1468,6 +1501,17 @@ struct BrowserApp::Impl {
             select_tab(tabs[static_cast<size_t>(std::min<int>(idx, static_cast<int>(tabs.size()) - 1))].get());
         }
         invalidate_tabbar();
+    }
+
+    // Opens a page in a new tab; settings / extensions / reskins reuse a tab that already shows one (same as Linux).
+    void open_page(const std::string& url) {
+        std::vector<std::string> reuse;
+        if (url.rfind("horeyeus://settings", 0) == 0 || url.rfind("horeyeus://extensions", 0) == 0) reuse = {"horeyeus://settings", "horeyeus://extensions"};
+        else if (url.rfind("horeyeus://reskins", 0) == 0) reuse = {"horeyeus://reskins"};
+        for (auto& t : tabs)
+            for (const std::string& pre : reuse)
+                if (t->url.rfind(pre, 0) == 0) { select_tab(t.get()); navigate_tab(t.get(), url); return; }
+        open_tab(url, true);
     }
 
     void reopen_closed_tab() {
@@ -2124,11 +2168,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuNewTab) impl->open_tab("horeyeus://home/", true);
             else if (id == kIdMenuReopenTab) impl->reopen_closed_tab();
             else if (id == kIdMenuCloseTab) { if (impl->cur) impl->close_tab(impl->cur); }
-            else if (id == kIdMenuDl) impl->navigate("horeyeus://downloads/");
-            else if (id == kIdMenuHistory) impl->navigate("horeyeus://history/");
-            else if (id == kIdMenuBm) impl->navigate("horeyeus://bookmarks/");
-            else if (id == kIdMenuNotes) impl->navigate("horeyeus://notes/");
-            else if (id == kIdMenuAccount) impl->navigate("horeyeus://account/");
+            else if (id == kIdMenuDl) impl->open_page("horeyeus://downloads/");
+            else if (id == kIdMenuHistory) impl->open_page("horeyeus://history/");
+            else if (id == kIdMenuBm) impl->open_page("horeyeus://bookmarks/");
+            else if (id == kIdMenuNotes) impl->open_page("horeyeus://notes/");
+            else if (id == kIdMenuAccount) impl->open_page("horeyeus://settings/?tab=account");
             else if (id == kIdMenuSaveSite) {
                 std::string host = PrivacyManager::extract_site_host(impl->cur_url());
                 if (host.empty()) impl->set_toast("Open a website first to save site data.");
@@ -2143,14 +2187,28 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 impl->set_toast("Zoom " + std::to_string(static_cast<int>(std::lround(impl->config.default_zoom * 100))) + "%");
             }
             else if (id == kIdMenuPrint && impl->wv()) impl->wv()->ExecuteScript(L"window.print()", nullptr);
-            else if (id == kIdMenuIso) impl->execute_command("isolate");
-            else if (id == kIdMenuTor) impl->execute_command("tor");
+                        else if (id == kIdMenuTor) impl->execute_command("tor");
             else if (id == kIdMenuJs) impl->execute_command("js");
-            else if (id == kIdMenuThemes) impl->navigate("horeyeus://settings/?tab=themes");
-            else if (id == kIdMenuExts) impl->navigate("horeyeus://extensions/");
-            else if (id == kIdMenuSettings) impl->navigate("horeyeus://settings/");
+            else if (id == kIdMenuThemes) impl->open_page("horeyeus://settings/?tab=appearance");
+            else if (id == kIdMenuExts) impl->open_page("horeyeus://extensions/");
+            else if (id == kIdMenuSettings) impl->open_page("horeyeus://settings/");
+            else if (id == kIdMenuConfig) impl->open_page("horeyeus://settings/?tab=advanced");
+            else if (id == kIdMenuExtSettings) impl->open_page("horeyeus://settings/?tab=extensions");
+            else if (id == kIdMenuShortcuts) impl->open_page("horeyeus://settings/?tab=shortcuts");
+            else if (id == kIdMenuLanguage) impl->open_page("horeyeus://settings/?tab=general");
+            else if (id == kIdMenuSiteModes) impl->open_page("horeyeus://settings/?tab=privacy");
+            else if (id == kIdMenuBeta) impl->open_page("horeyeus://settings/?tab=beta");
+            else if (id == kIdMenuDocs) impl->open_page("https://horeyeus.com/#docs");
+            else if (id == kIdMenuContact) impl->open_page("https://horeyeus.com/contact.html");
+            else if (id == kIdMenuAbout)
+                impl->set_toast(std::string("Prowseir ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com");
+            else if (id == kIdMenuScale) {  // same 85 / 100 / 125 / 150 cycle as Linux
+                const int pct = static_cast<int>(std::lround(impl->config.ui_scale * 100.0));
+                const double next = (pct < 100) ? 1.00 : (pct < 120) ? 1.25 : (pct < 145) ? 1.50 : 0.85;
+                impl->execute_command("scale " + std::to_string(next));
+            }
             else if (id == kIdMenuDevtools && impl->wv()) impl->wv()->OpenDevToolsWindow();
-            else if (id == kIdMenuChooseReskins) impl->navigate("horeyeus://reskins/");
+            else if (id == kIdMenuChooseReskins) impl->open_page("horeyeus://reskins/");
             else if (id >= kIdMenuReskinBase && id < kIdMenuReskinBase + static_cast<int>(beta::presets().size()))
                 impl->switch_reskin(beta::presets()[static_cast<size_t>(id - kIdMenuReskinBase)].id);
             else if (id == kIdRunCmd) { wchar_t b[512]={}; GetWindowTextW(impl->cmd_edit, b, 511); SetWindowTextW(impl->cmd_edit, L""); impl->execute_command(to_utf8(b)); }

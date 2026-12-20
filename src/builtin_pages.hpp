@@ -1586,7 +1586,7 @@ function previewTheme(el){const pv=document.getElementById('theme-preview');if(!
  for(const k of ['bg','bar','card','fg','muted','border','accent'])pv.style.setProperty('--pv-'+k,p[k]);}
 document.addEventListener('DOMContentLoaded',()=>{
  try{const o=JSON.parse(sessionStorage.getItem('hy_sec')||'null');sessionStorage.removeItem('hy_sec');
-  if(o&&SETTINGS_INITIAL==='general'&&Date.now()-o.t<5000&&document.getElementById('sec-'+o.s))setSection(o.s);}catch(_){}
+  if(o&&Date.now()-o.t<5000&&document.getElementById('sec-'+o.s))setSection(o.s);}catch(_){}
  document.querySelectorAll('.navlink').forEach(b=>b.addEventListener('click',()=>setSection(b.dataset.sec)));
  const q=document.getElementById('s-q');if(q){q.addEventListener('input',()=>filterSettings(q.value));q.addEventListener('keydown',e=>{if(e.key==='Escape'){q.value='';filterSettings('');}});}
  document.querySelectorAll('.theme-tile').forEach(t=>{t.addEventListener('mouseenter',()=>previewTheme(t));t.addEventListener('focus',()=>previewTheme(t));
@@ -1674,7 +1674,7 @@ document.addEventListener('DOMContentLoaded',()=>{
     out << "</div></div>"
         << build_reskins_settings_pane_html(cfg)
         << "<div class=\"card\" id=\"corners\" data-keywords=\"corners square round angled shape\"><h2>Corners</h2>"
-        << "<p class=\"muted\">Shape of every corner in the browser: tabs, buttons, the address bar, menus and these pages. Theme default keeps each theme&rsquo;s own corners.</p>"
+        << "<p class=\"muted\">Shape of every corner in the browser: tabs, buttons, the address bar, menus and these pages.</p>"
         << "<div class=\"segmented\" role=\"group\" aria-label=\"Corner style\">";
     for (const auto& [ck, cl] : corners::styles()) {
         const bool on = (cfg.corner_style == ck);

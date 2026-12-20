@@ -301,17 +301,19 @@ int main(int argc, char** argv) {
         {
             namespace corners = horeyeus::corners;
             horeyeus::UserConfig cc;
-            CHECK(cc.corner_style == "theme", "corner_style must default to theme (each theme keeps its corners)");
+            CHECK(cc.corner_style == "round", "corner_style must default to round");
             cc.import_config_text("corner_style=angle-l\n");
             CHECK(cc.corner_style == "angle-l", "corner_style=angle-l should load from config text");
             cc.import_config_text("corner_style=wobbly\n");
-            CHECK(cc.corner_style == "theme", "Unknown corner_style falls back to theme");
+            CHECK(cc.corner_style == "round", "Unknown corner_style falls back to round");
+            cc.import_config_text("corner_style=theme\n");
+            CHECK(cc.corner_style == "round", "Legacy corner_style=theme loads as round");
             CHECK(corners::style_from_uri("horeyeus://settings/?tab=themes&corners=round#corners") == "round",
                   "corners= parsed from settings URI");
             CHECK(corners::style_from_uri("horeyeus://settings/?xcorners=round").empty(), "xcorners= must not match");
             CHECK(corners::style_from_uri("horeyeus://settings/?corners=blob").empty(), "Unknown corner style ignored");
             const std::string pg = "<html><head><style>.a{}</style></head><body></body></html>";
-            CHECK(corners::apply_to_page(pg, "theme") == pg, "Theme default leaves built-in pages unchanged");
+            CHECK(corners::apply_to_page(pg, "") == pg, "An empty corner style leaves built-in pages unchanged");
             const std::string sq = corners::apply_to_page(pg, "square");
             CHECK(sq.find("horeyeus-corners") != std::string::npos && sq.find("horeyeus-corners") < sq.find("</head>") &&
                       sq.find("border-radius:0!important") != std::string::npos,
@@ -321,7 +323,7 @@ int main(int argc, char** argv) {
                       corners::page_css("angle-l").find("--hx-cut:9px") != std::string::npos &&
                       corners::page_css("angle-l").find("clip-path:polygon(") != std::string::npos,
                   "Angled styles cut corners with small/large clip-path polygons");
-            CHECK(corners::gtk_css("theme", 1.0).empty(), "Theme default adds no GTK frame CSS");
+            CHECK(corners::gtk_css("", 1.0).empty(), "An empty corner style adds no GTK frame CSS");
             CHECK(corners::gtk_css("square", 1.0).find("border-radius: 0px") != std::string::npos &&
                       corners::gtk_css("round", 1.0).find("border-radius: 8px") != std::string::npos,
                   "GTK frame CSS follows the chosen corner style");

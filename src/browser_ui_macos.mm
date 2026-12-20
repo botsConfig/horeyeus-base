@@ -1364,14 +1364,18 @@ struct BrowserApp::Impl {
     else if (host == "settings" || host == "extensions") {
         std::string tab = (host == "extensions") ? "extensions" : "general";
         std::string full = urlSchemeTask.request.URL.absoluteString ? std::string([urlSchemeTask.request.URL.absoluteString UTF8String]) : "";
-        if (full.find("tab=privacy") != std::string::npos) tab = "privacy";
-        else if (full.find("tab=account") != std::string::npos) tab = "account";
-        else if (full.find("tab=themes") != std::string::npos) tab = "themes";
-        else if (full.find("tab=extensions") != std::string::npos) tab = "extensions";
-        else if (full.find("tab=advanced") != std::string::npos) tab = "advanced";
-        else if (full.find("tab=reskins") != std::string::npos) tab = "reskins";
-        else if (full.find("tab=beta") != std::string::npos) tab = "beta";
-        else if (full.find("tab=shortcuts") != std::string::npos) tab = "shortcuts";
+        {
+            // ?tab=<id>: any settings section or old tab id (build_settings_page_html maps it to its section).
+            static const char* const kTabs[] = {"general", "appearance", "privacy", "browsing", "account", "extensions", "shortcuts",
+                                                "advanced", "themes", "reskins", "corners", "site-modes", "security", "tabs", "beta"};
+            const size_t at = full.find("tab=");
+            if (at != std::string::npos) {
+                size_t end = at + 4;
+                while (end < full.size() && (std::isalnum(static_cast<unsigned char>(full[end])) || full[end] == '-')) ++end;
+                const std::string want = full.substr(at + 4, end - (at + 4));
+                for (const char* t : kTabs) if (want == t) { tab = want; break; }
+            }
+        }
         body = horeyeus::build_settings_page_html(self.impl->config, self.impl->extensions, tab, &self.impl->privacy, self.impl->account);
     }
     else { body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account); }
@@ -1638,7 +1642,8 @@ struct BrowserApp::Impl {
 // (info) and Tor (tor) tabs, a 44pt title hit area and a 44pt close hit area. Rebuilt on every change.
 - (NSView*)makeTabPillAt:(size_t)i active:(BOOL)active palette:(const horeyeus::ThemePalette&)p {
     auto* impl = self.impl;
-    const bool tor = i < impl->tab_tor.size() && impl->tab_tor[i];
+    // Same rule as Linux: Tor (tab or whole browser) shows the Tor dot, else an isolated tab shows the info dot.
+    const bool tor = (i < impl->tab_tor.size() && impl->tab_tor[i]) || impl->config.tor_whole_browser;
     const bool iso = !tor && i < impl->tab_isolated.size() && impl->tab_isolated[i];
     NSColor* fg = horeyeus::hy_color(active ? p.fg : p.muted);
 
@@ -1768,9 +1773,11 @@ struct BrowserApp::Impl {
     impl->update_toolbar_state();
 }
 
-- (void)onCloseTab:(NSButton*)sender {
+- (void)onCloseTab:(NSButton*)sender { [self closeTabAtIndex:sender.tag]; }
+- (void)onCloseActiveTab:(id)sender { [self closeTabAtIndex:static_cast<NSInteger>(self.impl->active_index())]; }
+
+- (void)closeTabAtIndex:(NSInteger)idx {
     auto* impl = self.impl;
-    const NSInteger idx = sender.tag;
     if (idx < 0 || static_cast<size_t>(idx) >= impl->tabs.size()) return;
     const size_t i = static_cast<size_t>(idx);
     if (impl->tabs.size() == 1) [self createTabWithUrl:@"horeyeus://home/" isolated:NO tor:NO];  // never leave the window empty
@@ -1882,7 +1889,7 @@ struct BrowserApp::Impl {
 - (void)onHistory:(id)sender { self.impl->navigate("horeyeus://history/"); }
 - (void)onBookmarks:(id)sender { self.impl->navigate("horeyeus://bookmarks/"); }
 - (void)onNotes:(id)sender { self.impl->navigate("horeyeus://notes/"); }
-- (void)onAccount:(id)sender { self.impl->navigate("horeyeus://account/"); }
+- (void)onAccount:(id)sender { [self openPageTab:@"horeyeus://settings/?tab=account" reusing:@[@"horeyeus://settings", @"horeyeus://extensions"]]; }
 - (void)onPasskeys:(id)sender { self.impl->navigate("horeyeus://passkeys/"); }
 - (void)onSaveSite:(id)sender {
     WKWebView* wv = self.impl->active_view();
@@ -1931,7 +1938,42 @@ struct BrowserApp::Impl {
 - (void)onZoomOut:(id)sender { [self applyZoomDelta:-0.1]; }
 - (void)onZoomReset:(id)sender { [self applyZoomDelta:0]; }
 - (void)onIso:(id)sender { self.impl->execute_command("isolate"); }
-- (void)onTor:(id)sender { self.impl->execute_command("tor"); }
+- (void)onTor:(id)sender { self.impl->execute_command("tor"); [self rebuildTabStrip]; }  // Tor dot follows the mode
+- (void)onScale:(id)sender {  // Interface size: same 85 / 100 / 125 / 150 cycle as Linux
+    const int pct = static_cast<int>(std::round(self.impl->config.ui_scale * 100.0));
+    const double next = (pct < 100) ? 1.00 : (pct < 120) ? 1.25 : (pct < 145) ? 1.50 : 0.85;
+    self.impl->execute_command("scale " + std::to_string(next));
+}
+- (void)onAbout:(id)sender {
+    self.impl->show_toast(std::string("Prowseir ") + horeyeus::updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com");
+}
+// Opens a page in a new tab; settings / extensions / reskins reuse a tab that already shows one (like Linux).
+- (void)openPageTab:(NSString*)url reusing:(NSArray<NSString*>*)prefixes {
+    auto* impl = self.impl;
+    for (size_t i = 0; prefixes && i < impl->tabs.size(); ++i) {
+        NSString* cur = impl->tabs[i].URL.absoluteString ?: @"";
+        for (NSString* pre in prefixes) {
+            if (![cur hasPrefix:pre]) continue;
+            NSURL* u = [NSURL URLWithString:url];
+            [impl->tab_view selectTabViewItemAtIndex:static_cast<NSInteger>(i)];
+            if (u) [impl->tabs[i] loadRequest:[NSURLRequest requestWithURL:u]];
+            if (impl->url_field) [impl->url_field setStringValue:url];
+            [self rebuildTabStrip];
+            impl->update_toolbar_state();
+            return;
+        }
+    }
+    [self createTabWithUrl:url isolated:NO tor:NO];
+}
+// Menu items that just open a page carry its address in representedObject.
+- (void)onOpenPage:(NSMenuItem*)sender {
+    NSString* url = [sender.representedObject isKindOfClass:[NSString class]] ? (NSString*)sender.representedObject : nil;
+    if (!url) return;
+    NSArray<NSString*>* reuse = nil;
+    if ([url hasPrefix:@"horeyeus://settings"] || [url hasPrefix:@"horeyeus://extensions"]) reuse = @[@"horeyeus://settings", @"horeyeus://extensions"];
+    else if ([url hasPrefix:@"horeyeus://reskins"]) reuse = @[@"horeyeus://reskins"];
+    [self openPageTab:url reusing:reuse];
+}
 - (void)onJs:(id)sender { self.impl->execute_command("js"); }
 - (void)onSettings:(id)sender { self.impl->navigate("horeyeus://settings/"); }
 - (void)onThemes:(id)sender { self.impl->navigate("horeyeus://settings/?tab=themes"); }
@@ -1941,8 +1983,11 @@ struct BrowserApp::Impl {
     if (sender.tag >= 0 && static_cast<size_t>(sender.tag) < list.size()) self.impl->switch_reskin(list[static_cast<size_t>(sender.tag)].id);
 }
 - (void)onChooseReskins:(id)sender { self.impl->navigate("horeyeus://reskins/"); }
-// Menu button: grouped items (New / Page / Library / Privacy / Appearance / Settings and help), each with an
-// SF Symbol; on/off settings show a check mark. macOS 14+ uses real section headers, older systems a disabled title.
+// Menu button: same groups, order and sentence-case labels as the Linux menu (New / Tabs / Page / Library / Privacy /
+// Appearance / Settings and help). Items the Mac port has no action for are left out, not stubbed: Reopen closed tab,
+// Tab switcher, Duplicate tab, Split screen, Mute tab, Reader mode, Find in page, Market, Forum, Passwords, Open PDF,
+// Privacy panel, Check for updates, Developer tools. On/off settings show a check mark. macOS 14+ uses real section
+// headers, older systems a disabled title.
 - (void)onMenu:(NSButton*)sender {
     NSMenu* m = [[NSMenu alloc] initWithTitle:@"Options"];
     m.autoenablesItems = NO;
@@ -1958,66 +2003,83 @@ struct BrowserApp::Impl {
         }
         [m addItem:h];
     };
-    // state: -1 = plain item, 0 = check box off, 1 = check box on
-    auto addItem = [&](NSString* title, NSString* symbol, SEL act, int state) {
+    // state: -1 = plain item, 0 = switch off, 1 = switch on. symbol may be nil (Linux leaves those rows without an icon).
+    auto addItem = [&](NSString* title, NSString* symbol, SEL act, int state) -> NSMenuItem* {
         NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:title action:act keyEquivalent:@""];
         it.target = self;
         NSImage* img = horeyeus::hy_symbol(symbol, title, 14);
         if (img) it.image = img;
         if (state >= 0) it.state = state ? NSControlStateValueOn : NSControlStateValueOff;
         [m addItem:it];
+        return it;
     };
-    // Buttons a narrow window detached from the bar stay one click away here.
-    {
-        NSStackView* bar = (NSStackView*)self.impl->top_bar;
-        const auto& bb = self.impl->bar_buttons;
-        auto gone = [&](size_t i) { return i < bb.size() && [bar.detachedViews containsObject:bb[i]]; };
-        if (gone(1) || gone(3)) {
-            header(@"Navigate");
-            if (gone(1)) addItem(@"Forward", @"arrow.right", @selector(onFwd:), -1);
-            if (gone(3)) addItem(@"Home", @"house", @selector(onHome:), -1);
-        }
-    }
+    // Item that opens a page in a new tab (or reuses an open settings tab) via -onOpenPage:.
+    auto addPage = [&](NSString* title, NSString* symbol, NSString* url) {
+        addItem(title, symbol, @selector(onOpenPage:), -1).representedObject = url;
+    };
+    auto addSettings = [&](NSString* title, NSString* symbol, NSString* tab) {
+        addPage(title, symbol, [@"horeyeus://settings/?tab=" stringByAppendingString:tab]);
+    };
+    auto* impl = self.impl;
+    WKWebView* wv = impl->active_view();
+    const std::string cur_url = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
+    const std::string cur_host = horeyeus::PrivacyManager::extract_site_host(cur_url);
+
     header(@"New");
-    addItem(@"New tab", @"plus.square", @selector(onNewTab:), -1);
-    addItem(@"New isolated tab", @"square.on.square", @selector(onNewIsoTab:), -1);
-    addItem(@"New Tor tab", @"network", @selector(onNewTorTab:), -1);
+    addItem(@"New tab", @"plus", @selector(onNewTab:), -1);
+    addItem(@"New isolated tab", @"shield", @selector(onNewIsoTab:), -1);
+    addItem(@"New Tor tab", @"globe", @selector(onNewTorTab:), -1);
+
+    header(@"Tabs");
+    addItem(@"Close tab", @"xmark", @selector(onCloseActiveTab:), -1);
 
     header(@"Page");
     {
-        WKWebView* wv = self.impl->active_view();
-        const std::string u = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
-        const bool marked = !u.empty() && self.impl->bookmarks.is_bookmarked(u);
-        addItem(marked ? @"Remove bookmark" : @"Bookmark this page", marked ? @"star.fill" : @"star", @selector(onToggleBookmark:), -1);
+        // Buttons a narrow window detached from the bar stay one click away here.
+        NSStackView* bar = (NSStackView*)impl->top_bar;
+        const auto& bb = impl->bar_buttons;
+        auto gone = [&](size_t i) { return i < bb.size() && [bar.detachedViews containsObject:bb[i]]; };
+        if (gone(1)) addItem(@"Forward", @"arrow.right", @selector(onFwd:), -1);
+        if (gone(3)) addItem(@"Home", @"house", @selector(onHome:), -1);
     }
+    addItem(@"Bookmark this page", @"bookmark", @selector(onToggleBookmark:),
+            (!cur_url.empty() && impl->bookmarks.is_bookmarked(cur_url)) ? 1 : 0);
+    addItem(cur_host.empty() ? @"Save site data (open a site first)"
+                             : [NSString stringWithFormat:@"Always save data for %s", cur_host.c_str()],
+            @"lock", @selector(onSaveSite:), (!cur_host.empty() && impl->privacy.is_site_saved(cur_host)) ? 1 : 0);
     addItem(@"Zoom in", @"plus.magnifyingglass", @selector(onZoomIn:), -1);
-    addItem(@"Zoom out", @"minus.magnifyingglass", @selector(onZoomOut:), -1);
-    addItem(@"Reset zoom", @"1.magnifyingglass", @selector(onZoomReset:), -1);
+    addItem(@"Zoom out", nil, @selector(onZoomOut:), -1);
+    addItem(@"Reset zoom", nil, @selector(onZoomReset:), -1);
     addItem(@"Print or save as PDF", @"printer", @selector(onPrint:), -1);
     addItem(@"Share page\xE2\x80\xA6", @"square.and.arrow.up", @selector(onShare:), -1);
 
     header(@"Library");
-    addItem(@"Bookmarks", @"book", @selector(onBookmarks:), -1);
-    addItem(@"History", @"clock", @selector(onHistory:), -1);
-    addItem(@"Downloads", @"arrow.down.circle", @selector(onDownloads:), -1);
-    addItem(@"Notes", @"note.text", @selector(onNotes:), -1);
-    addItem(@"Extensions", @"puzzlepiece.extension", @selector(onExtensions:), -1);
+    addPage(@"Bookmarks", @"bookmark", @"horeyeus://bookmarks/");
+    addPage(@"History", @"clock", @"horeyeus://history/");
+    addPage(@"Downloads", @"arrow.down.circle", @"horeyeus://downloads/");
+    addPage(@"Notes", @"doc.text", @"horeyeus://notes/");
+    addPage(@"Extensions", @"square.grid.2x2", @"horeyeus://extensions/");
+    addPage(@"Passkeys", @"key", @"horeyeus://passkeys/");
+    addSettings(impl->account.is_signed_in()
+                    ? [NSString stringWithFormat:@"Account (@%s)", impl->account.username.c_str()]
+                    : @"Account (sign in)",
+                nil, @"account");
 
     header(@"Privacy");
-    addItem(@"Tab isolation for new tabs", @"square.on.square", @selector(onIso:), self.impl->config.isolate_tabs ? 1 : 0);
-    addItem(@"Tor for the whole browser", @"network", @selector(onTor:), self.impl->config.tor_whole_browser ? 1 : 0);
-    addItem(@"JavaScript blocker", @"curlybraces", @selector(onJs:), self.impl->config.js_blocker_enabled ? 1 : 0);
-    addItem(@"Save or forget this site's data", @"tray.and.arrow.down", @selector(onSaveSite:), -1);
-    addItem(@"Delete browsing data\xE2\x80\xA6", @"trash", @selector(onPrivacy:), -1);
+    addItem(@"Tor for the whole browser", @"globe", @selector(onTor:), impl->config.tor_whole_browser ? 1 : 0);
+    addItem(@"Isolate every new tab", @"shield", @selector(onIso:), impl->config.isolate_tabs ? 1 : 0);
+    addItem(@"JavaScript blocker", @"terminal", @selector(onJs:), impl->config.js_blocker_enabled ? 1 : 0);
+    addSettings(@"Site modes (isolated, Tor, standard)\xE2\x80\xA6", nil, @"privacy");
+    addSettings(@"Delete browsing data\xE2\x80\xA6", @"trash", @"privacy");
 
     header(@"Appearance");
-    addItem(@"Themes and custom studio", @"paintpalette", @selector(onThemes:), -1);
+    addSettings(@"Themes and corners", @"circle.lefthalf.filled", @"appearance");
     {
         const auto& list = horeyeus::beta::presets();
         for (size_t i = 0; i < list.size(); ++i) {
             const std::string id = list[i].id;
-            if (!self.impl->config.beta.is_installed(id)) continue;
-            const bool on = self.impl->config.beta.preset == id || (id == "classic" && !self.impl->config.beta.active());
+            if (!impl->config.beta.is_installed(id)) continue;
+            const bool on = impl->config.beta.preset == id || (id == "classic" && !impl->config.beta.active());
             NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:horeyeus::reskin::display_name(id).c_str()]
                                                         action:@selector(onReskin:) keyEquivalent:@""];
             it.target = self;
@@ -2026,14 +2088,23 @@ struct BrowserApp::Impl {
             [m addItem:it];
         }
     }
-    addItem(@"Choose reskins\xE2\x80\xA6", @"swatchpalette", @selector(onChooseReskins:), -1);
+    addPage(@"Choose reskins\xE2\x80\xA6", nil, @"horeyeus://reskins/");
+    addItem([NSString stringWithFormat:@"Interface size (%d%%)", static_cast<int>(std::round(impl->config.ui_scale * 100.0))],
+            nil, @selector(onScale:), -1);
+    addSettings(@"Language", nil, @"general");
+    if (horeyeus::beta::dev_enabled()) addItem(@"Developer beta layouts", nil, @selector(onOpenBeta:), impl->config.beta.active() ? 1 : 0);
 
     header(@"Settings and help");
-    addItem(@"All settings", @"gearshape", @selector(onSettings:), -1);
-    addItem(@"Account", @"person.crop.circle", @selector(onAccount:), -1);
-    addItem(@"Passkeys", @"key", @selector(onPasskeys:), -1);
+    addSettings(@"All settings", @"slider.horizontal.3", @"general");
+    addSettings(@"View or edit config", nil, @"advanced");
+    addSettings(@"Extensions (.pext)", nil, @"extensions");
+    addSettings(@"Keyboard shortcuts", nil, @"shortcuts");
+    addPage(@"Documentation", @"questionmark.circle", @"https://horeyeus.com/#docs");
+    addPage(@"Contact and support", nil, @"https://horeyeus.com/contact.html");
+    addItem([NSString stringWithFormat:@"About Prowseir %s", horeyeus::updater::kHorEyeUsVersion], nil, @selector(onAbout:), -1);
     [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, sender.bounds.size.height + 2) inView:sender];
 }
+- (void)onOpenBeta:(id)sender { [self openPageTab:@"horeyeus://settings/?tab=beta" reusing:@[@"horeyeus://settings", @"horeyeus://extensions"]]; }
 - (void)onUrlEnter:(NSTextField*)sender {
     [self showSuggestions:NO];
     self.impl->navigate(std::string([[sender stringValue] UTF8String] ?: ""));
