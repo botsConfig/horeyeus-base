@@ -1,6 +1,7 @@
 #include "../src/ai_agent.hpp"
 #include "../src/ai_core.hpp"
 #include "../src/ai_secrets.hpp"
+#include "../src/ai_service.hpp"
 #include "../src/bookmarks.hpp"
 #include "../src/builtin_extra_pages.hpp"
 #include "../src/builtin_pages.hpp"
@@ -45,6 +46,7 @@ static int run_vault_tests();
 static int run_ai_tests();
 static int run_ai_net_tests();
 static int run_debug_log_tests();
+static int run_ai_service_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -1589,6 +1591,7 @@ int main(int argc, char** argv) {
     if (run_ai_tests() != 0) return 1;
     if (run_ai_net_tests() != 0) return 1;
     if (run_debug_log_tests() != 0) return 1;
+    if (run_ai_service_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
 
@@ -2749,3 +2752,114 @@ static int run_debug_log_tests() {
     fs::remove_all(dir, ec);
     return 0;
 }
+
+#if defined(__linux__)
+static int run_ai_service_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    std::error_code ec;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-svc-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    pk::OpenSslCryptoBackend crypto;
+    ai::SecretStore secrets(crypto, nullptr, base / "sec");
+    std::mutex hm;
+    std::vector<ai::HttpRequest> seen;
+    int mode = 0; // 0 = tool call first then text, 1 = cap
+    int chat_calls = 0;
+    ai::HttpFn http = [&](const ai::HttpRequest& r) {
+        std::lock_guard<std::mutex> g(hm);
+        seen.push_back(r);
+        ai::HttpResult x;
+        x.status = 200;
+        if (r.url.find("/api/ai/token") != std::string::npos) { x.body = R"({"token":"hya_0123456789abcdef0123"})"; return x; }
+        if (r.url.find("/api/ai/revoke") != std::string::npos) { x.body = "{}"; return x; }
+        if (r.url.find("/api/tags") != std::string::npos) { x.body = R"({"models":[{"name":"qwen2.5:1.5b"},{"name":"qwen2.5:7b"},{"name":"qwen2.5:14b"}]})"; return x; }
+        if (r.url.find("/api/chat") != std::string::npos) { x.body = R"({"message":{"role":"assistant","content":"local says hi"}})"; return x; }
+        if (r.url.find("/api/generate") != std::string::npos) { x.body = "{}"; return x; }
+        if (mode == 1) { x.status = 429; x.body = R"({"error":"cap","window":"5h","reset":1800000000})"; return x; }
+        x.headers = {{"x-hyai-5h-cap", "500000"}, {"x-hyai-5h-used", "250"}};
+        if (chat_calls++ == 0)
+            x.body = R"({"content":[{"type":"tool_use","id":"u1","name":"write_file","input":{"path":"docs/a.md","content":"# A"}}],"stop_reason":"tool_use"})";
+        else
+            x.body = R"({"content":[{"type":"text","text":"All done"}],"stop_reason":"end_turn"})";
+        return x;
+    };
+    horeyeus::UserConfig cfg;
+    auto wait_idle = [&](ai::AiService& svc) {
+        for (int i = 0; i < 400; ++i) {
+            pk::Json j;
+            pk::json_parse(svc.status_json(cfg, false), j);
+            const pk::Json* b = j.find("busy");
+            if (b && !b->boolean) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    {
+        ai::AiService svc(secrets, base, http);
+        ai::AiSettings st;
+        st.mode = "off";
+        svc.apply_settings(st);
+        CHECK(svc.send("hello", "") && wait_idle(svc) && svc.status_json(cfg, false).find("turned off") != std::string::npos, "mode off answers with a clear message");
+        // BYOK
+        st.mode = "byok";
+        svc.apply_settings(st);
+        svc.clear_chat();
+        CHECK(svc.send("make a doc", "") && wait_idle(svc) && svc.status_json(cfg, false).find("No API key saved") != std::string::npos, "BYOK without a key says so");
+        CHECK(secrets.set("byok_key", "sk-ant-api03-SERVICEKEYSERVICEKEY") , "key saved");
+        svc.invalidate_secrets();
+        svc.clear_chat();
+        CHECK(svc.send("make a doc", "") && wait_idle(svc), "BYOK task runs");
+        std::string status = svc.status_json(cfg, false);
+        CHECK(status.find("All done") != std::string::npos && status.find("docs/a.md") != std::string::npos && status.find("\"cap_5h\":500000") != std::string::npos, "answer, written file and quota show in the status");
+        CHECK(status.find("sk-ant") == std::string::npos && status.find("SERVICEKEY") == std::string::npos && status.find("\"has_key\":true") != std::string::npos, "status never contains the key");
+        CHECK(fs::exists(base / "ai-sandbox" / "docs" / "a.md"), "the tool wrote into the sandbox");
+        bool key_header = false;
+        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) for (auto& h : r.headers) if (h == "x-api-key: sk-ant-api03-SERVICEKEYSERVICEKEY") key_header = true; }
+        CHECK(key_header, "the key was sent as a header");
+        std::string what;
+        CHECK(svc.undo_last(what) && !fs::exists(base / "ai-sandbox" / "docs" / "a.md"), "undo removes the file the AI wrote");
+        // cap hit
+        mode = 1;
+        svc.clear_chat();
+        CHECK(svc.send("again", "") && wait_idle(svc) && svc.status_json(cfg, false).find("Usage limit reached") != std::string::npos, "a cap shows the limit message");
+        mode = 0;
+        // subscription
+        horeyeus::AccountSession acc;
+        acc.username = "u";
+        acc.token = "acctoken";
+        acc.api_origin = "https://horeyeus.com";
+        std::string err;
+        CHECK(svc.link_subscription(acc, err) && secrets.has("gateway_token"), "the gateway token is fetched and stored");
+        st.mode = "sub";
+        svc.apply_settings(st);
+        svc.invalidate_secrets();
+        chat_calls = 1;
+        { std::lock_guard<std::mutex> g(hm); seen.clear(); }
+        svc.clear_chat();
+        CHECK(svc.send("hi", "") && wait_idle(svc), "subscription task runs");
+        bool bearer = false, body_has_model = false;
+        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) { if (r.url == "https://horeyeus.com/api/ai/claude") { body_has_model = r.body.find("\"model\"") != std::string::npos; for (auto& h : r.headers) if (h == "authorization: Bearer hya_0123456789abcdef0123") bearer = true; } } }
+        CHECK(bearer && !body_has_model, "the gateway call carries the token and leaves model and effort to the server");
+        CHECK(svc.status_json(cfg, false).find("hya_") == std::string::npos, "status never contains the gateway token");
+        svc.sign_out_subscription("https://horeyeus.com");
+        bool revoked = false;
+        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) if (r.url.find("/api/ai/revoke") != std::string::npos) revoked = true; }
+        CHECK(revoked && !secrets.has("gateway_token"), "sign out revokes on the server and deletes the token");
+        // local
+        st.mode = "local";
+        svc.apply_settings(st);
+        svc.clear_chat();
+        CHECK(svc.send("hi", "") && wait_idle(svc), "local task runs");
+        const std::string ls = svc.status_json(cfg, false);
+        const ai::TierChoice tc = svc.local_choice(st);
+        CHECK(tc.ok ? ls.find("local says hi") != std::string::npos : ls.find("cannot run") != std::string::npos, "local mode answers, or explains why this computer cannot run it");
+        svc.unload_model();
+        const std::string detailed = svc.status_json(cfg, true);
+        CHECK(detailed.find("\"hw\"") != std::string::npos && detailed.find("\"ollama\":true") != std::string::npos, "detailed status includes hardware and Ollama state");
+    }
+    fs::remove_all(base, ec);
+    return 0;
+}
+#else
+static int run_ai_service_tests() { return 0; }
+#endif

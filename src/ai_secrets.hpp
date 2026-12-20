@@ -10,6 +10,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
 
@@ -32,9 +33,11 @@ public:
         return true;
     }
 
-    bool uses_os_keyring() { return os_ && os_->available(); }
+    bool uses_os_keyring() {
+        std::lock_guard<std::recursive_mutex> lock(mu_); return os_ && os_->available(); }
 
     bool set(const std::string& name, const std::string& value) {
+        std::lock_guard<std::recursive_mutex> lock(mu_);
         if (!valid_name(name) || value.empty() || value.size() > 4096) return false;
         if (uses_os_keyring()) {
             passkeys::Bytes b(value.begin(), value.end());
@@ -49,6 +52,7 @@ public:
     }
 
     bool get(const std::string& name, std::string& out) {
+        std::lock_guard<std::recursive_mutex> lock(mu_);
         passkeys::secure_wipe(out);
         out.clear();
         if (!valid_name(name)) return false;
@@ -70,6 +74,7 @@ public:
     }
 
     bool has(const std::string& name) {
+        std::lock_guard<std::recursive_mutex> lock(mu_);
         std::string v;
         const bool ok = get(name, v);
         passkeys::secure_wipe(v);
@@ -78,6 +83,7 @@ public:
 
     // Removes the secret from the keyring (overwritten with a tombstone: the interface has no delete) and the file.
     bool remove(const std::string& name) {
+        std::lock_guard<std::recursive_mutex> lock(mu_);
         if (!valid_name(name)) return false;
         if (uses_os_keyring()) os_->store(os_id(name), passkeys::Bytes{0});
         passkeys::Json m;
@@ -94,6 +100,7 @@ public:
     std::filesystem::path key_path() const { return dir_ / "ai-secrets.key"; }
 
 private:
+    std::recursive_mutex mu_; // workers and the UI thread both use the store
     passkeys::CryptoBackend& crypto_;
     passkeys::OsSecretStore* os_;
     std::filesystem::path dir_;

@@ -151,6 +151,7 @@ struct UserConfig {
     // AI companion (see ai_core.hpp). Secrets are NOT kept here: they live in ai_secrets.hpp.
     std::string ai_mode = "off";        // off | local | sub | byok
     std::string ai_onboarded_version;   // AI options revision the user last answered (see ai_core.hpp)
+    std::string ai_local_model;         // "" = auto (largest tier that fits), else a tier model tag
     int ai_idle_unload_min = 10;        // local model unload after N idle minutes (1..240)
     bool debug_logs_enabled = false;    // opt-in: redacted debug log + upload triggers
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
@@ -614,6 +615,8 @@ struct UserConfig {
                 ai_mode = (v == "local" || v == "sub" || v == "byok") ? v : "off";
             } else if (k == "ai_onboarded_version") {
                 ai_onboarded_version = v.substr(0, 32);
+            } else if (k == "ai_local_model") {
+                ai_local_model = (v == "qwen2.5:1.5b" || v == "qwen2.5:7b" || v == "qwen2.5:14b") ? v : "";
             } else if (k == "ai_idle_unload_min") {
                 try { ai_idle_unload_min = std::clamp(std::stoi(v), 1, 240); } catch (...) {}
             } else if (k == "debug_logs_enabled") {
@@ -662,6 +665,7 @@ struct UserConfig {
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
             << "ai_mode=" << ai_mode << "\n"
             << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_local_model=" << ai_local_model << "\n"
             << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
             << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
@@ -719,6 +723,7 @@ struct UserConfig {
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
             << "ai_mode=" << ai_mode << "\n"
             << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_local_model=" << ai_local_model << "\n"
             << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
             << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
