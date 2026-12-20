@@ -1379,7 +1379,10 @@ struct BrowserApp::Impl {
         }
         body = horeyeus::build_settings_page_html(self.impl->config, self.impl->extensions, tab, &self.impl->privacy, self.impl->account);
     }
-    else { body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account); }
+    else {
+        const horeyeus::EngagementStats eng_stats = horeyeus::engagement_open_home(self.impl->config);
+        body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account, nullptr, &eng_stats);
+    }
     if (mime == "text/html")
         body = horeyeus::ui_i18n::localize(horeyeus::corners::apply_to_page(body, self.impl->config.corner_style), self.impl->config.ui_language, host == "settings" || host == "extensions");
     NSData* data = [NSData dataWithBytes:body.data() length:body.size()];
@@ -2465,6 +2468,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         const bool private_tab = it == self.impl->tabs.end() || (i < self.impl->tab_isolated.size() && self.impl->tab_isolated[i]) ||
                                  (i < self.impl->tab_tor.size() && self.impl->tab_tor[i]) || self.impl->config.tor_whole_browser;
         if (!private_tab && horeyeus::is_history_web_url(u)) self.impl->privacy.record_history(u);
+        if (!private_tab) horeyeus::engagement_note_page(self.impl->config, u);
     }
     [webView evaluateJavaScript:[NSString stringWithUTF8String:horeyeus::reskin::build_skin_broadcast_js(self.impl->config).c_str()]
               completionHandler:nil];
@@ -2546,6 +2550,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         self.impl->config.smooth_media_playback=msg.substr(17)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();self.impl->navigate("horeyeus://settings/");
     } else if(msg.rfind("cfg_cleantrack:",0)==0) {
         self.impl->config.strip_tracking_params=msg.substr(15)=="1";self.impl->config.save();
+    } else if(msg.rfind("cfg_engage:",0)==0) {
+        self.impl->config.engagement_badges_enabled=msg.substr(11)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_tor_port:",0)==0) {
         try{int port=std::stoi(msg.substr(13));if(port>0&&port<=65535){self.impl->config.tor_socks_port=port;self.impl->config.save();}}catch(...) {}
     } else if(msg.rfind("cfg_vim_mode:",0)==0) {

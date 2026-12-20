@@ -8,6 +8,7 @@
 // Design tokens: Inter (fallback Cantarell, Noto Sans, DejaVu Sans, system-ui); type scale
 // 12 caption / 13 body / 15 input / 18 section / 28 page title / 40 home greeting; weights 400/500/600;
 // 4px spacing grid; radii 8 controls, 12 cards, 999 pills; motion 120ms hover, 160ms popover only when
+// Tokens: --s1..--s8 spacing, --t-* type, --r-sm/md/lg radii, --e1/--e2 elevation, --m-* motion, --glow accent halo.
 // the user has not asked for reduced motion. Colours always come from the active palette.
 //
 // Corner styles (corner_style.hpp) are injected after this sheet with !important and target the class
@@ -30,7 +31,7 @@ inline std::string page_vars_css(const ThemePalette& in) {
                     ";--muted:" + p.muted + ";--border:" + p.border + ";--strong:" + p.strong + ";--accent:" + p.accent +
                     ";--accent-fg:" + p.accent_fg + ";--ok:" + p.ok + ";--on-ok:" + p.on_ok + ";--info:" + p.info +
                     ";--danger:" + p.danger + ";--on-danger:" + p.on_danger + ";--tor:" + p.tor +
-                    ";--font:" + page_font_stack() + ";--r-ctl:8px;--r-card:12px;--r-pill:999px;--ease-hover:120ms;--ease-pop:160ms;" +
+                    ";--font:" + page_font_stack() + ";--r-ctl:8px;--r-card:12px;--r-pill:999px;--ease-hover:120ms;--ease-pop:160ms;--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;--s8:64px;--t-cap:12px;--t-body:14px;--t-lead:16px;--t-h3:20px;--t-h2:24px;--t-h1:32px;--t-hero:40px;--r-sm:8px;--r-md:12px;--r-lg:16px;--e1:0 1px 2px color-mix(in srgb,var(--strong) 30%,transparent);--e2:0 8px 24px color-mix(in srgb,var(--strong) 28%,transparent);--m-fast:120ms;--m-base:180ms;--m-slow:240ms;--ease-out:cubic-bezier(.2,.8,.2,1);--ease-in:cubic-bezier(.4,0,1,1);--glow:color-mix(in srgb,var(--accent) 24%,transparent);" +
                     "color-scheme:" + (p.is_light ? "light" : "dark") + "}";
     return c;
 }
@@ -51,6 +52,9 @@ html.hy-noenter body,html.hy-noenter .sec.active{animation:none}
 .btn,.btn-sm,.tile,.tile-icon,.tile-label,.card,.row,.item,.navlink,.theme-tile,.ext-item,.segmented>*,.pill,.badge,input,select,textarea,.switch .track{transition:background-color 120ms ease-out,color 120ms ease-out,border-color 120ms ease-out,transform 120ms ease-out,box-shadow 120ms ease-out,opacity 120ms ease-out}
 .switch .track::after{transition:transform 160ms ease-out,background-color 120ms ease-out}
 .btn:active,.tile:active{transform:scale(.98)}
+@keyframes hy-pop{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}
+.hy-pop{animation:hy-pop var(--m-slow) var(--ease-out) both}
+.btn-primary:hover,.go:hover{box-shadow:0 0 0 4px var(--glow)}
 }
 )CSS";
 }
