@@ -19,6 +19,7 @@
 #include "../src/page_actions.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
+#include "../src/tab_drag.hpp"
 #include "../src/updater.hpp"
 #include "../src/vault.hpp"
 
@@ -640,6 +641,102 @@ int main(int argc, char** argv) {
         for (const auto& x : a) if (!x.search && !search_query_from_url(x.value).empty()) no_results_pages = false;
         CHECK(no_results_pages, "address bar: search-result pages shown as searches, not as sites");
         CHECK(suggest_for_address_bar(h, "r", 3).size() == 3, "address bar: limit");
+    }
+
+    // Combined suggestions: past searches, pages, bookmarks, recommended (one ranking rule, see history_suggest.hpp).
+    {
+        using namespace horeyeus;
+        const std::vector<std::string> h = {  // oldest first
+            "https://duckduckgo.com/?q=rust+async+book", "https://www.rust-lang.org/learn", "https://example.org/learn-rust",
+            "https://duckduckgo.com/?q=trust+issues", "https://duckduckgo.com/?q=gardening+tips",
+            "https://search.brave.com/search?q=rust+borrow+checker", "https://example.com/trusted", "goudp://x/AAAA",
+            "https://duckduckgo.com/?q=rust+async+book"};
+        const std::vector<SuggestBookmark> bm = {{"https://crates.io/", "Rust crates"}, {"https://example.net/x", "Cooking"}};
+        auto kinds = [](const std::vector<Suggestion>& v) {
+            std::string k;
+            for (const auto& s : v) k += s.kind == SuggestKind::Past ? 'S' : s.kind == SuggestKind::Page ? 'P'
+                                         : s.kind == SuggestKind::Bookmark ? 'B' : 'R';
+            return k;
+        };
+        auto r = suggest_combined(h, bm, "rust");
+        CHECK(kinds(r) == "SSSPPPB", "combined: past searches, pages, bookmarks in that order (" + kinds(r) + ")");
+        CHECK(r.size() >= 3 && r[0].value == "rust async book" && r[1].value == "rust borrow checker",
+              "combined: prefix past searches first, most recent first (got " + (r.empty() ? std::string("none") : r[0].value) + ")");
+        CHECK(r.size() >= 4 && r[2].value == "trust issues", "combined: substring past search after prefix ones");
+        bool has_bm = false, has_page_prefix = false;
+        for (const auto& s : r) {
+            if (s.kind == SuggestKind::Bookmark && s.value == "https://crates.io/") has_bm = true;
+            if (s.kind == SuggestKind::Page && s.value == "https://www.rust-lang.org/learn") has_page_prefix = true;
+        }
+        CHECK(has_bm && has_page_prefix, "combined: bookmarks and visited pages included");
+        size_t first_page = 99;
+        for (size_t i = 0; i < r.size(); ++i) if (r[i].kind == SuggestKind::Page) { first_page = i; break; }
+        CHECK(first_page != 99 && r[first_page].value == "https://www.rust-lang.org/learn",
+              "combined: page prefix match before word-start/substring page matches");
+        CHECK(r.size() <= 8, "combined: at most 8 rows");
+        bool rec_shown = false;
+        for (const auto& s : r) if (s.kind == SuggestKind::Recommended) rec_shown = true;
+        CHECK(!rec_shown, "combined: no recommended rows when something matches");
+        CHECK([&] { for (const auto& s : suggest_combined(h, bm, "rust async book")) if (s.kind == SuggestKind::Past && s.value == "rust async book") return false; return true; }(),
+              "combined: the exact typed search is not repeated");
+        CHECK(suggest_combined(h, bm, "cook").size() == 1 && suggest_combined(h, bm, "cook")[0].kind == SuggestKind::Bookmark &&
+                  suggest_combined(h, bm, "cook")[0].value == "https://example.net/x",
+              "combined: bookmark matched by title");
+        CHECK(suggest_combined(h, bm, "https://www.crates")[0].value == "https://crates.io/", "combined: scheme/www ignored for addresses");
+        CHECK(suggest_combined(h, bm, "WEATHER").size() == 1 && suggest_combined(h, bm, "WEATHER")[0].kind == SuggestKind::Recommended &&
+                  suggest_combined(h, bm, "WEATHER")[0].value == "weather today",
+              "combined: recommended search only when nothing else matches");
+        auto fallback = suggest_combined(h, bm, "qqzz");
+        CHECK(fallback.size() == 6 && kinds(fallback) == "RRRRRR", "combined: starter list when nothing matches at all");
+        CHECK(suggest_combined(h, bm, "qqzz.example").empty() && suggest_combined(h, bm, "  ").empty() &&
+                  suggest_combined(h, bm, "qqzz wwxx").empty(),
+              "combined: no starters for addresses, multi-word searches or empty input");
+        CHECK(suggest_combined(h, bm, std::string(300, 'a')).empty(), "combined: oversized input ignored");
+        // Cap of 8 with many matches of every kind.
+        std::vector<std::string> many;
+        for (int i = 0; i < 20; ++i) many.push_back("https://duckduckgo.com/?q=alpha+" + std::to_string(i));
+        for (int i = 0; i < 20; ++i) many.push_back("https://site" + std::to_string(i) + ".org/alpha");
+        std::vector<SuggestBookmark> mbm;
+        for (int i = 0; i < 20; ++i) mbm.push_back({"https://b" + std::to_string(i) + ".org/", "alpha " + std::to_string(i)});
+        auto capped = suggest_combined(many, mbm, "alpha");
+        CHECK(capped.size() == 8 && kinds(capped) == "SSSPPPBB", "combined: cap of 8 split 3/3/2 (" + kinds(capped) + ")");
+        CHECK(capped[0].value == "alpha 19", "combined: most recent past search first");
+        // Unused share goes to the next kinds.
+        auto only_pages = suggest_combined({"https://a.org/zeta1", "https://a.org/zeta2", "https://a.org/zeta3", "https://a.org/zeta4",
+                                            "https://a.org/zeta5", "https://a.org/zeta6", "https://a.org/zeta7", "https://a.org/zeta8",
+                                            "https://a.org/zeta9"}, {}, "a.org");
+        CHECK(only_pages.size() == 8, "combined: unused share goes to other kinds");
+        // Only local data: entries come from history and bookmarks, the recommended list is fixed and local.
+        auto ents = suggest_entries(h, bm);
+        size_t nrec = 0;
+        for (const auto& e : ents) if (e.kind == SuggestKind::Recommended) ++nrec;
+        CHECK(nrec == suggest_recommended_queries().size() && nrec == 6, "combined: six built-in starter searches");
+        bool only_web = true;
+        for (const auto& e : ents) if (e.value.find("goudp://") != std::string::npos) only_web = false;
+        CHECK(only_web, "combined: only http(s) pages are suggested");
+    }
+
+    // Start page: suggestion dropdown and embedded data in the classic and beta layouts.
+    {
+        horeyeus::UserConfig sc;
+        horeyeus::BookmarkManager sbm;
+        horeyeus::PrivacyManager spm;
+        spm.init_directories((tmp_root / "horeyeus-base-test-suggest").string());
+        spm.record_history("https://duckduckgo.com/?q=rust+async+book");
+        spm.record_history("https://example.org/<script>alert(1)</script>");
+        for (const char* layout : {"classic", "dock", "centered", "cards", "hud", "panels"}) {
+            sc.beta.set(horeyeus::beta::kHome, layout);
+            const std::string html = horeyeus::build_home_page_html(sbm, sc, &spm);
+            CHECK(html.find("role=\"listbox\"") != std::string::npos && html.find("id=\"q-sugg\"") != std::string::npos &&
+                      html.find("const SUGGEST_DATA=[") != std::string::npos && html.find("function suggest(") != std::string::npos &&
+                      html.find("id=\"q\"") != std::string::npos && html.find("onsubmit=\"return goSearch();\"") != std::string::npos,
+                  std::string("start page suggestion listbox + data on the ") + layout + " layout");
+            CHECK(html.find("\"v\":\"rust async book\",\"t\":\"past\"") != std::string::npos, std::string("past search embedded on ") + layout);
+            CHECK(html.find("example.org/<script>") == std::string::npos && html.find("\"t\":\"rec\"") != std::string::npos,
+                  std::string("embedded suggestion data escaped, starters present on ") + layout);
+        }
+        const std::string empty_html = horeyeus::build_home_page_html(sbm, sc);
+        CHECK(empty_html.find("const SUGGEST_DATA=[") != std::string::npos, "start page suggestion data exists without history");
     }
 
     // Start page: Driftline button and panel in every home layout.
@@ -1269,6 +1366,31 @@ int main(int argc, char** argv) {
         CHECK(all_ok, "every embedded toolbar icon path parses inside the 24x24 grid");
         CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && horeyeus::gtk_icons::find("puzzle") && !horeyeus::gtk_icons::find("nope"),
               "icon table lookup by name");
+    }
+
+    {
+        // Tab drag maths (no display needed).
+        namespace td = horeyeus::tabdrag;
+        const std::vector<int> st{0, 100, 200, 300}, sz{100, 100, 100, 100};  // four tabs, mids 50 150 250 350
+        CHECK(td::target_index(st, sz, 0, 20) == 0 && td::target_index(st, sz, 0, 149) == 0,
+              "tab drag: pointer left of the neighbour's midpoint keeps the slot");
+        CHECK(td::target_index(st, sz, 0, 151) == 1 && td::target_index(st, sz, 0, 251) == 2 && td::target_index(st, sz, 0, 999) == 3,
+              "tab drag: crossing midpoints moves right one slot at a time, up to the last");
+        CHECK(td::target_index(st, sz, 3, 340) == 3 && td::target_index(st, sz, 3, 249) == 2 && td::target_index(st, sz, 3, -50) == 0,
+              "tab drag: moving left past midpoints, and past the strip start, lands in slot 0");
+        const std::vector<int> st2{0, 200, 300}, sz2{200, 100, 40};  // after A (wide) hopped over B: B at 0..100
+        CHECK(td::target_index({0, 100}, {100, 200}, 1, 40) == 0 && td::target_index({0, 100}, {100, 200}, 1, 60) == 1,
+              "tab drag: the swap point depends on the neighbour's own midpoint, not the dragged tab's width");
+        CHECK(td::target_index(st2, sz2, 9, 10) == 9 && td::target_index(st2, {1}, 0, 10) == 0 &&
+                  td::target_index({}, {}, 0, 10) == 0,
+              "tab drag: bad index or mismatched layout returns the dragged index");
+        CHECK(!td::exceeds_threshold(5, 5) && td::exceeds_threshold(9, 0) && td::exceeds_threshold(0, -9) && !td::exceeds_threshold(8, 0),
+              "tab drag starts only after more than 8px of travel");
+        CHECK(!td::pulled_out(20, 40) && !td::pulled_out(-39, 40) && td::pulled_out(-41, 40) && !td::pulled_out(79, 40) && td::pulled_out(81, 40),
+              "pull-out needs 40px beyond the strip across its axis");
+        CHECK(!td::outside_window(0, 0, 800, 600) && td::outside_window(-1, 10, 800, 600) && td::outside_window(800, 10, 800, 600) &&
+                  td::outside_window(10, 600, 800, 600),
+              "pointer outside the window client area counts as leaving the window");
     }
 
     if (run_vault_tests() != 0) return 1;

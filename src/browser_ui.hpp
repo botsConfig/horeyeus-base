@@ -323,6 +323,33 @@ private:
     void rename_tab(BrowserTab* tab);
     void delete_site_data_for_tab(BrowserTab* tab);
     bool tab_alive(BrowserTab* tab) const;
+    // Tab drag: press + move past 8px reorders live (floating copy follows the pointer); letting go well
+    // outside the strip or window opens the tab in a new window. See browser_ui.cpp and tab_drag.hpp.
+    void tab_drag_press(BrowserTab* tab, GdkEvent* event);
+    gboolean tab_drag_motion(BrowserTab* tab, GdkEvent* event);
+    void tab_drag_release(BrowserTab* tab, GdkEvent* event);
+    void tab_drag_end(bool commit_pull_out);
+    struct TabPointer {
+        double along = 0, across = 0;    // pointer in strip coordinates: along / across the strip's axis
+        bool outside_window = false;     // pointer is outside the window's client area
+        bool have_root = false;          // root_x / root_y valid
+        double root_x = 0, root_y = 0;   // screen position (X11)
+        int box_x = 0, box_y = 0;        // pointer position inside the tab's box
+        bool vertical = false;           // the strip is a vertical (left) tab bar
+    };
+    bool tab_drag_pointer(BrowserTab* tab, GdkEvent* event, TabPointer& out) const;
+    void tab_drag_move_to(size_t target);
+    void open_tab_in_new_window(BrowserTab* tab);
+    struct TabDrag {
+        BrowserTab* tab = nullptr;
+        bool pressed = false;       // button 1 is down on `tab`
+        bool active = false;        // moved past the threshold: this is a drag, not a click
+        bool out = false;           // pointer is outside the strip / window
+        bool suppress_click = false;  // swallow the "clicked" that follows the release of a drag
+        double press_x = 0, press_y = 0;  // strip coordinates of the press
+        int off_x = 0, off_y = 0;         // pointer position inside the tab box at the press
+        GtkWidget* ghost = nullptr;       // floating copy of the tab (X11 only)
+    } tab_drag_;
     GtkWidget* privacy_btn_ = nullptr;
     GtkWidget* cmd_toggle_btn_ = nullptr;
     GtkWidget* load_bar_ = nullptr;
