@@ -157,7 +157,7 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
     std::transform(lower.begin(), lower.end(), lower.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
-    for (const char* page : {"home", "bookmarks", "settings", "extensions", "notes", "passwords"}) {
+    for (const char* page : {"home", "bookmarks", "settings", "extensions", "notes", "passwords", "ai"}) {
         const std::string p(page);
         if (lower == p || lower == "about:" + p || lower == "horeyeus://" + p)
             return "horeyeus://" + p + "/";

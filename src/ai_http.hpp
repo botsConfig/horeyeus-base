@@ -3,6 +3,7 @@
 // passkeys_libsecret.hpp, so it is not a build dependency. Where libcurl is missing (or on Windows, not wired
 // yet) every call returns an error and the AI panel says so. Secrets travel only in `headers`; nothing here logs.
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdarg>
 #include <functional>
@@ -15,6 +16,9 @@
 #endif
 
 namespace horeyeus::ai {
+
+// A worker thread points this at its cancel flag; a running request then aborts within about a second of it being set.
+inline thread_local const std::atomic<bool>* tl_cancel = nullptr;
 
 struct HttpRequest {
     std::string method = "GET";      // GET | POST
@@ -42,7 +46,8 @@ using HttpFn = std::function<HttpResult(const HttpRequest&)>; // injectable, so 
 namespace curl_detail {
 constexpr int kUrl = 10002, kWriteData = 10001, kWriteFn = 20011, kTimeoutMs = 155, kConnectMs = 156, kPost = 47,
               kPostFields = 10015, kPostSize = 60, kHeader = 10023, kNoSignal = 99, kHeaderFn = 20079,
-              kHeaderData = 10029, kProxy = 10004, kFollow = 52, kUserAgent = 10018, kInfoCode = 0x200002;
+              kHeaderData = 10029, kProxy = 10004, kFollow = 52, kUserAgent = 10018, kInfoCode = 0x200002,
+              kNoProgress = 43, kXferFn = 20219, kXferData = 10057;
 using InitFn = void* (*)();
 using CleanupFn = void (*)(void*);
 using SetoptFn = int (*)(void*, int, ...);
@@ -94,6 +99,9 @@ inline std::size_t on_body(char* p, std::size_t sz, std::size_t n, void* u) {
     s->res->body.append(p, len);
     return len;
 }
+inline int on_progress(void*, long long, long long, long long, long long) {
+    return (tl_cancel && tl_cancel->load()) ? 1 : 0; // non-zero aborts the transfer
+}
 inline std::size_t on_header(char* p, std::size_t sz, std::size_t n, void* u) {
     auto* res = static_cast<HttpResult*>(u);
     std::string line(p, sz * n);
@@ -129,6 +137,9 @@ inline HttpResult http_curl(const HttpRequest& req) {
     a.setopt(c, curl_detail::kWriteData, &sink);
     a.setopt(c, curl_detail::kHeaderFn, curl_detail::on_header);
     a.setopt(c, curl_detail::kHeaderData, &res);
+    a.setopt(c, curl_detail::kNoProgress, 0L);
+    a.setopt(c, curl_detail::kXferFn, curl_detail::on_progress);
+    a.setopt(c, curl_detail::kXferData, nullptr);
     if (!req.proxy.empty()) a.setopt(c, curl_detail::kProxy, req.proxy.c_str());
     if (hdrs) a.setopt(c, curl_detail::kHeader, hdrs);
     if (req.method == "POST") {
@@ -140,7 +151,8 @@ inline HttpResult http_curl(const HttpRequest& req) {
     long code = 0;
     a.getinfo(c, curl_detail::kInfoCode, &code);
     res.status = static_cast<int>(code);
-    if (rc != 0 && !sink.aborted) res.error = sink.too_big ? "response too large" : (a.strerr ? a.strerr(rc) : "network error");
+    if (rc != 0 && tl_cancel && tl_cancel->load()) res.error = "stopped";
+    else if (rc != 0 && !sink.aborted) res.error = sink.too_big ? "response too large" : (a.strerr ? a.strerr(rc) : "network error");
     if (hdrs) a.free_all(hdrs);
     a.cleanup(c);
     return res;
