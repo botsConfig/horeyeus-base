@@ -277,6 +277,20 @@ int main(int argc, char** argv) {
             CHECK(horeyeus::load_engagement(ep).pages_total == 1, "Engagement on counts a web page visit");
             CHECK(horeyeus::engagement_open_home(hook_cfg, ep).days_used == 1, "Opening home on the same day does not add a day");
             fs::remove(ep, ec);
+            hook_cfg.tor_whole_browser = true;
+            horeyeus::engagement_note_page(hook_cfg, "https://example.org/", ep);
+            horeyeus::engagement_open_home(hook_cfg, ep);
+            CHECK(!fs::exists(ep), "Whole-browser Tor mode writes no engagement stats");
+            hook_cfg.tor_whole_browser = false;
+            {
+                horeyeus::EngagementStats nb;
+                nb.last_day = 20261220;
+                nb.current_streak = 3;
+                nb.best_streak = 9;
+                CHECK(!horeyeus::engagement_badge_new("streak3", nb, 20261220), "A badge already earned is not marked New again");
+                nb.best_streak = 3;
+                CHECK(horeyeus::engagement_badge_new("streak3", nb, 20261220), "A badge earned today is marked New");
+            }
         }
         bc3.import_config_text("beta_preset=avionics\n");
         CHECK(bc3.beta.preset == "avionics", "Known preset ids load from config.ini");
