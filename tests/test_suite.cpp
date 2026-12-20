@@ -47,6 +47,7 @@ static int run_ai_tests();
 static int run_ai_net_tests();
 static int run_debug_log_tests();
 static int run_ai_service_tests();
+static int run_ai_page_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -1592,6 +1593,7 @@ int main(int argc, char** argv) {
     if (run_ai_net_tests() != 0) return 1;
     if (run_debug_log_tests() != 0) return 1;
     if (run_ai_service_tests() != 0) return 1;
+    if (run_ai_page_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
 
@@ -2863,3 +2865,25 @@ static int run_ai_service_tests() {
 #else
 static int run_ai_service_tests() { return 0; }
 #endif
+
+// The AI page and the debug-log setting: bridge token present, no secret-looking text, switches wired, page routed.
+static int run_ai_page_tests() {
+    horeyeus::UserConfig cfg;
+    cfg.bridge_token = "tok123";
+    const std::string page = horeyeus::build_ai_page_html(cfg);
+    CHECK(page.find("@internal:tok123:") != std::string::npos, "ai page uses the bridge token");
+    CHECK(page.find("sk-ant-") == std::string::npos || page.find("placeholder=\\\"sk-ant-") != std::string::npos ||
+              page.find("placeholder=\"sk-ant-") != std::string::npos,
+          "ai page only mentions sk-ant- as the field hint");
+    CHECK(page.find("type=\"password\"") != std::string::npos, "api key field is a password field");
+    CHECK(page.find("innerHTML") == std::string::npos, "ai page never writes model text as HTML");
+    CHECK(page.find("ai_debug:") != std::string::npos && page.find("ai_download_model") != std::string::npos, "ai page has settings actions");
+    CHECK(horeyeus::normalize_browser_input("about:ai", cfg) == "horeyeus://ai/", "ai is a built-in page");
+    CHECK(!horeyeus::UserConfig().debug_logs_enabled, "debug logs are off by default");
+
+    horeyeus::ExtensionsManager em;
+    const std::string settings = horeyeus::build_settings_page_html(cfg, em, "privacy");
+    CHECK(settings.find("cfg_debuglogs") != std::string::npos, "settings page has the debug log switch");
+    CHECK(settings.find("horeyeus://ai/") != std::string::npos, "settings page links to the AI page");
+    return 0;
+}
