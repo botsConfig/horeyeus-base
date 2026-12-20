@@ -2516,6 +2516,15 @@ static int run_ai_net_tests() {
         t.body = R"({"message":{"role":"assistant","content":"```tool\n{\"name\":\"read_file\",\"args\":{\"path\":\"a.md\"}}\n```"}})";
         const ai::Reply r2 = ai::parse_ollama_reply(t);
         CHECK(r2.ok && r2.calls.size() == 1 && r2.calls[0].name == "read_file" && r2.text.empty(), "text-format tool call is accepted for models without tool support");
+        ai::HttpResult j3;
+        j3.status = 200;
+        j3.body = R"({"message":{"role":"assistant","content":"```json\n{\"name\": \"write_file\", \"arguments\": {\"path\": \"a.md\", \"content\": \"x\"}}\n```"}})";
+        const ai::Reply r3 = ai::parse_ollama_reply(j3);
+        CHECK(r3.calls.size() == 1 && r3.calls[0].args.get_string("path") == "a.md", "a json-fenced call with 'arguments' is accepted");
+        ai::HttpResult j4;
+        j4.status = 200;
+        j4.body = R"({"message":{"role":"assistant","content":"Here is data:\n```json\n{\"name\": \"Bob\", \"age\": 3}\n```"}})";
+        CHECK(ai::parse_ollama_reply(j4).calls.empty(), "ordinary JSON in an answer is not taken for a tool call");
         ai::HttpResult down;
         CHECK(ai::parse_ollama_reply(down).error.find("not running") != std::string::npos, "Ollama not running gives a clear error");
         ai::ToolDef td{"read_file", "d", ai::schema_obj({{"path", "p"}})};

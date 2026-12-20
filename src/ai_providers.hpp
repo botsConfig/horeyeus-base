@@ -195,18 +195,32 @@ inline std::string tool_help_for_text_models(const std::vector<ToolDef>& tools) 
     return s;
 }
 
+inline bool known_tool_name(const std::string& n) {
+    for (const char* k : {"read_file", "write_file", "list_dir", "move_file", "make_dir", "save_note", "fetch_url", "search_web"})
+        if (n == k) return true;
+    return false;
+}
+
+// Small models answer with ```tool, ```json or a bare ``` block, and call the arguments "args", "arguments" or
+// "parameters". Only real tool names count, so ordinary JSON in an answer is not mistaken for a call.
 inline bool text_tool_call(const std::string& content, ToolCall& out) {
-    const std::size_t a = content.find("```tool");
-    if (a == std::string::npos) return false;
-    const std::size_t s = content.find('\n', a);
-    const std::size_t e = content.find("```", s == std::string::npos ? a + 7 : s);
-    if (s == std::string::npos || e == std::string::npos) return false;
-    Json j;
-    if (!passkeys::json_parse(content.substr(s + 1, e - s - 1), j, 8) || !j.is_object()) return false;
-    out.name = j.get_string("name");
-    out.id = "text-call";
-    if (const Json* args = j.find("args"); args && args->is_object()) out.args = *args;
-    return !out.name.empty();
+    std::size_t from = 0;
+    while ((from = content.find("```", from)) != std::string::npos) {
+        const std::size_t s = content.find('\n', from);
+        if (s == std::string::npos) return false;
+        const std::size_t e = content.find("```", s);
+        if (e == std::string::npos) return false;
+        Json j;
+        if (passkeys::json_parse(content.substr(s + 1, e - s - 1), j, 8) && j.is_object() && known_tool_name(j.get_string("name"))) {
+            out.name = j.get_string("name");
+            out.id = "text-call";
+            for (const char* k : {"args", "arguments", "parameters"})
+                if (const Json* args = j.find(k); args && args->is_object()) { out.args = *args; break; }
+            return true;
+        }
+        from = e + 3;
+    }
+    return false;
 }
 
 inline std::string build_ollama_body(const std::string& model, const std::string& system, const std::vector<Turn>& turns,
