@@ -6491,7 +6491,9 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     auto send_html = [&](const std::string& html) {
         finish_scheme_with_string(request,
             ui_i18n::localize(corners::apply_to_page(html, app->config_.corner_style), app->config_.ui_language, lang_picker) +
-                page_actions::route_script(app->config_.bridge_token),
+                // The AI page polls and streams, so it keeps the real message bridge: rerouting each post() through a
+                // horeyeus://act/ navigation would reload it every second.
+                (host == "ai" ? std::string() : page_actions::route_script(app->config_.bridge_token)),
             html_mime);
     };
 
