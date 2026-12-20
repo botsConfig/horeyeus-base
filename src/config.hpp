@@ -106,11 +106,23 @@ inline bool is_hex_light(const std::string& hex) {
     return (r * 299 + g * 587 + b * 114) / 1000 >= 150;
 }
 
+inline double hex_rel_luminance(const std::string& hex) {
+    if (hex.size() != 7 || hex[0] != '#') return 0.0;
+    auto d = [](char x) -> int { if (x >= '0' && x <= '9') return x - '0'; if (x >= 'A' && x <= 'F') return x - 'A' + 10; if (x >= 'a' && x <= 'f') return x - 'a' + 10; return 0; };
+    auto ch = [&](size_t i) { const double v = (d(hex[i]) * 16 + d(hex[i + 1])) / 255.0; return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5);
+}
+// Text colour with the higher WCAG contrast on bg: near-black #0E0E14 or white.
+inline std::string best_text_on(const std::string& bg) {
+    const double l = hex_rel_luminance(bg);
+    return (l + 0.05) / (0.0045 + 0.05) >= 1.05 / (l + 0.05) ? "#0E0E14" : "#FFFFFF";
+}
+
 // Fills the optional palette tokens from the required ones so every reskin and every
 // imported PTHEME1/.ptheme (old or new) has usable values.
 inline ThemePalette with_derived_colors(ThemePalette p) {
     if (p.tor.empty()) p.tor = p.is_light ? "#7C3AED" : "#A855F7";
-    if (p.on_ok.empty()) p.on_ok = is_hex_light(p.ok) ? "#0E0E14" : "#FFFFFF";
+    if (p.on_ok.empty()) p.on_ok = best_text_on(p.ok);
     if (p.on_danger.empty()) p.on_danger = is_hex_light(p.danger) ? "#0E0E14" : "#FFFFFF";
     return p;
 }

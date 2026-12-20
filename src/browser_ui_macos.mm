@@ -931,6 +931,9 @@ struct BrowserApp::Impl {
     NSButton* privacy_btn = nil;         // shield + tracker count
     NSStackView* tab_strip = nil;        // pill tab strip (the NSTabView only holds the pages)
     NSLayoutConstraint* strip_h = nil;
+    NSView* strip_line = nil;            // 1pt separator under the tab strip (apply_toolbar_colors)
+    NSView* bar_line = nil;              // 1pt separator under the toolbar
+    NSView* url_box = nil;               // 36pt pill around the address field (apply_url_box_style)
     std::function<void()> refresh_tabs;  // rebuilds the tab strip (set in init_ui)
     NSTextField* cmd_field = nil;
     NSTextField* toast_label = nil;
@@ -984,7 +987,7 @@ struct BrowserApp::Impl {
         if (strip_h) strip_h.constant = enter ? 0 : 44;
         if (toast_label) [toast_label setHidden:(enter ? YES : NO)];
         if (cmd_field) [cmd_field setHidden:((enter || !config.vim_mode_enabled) ? YES : NO)];
-        if (bar_h) bar_h.constant = enter ? 0 : 46;
+        if (bar_h) bar_h.constant = enter ? 0 : 52;
         if (toast_h) toast_h.constant = enter ? 0 : 18;
         if (cmd_h) cmd_h.constant = (enter || !config.vim_mode_enabled) ? 0 : 26;
         BOOL isWinFs = (([window styleMask] & NSWindowStyleMaskFullScreen) != 0);
@@ -1046,6 +1049,9 @@ struct BrowserApp::Impl {
             tab_strip.wantsLayer = YES;
             tab_strip.layer.backgroundColor = hy_color(p.bar).CGColor;
         }
+        if (strip_line) { strip_line.wantsLayer = YES; strip_line.layer.backgroundColor = hy_color(p.border).CGColor; }
+        if (bar_line) { bar_line.wantsLayer = YES; bar_line.layer.backgroundColor = hy_color(p.border).CGColor; }
+        apply_url_box_style(false);
         NSColor* fg = hy_color(p.fg);
         for (NSButton* b : bar_buttons) b.contentTintColor = fg;
         if (refresh_tabs) refresh_tabs();
@@ -1105,6 +1111,20 @@ struct BrowserApp::Impl {
             url_field.bezeled = YES;
             url_field.bezelStyle = round ? NSTextFieldRoundedBezel : NSTextFieldSquareBezel;
         }
+        apply_url_box_style(false);
+    }
+
+    // Address field box: palette bg fill, 1pt border (2pt accent while focused), 36pt pill. Main thread only.
+    void apply_url_box_style(bool focused) {
+        const ThemePalette p = config.palette();
+        if (url_box) {
+            url_box.wantsLayer = YES;
+            url_box.layer.backgroundColor = hy_color(p.bg).CGColor;
+            url_box.layer.borderColor = hy_color(focused ? p.accent : p.border).CGColor;
+            url_box.layer.borderWidth = focused ? 2 : 1;
+            url_box.layer.cornerRadius = horeyeus::corners::native_radius(config.corner_style, 36);
+        }
+        if (url_field) url_field.textColor = hy_color(p.fg);
     }
 
     // Every tab but goudp:// apps: browser scripts and extensions never reach an app.
@@ -1574,6 +1594,29 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 }
 @end
 
+// A tab pill's card: a non-active tab fills with the card colour while the pointer is over it.
+@interface HoreyeusTabHoverView : NSView
+@property (nonatomic, assign) BOOL activeTab;
+@property (nonatomic, strong) NSColor* hoverColor;
+@end
+
+@implementation HoreyeusTabHoverView
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea* area in self.trackingAreas) [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                                       options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect)
+                                                         owner:self
+                                                      userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent*)event {
+    if (!self.activeTab) self.layer.backgroundColor = self.hoverColor.CGColor;
+}
+- (void)mouseExited:(NSEvent*)event {
+    if (!self.activeTab) self.layer.backgroundColor = [NSColor clearColor].CGColor;
+}
+@end
+
 // The tab strip is a drop target for tabs dragged from this or another Prowseir window.
 @interface HoreyeusTabStrip : NSStackView
 @property (nonatomic, weak) HoreyeusBaseMacController* controller;
@@ -1700,10 +1743,12 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     minW.active = YES;
 
     // Visible card: 36pt tall inside the 44pt hit area.
-    NSView* card = [[NSView alloc] initWithFrame:NSZeroRect];
+    HoreyeusTabHoverView* card = [[HoreyeusTabHoverView alloc] initWithFrame:NSZeroRect];
+    card.activeTab = active;
+    card.hoverColor = horeyeus::hy_color(p.card);
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.wantsLayer = YES;
-    card.layer.cornerRadius = std::min(horeyeus::corners::native_radius(impl->config.corner_style, 36), 18);
+    card.layer.cornerRadius = std::min(horeyeus::corners::native_radius(impl->config.corner_style, 36), 8);
     card.layer.backgroundColor = active ? horeyeus::hy_color(p.card).CGColor : [NSColor clearColor].CGColor;
     [pill addSubview:card];
     [NSLayoutConstraint activateConstraints:@[
@@ -1768,8 +1813,11 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     tb.alignment = NSTextAlignmentLeft;
     tb.lineBreakMode = NSLineBreakByTruncatingTail;
     tb.toolTip = title;
+    NSFont* tab_font = active
+        ? ([NSFont fontWithName:@"Inter-SemiBold" size:13] ?: [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold])
+        : ([NSFont fontWithName:@"Inter-Medium" size:13] ?: [NSFont systemFontOfSize:13 weight:NSFontWeightMedium]);
     tb.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
-        NSFontAttributeName: horeyeus::hy_ui_font(13),
+        NSFontAttributeName: tab_font,
         NSForegroundColorAttributeName: fg,
         NSParagraphStyleAttributeName: ps}];
     [tb setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -2446,8 +2494,12 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     [self showSuggestions:YES];
 }
 
+- (void)controlTextDidBeginEditing:(NSNotification*)note {
+    if (note.object == self.impl->url_field) self.impl->apply_url_box_style(true);
+}
 - (void)controlTextDidEndEditing:(NSNotification*)note {
     if (note.object == self.impl->url_field) [self showSuggestions:NO];
+    self.impl->apply_url_box_style(false);
 }
 - (void)onCmdEnter:(NSTextField*)sender {
     std::string raw([[sender stringValue] UTF8String]);
@@ -2768,13 +2820,30 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         urlField.numberOfVisibleItems = 8;
         urlField.delegate = ctrl;
         urlField.target = ctrl; urlField.action = @selector(onUrlEnter:);
-        urlField.controlSize = NSControlSizeLarge;
+        urlField.translatesAutoresizingMaskIntoConstraints = NO;
+        urlField.controlSize = NSControlSizeRegular;
+        urlField.bezeled = NO;
+        urlField.drawsBackground = NO;
+        urlField.buttonBordered = NO;
+        urlField.focusRingType = NSFocusRingTypeNone;
         // Address text: the same face as the rest of the chrome (Inter when installed, else the system font).
         urlField.font = [NSFont fontWithName:@"Inter-Medium" size:15]
                             ?: [NSFont fontWithName:@"Inter" size:15]
                             ?: [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
         impl_->url_field = urlField;
-        [bar addArrangedSubview:urlField];
+        // Address field box: the combo sits inside a 36pt pill (fill and border from apply_url_box_style).
+        NSView* urlBox = [[NSView alloc] initWithFrame:NSZeroRect];
+        urlBox.wantsLayer = YES;
+        urlBox.translatesAutoresizingMaskIntoConstraints = NO;
+        [urlBox addSubview:urlField];
+        [NSLayoutConstraint activateConstraints:@[
+            [urlBox.heightAnchor constraintEqualToConstant:36],
+            [urlField.leadingAnchor constraintEqualToAnchor:urlBox.leadingAnchor constant:12],
+            [urlField.trailingAnchor constraintEqualToAnchor:urlBox.trailingAnchor constant:-8],
+            [urlField.centerYAnchor constraintEqualToAnchor:urlBox.centerYAnchor],
+        ]];
+        impl_->url_box = urlBox;
+        [bar addArrangedSubview:urlBox];
         bar.alignment = NSLayoutAttributeCenterY;
         impl_->bookmark_btn = addBtn(@"star", @"Add bookmark", @"\xE2\x98\x86", @selector(onToggleBookmark:));
         impl_->privacy_btn = addBtn(@"shield", @"Privacy", @"\xE2\x98\xA5", @selector(onPrivacy:));
@@ -2796,9 +2865,9 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                                   400, 350, 450, 250, 200, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
             for (size_t i = 0; i < bb.size() && i < sizeof(prio) / sizeof(prio[0]); ++i)
                 [bar setVisibilityPriority:prio[i] forView:bb[i]];
-            [urlField setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
-                                               forOrientation:NSLayoutConstraintOrientationHorizontal];
-            [urlField.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
+            [urlBox setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                             forOrientation:NSLayoutConstraintOrientationHorizontal];
+            [urlBox.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
         }
         impl_->apply_corner_style();
 
@@ -2827,20 +2896,40 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->cmd_field = cmd;
         [cmd setHidden:!impl_->config.vim_mode_enabled];
 
-        impl_->bar_h = [bar.heightAnchor constraintEqualToConstant:46];
+        impl_->bar_h = [bar.heightAnchor constraintEqualToConstant:52];
         impl_->toast_h = [toast.heightAnchor constraintEqualToConstant:18];
         impl_->cmd_h = [cmd.heightAnchor constraintEqualToConstant:(impl_->config.vim_mode_enabled ? 26 : 0)];
         [root addSubview:bar]; [root addSubview:strip]; [root addSubview:tv]; [root addSubview:toast]; [root addSubview:cmd];
+        // 1pt separators: under the tab strip and under the toolbar (colour from apply_toolbar_colors).
+        NSView* strip_sep = [[NSView alloc] initWithFrame:NSZeroRect];
+        NSView* bar_sep = [[NSView alloc] initWithFrame:NSZeroRect];
+        for (NSView* line in @[strip_sep, bar_sep]) {
+            line.wantsLayer = YES;
+            line.translatesAutoresizingMaskIntoConstraints = NO;
+        }
+        impl_->strip_line = strip_sep;
+        impl_->bar_line = bar_sep;
+        [root addSubview:strip_sep]; [root addSubview:bar_sep];
         [NSLayoutConstraint activateConstraints:@[
-            [bar.topAnchor constraintEqualToAnchor:root.topAnchor],
+            [strip_sep.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+            [strip_sep.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+            [strip_sep.bottomAnchor constraintEqualToAnchor:strip.bottomAnchor],
+            [strip_sep.heightAnchor constraintEqualToConstant:1],
+            [bar_sep.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+            [bar_sep.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+            [bar_sep.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor],
+            [bar_sep.heightAnchor constraintEqualToConstant:1],
+        ]];
+        [NSLayoutConstraint activateConstraints:@[
+            [bar.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
             [bar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [bar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             impl_->bar_h,
-            [strip.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
+            [strip.topAnchor constraintEqualToAnchor:root.topAnchor],
             [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             impl_->strip_h,
-            [tv.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
+            [tv.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
             [tv.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [tv.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             [tv.bottomAnchor constraintEqualToAnchor:toast.topAnchor],

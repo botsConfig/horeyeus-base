@@ -1,6 +1,7 @@
 #include "../src/bookmarks.hpp"
 #include "../src/builtin_extra_pages.hpp"
 #include "../src/builtin_pages.hpp"
+#include "../src/community_pages.hpp"
 #include "../src/config.hpp"
 #include "../src/extensions_manager.hpp"
 #include "../src/js_payloads.hpp"
@@ -439,6 +440,7 @@ int main(int argc, char** argv) {
                       side.find("Privacy and security") != std::string::npos && side.find("Tabs and browsing") != std::string::npos &&
                       side.find("Account and sync") != std::string::npos,
                   "Settings sidebar offers search and the eight sections");
+            CHECK(side.find("id=\"hy-saved\"") != std::string::npos, "Settings page has the Saved confirmation toast");
 
             // First-run onboarding: shown only while beta.prompted is false (callers pass !prompted).
             horeyeus::UserConfig fresh;
@@ -1155,6 +1157,12 @@ int main(int argc, char** argv) {
             tokcfg.set_theme_by_name("obsidian");
             CHECK(tokcfg.palette().tor == "#A855F7" && !tokcfg.palette().on_ok.empty() && !tokcfg.palette().on_danger.empty(),
                   "Every preset palette carries tor/on_ok/on_danger");
+            horeyeus::UserConfig lightcfg; lightcfg.set_theme_by_name("light");
+            CHECK(lightcfg.palette().on_ok == "#0E0E14", "Light theme: text on ok picks the higher-contrast colour (>=4.5:1)");
+            CHECK(horeyeus::page_base_css(lightcfg.palette()).find("font:400 14px/1.5") != std::string::npos, "Built-in pages use the 14px body token");
+            CHECK(horeyeus::build_tor_blocked_page_html(lightcfg).find("--bg:") != std::string::npos, "Tor blocked page uses the palette tokens");
+            CHECK(horeyeus::build_market_page_html(lightcfg).find("class=\"segmented\" role=\"group\" aria-label=\"Category\"") != std::string::npos,
+                  "Market category switch uses the shared segmented control");
             std::string new_code = tokcfg.export_theme_share_code();
             CHECK(std::count(new_code.begin(), new_code.end(), '|') == 17, "New PTHEME1 share code appends the 3 optional tokens");
             horeyeus::UserConfig new_imp;
