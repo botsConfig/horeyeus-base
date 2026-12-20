@@ -119,6 +119,24 @@ constexpr ULONG_PTR kTabCopyData = 0x48594554;  // WM_COPYDATA id of a tab hande
 constexpr int kIdMenuReskinBase = 2100;  // + index into beta::presets()
 constexpr UINT kMsgToast = WM_APP + 11;
 constexpr UINT_PTR kEngineTimer = 1;
+constexpr UINT_PTR kTabAnimTimer = 2;      // on the tab bar: new-tab grow + fade (kTabAnimMs)
+constexpr UINT_PTR kSuggestAnimTimer = 3;  // on the suggestion popup: open fade (kSuggestAnimMs)
+constexpr ULONGLONG kTabAnimMs = 180;
+constexpr ULONGLONG kSuggestAnimMs = 120;
+#ifndef SPI_GETCLIENTAREAANIMATION
+#define SPI_GETCLIENTAREAANIMATION 0x1042
+#endif
+// Windows "Show animations in Windows" (Settings > Accessibility > Visual effects); off = no UI motion.
+static bool client_animations_on() {
+    BOOL on = TRUE;
+    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0)) return true;
+    return on != FALSE;
+}
+static double ease_out_cubic(double t) { t = std::clamp(t, 0.0, 1.0); return 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t); }
+static COLORREF mix_color(COLORREF a, COLORREF b, double t) {  // a at t=0, b at t=1
+    auto ch = [t](int x, int y) { return static_cast<BYTE>(std::lround(x + (y - x) * t)); };
+    return RGB(ch(GetRValue(a), GetRValue(b)), ch(GetGValue(a), GetGValue(b)), ch(GetBValue(a), GetBValue(b)));
+}
 constexpr UINT kEngineTimeoutMs = 20000;
 constexpr UINT kMsgVoteDone = WM_APP + 12;  // LPARAM: VoteDone* (heap, owned by the receiver)
 
@@ -394,6 +412,10 @@ struct BrowserApp::Impl {
     std::string initial_url;
     bool is_fullscreen = false;
     int hover_caption = 0; bool window_active = true; bool caption_tracking = false;
+    int pressed_caption = 0;  // caption button under the left press (1 min, 2 max, 3 close), 0 none
+    int anim_tab_id = 0;           // WinTab::id of the tab growing in (0 none); see tab_anim_progress
+    ULONGLONG anim_start = 0;
+    ULONGLONG suggest_anim_start = 0;  // suggestion popup fade-in start (0 none)
     bool is_auto_media_fs = false;
     DWORD saved_style = 0;
     WINDOWPLACEMENT saved_placement{sizeof(WINDOWPLACEMENT)};
@@ -554,7 +576,18 @@ struct BrowserApp::Impl {
     void hide_suggestions() {
         suggest_items.clear();
         suggest_sel = -1;
+        if (suggest_anim_start && suggest_wnd) { KillTimer(suggest_wnd, kSuggestAnimTimer); suggest_anim_start = 0; }
         if (suggest_wnd && IsWindowVisible(suggest_wnd)) ShowWindow(suggest_wnd, SW_HIDE);
+    }
+
+    // Suggestion popup fade (layered alpha 0 -> 255 over kSuggestAnimMs) when it opens; instant when the
+    // setting is off or Windows animations are off. Rows refreshing while it is open do not restart it.
+    void suggest_anim_step() {
+        if (!suggest_wnd) return;
+        const ULONGLONG el = suggest_anim_start ? GetTickCount64() - suggest_anim_start : kSuggestAnimMs;
+        const double p = ease_out_cubic(static_cast<double>(el) / static_cast<double>(kSuggestAnimMs));
+        SetLayeredWindowAttributes(suggest_wnd, 0, static_cast<BYTE>(std::lround(255 * p)), LWA_ALPHA);
+        if (el >= kSuggestAnimMs) { KillTimer(suggest_wnd, kSuggestAnimTimer); suggest_anim_start = 0; }
     }
 
     bool suggestions_shown() const { return suggest_wnd && IsWindowVisible(suggest_wnd) && !suggest_items.empty(); }
@@ -572,6 +605,15 @@ struct BrowserApp::Impl {
         suggest_items = suggest_combined(privacy.history(), marks, to_utf8(b), 8);
         suggest_sel = -1;
         if (suggest_items.empty()) { hide_suggestions(); return; }
+        if (!IsWindowVisible(suggest_wnd)) {  // opening
+            if (config.suggestion_animation_enabled && client_animations_on()) {
+                suggest_anim_start = GetTickCount64();
+                SetLayeredWindowAttributes(suggest_wnd, 0, 0, LWA_ALPHA);
+                SetTimer(suggest_wnd, kSuggestAnimTimer, 15, nullptr);
+            } else {
+                SetLayeredWindowAttributes(suggest_wnd, 0, 255, LWA_ALPHA);
+            }
+        }
         POINT at{url_outer.left, url_outer.bottom + px(2)};
         ClientToScreen(hwnd, &at);
         const int w = std::max<int>(px(240), url_outer.right - url_outer.left);
@@ -1434,6 +1476,7 @@ struct BrowserApp::Impl {
         else if(msg.rfind("cfg_hardware:",0)==0)config.hardware_acceleration=msg.substr(13)=="1";
         else if(msg.rfind("cfg_cleantrack:",0)==0)config.strip_tracking_params=msg.substr(15)=="1";
         else if(msg.rfind("cfg_engage:",0)==0)config.engagement_badges_enabled=msg.substr(11)=="1";
+        else if(msg.rfind("cfg_suganim:",0)==0)config.suggestion_animation_enabled=msg.substr(12)=="1";
         else if(msg.rfind("cfg_engine:",0)==0)config.search_engine=msg.substr(11);
         else if(msg.rfind("cfg_theme:",0)==0) {
             const std::string want=msg.substr(10);
@@ -1487,7 +1530,7 @@ struct BrowserApp::Impl {
         config.save();
         // Redraw Settings so the control shows its new value.
         if(cur_url().rfind("horeyeus://settings",0)==0) {
-            for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_engage:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
+            for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_engage:","cfg_suganim:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
                 if(msg.rfind(key,0)==0) {navigate(cur_url());break;}
         }
     }
@@ -1547,7 +1590,15 @@ struct BrowserApp::Impl {
         owned->id = next_tab_id++;
         owned->url = url;
         WinTab* t = owned.get();
+        // New tabs grow in (tab_geom) and fade in (paint_tabbar) over kTabAnimMs; the first tab at startup, the
+        // replacement for a closed last tab, and Windows with animations off show at once.
+        const bool animate_in = !tabs.empty() && tabbar && client_animations_on();
         tabs.push_back(std::move(owned));
+        if (animate_in) {
+            anim_tab_id = t->id;
+            anim_start = GetTickCount64();
+            SetTimer(tabbar, kTabAnimTimer, 15, nullptr);
+        }
         if (switch_to || !cur) select_tab(t);
         else invalidate_tabbar();
         std::shared_ptr<bool> ta = t->alive;
@@ -1933,6 +1984,17 @@ struct BrowserApp::Impl {
     // ---- native drawing ----
     struct TabGeom { std::vector<RECT> tabs; std::vector<RECT> closes; RECT plus{0, 0, 0, 0}; };
 
+    // 0..1 eased progress of the tab growing in (1 when none is animating).
+    double tab_anim_progress(const WinTab* t) const {
+        if (!t || anim_tab_id == 0 || t->id != anim_tab_id) return 1.0;
+        return ease_out_cubic(static_cast<double>(GetTickCount64() - anim_start) / static_cast<double>(kTabAnimMs));
+    }
+    void tab_anim_step() {
+        if (!tabbar) return;
+        if (anim_tab_id == 0 || GetTickCount64() - anim_start >= kTabAnimMs) { KillTimer(tabbar, kTabAnimTimer); anim_tab_id = 0; }
+        invalidate_tabbar();
+    }
+
     TabGeom tab_geom(int width, int height) const {
         TabGeom g;
         const int n = static_cast<int>(tabs.size());
@@ -1942,10 +2004,14 @@ struct BrowserApp::Impl {
         tw = std::min(px(220), std::max(px(96), tw));
         int x = x0;
         for (int i = 0; i < n; ++i) {
-            RECT r{x, 0, x + tw, height};  // whole strip height: 44px hit area; the pill is drawn 4px inside it
+            // A new tab grows from zero to its final width (the final width is known up front); later tabs and
+            // the plus shift with it. Hit-testing and drag slots use this same geometry.
+            const double p = tab_anim_progress(tabs[static_cast<size_t>(i)].get());
+            const int w = p >= 1.0 ? tw : static_cast<int>(std::lround(tw * p));
+            RECT r{x, 0, x + w, height};  // whole strip height: 44px hit area; the pill is drawn 4px inside it
             g.tabs.push_back(r);
-            g.closes.push_back(RECT{r.right - close_w, 0, r.right, height});
-            x += tw + gap;
+            g.closes.push_back(RECT{std::max<LONG>(r.left, r.right - close_w), 0, r.right, height});
+            x += w + (p >= 1.0 ? gap : static_cast<int>(std::lround(gap * p)));
         }
         g.plus = RECT{x, 0, x + plus_w, height};
         return g;
@@ -2001,12 +2067,17 @@ struct BrowserApp::Impl {
             const bool hov = hover_tab == static_cast<int>(i) && dragged < 0;
             RECT hit = g.tabs[i];
             OffsetRect(&hit, dx, 0);
+            // Growing in: colours fade from the bar colour (GDI has no alpha); text and close only once it fits.
+            const double ap = tab_anim_progress(tabs[i].get());
+            auto fade = [&](COLORREF c) { return ap >= 1.0 ? c : mix_color(col.bar, c, ap); };
+            if (hit.right - hit.left < px(8)) return;
+            const bool roomy = ap >= 1.0 || hit.right - hit.left >= px(72);
             const RECT pill{hit.left, hit.top + inset, hit.right, hit.bottom - inset};
-            const COLORREF pill_bg = (active || hov) ? col.card : col.bar;
-            if (active) round_box(dc, pill, ctl_radius(pill.bottom - pill.top), col.card, col.card, 1, col.bar);
-            else if (hov) round_box(dc, pill, ctl_radius(pill.bottom - pill.top), col.card, col.card, 1, col.bar);
-            if (active)  // 2px accent indicator along the bottom of the active pill
-                fill_rc(dc, RECT{pill.left + px(12), pill.bottom - px(2), pill.right - px(12), pill.bottom}, col.accent);
+            const COLORREF pill_bg = (active || hov) ? fade(col.card) : col.bar;
+            if (active || hov) round_box(dc, pill, ctl_radius(pill.bottom - pill.top), fade(col.card), fade(col.card), 1, col.bar);
+            if (active && roomy)  // 2px accent indicator along the bottom of the active pill
+                fill_rc(dc, RECT{pill.left + px(12), pill.bottom - px(2), pill.right - px(12), pill.bottom}, fade(col.accent));
+            if (!roomy) return;
             int text_left = pill.left + px(12);
             if (config.tor_whole_browser) {  // 6px status dot: every tab runs under Tor mode
                 const int d = px(6), cy = (pill.top + pill.bottom) / 2;
@@ -2019,11 +2090,12 @@ struct BrowserApp::Impl {
             const int cd = px(24);
             const RECT chip{(c.left + c.right - cd) / 2, (c.top + c.bottom - cd) / 2, (c.left + c.right + cd) / 2, (c.top + c.bottom + cd) / 2};
             if (hc) round_box(dc, chip, ctl_radius(cd), col.border, col.border, 1, pill_bg);
-            draw_glyph(dc, L"\xE8BB", L"\x00D7", c, hc ? col.fg : (active ? col.fg : col.muted));
+            draw_glyph(dc, L"\xE8BB", L"\x00D7", c, fade(hc ? col.fg : (active ? col.fg : col.muted)));
             std::string label = tabs[i]->title.empty() ? tabs[i]->url : tabs[i]->title;
             RECT tr{text_left, pill.top, c.left, pill.bottom};
-            draw_text_rc(dc, to_wide(label), tr, active ? col.fg : col.muted, active ? tab_font_active : tab_font,
-                         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            if (tr.right - tr.left > px(16))
+                draw_text_rc(dc, to_wide(label), tr, fade(active ? col.fg : col.muted), active ? tab_font_active : tab_font,
+                             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         };
         for (size_t i = 0; i < tabs.size(); ++i)
             if (static_cast<int>(i) != dragged) draw_tab(i, 0);
@@ -2147,6 +2219,9 @@ static LRESULT CALLBACK horeyeus_suggest_proc(HWND h, UINT msg, WPARAM wp, LPARA
             }
             return 0;
         }
+        case WM_TIMER:
+            if (wp == kSuggestAnimTimer) { impl->suggest_anim_step(); return 0; }
+            return DefWindowProcW(h, msg, wp, lp);
         case WM_LBUTTONDOWN: return 0;  // no focus change
         case WM_LBUTTONUP: {
             impl->pick_suggestion((GET_Y_LPARAM(lp) - 1) / std::max(1, impl->suggest_row_h()));
@@ -2227,6 +2302,9 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
     if (!impl) return DefWindowProcW(h, msg, wp, lp);
     switch (msg) {
         case WM_ERASEBKGND: return 1;
+        case WM_TIMER:
+            if (wp == kTabAnimTimer) { impl->tab_anim_step(); return 0; }
+            return DefWindowProcW(h, msg, wp, lp);
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC dc = BeginPaint(h, &ps);
@@ -2371,6 +2449,28 @@ static LRESULT CALLBACK horeyeus_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM l
     return CallWindowProcW(g_old_edit_proc, h, msg, wp, lp);
 }
 
+// Resize frame thickness for the window's monitor DPI. GetDpiForWindow / GetSystemMetricsForDpi need
+// Windows 10 1607, so they are looked up at run time; older systems use the system-DPI metrics.
+static int frame_inset(HWND h) {
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    using GetSystemMetricsForDpiFn = int(WINAPI*)(int, UINT);
+    static GetDpiForWindowFn get_dpi = nullptr;
+    static GetSystemMetricsForDpiFn get_metric = nullptr;
+    static bool resolved = false;
+    if (!resolved) {
+        resolved = true;
+        if (HMODULE u = GetModuleHandleW(L"user32.dll")) {
+            get_dpi = reinterpret_cast<GetDpiForWindowFn>(reinterpret_cast<void*>(GetProcAddress(u, "GetDpiForWindow")));
+            get_metric = reinterpret_cast<GetSystemMetricsForDpiFn>(reinterpret_cast<void*>(GetProcAddress(u, "GetSystemMetricsForDpi")));
+        }
+    }
+    if (get_dpi && get_metric) {
+        const UINT dpi = get_dpi(h);
+        if (dpi) return get_metric(SM_CYFRAME, dpi) + get_metric(SM_CXPADDEDBORDER, dpi);
+    }
+    return GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+}
+
 static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
@@ -2386,7 +2486,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 const LONG top = ncp->rgrc[0].top;
                 const LRESULT r = DefWindowProcW(hwnd, msg, wp, lp);
                 ncp->rgrc[0].top = top;  // keep the side and bottom frame (resize, snap); drop the caption
-                if (IsZoomed(hwnd)) ncp->rgrc[0].top += GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                if (IsZoomed(hwnd)) ncp->rgrc[0].top += frame_inset(hwnd);
                 return r;
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
@@ -2396,11 +2496,53 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ScreenToClient(hwnd, &pt);
             RECT rc{}; GetClientRect(hwnd, &rc);
-            const int edge = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            const int edge = frame_inset(hwnd);
             if (!IsZoomed(hwnd) && pt.y < edge) return pt.x < edge ? HTTOPLEFT : (pt.x >= rc.right - edge ? HTTOPRIGHT : HTTOP);
-            if (pt.y < impl->cap_row_h() && impl->caption_at(pt.x, pt.y, rc.right) == 0) return HTCAPTION;
+            if (pt.y < impl->cap_row_h()) {
+                const int k = impl->caption_at(pt.x, pt.y, rc.right);
+                if (k == 0) return HTCAPTION;
+                if (k == 2) return HTMAXBUTTON;  // Windows 11 Snap Layouts flyout; handled in WM_NC* below
+            }
             return HTCLIENT;
         }
+        // Maximize button: it hit-tests as HTMAXBUTTON, so its mouse input arrives as non-client messages.
+        case WM_NCMOUSEMOVE:
+            if (wp == HTMAXBUTTON) {
+                if (impl->hover_caption != 2) {
+                    impl->hover_caption = 2;
+                    RECT rc{}; GetClientRect(hwnd, &rc); RECT row{0, 0, rc.right, impl->cap_row_h()}; InvalidateRect(hwnd, &row, FALSE);
+                }
+                TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE | TME_NONCLIENT, hwnd, 0}; TrackMouseEvent(&t);
+                return 0;
+            }
+            if (impl->hover_caption == 2) {
+                impl->hover_caption = 0;
+                RECT rc{}; GetClientRect(hwnd, &rc); RECT row{0, 0, rc.right, impl->cap_row_h()}; InvalidateRect(hwnd, &row, FALSE);
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_NCMOUSELEAVE:
+            if (impl->hover_caption == 2) {  // the client-area buttons clear their own hover in WM_MOUSELEAVE
+                impl->hover_caption = 0;
+                RECT rc{}; GetClientRect(hwnd, &rc); RECT row{0, 0, rc.right, impl->cap_row_h()}; InvalidateRect(hwnd, &row, FALSE);
+            }
+            return 0;
+        case WM_NCLBUTTONDOWN:
+        case WM_NCLBUTTONDBLCLK:
+            if (wp == HTMAXBUTTON) {  // never let DefWindowProc run its classic caption-button loop
+                impl->pressed_caption = 2;
+                SetCapture(hwnd);  // the release then arrives as WM_LBUTTONUP (client coordinates)
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_NCLBUTTONUP:
+            if (wp == HTMAXBUTTON) {
+                const bool act = impl->pressed_caption == 2;
+                impl->pressed_caption = 0;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                if (act) ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_ACTIVATE:
             impl->window_active = LOWORD(wp) != WA_INACTIVE;
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -2417,18 +2559,35 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
         }
         case WM_MOUSELEAVE: {
             impl->caption_tracking = false;
-            if (impl->hover_caption) { impl->hover_caption = 0; RECT rc{}; GetClientRect(hwnd, &rc); RECT row{0, 0, rc.right, impl->cap_row_h()}; InvalidateRect(hwnd, &row, FALSE); }
+            if (impl->hover_caption && impl->hover_caption != 2) { impl->hover_caption = 0; RECT rc{}; GetClientRect(hwnd, &rc); RECT row{0, 0, rc.right, impl->cap_row_h()}; InvalidateRect(hwnd, &row, FALSE); }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            RECT rc{}; GetClientRect(hwnd, &rc);
+            const int k = impl->caption_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), rc.right);
+            if (k == 0) return DefWindowProcW(hwnd, msg, wp, lp);
+            impl->pressed_caption = k;  // a caption button acts only when pressed and released on it
+            SetCapture(hwnd);
             return 0;
         }
         case WM_LBUTTONUP: {
+            const int pressed = impl->pressed_caption;  // read first: ReleaseCapture sends WM_CAPTURECHANGED
+            if (pressed == 0) return DefWindowProcW(hwnd, msg, wp, lp);
+            impl->pressed_caption = 0;
+            if (GetCapture() == hwnd) ReleaseCapture();
             RECT rc{}; GetClientRect(hwnd, &rc);
-            switch (impl->caption_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), rc.right)) {
-                case 1: ShowWindow(hwnd, SW_MINIMIZE); return 0;
-                case 2: ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0;
-                case 3: PostMessageW(hwnd, WM_CLOSE, 0, 0); return 0;
+            if (impl->caption_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), rc.right) == pressed) {
+                switch (pressed) {
+                    case 1: ShowWindow(hwnd, SW_MINIMIZE); break;
+                    case 2: ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); break;
+                    case 3: PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
+                }
             }
-            return DefWindowProcW(hwnd, msg, wp, lp);
+            return 0;
         }
+        case WM_CAPTURECHANGED:
+            impl->pressed_caption = 0;
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_SIZE: impl->hide_suggestions(); impl->layout(); return 0;
         case WM_TIMER:
             if (wp == kEngineTimer) {
@@ -2591,6 +2750,9 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
         }
         case WM_DESTROY:
             *impl->alive = false;
+            if (impl->tabbar) KillTimer(impl->tabbar, kTabAnimTimer);
+            if (impl->suggest_wnd) KillTimer(impl->suggest_wnd, kSuggestAnimTimer);
+            impl->anim_tab_id = 0; impl->suggest_anim_start = 0;
             if (impl->local_chatd) impl->local_chatd->stop(true);
             for (auto& tb : impl->tabs) {
                 impl->go_udp_stop(tb.get(), false);
@@ -2661,8 +2823,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     SetWindowPos(impl_->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     impl_->tabbar = CreateWindowExW(0, tc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 30,
                                     impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdTabBar)), wc.hInstance, impl_.get());
-    impl_->suggest_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, sc.lpszClassName, L"",
+    impl_->suggest_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED, sc.lpszClassName, L"",
                                          WS_POPUP, 0, 0, 10, 10, impl_->hwnd, nullptr, wc.hInstance, impl_.get());
+    // Layered (for the open fade): a layered window stays invisible until it has attributes, so start opaque.
+    if (impl_->suggest_wnd) SetLayeredWindowAttributes(impl_->suggest_wnd, 0, 255, LWA_ALPHA);
     impl_->menu_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, mc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10,
                                       impl_->hwnd, nullptr, wc.hInstance, impl_.get());
     auto mkBtn = [&](int id, const wchar_t* lbl) {

@@ -242,6 +242,7 @@ private:
     static gboolean on_url_focus_out(GtkWidget* widget, GdkEvent* event, gpointer data);
     void url_suggest_show(const std::vector<Suggestion>& rows);
     void url_suggest_hide();
+    bool suggest_animated() const;  // suggestion_animation_enabled and motion not reduced
     void url_suggest_select(int index);
     void url_suggest_pick(size_t index);
     static void on_cmd_activate(GtkEntry* entry, gpointer data);

@@ -33,7 +33,7 @@ jobs:
         run: |
           make -j$(nproc)
           make test
-          make test-package VERSION=2.5.0
+          make test-package VERSION=2.5.1
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages
@@ -95,12 +95,12 @@ jobs:
             <key>LSMinimumSystemVersion</key><string>12.0</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>2.5.0</string>
+            <key>CFBundleShortVersionString</key><string>2.5.1</string>
             <key>NSHumanReadableCopyright</key><string>Copyright 2026 Roman A. S. Arco (by roman a. s. arco)</string>
           </dict></plist>
           PLIST
           ./scripts/installers/build_macos_pkg.sh \
-            "Prowseir" "$APP" "org.horeyeus.base" "2.5.0" \
+            "Prowseir" "$APP" "org.horeyeus.base" "2.5.1" \
             "LICENSE" \
             "release-assets/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg"
           # The launcher's update package: it unpacks a folder with `horeyeus-base` at its root into
@@ -160,7 +160,7 @@ jobs:
           Pop-Location
           Copy-Item assets\* "$stage\assets\" -Recurse
           Copy-Item LICENSE, README.md "$stage\"
-          & $iscc /O"$PWD\dist\installers" /DAppName="Prowseir" /DAppVersion="2.5.0" /DAppExe="horeyeus-launcher.exe" `
+          & $iscc /O"$PWD\dist\installers" /DAppName="Prowseir" /DAppVersion="2.5.1" /DAppExe="horeyeus-launcher.exe" `
                '/DAppId={{A1B2C3D4-1001-4B5C-8D9E-000000000001}}' `
                "/DSourceDir=$stage" /DOutputName="Horeyeus-Base-Setup-x64" `
                scripts\installers\horeyeus.iss
@@ -181,7 +181,7 @@ jobs:
           path: built
       - name: Install, run and upgrade the Windows build
         shell: pwsh
-        run: scripts\installers\smoke_windows.ps1 -NewSetup built\Horeyeus-Base-Setup-x64.exe -Version 2.5.0
+        run: scripts\installers\smoke_windows.ps1 -NewSetup built\Horeyeus-Base-Setup-x64.exe -Version 2.5.1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -206,7 +206,7 @@ jobs:
           name: macos-${{ matrix.arch }}-installers
           path: built
       - name: Install, run and upgrade the macOS build
-        run: bash scripts/installers/smoke_macos.sh built/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg built/Horeyeus-Base-macOS-${{ matrix.arch }}.tar.gz ${{ matrix.os }} 2.5.0
+        run: bash scripts/installers/smoke_macos.sh built/Horeyeus-Base-macOS-${{ matrix.arch }}.pkg built/Horeyeus-Base-macOS-${{ matrix.arch }}.tar.gz ${{ matrix.os }} 2.5.1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

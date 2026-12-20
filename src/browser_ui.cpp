@@ -336,15 +336,27 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#win-btns .traffic-zoom { background-color: " << kTrafficZoom << "; }\n"
         << "#win-btns .traffic label { color: transparent; font-size: " << px(9) << "px; font-weight: 700; }\n"
         << "#win-btns:hover .traffic label { color: alpha(#000000, 0.55); }\n"
+        << "#win-btns .traffic:active { opacity: 0.7; }\n"
         << "#win-btns .traffic:backdrop { background-color: " << border << "; border-color: " << border << "; }\n";
     // Motion: 120ms ease-out on controls, 160ms on popovers; none at all when the user reduces motion.
     if (animations_enabled()) {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
             << " border-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }\n"
+            // New tab: the opacity fade runs with the 180ms revealer slide (open_tab).
+            << ".tab-item { transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out,"
+            << " box-shadow 120ms ease-out, opacity 180ms ease-out; }\n"
             << ".tab-item.tab-new { opacity: 0; }\n"
-            << "popover, popover.menu-popover { transition: opacity 160ms ease-out; }\n";
+            << "popover, popover.menu-popover { transition: opacity 160ms ease-out; }\n"
+            << "#win-btns .traffic, #win-btns .traffic label { transition: background-color 120ms ease-out, color 120ms ease-out, opacity 120ms ease-out; }\n";
+        if (cfg.suggestion_animation_enabled) {
+            css << ".suggest-row { transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out, opacity 160ms ease-out; }\n"
+                << ".suggest-row.suggest-new { opacity: 0; }\n";
+        } else {
+            css << "popover.suggest-popover, .suggest-row { transition: none; }\n";
+        }
     } else {
-        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover { transition: none; }\n";
+        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover,"
+            << " #win-btns .traffic, #win-btns .traffic label, .suggest-row { transition: none; }\n";
     }
     if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
     css << corners::gtk_css(cfg.corner_style, cfg.ui_scale);
@@ -673,7 +685,10 @@ void BrowserApp::apply_beta_layout() {
     // ---- Tab labels (width + bracket caps) ----
     const int chars = tab_label_chars();
     for (const auto& t : tabs_) {
-        if (t->tab_label) gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), chars);
+        if (t->tab_label) {
+            gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), chars);
+            gtk_label_set_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), vertical ? -1 : chars);  // as in open_tab
+        }
         update_tab_label(t.get());
     }
 }
@@ -2967,16 +2982,25 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
 
     tab->tab_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-item");
+    // tab_box (the strip child: drag, reorder, CSS) > revealer (new-tab slide-in) > row with dot, title, close.
+    GtkWidget* tab_reveal = gtk_revealer_new();
+    GtkWidget* tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(tab_reveal), tab_row);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab_reveal, 1, 1, 0);
     // Status dot (isolated / Tor / split); coloured by the tab-iso / tab-tor / tab-split classes in CSS.
     GtkWidget* tab_dot = gtk_label_new("");
     gtk_style_context_add_class(gtk_widget_get_style_context(tab_dot), "tab-dot");
     gtk_widget_set_valign(tab_dot, GTK_ALIGN_CENTER);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab_dot, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab_dot, 0, 0, 0);
     tab->tab_btn = gtk_button_new();
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_btn), "tab-btn");
     tab->tab_label = gtk_label_new("New Tab");
     gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(tab->tab_label), 3);
     gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), tab_label_chars());
+    // Fixed title width on horizontal strips: the tab is final-size from the start and does not grow when
+    // the page title replaces "New Tab". Vertical tabs take the column width instead.
+    const bool vertical_tabs = config_.beta.get(beta::kTabPosition) == "left";
+    gtk_label_set_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), vertical_tabs ? -1 : tab_label_chars());
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(tab->tab_label), 0.0f);
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_label);
 
@@ -2989,24 +3013,34 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     }
     gtk_widget_set_tooltip_text(tab->close_btn, "Close tab");
 
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab->tab_btn, 1, 1, 0);
-    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab->close_btn, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->tab_btn, 1, 1, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->close_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, 0, 0, 0);
-    // New tabs fade in: start transparent (.tab-new), then drop the class after the first frame so the
-    // 120ms opacity transition runs. GTK3 CSS cannot animate width. Skipped when animations are off.
-    const bool fade_in = ui_ready_ && animations_enabled();
-    if (fade_in) {
-        gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-new");
-        g_object_ref(tab->tab_box);
-    }
+    // New tabs open in one motion: the revealer grows from zero to the final width (fixed above) over 180ms
+    // while .tab-new fades the opacity in over the same 180ms. Tabs restored at startup and reduced motion
+    // show at once (the revealer also skips its animation when gtk-enable-animations is off).
+    const bool animate_in = ui_ready_ && animations_enabled();
+    auto* rv = reinterpret_cast<GtkRevealer*>(tab_reveal);
+    gtk_revealer_set_transition_type(rv, !animate_in ? GTK_REVEALER_TRANSITION_TYPE_NONE
+                                         : vertical_tabs ? GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN
+                                                         : GTK_REVEALER_TRANSITION_TYPE_SLIDE_RIGHT);
+    gtk_revealer_set_transition_duration(rv, animate_in ? 180 : 0);
+    gtk_revealer_set_reveal_child(rv, animate_in ? 0 : 1);
+    if (animate_in) gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-new");
     gtk_widget_show_all(tab->tab_box);
-    if (fade_in) {
-        g_idle_add(+[](gpointer d) -> gboolean {
-            GtkWidget* box = static_cast<GtkWidget*>(d);
-            gtk_style_context_remove_class(gtk_widget_get_style_context(box), "tab-new");
-            g_object_unref(box);
+    if (animate_in) {
+        struct RevealIn { GtkWidget* box; GtkWidget* reveal; };
+        g_object_ref(tab->tab_box);
+        g_object_ref(tab_reveal);
+        g_idle_add(+[](gpointer d) -> gboolean {  // after the first layout at zero width: slide and fade together
+            auto* r = static_cast<RevealIn*>(d);
+            gtk_revealer_set_reveal_child(reinterpret_cast<GtkRevealer*>(r->reveal), 1);
+            gtk_style_context_remove_class(gtk_widget_get_style_context(r->box), "tab-new");
+            g_object_unref(r->reveal);
+            g_object_unref(r->box);
+            delete r;
             return 0;
-        }, tab->tab_box);
+        }, new RevealIn{tab->tab_box, tab_reveal});
     }
 
     BrowserTab* raw = tab.get();
@@ -4550,13 +4584,30 @@ std::vector<std::string> BrowserApp::all_open_urls() const {
 gboolean BrowserApp::on_window_bar_press(GtkWidget* w, GdkEvent* ev, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     guint button = 0; gdk_event_get_button(ev, &button);
-    if (button != 1 || !app->win_row_ || !gtk_widget_get_visible(app->win_row_)) return 0;
+    if (button != 1) return 0;
     double rx = 0, ry = 0; gdk_event_get_root_coords(ev, &rx, &ry);
     int ox = 0, oy = 0; gdk_window_get_origin(gtk_widget_get_window(w), &ox, &oy);
+    auto* win = reinterpret_cast<GtkWindow*>(w);
+    // Undecorated window: a press within 6px of an edge or corner resizes it. Only presses that reach the
+    // toplevel count (chrome gaps, the win-row); the WebKit view and buttons keep their own presses.
+    if (!gtk_window_is_maximized(win) && !app->is_window_fullscreen_ && !app->is_html_fullscreen_ &&
+        gdk_event_get_event_type(ev) != GDK_2BUTTON_PRESS) {
+        GtkAllocation wa{}; gtk_widget_get_allocation(w, &wa);
+        constexpr double kGrip = 6;
+        const double px = rx - ox, py = ry - oy;
+        const bool l = px < kGrip, r = px >= wa.width - kGrip, t = py < kGrip, b = py >= wa.height - kGrip;
+        if (l || r || t || b) {
+            const gint edge = t ? (l ? GDK_WINDOW_EDGE_NORTH_WEST : r ? GDK_WINDOW_EDGE_NORTH_EAST : GDK_WINDOW_EDGE_NORTH)
+                            : b ? (l ? GDK_WINDOW_EDGE_SOUTH_WEST : r ? GDK_WINDOW_EDGE_SOUTH_EAST : GDK_WINDOW_EDGE_SOUTH)
+                                : (l ? GDK_WINDOW_EDGE_WEST : GDK_WINDOW_EDGE_EAST);
+            gtk_window_begin_resize_drag(win, edge, 1, static_cast<int>(rx), static_cast<int>(ry), gdk_event_get_time(ev));
+            return 1;
+        }
+    }
+    if (!app->win_row_ || !gtk_widget_get_visible(app->win_row_)) return 0;
     GtkAllocation a{}; gtk_widget_get_allocation(app->win_row_, &a);
     const double y = ry - oy;
     if (y < a.y || y >= a.y + a.height) return 0;
-    auto* win = reinterpret_cast<GtkWindow*>(w);
     if (gdk_event_get_event_type(ev) == GDK_2BUTTON_PRESS) {
         if (gtk_window_is_maximized(win)) gtk_window_unmaximize(win); else gtk_window_maximize(win);
         return 1;
@@ -5208,8 +5259,12 @@ void BrowserApp::on_url_changed(GtkEntry* entry, gpointer data) {
 
 void BrowserApp::url_suggest_hide() {
     url_suggest_sel_ = -1;
-    if (url_suggest_pop_ && gtk_widget_is_visible(url_suggest_pop_)) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+    if (!url_suggest_pop_ || !gtk_widget_is_visible(url_suggest_pop_)) return;
+    if (suggest_animated()) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+    else gtk_widget_hide(url_suggest_pop_);  // no popover transition
 }
+
+bool BrowserApp::suggest_animated() const { return config_.suggestion_animation_enabled && animations_enabled(); }
 
 void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows) {
     if (!url_suggest_pop_ || !url_suggest_box_) return;
@@ -5262,8 +5317,31 @@ void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows) {
     // As wide as the entry (popover padding 4px + border 1px on each side, see build_theme_css).
     const gint w = gtk_widget_get_allocated_width(url_entry_);
     gtk_widget_set_size_request(url_suggest_box_, w > 260 ? w - 10 : 250, -1);
+    // Animated (setting on, motion allowed): rows start see-through (.suggest-new) and fade in over 160ms once
+    // the class drops after the first frame; the popover itself uses GTK's popup transition. Otherwise instant.
+    const bool animate = suggest_animated();
+    if (animate) {
+        GList* rows_now = gtk_container_get_children(reinterpret_cast<GtkContainer*>(url_suggest_box_));
+        for (GList* l = rows_now; l; l = l->next)
+            gtk_style_context_add_class(gtk_widget_get_style_context(static_cast<GtkWidget*>(l->data)), "suggest-new");
+        g_list_free(rows_now);
+    }
     gtk_widget_show_all(url_suggest_box_);
-    gtk_popover_popup(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+    if (animate) {
+        gtk_popover_popup(reinterpret_cast<GtkPopover*>(url_suggest_pop_));
+        g_object_ref(url_suggest_box_);
+        g_idle_add(+[](gpointer d) -> gboolean {
+            auto* box = static_cast<GtkWidget*>(d);
+            GList* rows_now = gtk_container_get_children(reinterpret_cast<GtkContainer*>(box));
+            for (GList* l = rows_now; l; l = l->next)
+                gtk_style_context_remove_class(gtk_widget_get_style_context(static_cast<GtkWidget*>(l->data)), "suggest-new");
+            g_list_free(rows_now);
+            g_object_unref(box);
+            return 0;
+        }, url_suggest_box_);
+    } else {
+        gtk_widget_show(url_suggest_pop_);
+    }
 }
 
 void BrowserApp::url_suggest_select(int index) {
@@ -5548,6 +5626,12 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("HOME PROGRESS AND BADGES -> ") + (app->config_.engagement_badges_enabled ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_suganim:",0)==0) {
+        app->config_.suggestion_animation_enabled=msg.substr(12)=="1";app->config_.save();
+        app->apply_theme_css();  // the suggestion-row fade lives in the theme CSS
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
+        app->show_status_toast(std::string("ANIMATE SUGGESTIONS -> ") + (app->config_.suggestion_animation_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_winbtn:",0)==0) {
         app->config_.linux_window_buttons=msg.substr(11)=="1";app->config_.save();
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)

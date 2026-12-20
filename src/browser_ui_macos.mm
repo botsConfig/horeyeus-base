@@ -1579,6 +1579,10 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 // that session ended on this window's own strip (then the tab was only reordered).
 @property (nonatomic, strong) WKWebView* dragView;
 @property (nonatomic, assign) BOOL dragDroppedHere;
+// New-tab animation: the tab created last and when (rebuildTabStrip grows its pill in over 180ms; a rebuild
+// during that time continues the motion from where it is). Not set for the first tab or under reduced motion.
+@property (nonatomic, weak) WKWebView* animateInView;
+@property (nonatomic, assign) NSTimeInterval animateInStart;
 - (void)trackTabPress:(NSButton*)button event:(NSEvent*)down;
 - (BOOL)acceptTabDrop:(id<NSDraggingInfo>)info;
 @end
@@ -1592,6 +1596,20 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     id t = self.target;
     if ([t isKindOfClass:[HoreyeusBaseMacController class]]) [(HoreyeusBaseMacController*)t trackTabPress:self event:event];
     else [super mouseDown:event];
+}
+@end
+
+// Address field: reports focus as soon as it is gained (click or Cmd+L), so the box shows its accent
+// border before the first keystroke. Blur is still reported by controlTextDidEndEditing:.
+@interface HoreyeusUrlCombo : NSComboBox
+@property (nonatomic, copy) void (^onFocus)(BOOL focused);
+@end
+
+@implementation HoreyeusUrlCombo
+- (BOOL)becomeFirstResponder {
+    const BOOL ok = [super becomeFirstResponder];
+    if (ok && self.onFocus) self.onFocus(YES);
+    return ok;
 }
 @end
 
@@ -1867,6 +1885,43 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     [plus.widthAnchor constraintEqualToConstant:44].active = YES;
     [plus.heightAnchor constraintEqualToConstant:44].active = YES;
     [strip addArrangedSubview:plus];
+
+    // A newly created tab grows to its width while fading in (180ms). The pill sits at its index from the
+    // start, so drag slots and clicks stay right; the temporary width constraint is removed at the end.
+    WKWebView* animWv = self.animateInView;
+    if (animWv) {
+        const NSTimeInterval kDur = 0.18;
+        const NSTimeInterval el = [NSDate timeIntervalSinceReferenceDate] - self.animateInStart;
+        NSUInteger idx = NSNotFound;
+        for (size_t i = 0; i < impl->tabs.size(); ++i)
+            if (impl->tabs[i] == animWv) { idx = static_cast<NSUInteger>(i); break; }
+        if (el < 0 || el >= kDur || idx == NSNotFound || idx >= strip.arrangedSubviews.count) {
+            self.animateInView = nil;
+        } else {
+            NSView* pill = strip.arrangedSubviews[idx];
+            [strip layoutSubtreeIfNeeded];
+            const CGFloat target = NSWidth(pill.frame);
+            if (target > 1) {
+                const double t = el / kDur;
+                const double from = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);  // where an earlier rebuild left it
+                NSLayoutConstraint* w = [pill.widthAnchor constraintEqualToConstant:target * from];
+                w.priority = NSLayoutPriorityRequired - 1;  // the pill's own content minimum still wins
+                w.active = YES;
+                pill.alphaValue = from;
+                [strip layoutSubtreeIfNeeded];
+                [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context) {
+                    context.duration = kDur - el;
+                    context.allowsImplicitAnimation = YES;
+                    w.animator.constant = target;
+                    pill.animator.alphaValue = 1.0;
+                    [strip layoutSubtreeIfNeeded];
+                } completionHandler:^{
+                    w.active = NO;  // back to the pill's own sizing (the same width)
+                    pill.alphaValue = 1.0;
+                }];
+            }
+        }
+    }
 }
 
 - (void)selectTabAtIndex:(NSInteger)idx {
@@ -2132,6 +2187,11 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     self.impl->tab_tor.push_back(useTor);
     self.impl->pending_tor_urls.push_back("");
     self.impl->tab_goudp.push_back(nil);
+    // Animate every tab but the first one (the start-up tab) unless the user asked macOS to reduce motion.
+    if (self.impl->tabs.size() > 1 && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.animateInView = wv;
+        self.animateInStart = [NSDate timeIntervalSinceReferenceDate];
+    }
     [self rebuildTabStrip];
 
     const std::string first = urlStr ? std::string(urlStr.UTF8String ?: "") : std::string("horeyeus://home/");
@@ -2619,6 +2679,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         self.impl->config.strip_tracking_params=msg.substr(15)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_engage:",0)==0) {
         self.impl->config.engagement_badges_enabled=msg.substr(11)=="1";self.impl->config.save();
+    } else if(msg.rfind("cfg_suganim:",0)==0) {
+        self.impl->config.suggestion_animation_enabled=msg.substr(12)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_tor_port:",0)==0) {
         try{int port=std::stoi(msg.substr(13));if(port>0&&port<=65535){self.impl->config.tor_socks_port=port;self.impl->config.save();}}catch(...) {}
     } else if(msg.rfind("cfg_vim_mode:",0)==0) {
@@ -2829,7 +2891,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         addBtn(@"arrow.right", @"Forward", @"\xE2\x86\x92", @selector(onFwd:));
         addBtn(@"arrow.clockwise", @"Reload", @"\xE2\x86\xBB", @selector(onReload:));
         addBtn(@"house", @"Home", @"\xE2\x8C\x82", @selector(onHome:));
-        NSComboBox* urlField = [[NSComboBox alloc] initWithFrame:NSZeroRect];
+        HoreyeusUrlCombo* urlField = [[HoreyeusUrlCombo alloc] initWithFrame:NSZeroRect];
+        urlField.onFocus = ^(BOOL focused) {  // ctrl is a static local: referenced, not captured
+            if (ctrl.impl) ctrl.impl->apply_url_box_style(focused);
+        };
         urlField.usesDataSource = NO;
         urlField.completes = NO;
         urlField.hasVerticalScroller = NO;
@@ -2882,6 +2947,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                 [bar setVisibilityPriority:prio[i] forView:bb[i]];
             [urlBox setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
                                              forOrientation:NSLayoutConstraintOrientationHorizontal];
+            // urlBox has no intrinsic width; the combo inside does, so it must give way too, and the box
+            // must not hug, or the field would keep its width and the stack view would drop buttons first.
+            [urlBox setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+            [urlField setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                               forOrientation:NSLayoutConstraintOrientationHorizontal];
             [urlBox.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
         }
         impl_->apply_corner_style();
