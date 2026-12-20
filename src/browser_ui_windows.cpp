@@ -102,6 +102,7 @@ constexpr int kIdBookmark = 1019;
 constexpr int kIdPrivacy = 1020;
 constexpr int kIdCmdBtn = 1021;
 constexpr int kIdTabBar = 1022;
+constexpr int kIdAiBtn = 1090;         // Prowseir AI button on the homebar
 constexpr int kIdExt = 1023;            // puzzle-piece button: installed extensions with on/off rows
 constexpr int kIdMenuNewTab = 2001;
 constexpr int kIdMenuDl = 2002;
@@ -380,6 +381,7 @@ struct BrowserApp::Impl {
         std::vector<int> out;
         if (homebar_fit_tier >= 1) out.insert(out.end(), {kIdShare, kIdSec});
         if (homebar_fit_tier >= 2) out.insert(out.end(), {kIdFwd, kIdDl, kIdCmdBtn, kIdExt});
+        if (homebar_fit_tier >= 3) out.push_back(kIdAiBtn);
         if (homebar_fit_tier >= 3) out.insert(out.end(), {kIdHome, kIdBookmark, kIdPrivacy});
         return out;
     }
@@ -695,7 +697,7 @@ struct BrowserApp::Impl {
                                      {kIdDl, L"\xE896", L"\x2193", L"DL"}, {kIdShare, L"\xE72D", L"\x2197", L"SH"},
                                      {kIdTheme, L"\xE713", L"\x2699", L"SET"}, {kIdMenu, L"\xE712", L"\x22EE", L"..."},
                                      {kIdBookmark, L"\xE734", L"\x2606", L"*"}, {kIdPrivacy, L"\xEA18", L"\x2625", L"Priv"},
-                                     {kIdExt, L"\xEA86", L"\x29C9", L"Ext"}};
+                                     {kIdExt, L"\xEA86", L"\x29C9", L"Ext"}, {kIdAiBtn, L"\xE8BD", L"\x2726", L"AI"}};
             for (const IconBtn& ib : icons) {
                 const wchar_t* g = icons_fluent ? ib.fluent : ib.legacy;
                 if (has_glyph(g)) btn_glyph[ib.id] = g;
@@ -715,7 +717,7 @@ struct BrowserApp::Impl {
         }
         if (hwnd) {
             for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy,
-                           kIdCmdBtn, kIdExt, kIdTheme, kIdMenu, kIdToast, kIdCmd, kIdRunCmd}) {
+                           kIdCmdBtn, kIdExt, kIdAiBtn, kIdTheme, kIdMenu, kIdToast, kIdCmd, kIdRunCmd}) {
                 HWND c = GetDlgItem(hwnd, id);
                 if (c) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(id == kIdUrl ? url_font : ((id == kIdCmd || id == kIdToast) ? mono_font : bold_font)), TRUE);
             }
@@ -731,7 +733,7 @@ struct BrowserApp::Impl {
             InvalidateRect(hwnd, nullptr, TRUE);
             if (tabbar) InvalidateRect(tabbar, nullptr, FALSE);
             for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy, kIdCmdBtn,
-                           kIdExt, kIdTheme, kIdMenu, kIdRunCmd}) {
+                           kIdExt, kIdAiBtn, kIdTheme, kIdMenu, kIdRunCmd}) {
                 if (HWND c = GetDlgItem(hwnd, id)) InvalidateRect(c, nullptr, TRUE);
             }
         }
@@ -1156,7 +1158,7 @@ struct BrowserApp::Impl {
         int w = rc.right - rc.left, h = rc.bottom - rc.top;
         int show_chrome = is_fullscreen ? SW_HIDE : SW_SHOW;
         for (int id : {kIdTabBar, kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy,
-                       kIdCmdBtn, kIdExt, kIdTheme, kIdMenu, kIdToast}) {
+                       kIdCmdBtn, kIdExt, kIdAiBtn, kIdTheme, kIdMenu, kIdToast}) {
             if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, show_chrome);
         }
         int show_cmd = (!is_fullscreen && config.vim_mode_enabled) ? SW_SHOW : SW_HIDE;
@@ -1191,7 +1193,7 @@ struct BrowserApp::Impl {
         placeL(kIdSec, px(92));
         int xr = w - px(6);
         auto placeR = [&](int id, int bw) { if (fit_off(id)) return; xr -= bw; MoveWindow(GetDlgItem(hwnd, id), xr, by, bw, btn_h, TRUE); xr -= gap; };
-        placeR(kIdMenu, px(44)); placeR(kIdExt, px(44)); placeR(kIdTheme, px(44)); placeR(kIdCmdBtn, px(44)); placeR(kIdPrivacy, px(64));
+        placeR(kIdMenu, px(44)); placeR(kIdExt, px(44)); placeR(kIdAiBtn, px(44)); placeR(kIdTheme, px(44)); placeR(kIdCmdBtn, px(44)); placeR(kIdPrivacy, px(64));
         placeR(kIdShare, px(44)); placeR(kIdDl, px(44)); placeR(kIdBookmark, px(44));
         url_outer = RECT{x, uby, std::max(x + px(100), xr), uby + url_h};
         const int eh = std::min(url_text_h, url_h - 4);
@@ -2244,7 +2246,7 @@ struct BrowserApp::Impl {
         HFONT font = bold_font;
         std::wstring label = buf;
         const bool icon_btn = id == kIdBack || id == kIdFwd || id == kIdReload || id == kIdHome || id == kIdBookmark ||
-                              id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu || id == kIdPrivacy || id == kIdExt;
+                              id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu || id == kIdPrivacy || id == kIdExt || id == kIdAiBtn;
         if (icon_btn) {
             auto fb = btn_fallback.find(id);
             if (fb != btn_fallback.end()) {
@@ -2626,6 +2628,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdReload && impl->wv()) impl->wv()->Reload();
             else if (id == kIdHome) impl->navigate(impl->config.homepage);
             else if (id == kIdBookmark) impl->toggle_bookmark();
+            else if (id == kIdAiBtn) impl->open_page("horeyeus://ai/");
             else if (id == kIdPrivacy) impl->navigate("horeyeus://settings/?tab=privacy");
             else if (id == kIdCmdBtn) { if (impl->config.vim_mode_enabled) SetFocus(impl->cmd_edit); }
             else if (id == kIdDl) impl->navigate("horeyeus://downloads/");
@@ -2800,6 +2803,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     mkBtn(kIdBookmark, L"\x2606"); mkBtn(kIdDl, L"\x2193"); mkBtn(kIdShare, L"\x2197");
     mkBtn(kIdCmdBtn, L":"); mkBtn(kIdTheme, L"\x2699"); mkBtn(kIdMenu, L"\x22EE"); mkBtn(kIdRunCmd, L"Run");
     mkBtn(kIdExt, L"Ext");
+    mkBtn(kIdAiBtn, L"AI");
     CreateWindowW(L"STATIC", L"LOCAL", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 60, 28,
                   impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdSec)), wc.hInstance, nullptr);
     CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 100, 28,

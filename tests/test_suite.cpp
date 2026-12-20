@@ -3186,7 +3186,7 @@ static int run_ai_local_setup_tests() {
     };
     auto wait_idle = [&](ai::AiService& svc) {
         for (int i = 0; i < 100; ++i) {
-            if (svc.status_json(false).find("\"active\":true") == std::string::npos) return;
+            if (svc.status_json(horeyeus::UserConfig{}, false).find("\"active\":true") == std::string::npos) return;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
     };
@@ -3212,7 +3212,7 @@ static int run_ai_local_setup_tests() {
         if (svc.local_choice(s).ok) {
             svc.download_model();
             wait_idle(svc);
-            CHECK(pulls == 0 && svc.status_json(false).find("not installed") != std::string::npos, "a missing Ollama is reported, no download");
+            CHECK(pulls == 0 && svc.status_json(horeyeus::UserConfig{}, false).find("not installed") != std::string::npos, "a missing Ollama is reported, no download");
         }
     }
     fs::remove_all(base, ec);

@@ -2438,6 +2438,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 }
 - (void)onJs:(id)sender { self.impl->execute_command("js"); }
 - (void)onSettings:(id)sender { self.impl->navigate("horeyeus://settings/"); }
+- (void)onAi:(id)sender { [self openPageTab:@"horeyeus://ai/" reusing:@[@"horeyeus://ai"]]; }
 - (void)onThemes:(id)sender { self.impl->navigate("horeyeus://settings/?tab=themes"); }
 - (void)onExtensions:(id)sender { self.impl->navigate("horeyeus://extensions/"); }
 - (void)onReskin:(NSMenuItem*)sender {
@@ -3005,6 +3006,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->downloads_btn.hidden = YES;               // shown once a download exists (update_toolbar_state)
         addBtn(@"plus", @"New tab", @"+", @selector(onNewTab:));
         addBtn(@"puzzlepiece", @"Extensions", @"Ext", @selector(onExtensionsMenu:));
+        addBtn(@"sparkles", @"Prowseir AI", @"AI", @selector(onAi:));
         addBtn(@"gearshape", @"Settings", @"\xE2\x9A\x99", @selector(onSettings:));
         addBtn(@"ellipsis", @"Menu", @"\xE2\x8B\xAE", @selector(onMenu:));
         // Narrow windows: the stack view detaches the least-used buttons first (they stay in the ⋮ menu).
