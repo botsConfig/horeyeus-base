@@ -2886,8 +2886,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         }
         impl_->apply_corner_style();
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent*(NSEvent* e) {
-            const NSEventModifierFlags mods = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-            if (mods == NSEventModifierFlagCommand && [e.charactersIgnoringModifiers isEqualToString:@"t"]) {
+            const NSEventModifierFlags mods = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
+            if (mods == NSEventModifierFlagCommand && [e.charactersIgnoringModifiers caseInsensitiveCompare:@"t"] == NSOrderedSame) {
                 [NSApp sendAction:@selector(onNewTab:) to:ctrl from:nil];
                 return nil;
             }
