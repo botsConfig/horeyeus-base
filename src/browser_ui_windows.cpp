@@ -24,6 +24,7 @@
 #include "builtin_pages.hpp"
 #include "extensions_manager.hpp"
 #include "js_payloads.hpp"
+#include "page_messages.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
@@ -1234,16 +1235,49 @@ struct BrowserApp::Impl {
     }
 
     // ==================== COMMANDS AND RESKINS ====================
+    // Addresses of the open web tabs, for "save browsing data" (none while Tor mode is on, same as Linux).
+    std::vector<std::string> open_urls() const {
+        std::vector<std::string> urls;
+        for (const auto& t : tabs) if (!config.tor_whole_browser && !t->goudp_view && !t->url.empty()) urls.push_back(t->url);
+        return urls;
+    }
+
+    // Deletes all cookies, or only those of known tracker domains.
+    void clear_cookies(bool trackers_only) {
+        ComPtr<ICoreWebView2_2> w2;
+        ComPtr<ICoreWebView2CookieManager> jar;
+        if (!page_wv() || FAILED(page_wv()->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&jar)) || !jar) return;
+        if (!trackers_only) { jar->DeleteAllCookies(); return; }
+        jar->GetCookies(L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
+            [jar](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
+                UINT n = 0;
+                if (FAILED(hr) || !list || FAILED(list->get_Count(&n))) return S_OK;
+                for (UINT i = 0; i < n; ++i) {
+                    ComPtr<ICoreWebView2Cookie> c;
+                    if (FAILED(list->GetValueAtIndex(i, &c)) || !c) continue;
+                    LPWSTR domain = nullptr, name = nullptr;
+                    c->get_Domain(&domain);
+                    c->get_Name(&name);
+                    if (PrivacyManager::is_tracker_cookie(domain ? to_utf8(domain) : "", name ? to_utf8(name) : "")) jar->DeleteCookie(c.Get());
+                    CoTaskMemFree(domain);
+                    CoTaskMemFree(name);
+                }
+                return S_OK;
+            }).Get());
+    }
+
     void execute_command(const std::string& raw) {
         std::string cmd = raw;
         while (!cmd.empty() && (cmd.front() == ':' || std::isspace(static_cast<unsigned char>(cmd.front())))) cmd.erase(cmd.begin());
         if (cmd == "q" || cmd == "quit") DestroyWindow(hwnd);
-        else if (cmd == "s") privacy.save_all_browsing_data({cur_url()}, [this](const std::string& st) { set_toast(st); });
+        else if (cmd == "s") privacy.save_all_browsing_data(open_urls(), [this](const std::string& st) { set_toast(st); });
         else if (cmd == "rt") {
             if (page_wv()) page_wv()->ExecuteScript(to_wide(kStripDomTrackersScript).c_str(), nullptr);
+            clear_cookies(true);
             privacy.remove_trackers({}, [this](const std::string& st) { set_toast(st); });
         } else if (cmd == "rc") {
             if (page_wv()) page_wv()->ExecuteScript(to_wide(kClearDocCookiesScript).c_str(), nullptr);
+            clear_cookies(false);  // the page script above cannot see HttpOnly cookies
             privacy.remove_all_cookies({}, [this](const std::string& st) { set_toast(st); });
         } else if (cmd == "isolate" || cmd == "iso") {
             config.isolate_tabs = !config.isolate_tabs;
@@ -1286,7 +1320,17 @@ struct BrowserApp::Impl {
         else if (cmd == "bms") navigate("horeyeus://bookmarks/");
         else if (cmd == "home") navigate(config.homepage);
         else if (cmd == "settings") navigate("horeyeus://settings/");
-        else if (cmd == "c") privacy.purge_cache_now();
+        else if (cmd == "c") {
+            ComPtr<ICoreWebView2_13> w13;
+            ComPtr<ICoreWebView2Profile> profile;
+            ComPtr<ICoreWebView2Profile2> p2;
+            if (page_wv() && SUCCEEDED(page_wv()->QueryInterface(IID_PPV_ARGS(&w13))) && w13 && SUCCEEDED(w13->get_Profile(&profile)) && profile &&
+                SUCCEEDED(profile.As(&p2)) && p2)
+                p2->ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+                                      Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>([](HRESULT) -> HRESULT { return S_OK; }).Get());
+            privacy.purge_cache_now();
+            set_toast("CACHE PURGED NOW (all cache also auto-deletes on close).");
+        }
         else if (cmd == "devtools") {if(wv())wv()->OpenDevToolsWindow();}
         else if (cmd == "cleantrack") {config.strip_tracking_params=!config.strip_tracking_params;config.save();}
         else if (cmd.rfind("tortab",0)==0) {config.tor_whole_browser=true;set_toast("Tor blocked (fail-closed): SOCKS routing unavailable");}
@@ -1384,6 +1428,7 @@ struct BrowserApp::Impl {
         if(msg=="tor_retry") {set_toast("Tor still blocked: no verified per-view SOCKS routing in this build");return;}
         if(msg=="tor_direct") {config.tor_whole_browser=false;auto target=tab->pending_tor_url;tab->pending_tor_url.clear();if(!target.empty())navigate(target);return;}
         if(msg=="devtools" || msg=="cfg_devtools") {if(wv())wv()->OpenDevToolsWindow();return;}
+        if(trusted && !page_messages::data_command(msg).empty()) {execute_command(page_messages::data_command(msg));return;}
         if(msg=="share_url") {copy_text_win32(hwnd,cur_url());set_toast("SHARE LINK COPIED -> "+cur_url());return;}
         if(msg=="dl_clear_done:") {downloads.clear();layout();navigate("horeyeus://downloads/");return;}
         if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate("horeyeus://settings/?tab=privacy");return;}

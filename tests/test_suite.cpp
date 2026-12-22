@@ -18,6 +18,8 @@
 #include "../src/corner_style.hpp"
 #include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
+#include "../src/page_messages.hpp"
+#include "../src/community_pages.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
 #include "../src/tab_drag.hpp"
@@ -30,6 +32,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -331,7 +334,72 @@ int main(int argc, char** argv) {
                   "Toolbar controls become pills when round and rectangles when square");
         }
 
-        // ==================== REBINDABLE SHORTCUTS ====================
+        // ==================== PAGE MESSAGES ====================
+    {
+        // Every button must post a name that is on the shared list, and every port must handle its names.
+        namespace pmsg = horeyeus::page_messages;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_page_messages";
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        horeyeus::UserConfig cfg;
+        horeyeus::BookmarkManager bm;
+        bm.init((dir / "bookmarks.txt").string());
+        bm.add_or_update_page("https://example.com/", "Example");
+        horeyeus::ExtensionsManager em;
+        em.init((dir / "extensions").string());
+        horeyeus::HoreyeusExtension ext;
+        ext.id = "one"; ext.name = "One"; ext.enabled = true; ext.dock_icon = "star"; ext.dock_actions = {{"go", "Go"}};
+        em.install_or_update(ext);
+        horeyeus::PrivacyManager pm;
+        pm.init_directories((dir / "privacy").string());
+        pm.save_site_data("saved.example", "{}");
+        horeyeus::AccountSession in;
+        in.username = "user"; in.token = "tok";
+        const horeyeus::AccountSession anon;
+        const std::vector<horeyeus::DownloadItemInfo> dls = {{1, "a.zip", "https://example.org/a.zip", "a.zip", "downloading", 0.5, 10}};
+        const std::vector<horeyeus::VaultEntry> vault = {horeyeus::VaultEntry{}};
+        const std::vector<horeyeus::passkeys::PasskeyEntry> keys = {horeyeus::passkeys::PasskeyEntry{}};
+        std::vector<std::string> pages = {
+            horeyeus::build_home_page_html(bm, cfg, &pm, in, &em.all()), horeyeus::build_bookmarks_page_html(bm, cfg),
+            horeyeus::build_downloads_page_html(dls, cfg), horeyeus::build_history_page_html({"https://example.com/"}, cfg),
+            horeyeus::build_account_page_html(in, cfg), horeyeus::build_account_page_html(anon, cfg),
+            horeyeus::build_settings_page_html(cfg, em, "general", &pm, in, true), horeyeus::build_settings_page_html(cfg, em),
+            horeyeus::build_reskins_page_html(cfg, false), horeyeus::build_reskins_page_html(cfg, true),
+            horeyeus::build_notes_page_html(cfg), horeyeus::build_tor_blocked_page_html(cfg),
+            horeyeus::build_passkeys_page_html(keys, cfg, ""),
+            horeyeus::build_passwords_page_html(false, false, {}, cfg, ""), horeyeus::build_passwords_page_html(true, false, {}, cfg, ""),
+            horeyeus::build_passwords_page_html(true, true, vault, cfg, ""),
+            horeyeus::build_market_page_html(cfg), horeyeus::build_forum_page_html(cfg, in)};
+        size_t seen = 0;
+        for (const auto& pg : pages)
+            for (const auto& name : pmsg::posted_by(pg)) {
+                ++seen;
+                CHECK(pmsg::find(name), "A built-in page posts '" + name + "', which no port handles");
+            }
+        CHECK(seen > 60, "The page message scan finds the buttons (" + std::to_string(seen) + ")");
+        CHECK(pmsg::data_command("clear_cookies") == "rc" && pmsg::data_command("cfg_theme:x").empty(),
+              "Delete-browsing-data buttons map to browser commands");
+        const fs::path src = fs::path(__FILE__).parent_path().parent_path() / "src";
+        const std::pair<const char*, unsigned> ports[] = {{"browser_ui.cpp", pmsg::kLinux}, {"browser_ui_macos.mm", pmsg::kMac},
+                                                          {"browser_ui_windows.cpp", pmsg::kWindows}};
+        for (const auto& [file, bit] : ports) {
+            std::ifstream in_file(src / file);
+            if (!in_file) continue;  // built outside the checkout
+            std::stringstream text;
+            text << in_file.rdbuf();
+            const std::string code = text.str();
+            for (const auto& m : pmsg::all()) {
+                if (!(m.ports & bit)) continue;
+                const bool by_command = !pmsg::data_command(m.name).empty() && code.find("page_messages::data_command(") != std::string::npos;
+                const bool vault_msg = std::string(m.name).rfind("vault_", 0) == 0 && code.find("\"vault_\"") != std::string::npos;
+                CHECK(by_command || vault_msg || code.find("\"" + std::string(m.name) + "\"") != std::string::npos,
+                      std::string(file) + " does not handle the page message '" + m.name + "'");
+            }
+        }
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== REBINDABLE SHORTCUTS ====================
         // Rebindable shortcuts (keybinds.hpp): canonical form, display, several per action, conflicts, taps.
         {
             namespace kb = horeyeus::keybinds;

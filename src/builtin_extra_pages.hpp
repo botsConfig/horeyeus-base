@@ -84,7 +84,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; auto-refresh or inspect paths below</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_downloads')\">Clear finished</button></div></header>"
+        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('dl_clear_done:')\">Clear finished</button></div></header>"
         << "<section class=\"card\"><h2>Session downloads (" << downloads.size() << ")</h2>";
 
     if (downloads.empty()) {
@@ -107,7 +107,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
                 << "<div class=\"pbar\"><div class=\"pfill\" style=\"width:" << pct << "%\"></div></div>"
                 << "</div><div class=\"actions\">";
             if (d.status == "downloading") {
-                out << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('cancel_download:" << d.id << "')\">Cancel</button>";
+                out << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('dl_cancel:" << d.id << "')\">Cancel</button>";
             }
             if (!d.dest_path.empty()) {
                 out << "<button type=\"button\" class=\"btn\" data-path=\"" << extra_html_escape(d.dest_path)
@@ -140,7 +140,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; the cache is always deleted on close</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved sites</a>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_history')\">Clear history</button></div></header>"
+        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('history_clear:')\">Clear history</button></div></header>"
         << "<section class=\"card\"><div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"hist-q\" type=\"search\" placeholder=\"Filter session history URLs...\" oninput=\"filterHist()\">"
         << "<span class=\"badge\" id=\"hist-cnt\">" << history_urls.size() << " entries</span></div>";
@@ -189,7 +189,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "setStatus('Connecting to Prowseir server...',true);"
         << "try{const res=await fetch(AUTH_API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,username:u,password:p})});"
         << "const data=await res.json();if(!res.ok||!data.token){setStatus((data&&data.error)||'Authentication failed.',false);return;}"
-        << "post('account_save:'+JSON.stringify({username:data.user.username,token:data.token,karma:Number(data.user.karma||0),api_origin:" << ExtensionsManager::js_string_literal(origin) << "}));"
+        << "post('account_sync:'+JSON.stringify({username:data.user.username,token:data.token,karma:Number(data.user.karma||0),api_origin:" << ExtensionsManager::js_string_literal(origin) << "}));"
         << "setStatus('Signed in across browser, Extensions Store & Forum!',true);"
         << "setTimeout(()=>location.reload(),260);}catch(err){setStatus('Network error: '+(err&&err.message?err.message:err),false);}}"
         << "function signOutAccount(){post('account_signout:');setStatus('Signed out across browser.',true);setTimeout(()=>location.reload(),200);}"
@@ -252,15 +252,15 @@ inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) 
         for (const auto& site : pm->saved_sites()) {
             out << "<div class=\"row\" data-keywords=\"saved sites logins\"><div><span class=\"row-title\">" << extra_html_escape(site) << "</span>"
                 << "<span class=\"row-desc\">Cookies and local storage are kept across restarts</span></div>"
-                << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('forget_site:" << extra_html_escape(site)
+                << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('site_remove:" << extra_html_escape(site)
                 << "')\">Forget site</button></div>";
         }
-        out << "<div class=\"row\"><div></div><button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_saved_sites')\">Clear all saved sites</button></div>";
+        out << "<div class=\"row\"><div></div><button type=\"button\" class=\"btn btn-del\" onclick=\"post('site_clear_all:')\">Clear all saved sites</button></div>";
     }
     out << "<div class=\"row\" data-keywords=\"saved sites add host\"><div><span class=\"row-title\">Keep data for a site</span>"
         << "<span class=\"row-desc\">Type a host such as example.com</span></div><div class=\"row-ctl\">"
         << "<input id=\"save-host-in\" type=\"text\" placeholder=\"example.com\" style=\"width:220px\">"
-        << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"const v=document.getElementById('save-host-in').value.trim();if(v)post('save_site:'+v);\">Save site</button></div></div>"
+        << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"const v=document.getElementById('save-host-in').value.trim();if(v)post('site_save:'+v);\">Save site</button></div></div>"
         << "</div>";
     return out.str();
 }
