@@ -9,11 +9,14 @@
 
 #include "browser_ui.hpp"
 #include "builtin_pages.hpp"
+#include "community_api.hpp"
+#include "community_pages.hpp"
 #include "extensions_manager.hpp"
 #include "js_payloads.hpp"
 #include "page_messages.hpp"
 #include "passkeys.hpp"
 #include "platform.hpp"
+#include "port_common.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
@@ -957,6 +960,19 @@ struct BrowserApp::Impl {
     std::vector<bool> tab_isolated;
     std::vector<bool> tab_tor;
     std::vector<std::string> pending_tor_urls;
+    keybinds::Keymap keymap;
+    site_modes::Rules site_rules;
+    std::string kb_recording;                         // action whose new shortcut is being recorded
+    uint64_t next_download_id = 1;
+    std::vector<std::pair<uint64_t, WKDownload*>> active_downloads;
+    std::vector<std::string> closed_urls;             // reopen closed tab: normal tabs only, newest last
+    WKWebView* __weak last_web_view = nil;            // last website shown: target of the start page's extension buttons
+    NSHashTable<WKWebView*>* reader_views = [NSHashTable weakObjectsHashTable];
+    NSHashTable<WKWebView*>* muted_views = [NSHashTable weakObjectsHashTable];
+    NSView* split_pane = nil;                         // right half of the window in split screen, hidden otherwise
+    WKWebView* split_view = nil;                      // the tab shown there
+    NSSearchField* find_field = nil;
+    NSLayoutConstraint* find_h = nil;
     bool in_media_fs = false;
     bool vote_in_flight = false;  // one anonymous reskin vote request at a time
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
@@ -972,6 +988,8 @@ struct BrowserApp::Impl {
         account = load_account_session(UserConfig::data_root_dir());
         shared_store = [WKWebsiteDataStore nonPersistentDataStore];
         extensions.init(config.extensions_dir());
+        keymap.load(UserConfig::data_root_dir());
+        site_rules.load(UserConfig::data_root_dir());
         passkey_bridge = std::make_unique<passkeys::mac::MacPasskeyBridge>(
             [this](WKWebView* view) {
                 passkeys::mac::MacPasskeyBridge::Sender s;
@@ -1112,6 +1130,10 @@ struct BrowserApp::Impl {
         dispatch_async(dispatch_get_main_queue(), ^{ [toast_label setStringValue:ns ?: @""]; });
     }
 
+    void apply_popup_setting() {
+        for (WKWebView* wv : web_tabs()) wv.configuration.preferences.javaScriptCanOpenWindowsAutomatically = config.allow_popups ? YES : NO;
+    }
+
     void apply_scale() {
         for (WKWebView* wv : tabs) wv.pageZoom = config.ui_scale * config.default_zoom;
     }
@@ -1146,6 +1168,202 @@ struct BrowserApp::Impl {
     bool active_is_goudp() const {
         const size_t i = active_index();
         return i < tab_goudp.size() && tab_goudp[i] != nil;
+    }
+
+    // ==================== RUNNING EXTENSIONS, READER MODE, MUTE ====================
+    size_t index_of(WKWebView* wv) const {
+        return static_cast<size_t>(std::find(tabs.begin(), tabs.end(), wv) - tabs.begin());  // tabs.size() = not a tab
+    }
+
+    std::string active_url() const {
+        WKWebView* wv = active_view();
+        return wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
+    }
+
+    static bool is_web_view(WKWebView* wv) {
+        return [wv.URL.scheme isEqualToString:@"https"] || [wv.URL.scheme isEqualToString:@"http"];
+    }
+
+    static void run_js(WKWebView* wv, const std::string& js) {
+        NSString* code = [NSString stringWithUTF8String:js.c_str()];
+        if (wv && code) [wv evaluateJavaScript:code completionHandler:nil];
+    }
+
+    void run_extension_action(const std::string& payload) {
+        const port::ExtAction act = port::find_ext_action(payload, extensions.all());
+        if (!act.ext) {
+            if (!act.error.empty()) show_toast(act.error);
+            return;
+        }
+        WKWebView* target = is_web_view(active_view()) ? active_view() : last_web_view;
+        const size_t i = index_of(target);
+        if (!target || i >= tabs.size() || !is_web_view(target)) {
+            show_toast("Open a website first: " + act.ext->name + " works on web pages");
+            return;
+        }
+        if (i != active_index()) [tab_view selectTabViewItemAtIndex:static_cast<NSInteger>(i)];
+        run_js(target, act.script);
+        show_toast(act.ext->name + ": " + act.label);
+        if (refresh_tabs) refresh_tabs();
+    }
+
+    void toggle_reader_mode() {
+        WKWebView* wv = active_view();
+        if (!is_web_view(wv)) { show_toast("Reader mode works on websites."); return; }
+        const bool on = ![reader_views containsObject:wv];
+        if (on) [reader_views addObject:wv];
+        else [reader_views removeObject:wv];
+        run_js(wv, port::reader_mode_script(config.palette(), on));
+        show_toast(on ? "Reader mode on" : "Reader mode off");
+    }
+
+    // WKWebView has no public mute switch: this sets every player on the page, including ones added later.
+    static std::string mute_script(bool on) {
+        return std::string("(function(){try{var on=") + (on ? "true" : "false") +
+               ";window.__hyMuted=on;var f=function(){document.querySelectorAll('video,audio').forEach(function(m){m.muted=window.__hyMuted;});};f();"
+               "if(!window.__hyMuteHook){window.__hyMuteHook=1;document.addEventListener('play',function(e){if(window.__hyMuted&&e.target)e.target.muted=true;},true);}}catch(_){}})();";
+    }
+
+    void toggle_mute() {
+        WKWebView* wv = active_view();
+        if (!is_web_view(wv)) { show_toast("Open a website first to mute it."); return; }
+        const bool on = ![muted_views containsObject:wv];
+        if (on) [muted_views addObject:wv];
+        else [muted_views removeObject:wv];
+        run_js(wv, mute_script(on));
+        show_toast(on ? "Tab muted" : "Tab sound on");
+    }
+
+    // ==================== SPLIT SCREEN ====================
+    // The second tab's page moves into the right pane; its own slot in the tab view holds an empty view meanwhile.
+    void close_split() {
+        if (!split_view) return;
+        WKWebView* wv = split_view;
+        split_view = nil;
+        [wv removeFromSuperview];
+        const size_t i = index_of(wv);
+        if (i < tabs.size()) [tab_view tabViewItemAtIndex:static_cast<NSInteger>(i)].view = wv;
+        [split_pane setHidden:YES];
+    }
+
+    void toggle_split() {
+        if (split_view) { close_split(); show_toast("Split screen off"); return; }
+        if (!split_pane) return;
+        const size_t left = active_index();
+        if (tabs.size() < 2 && create_tab) {
+            create_tab("horeyeus://home/", false, false);
+            [tab_view selectTabViewItemAtIndex:static_cast<NSInteger>(left)];
+        }
+        const size_t right = left + 1 < tabs.size() ? left + 1 : left - 1;
+        if (tabs.size() < 2 || right >= tabs.size()) return;
+        WKWebView* wv = tabs[right];
+        [tab_view tabViewItemAtIndex:static_cast<NSInteger>(right)].view = [[NSView alloc] initWithFrame:NSZeroRect];
+        [wv removeFromSuperview];
+        wv.frame = split_pane.bounds;
+        wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [split_pane addSubview:wv];
+        [split_pane setHidden:NO];
+        split_view = wv;
+        NSSplitView* split = [split_pane.superview isKindOfClass:[NSSplitView class]] ? (NSSplitView*)split_pane.superview : nil;
+        [split adjustSubviews];
+        [split setPosition:split.bounds.size.width / 2 ofDividerAtIndex:0];
+        show_toast("Split screen on. Click the second tab to leave it.");
+        if (refresh_tabs) refresh_tabs();
+    }
+
+    // ==================== DOWNLOADS ====================
+    DownloadItemInfo* find_download(uint64_t id) {
+        for (auto& d : downloads) if (d.id == id) return &d;
+        return nullptr;
+    }
+
+    DownloadItemInfo* find_download(WKDownload* handle) {
+        for (const auto& a : active_downloads) if (a.second == handle) return find_download(a.first);
+        return nullptr;
+    }
+
+    // WebKit reports progress through NSProgress: read it when the list is drawn.
+    void refresh_download_progress() {
+        for (const auto& a : active_downloads) {
+            DownloadItemInfo* d = find_download(a.first);
+            if (!d) continue;
+            NSProgress* p = a.second.progress;
+            d->progress = std::clamp(p.fractionCompleted, 0.0, 1.0);
+            d->bytes = static_cast<uint64_t>(std::max<int64_t>(0, p.completedUnitCount));
+        }
+    }
+
+    void downloads_changed() {
+        update_toolbar_state();
+        for (WKWebView* wv : tabs)
+            if ([wv.URL.scheme isEqualToString:@"horeyeus"] && [wv.URL.host isEqualToString:@"downloads"]) [wv reload];
+    }
+
+    void cancel_download(const std::string& id) {
+        for (const auto& a : active_downloads) {
+            if (std::to_string(a.first) != id) continue;
+            if (DownloadItemInfo* d = find_download(a.first)) d->status = "canceled";
+            [a.second cancel:nil];
+            active_downloads.erase(std::remove_if(active_downloads.begin(), active_downloads.end(),
+                                                  [&](const auto& x) { return std::to_string(x.first) == id; }), active_downloads.end());
+            break;
+        }
+        downloads_changed();
+    }
+
+    // ==================== UPDATE CHECK ====================
+    void check_for_updates() {
+        show_toast("Checking for Prowseir updates...");
+        const std::string manifest = config.update_manifest_url;
+        auto guard = alive;
+        Impl* owner = this;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            const std::string result = port::run_update_check(manifest);
+            dispatch_async(dispatch_get_main_queue(), ^{ if (guard->load()) owner->show_toast(result); });
+        });
+    }
+
+    // ==================== ADDRESSES TYPED BY THE USER ====================
+    // A site's saved mode (isolated / Tor / standard) decides how it opens; a site never visited before and without a
+    // rule is asked about first. Links, history and bookmarks never ask (same rules as Linux).
+    void apply_site_mode(const std::string& mode, const std::string& url) {
+        const size_t i = active_index();
+        if ((mode == "iso" || mode == "tor") && i < tabs.size() && replace_view) {
+            tab_isolated[i] = true;
+            tab_tor[i] = mode == "tor";  // blocked on this port (fail-closed), never opened directly
+            replace_view(i, url);
+            if (refresh_tabs) refresh_tabs();
+        } else {
+            navigate(url);
+        }
+    }
+
+    void navigate_typed(const std::string& raw) {
+        const std::string url = normalize_input_url(raw, config);
+        const std::string host = is_goudp_url(url) ? std::string() : site_modes::host_of_url(url);
+        if (host.empty() || config.tor_whole_browser) { navigate(raw); return; }
+        const std::string mode = site_rules.mode_for(host);
+        if (!mode.empty()) { apply_site_mode(mode, url); return; }
+        if (!site_rules.ask || port::host_in_history(host, privacy.history())) { navigate(raw); return; }
+        NSAlert* ask = [[NSAlert alloc] init];
+        ask.messageText = [NSString stringWithUTF8String:("How should " + host + " open?").c_str()] ?: @"How should this site open?";
+        ask.informativeText = @"Your choice is saved for this site. Change it any time in Settings, Privacy.";
+        [ask addButtonWithTitle:@"Standard"];
+        [ask addButtonWithTitle:@"Isolated"];
+        [ask addButtonWithTitle:@"Tor"];
+        [ask addButtonWithTitle:@"Cancel"];
+        ask.showsSuppressionButton = YES;
+        ask.suppressionButton.title = @"Do not ask about new sites again";
+        auto guard = alive;
+        Impl* owner = this;
+        [ask beginSheetModalForWindow:window completionHandler:^(NSModalResponse r) {
+            if (!guard->load() || r < NSAlertFirstButtonReturn || r > NSAlertThirdButtonReturn) return;
+            const std::string picked = r == NSAlertFirstButtonReturn ? "std" : r == NSAlertSecondButtonReturn ? "iso" : "tor";
+            if (ask.suppressionButton.state == NSControlStateValueOn) owner->site_rules.ask = false;
+            owner->site_rules.set(host, picked);
+            owner->site_rules.save(UserConfig::data_root_dir());
+            owner->apply_site_mode(picked, url);
+        }];
     }
 
     std::function<void(size_t, const std::string&)> replace_view;  // see replaceViewAt:withUrl:
@@ -1244,7 +1462,7 @@ struct BrowserApp::Impl {
             return;
         }
         const std::string code = config.beta.apply_preset(id);
-        if (!code.empty()) config.import_shared_theme(code, true);
+        if (!code.empty() && config.theme_follows_reskin) config.import_shared_theme(code, true);  // keep colours the user picked
         if (id == "classic" && reskin::theme_is_reskin_theme(config)) config.set_theme_by_name("obsidian");
         config.save();
         sync_theme_to_tabs();
@@ -1373,6 +1591,16 @@ struct BrowserApp::Impl {
         else if (cmd == "tiso" || cmd.rfind("tiso ",0)==0) {if(create_tab)create_tab(cmd.size()>5?normalize_browser_input(cmd.substr(5),config):"horeyeus://home/",true,false);}
         else if (cmd == "tortab" || cmd.rfind("tortab ",0)==0) {if(create_tab)create_tab(cmd.size()>7?normalize_browser_input(cmd.substr(7),config):"horeyeus://home/",true,true);}
         else if (cmd == "cleantrack") {config.strip_tracking_params=!config.strip_tracking_params;config.save();}
+        else if (cmd == "popups") {
+            config.allow_popups = !config.allow_popups;
+            config.save();
+            apply_popup_setting();
+            show_toast(config.allow_popups ? "Pop-up windows allowed" : "Pop-up windows blocked");
+        }
+        else if (cmd == "split") toggle_split();
+        else if (cmd == "reader") toggle_reader_mode();
+        else if (cmd == "mute") toggle_mute();
+        else if (cmd == "update") check_for_updates();
         else if (cmd == "fs" || cmd == "fullscreen") { set_media_fullscreen(!in_media_fs); }
         else if (cmd == "autofs") { config.auto_fullscreen_videos = !config.auto_fullscreen_videos; config.save(); sync_theme_to_tabs(); show_toast(std::string("AUTO FULL-SCREEN VIDEOS -> ") + (config.auto_fullscreen_videos ? "ON" : "OFF")); }
         else if (cmd == "smoothmedia" || cmd == "smooth") { config.smooth_media_playback = !config.smooth_media_playback; config.save(); sync_theme_to_tabs(); show_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (config.smooth_media_playback ? "ON" : "OFF")); }
@@ -1385,12 +1613,14 @@ struct BrowserApp::Impl {
 // ==================== HOREYEUS:// SCHEME HANDLER ====================
 @interface HoreyeusBaseSchemeHandler : NSObject <WKURLSchemeHandler>
 @property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
+@property (nonatomic, strong) NSHashTable* waiting;  // market/forum requests still running; a stopped one must not be answered
 @end
 
 @implementation HoreyeusBaseSchemeHandler
 - (void)webView:(WKWebView*)webView startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
     std::string host = urlSchemeTask.request.URL.host ? std::string([urlSchemeTask.request.URL.host UTF8String]) : "home";
     std::string body, mime = "text/html";
+    if ([urlSchemeTask.request.URL.path hasPrefix:@"/__api/"]) { [self answerApiTask:urlSchemeTask]; return; }
     if (host == "settings" && urlSchemeTask.request.URL.absoluteString) {
         const std::string pick = horeyeus::ui_i18n::lang_from_uri(std::string([urlSchemeTask.request.URL.absoluteString UTF8String]));
         if (!pick.empty() && pick != self.impl->config.ui_language) { self.impl->config.ui_language = pick; self.impl->config.save(); }
@@ -1404,7 +1634,9 @@ struct BrowserApp::Impl {
     if (host == "logo") { body = horeyeus::load_logo_svg(); mime = "image/svg+xml"; }
     else if (host == "creator") { body = horeyeus::build_creator_arch_svg(self.impl->config.palette().fg); mime = "image/svg+xml"; }
     else if (host == "bookmarks") { body = horeyeus::build_bookmarks_page_html(self.impl->bookmarks, self.impl->config); }
-    else if (host == "downloads") { body = horeyeus::build_downloads_page_html(self.impl->downloads, self.impl->config); }
+    else if (host == "market") { body = horeyeus::build_market_page_html(self.impl->config); }
+    else if (host == "forum") { body = horeyeus::build_forum_page_html(self.impl->config, self.impl->account); }
+    else if (host == "downloads") { self.impl->refresh_download_progress(); body = horeyeus::build_downloads_page_html(self.impl->downloads, self.impl->config); }
     else if (host == "history") { body = horeyeus::build_history_page_html(self.impl->privacy.history(), self.impl->config); }
     else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
     else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
@@ -1435,7 +1667,7 @@ struct BrowserApp::Impl {
     }
     else {
         const horeyeus::EngagementStats eng_stats = horeyeus::engagement_open_home(self.impl->config);
-        body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account, nullptr, &eng_stats);
+        body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account, &self.impl->extensions.all(), &eng_stats);
     }
     if (mime == "text/html")
         body = horeyeus::ui_i18n::localize(horeyeus::corners::apply_to_page(body, self.impl->config.corner_style), self.impl->config.ui_language, host == "settings" || host == "extensions");
@@ -1448,7 +1680,32 @@ struct BrowserApp::Impl {
     [urlSchemeTask didReceiveData:data];
     [urlSchemeTask didFinish];
 }
-- (void)webView:(WKWebView*)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {}
+- (void)webView:(WKWebView*)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask { [self.waiting removeObject:urlSchemeTask]; }
+
+// Market and forum data: the browser makes the request natively, off the main thread (port_common.hpp).
+- (void)answerApiTask:(id<WKURLSchemeTask>)task {
+    auto* impl = self.impl;
+    if (!self.waiting) self.waiting = [NSHashTable hashTableWithOptions:NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality];
+    [self.waiting addObject:task];
+    const horeyeus::port::ApiCall call = horeyeus::port::parse_api_call(std::string(task.request.URL.absoluteString.UTF8String ?: ""), impl->config.bridge_token);
+    const std::string origin = impl->account.api_origin, token = impl->account.token, theme = impl->config.theme_name();
+    const std::string root = horeyeus::UserConfig::data_root_dir();
+    const bool tor = impl->config.tor_whole_browser;  // no verified Tor route on this port: refuse instead of going direct
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const std::string json = tor ? horeyeus::community::error_json("Tor mode is on and this build cannot route it through Tor.")
+                                     : horeyeus::port::run_api_call(call, origin, token, theme, "", root);
+        NSData* data = [NSData dataWithBytes:json.data() length:json.size()];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (![self.waiting containsObject:task]) return;
+            [self.waiting removeObject:task];
+            NSHTTPURLResponse* resp = [[NSHTTPURLResponse alloc] initWithURL:task.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1"
+                                                                headerFields:@{@"Content-Type": @"application/json; charset=utf-8"}];
+            [task didReceiveResponse:resp];
+            [task didReceiveData:data];
+            [task didFinish];
+        });
+    });
+}
 @end
 
 // ==================== PASSKEY MESSAGE HANDLER ====================
@@ -1607,7 +1864,8 @@ struct BrowserApp::Impl {
 // A tab on its way to another window travels as this pasteboard type: "url\ntitle" (tab_drag.hpp), nothing else.
 static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.tab";
 
-@interface HoreyeusBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSComboBoxDelegate, NSDraggingSource>
+@interface HoreyeusBaseMacController : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate,
+                                           WKDownloadDelegate, NSTabViewDelegate, NSComboBoxDelegate, NSDraggingSource>
 @property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
 @property (nonatomic, strong) HoreyeusBaseSchemeHandler* schemeHandler;
 @property (nonatomic, strong) HoreyeusPasskeyHandler* passkeyHandler;
@@ -1615,6 +1873,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 // that session ended on this window's own strip (then the tab was only reordered).
 @property (nonatomic, strong) WKWebView* dragView;
 @property (nonatomic, assign) BOOL dragDroppedHere;
+@property (nonatomic, strong) id keyMonitor;
+@property (nonatomic, strong) NSString* pendingTap;  // single modifier pressed on its own ("shift_r"), runs on release
 - (void)trackTabPress:(NSButton*)button event:(NSEvent*)down;
 - (BOOL)acceptTabDrop:(id<NSDraggingInfo>)info;
 @end
@@ -1653,6 +1913,12 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 @implementation HoreyeusBaseMacController
 
 // ==================== CONTROLLER: WEB VIEW CREATION ====================
+- (void)adoptWebView:(WKWebView*)wv {
+    wv.navigationDelegate = self;
+    wv.UIDelegate = self;
+    wv.pageZoom = self.impl->config.ui_scale * self.impl->config.default_zoom;
+}
+
 - (WKWebView*)makeWebViewIsolated:(BOOL)iso tor:(BOOL)useTor {
     WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
     cfg.websiteDataStore = (iso || useTor || self.impl->config.isolate_tabs)
@@ -1661,6 +1927,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (@available(macOS 12.3, *)) {
         cfg.preferences.elementFullscreenEnabled = YES;
     }
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = self.impl->config.allow_popups ? YES : NO;
+    [cfg.preferences setValue:@YES forKey:@"developerExtrasEnabled"];  // "Inspect Element" in the page's context menu
     cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     cfg.allowsAirPlayForMediaPlayback = YES;
     [cfg setURLSchemeHandler:self.schemeHandler forURLScheme:@"horeyeus"];
@@ -1691,8 +1959,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 
     WKWebView* wv = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:cfg];
     wv.customUserAgent = [NSString stringWithUTF8String:self.impl->build_user_agent().c_str()];
-    wv.navigationDelegate = self;
-    wv.pageZoom = self.impl->config.ui_scale * self.impl->config.default_zoom;
+    [self adoptWebView:wv];
     return wv;
 }
 
@@ -1715,6 +1982,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 - (void)replaceViewAt:(size_t)i withUrl:(const std::string&)u {
     auto* impl = self.impl;
     if (i >= impl->tabs.size()) return;
+    if (impl->split_view == impl->tabs[i]) impl->close_split();
     if (horeyeus::is_goudp_url(u) && !horeyeus::is_valid_goudp_url(u)) return;
     NSURL* url = [NSURL URLWithString:[NSString stringWithUTF8String:u.c_str()]];
     if (!url) return;
@@ -2097,12 +2365,18 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (idx < 0 || static_cast<size_t>(idx) >= impl->tabs.size()) return;
     const size_t i = static_cast<size_t>(idx);
     if (impl->tabs.size() == 1) [self createTabWithUrl:@"horeyeus://home/" isolated:NO tor:NO];  // never leave the window empty
+    impl->close_split();
     const size_t activeBefore = impl->active_index();
     WKWebView* old = impl->tabs[i];
+    if (!impl->tab_isolated[i] && !impl->tab_tor[i] && !impl->tab_goudp[i] && !impl->config.tor_whole_browser && old.URL.absoluteString) {
+        impl->closed_urls.emplace_back(old.URL.absoluteString.UTF8String ?: "");
+        if (impl->closed_urls.size() > 25) impl->closed_urls.erase(impl->closed_urls.begin());
+    }
     if (impl->tab_goudp[i]) { [impl->tab_goudp[i] stop]; }
     if (impl->passkey_bridge) impl->passkey_bridge->cancel_for_view(old);
     [old stopLoading];
     old.navigationDelegate = nil;
+    old.UIDelegate = nil;
     NSTabViewItem* item = [impl->tab_view tabViewItemAtIndex:idx];
     [impl->tab_view removeTabViewItem:item];
     impl->tabs.erase(impl->tabs.begin() + static_cast<std::ptrdiff_t>(i));
@@ -2122,6 +2396,20 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 
 - (WKWebView*)createTabWithUrl:(NSString*)urlStr isolated:(BOOL)iso tor:(BOOL)useTor {
     WKWebView* wv = [self makeWebViewIsolated:iso tor:useTor];
+    [self addTabWithView:wv isolated:iso tor:useTor];
+    const std::string first = urlStr ? std::string(urlStr.UTF8String ?: "") : std::string("horeyeus://home/");
+    if (horeyeus::is_goudp_url(first)) {
+        [self replaceViewAt:self.impl->tabs.size() - 1 withUrl:first];
+        return self.impl->tabs.back();
+    }
+    NSURL* u = [NSURL URLWithString:urlStr ?: @"horeyeus://home/"];
+    if (u) [wv loadRequest:[NSURLRequest requestWithURL:u]];
+    return wv;
+}
+
+// Appends a ready web view as the last tab and shows it.
+- (void)addTabWithView:(WKWebView*)wv isolated:(BOOL)iso tor:(BOOL)useTor {
+    self.impl->close_split();
     NSTabViewItem* item = [[NSTabViewItem alloc] initWithIdentifier:@(self.impl->tabs.size())];
     item.label = useTor ? @"Tor tab" : ((iso || self.impl->config.isolate_tabs) ? @"Isolated tab" : @"Tab");
     item.view = wv;
@@ -2133,15 +2421,14 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     self.impl->pending_tor_urls.push_back("");
     self.impl->tab_goudp.push_back(nil);
     [self rebuildTabStrip];
+}
 
-    const std::string first = urlStr ? std::string(urlStr.UTF8String ?: "") : std::string("horeyeus://home/");
-    if (horeyeus::is_goudp_url(first)) {
-        [self replaceViewAt:self.impl->tabs.size() - 1 withUrl:first];
-        return self.impl->tabs.back();
-    }
-    NSURL* u = [NSURL URLWithString:urlStr ?: @"horeyeus://home/"];
-    if (u) [wv loadRequest:[NSURLRequest requestWithURL:u]];
-    return wv;
+// Showing the tab that sits in the right half ends split screen.
+- (void)tabView:(NSTabView*)tabView didSelectTabViewItem:(NSTabViewItem*)item {
+    auto* impl = self.impl;
+    if (!impl->split_view || !item) return;
+    const NSInteger i = [tabView indexOfTabViewItem:item];
+    if (i >= 0 && static_cast<size_t>(i) == impl->index_of(impl->split_view)) impl->close_split();
 }
 
 // ==================== CONTROLLER: NAVIGATION POLICY AND PASSKEY HOOKS ====================
@@ -2168,9 +2455,141 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         decisionHandler(WKNavigationActionPolicyCancel,preferences);
         [webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"horeyeus://tor-blocked/"]]];return;
     }
+    if (navigationAction.shouldPerformDownload && !isInternal) { decisionHandler(WKNavigationActionPolicyDownload, preferences); return; }
+    // about: covers srcdoc frames and blank pop-ups; blob: and data: may only fill a frame, never the whole tab.
+    const BOOL frameOnly = navigationAction.targetFrame && !navigationAction.targetFrame.mainFrame;
+    if ([scheme isEqualToString:@"about"] || (frameOnly && ([scheme isEqualToString:@"blob"] || [scheme isEqualToString:@"data"]))) {
+        decisionHandler(WKNavigationActionPolicyAllow, preferences);
+        return;
+    }
     if(!isInternal && ![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"]) {decisionHandler(WKNavigationActionPolicyCancel,preferences);return;}
     preferences.allowsContentJavaScript = isInternal || !self.impl->config.js_blocker_enabled;
     decisionHandler(WKNavigationActionPolicyAllow, preferences);
+}
+
+// Files the page view cannot show, and responses marked as attachments, are downloaded.
+- (void)webView:(WKWebView*)webView decidePolicyForNavigationResponse:(WKNavigationResponse*)navigationResponse
+    decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+    BOOL attachment = NO;
+    if ([navigationResponse.response isKindOfClass:[NSHTTPURLResponse class]]) {
+        NSString* how = [(NSHTTPURLResponse*)navigationResponse.response valueForHTTPHeaderField:@"Content-Disposition"];
+        attachment = [how.lowercaseString hasPrefix:@"attachment"];
+    }
+    decisionHandler((attachment || !navigationResponse.canShowMIMEType) ? WKNavigationResponsePolicyDownload : WKNavigationResponsePolicyAllow);
+}
+
+- (void)webView:(WKWebView*)webView navigationAction:(WKNavigationAction*)action didBecomeDownload:(WKDownload*)download {
+    [self trackDownload:download];
+}
+- (void)webView:(WKWebView*)webView navigationResponse:(WKNavigationResponse*)response didBecomeDownload:(WKDownload*)download {
+    [self trackDownload:download];
+}
+
+// ==================== CONTROLLER: DOWNLOADS ====================
+- (void)trackDownload:(WKDownload*)download {
+    auto* impl = self.impl;
+    horeyeus::DownloadItemInfo item;
+    item.id = impl->next_download_id++;
+    item.url = download.originalRequest.URL.absoluteString.UTF8String ?: "";
+    item.filename = "horeyeus-download";
+    impl->downloads.push_back(item);
+    impl->active_downloads.emplace_back(item.id, download);
+    download.delegate = self;
+    impl->downloads_changed();
+    impl->show_toast("Downloading to your Downloads folder...");
+}
+
+- (void)download:(WKDownload*)download decideDestinationUsingResponse:(NSURLResponse*)response suggestedFilename:(NSString*)name
+    completionHandler:(void (^)(NSURL*))completionHandler {
+    const std::filesystem::path dest = horeyeus::port::unique_download_path(horeyeus::platform::downloads_dir(), std::string(name.UTF8String ?: ""));
+    if (auto* d = self.impl->find_download(download)) {
+        d->filename = dest.filename().string();
+        d->dest_path = dest.string();
+    }
+    NSString* path = [NSString stringWithUTF8String:dest.string().c_str()];
+    completionHandler(path ? [NSURL fileURLWithPath:path] : nil);
+}
+
+- (void)finishDownload:(WKDownload*)download status:(const std::string&)status {
+    auto* impl = self.impl;
+    auto* d = impl->find_download(download);
+    if (!d) return;  // canceled from the downloads page: already settled
+    impl->refresh_download_progress();
+    d->status = status;
+    if (status == "completed") d->progress = 1.0;
+    const std::string shown = d->dest_path.empty() ? d->filename : d->dest_path;
+    auto& running = impl->active_downloads;
+    running.erase(std::remove_if(running.begin(), running.end(), [&](const auto& a) { return a.second == download; }), running.end());
+    impl->downloads_changed();
+    impl->show_toast((status == "completed" ? "Downloaded: " : "Download failed: ") + shown);
+}
+- (void)downloadDidFinish:(WKDownload*)download { [self finishDownload:download status:"completed"]; }
+- (void)download:(WKDownload*)download didFailWithError:(NSError*)error resumeData:(NSData*)resumeData {
+    [self finishDownload:download status:std::string("failed: ") + (error.localizedDescription.UTF8String ?: "error")];
+}
+
+// ==================== CONTROLLER: NEW WINDOWS, DIALOGS, FILE PICKER ====================
+// target=_blank links and window.open() become a tab that keeps the opener's isolation and Tor state. The view must be
+// built from the configuration WebKit passes, so the page keeps its link to the opener (sign-in windows need it).
+- (WKWebView*)webView:(WKWebView*)webView createWebViewWithConfiguration:(WKWebViewConfiguration*)configuration
+    forNavigationAction:(WKNavigationAction*)action windowFeatures:(WKWindowFeatures*)features {
+    auto* impl = self.impl;
+    const size_t i = impl->index_of(webView);
+    if (i >= impl->tabs.size()) return nil;
+    if (!impl->config.allow_popups && action.navigationType != WKNavigationTypeLinkActivated) {
+        impl->show_toast("Pop-up blocked (allow pop-up windows in Settings)");
+        return nil;
+    }
+    const BOOL iso = impl->tab_isolated[i], tor = impl->tab_tor[i];
+    WKWebView* wv = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
+    wv.customUserAgent = webView.customUserAgent;
+    [self adoptWebView:wv];
+    [self addTabWithView:wv isolated:iso tor:tor];
+    return wv;
+}
+
+- (void)webViewDidClose:(WKWebView*)webView {
+    const size_t i = self.impl->index_of(webView);
+    if (i < self.impl->tabs.size()) [self closeTabAtIndex:static_cast<NSInteger>(i)];
+}
+
+// Page dialogs always name the site, so a page cannot pass one off as the browser's own.
+- (NSAlert*)pageDialog:(NSString*)message frame:(WKFrameInfo*)frame {
+    NSAlert* a = [[NSAlert alloc] init];
+    NSString* host = frame.securityOrigin.host;
+    a.messageText = host.length ? [host stringByAppendingString:@" says"] : @"This page says";
+    a.informativeText = message.length > 4000 ? [message substringToIndex:4000] : (message ?: @"");
+    [a addButtonWithTitle:@"OK"];
+    return a;
+}
+- (void)webView:(WKWebView*)webView runJavaScriptAlertPanelWithMessage:(NSString*)message initiatedByFrame:(WKFrameInfo*)frame
+    completionHandler:(void (^)(void))completionHandler {
+    [[self pageDialog:message frame:frame] beginSheetModalForWindow:self.impl->window completionHandler:^(NSModalResponse r) { completionHandler(); }];
+}
+- (void)webView:(WKWebView*)webView runJavaScriptConfirmPanelWithMessage:(NSString*)message initiatedByFrame:(WKFrameInfo*)frame
+    completionHandler:(void (^)(BOOL))completionHandler {
+    NSAlert* a = [self pageDialog:message frame:frame];
+    [a addButtonWithTitle:@"Cancel"];
+    [a beginSheetModalForWindow:self.impl->window completionHandler:^(NSModalResponse r) { completionHandler(r == NSAlertFirstButtonReturn); }];
+}
+- (void)webView:(WKWebView*)webView runJavaScriptTextInputPanelWithPrompt:(NSString*)prompt defaultText:(NSString*)defaultText
+    initiatedByFrame:(WKFrameInfo*)frame completionHandler:(void (^)(NSString*))completionHandler {
+    NSAlert* a = [self pageDialog:prompt frame:frame];
+    [a addButtonWithTitle:@"Cancel"];
+    NSTextField* input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
+    input.stringValue = defaultText ?: @"";
+    a.accessoryView = input;
+    [a beginSheetModalForWindow:self.impl->window completionHandler:^(NSModalResponse r) {
+        completionHandler(r == NSAlertFirstButtonReturn ? input.stringValue : nil);
+    }];
+}
+- (void)webView:(WKWebView*)webView runOpenPanelWithParameters:(WKOpenPanelParameters*)parameters initiatedByFrame:(WKFrameInfo*)frame
+    completionHandler:(void (^)(NSArray<NSURL*>*))completionHandler {
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
+    panel.canChooseDirectories = parameters.allowsDirectories;
+    panel.canChooseFiles = YES;
+    [panel beginSheetModalForWindow:self.impl->window completionHandler:^(NSModalResponse r) { completionHandler(r == NSModalResponseOK ? panel.URLs : nil); }];
 }
 
 // Passkeys: track committed origin + navigation generation; any start / redirect / commit closes an open prompt.
@@ -2184,6 +2603,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 
 - (void)webView:(WKWebView*)webView didCommitNavigation:(WKNavigation*)navigation {
     if (self.impl->passkey_bridge) self.impl->passkey_bridge->on_navigation(webView, horeyeus::passkeys::NavEvent::Committed);
+    [self.impl->reader_views removeObject:webView];  // reader mode covers one page
 }
 
 // ==================== CONTROLLER: TOOLBAR AND PAGE ACTIONS ====================
@@ -2223,8 +2643,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     }
 }
 - (void)onPrint:(id)sender {
-    WKWebView* wv = self.impl->active_view();
-    if (wv) [wv evaluateJavaScript:@"try{window.print();}catch(_){}" completionHandler:nil];
+    [self printPage];
 }
 - (void)onNewTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:NO tor:NO]; }
 - (void)onNewIsoTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:NO]; }
@@ -2303,9 +2722,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 - (void)onChooseReskins:(id)sender { self.impl->navigate("horeyeus://reskins/"); }
 // ==================== CONTROLLER: OPTIONS AND EXTENSIONS MENUS ====================
 // Menu button: same groups, order and sentence-case labels as the Linux menu (New / Tabs / Page / Library / Privacy /
-// Appearance / Settings and help). Items the Mac port has no action for are left out, not stubbed: Reopen closed tab,
-// Tab switcher, Duplicate tab, Split screen, Mute tab, Reader mode, Find in page, Market, Forum, Passwords, Open PDF,
-// Privacy panel, Check for updates, Developer tools. On/off settings show a check mark. macOS 14+ uses real section
+// Appearance / Settings and help). Items the Mac port has no action for are left out, not stubbed: Duplicate tab,
+// Passwords, Open PDF, Privacy panel. On/off settings show a check mark. macOS 14+ uses real section
 // headers, older systems a disabled title.
 - (void)onMenu:(NSButton*)sender {
     NSMenu* m = [[NSMenu alloc] initWithTitle:@"Options"];
@@ -2344,12 +2762,19 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     const std::string cur_url = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
     const std::string cur_host = horeyeus::PrivacyManager::extract_site_host(cur_url);
 
+    auto addAction = [&](NSString* title, NSString* symbol, NSString* action, int state) {
+        addItem(title, symbol, @selector(onAction:), state).representedObject = action;
+    };
     header(@"New");
     addItem(@"New tab", @"plus", @selector(onNewTab:), -1);
     addItem(@"New isolated tab", @"shield", @selector(onNewIsoTab:), -1);
     addItem(@"New Tor tab", @"globe", @selector(onNewTorTab:), -1);
+    addAction(@"Reopen closed tab", @"arrow.uturn.backward", @"reopen_tab", -1);
 
     header(@"Tabs");
+    addAction(@"Tab switcher", @"rectangle.stack", @"tab_switcher", -1);
+    addAction(@"Split screen", @"rectangle.split.2x1", @"split", impl->split_view ? 1 : 0);
+    addAction(@"Mute tab", @"speaker.slash", @"mute", (wv && [impl->muted_views containsObject:wv]) ? 1 : 0);
     addItem(@"Close tab", @"xmark", @selector(onCloseActiveTab:), -1);
 
     header(@"Page");
@@ -2366,6 +2791,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     addItem(cur_host.empty() ? @"Save site data (open a site first)"
                              : [NSString stringWithFormat:@"Always save data for %s", cur_host.c_str()],
             @"lock", @selector(onSaveSite:), (!cur_host.empty() && impl->privacy.is_site_saved(cur_host)) ? 1 : 0);
+    addItem(@"Reader mode", @"doc.plaintext", @selector(onReader:), (wv && [impl->reader_views containsObject:wv]) ? 1 : 0);
+    addAction(@"Find in page", @"magnifyingglass", @"find", -1);
     addItem(@"Zoom in", @"plus.magnifyingglass", @selector(onZoomIn:), -1);
     addItem(@"Zoom out", nil, @selector(onZoomOut:), -1);
     addItem(@"Reset zoom", nil, @selector(onZoomReset:), -1);
@@ -2378,6 +2805,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     addPage(@"Downloads", @"arrow.down.circle", @"horeyeus://downloads/");
     addPage(@"Notes", @"doc.text", @"horeyeus://notes/");
     addPage(@"Extensions", @"square.grid.2x2", @"horeyeus://extensions/");
+    addPage(@"Market", @"bag", @"horeyeus://market/");
+    addPage(@"Forum", @"bubble.left.and.bubble.right", @"horeyeus://forum/");
     addPage(@"Passkeys", @"key", @"horeyeus://passkeys/");
     addSettings(impl->account.is_signed_in()
                     ? [NSString stringWithFormat:@"Account (@%s)", impl->account.username.c_str()]
@@ -2420,6 +2849,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     addSettings(@"Keyboard shortcuts", nil, @"shortcuts");
     addPage(@"Documentation", @"questionmark.circle", @"https://horeyeus.com/#docs");
     addPage(@"Contact and support", nil, @"https://horeyeus.com/contact.html");
+    addItem(@"Check for updates", @"arrow.triangle.2.circlepath", @selector(onCheckUpdates:), -1);
+    addAction(@"Developer tools", @"hammer", @"devtools", -1);
     addItem([NSString stringWithFormat:@"About Prowseir %s", horeyeus::updater::kHorEyeUsVersion], nil, @selector(onAbout:), -1);
     [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, sender.bounds.size.height + 2) inView:sender];
 }
@@ -2473,7 +2904,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 // ==================== CONTROLLER: ADDRESS FIELD AND SUGGESTIONS ====================
 - (void)onUrlEnter:(NSTextField*)sender {
     [self showSuggestions:NO];
-    self.impl->navigate(std::string([[sender stringValue] UTF8String] ?: ""));
+    self.impl->navigate_typed(std::string([[sender stringValue] UTF8String] ?: ""));
 }
 
 // Suggestions: the address field is an NSComboBox whose list holds up to 8 rows that match what is typed
@@ -2536,6 +2967,11 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         if (!private_tab && horeyeus::is_history_web_url(u)) self.impl->privacy.record_history(u);
         if (!private_tab) horeyeus::engagement_note_page(self.impl->config, u);
     }
+    if (horeyeus::BrowserApp::Impl::is_web_view(webView)) {
+        self.impl->last_web_view = webView;
+        horeyeus::BrowserApp::Impl::run_js(webView, self.impl->extensions.build_all_active_script());  // each script checks the address itself
+        if ([self.impl->muted_views containsObject:webView]) horeyeus::BrowserApp::Impl::run_js(webView, horeyeus::BrowserApp::Impl::mute_script(true));
+    }
     [webView evaluateJavaScript:[NSString stringWithUTF8String:horeyeus::reskin::build_skin_broadcast_js(self.impl->config).c_str()]
               completionHandler:nil];
     if (self.impl->privacy.is_site_saved(u)) {
@@ -2575,6 +3011,11 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         if(message.webView == self.impl->active_view()) self.impl->set_media_fullscreen(false);
         return;
     }
+    else if(msg.rfind("resources:",0)==0) {
+        const auto hosts=horeyeus::port::parse_resource_hosts(msg);
+        if(!hosts.empty()) {self.impl->privacy.observe_third_party_hosts(hosts);self.impl->update_toolbar_state();}
+        return;
+    }
     else if(msg.rfind("ext_install:",0)==0 && msg.size()<=1024*1024 && [source hasPrefix:@"https://"]) {}
     else if(msg.rfind("theme_install:",0)==0 && msg.size()<=65536 && [source hasPrefix:@"https://"]) {}
     else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && horeyeus::origin_of(srcStr)==allowedProj) {}
@@ -2596,12 +3037,49 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     else if (msg == "priv_new_tor_tab") [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:YES];
     else if (msg == "priv_js_toggle") self.impl->execute_command("js");
     else if (trusted && !horeyeus::page_messages::data_command(msg).empty()) self.impl->execute_command(horeyeus::page_messages::data_command(msg));
+    else if (const horeyeus::port::SettingResult set = trusted ? horeyeus::port::apply_setting(msg, self.impl->config, self.impl->keymap, self.impl->site_rules, horeyeus::UserConfig::data_root_dir())
+                                                               : horeyeus::port::SettingResult{}; set.handled) {
+        if (msg.rfind("kb_", 0) == 0) [self buildMainMenu];
+        [message.webView reload];
+        if (!set.toast.empty()) self.impl->show_toast(set.toast);
+    }
+    else if (msg.rfind("kb_record:", 0) == 0) {
+        if (const auto* a = horeyeus::keybinds::find_action(msg.substr(10))) {
+            self.impl->kb_recording = a->id;
+            self.impl->show_toast(std::string("Press the new shortcut for \"") + a->label + "\" (Esc cancels). Cmd counts as Ctrl.");
+        }
+    }
+    else if (msg.rfind("cfg_popups:", 0) == 0) {
+        self.impl->config.allow_popups = msg.substr(11) == "1";
+        self.impl->config.save();
+        self.impl->apply_popup_setting();
+    }
+    else if (msg == "check_updates") self.impl->check_for_updates();
+    else if (msg == "split_toggle") self.impl->toggle_split();
+    else if (msg == "devtools") [self runAction:"devtools"];
+    else if (msg == "bm_export") {
+        const std::string path = horeyeus::port::export_bookmarks_file(self.impl->bookmarks);
+        self.impl->show_toast(path.empty() ? std::string("Bookmark export failed") : "Bookmarks exported: " + path);
+    }
+    else if (trusted && msg.rfind("ext_action:", 0) == 0) self.impl->run_extension_action(msg.substr(11));
+    else if (trusted && msg.rfind("dl_cancel:", 0) == 0) self.impl->cancel_download(msg.substr(10));
     else if (msg.rfind("priv_scale:", 0) == 0) self.impl->execute_command("scale " + msg.substr(11));
     else if (msg.rfind("cfg_theme:", 0) == 0) {
-        self.impl->config.set_theme_by_name(msg.substr(10));
-        self.impl->config.save();
+        auto& cfg = self.impl->config;
+        const std::string want = msg.substr(10);
+        cfg.theme_follows_reskin = want == "reskin";
+        if (want == "reskin") {
+            const std::string code = horeyeus::beta::preset_theme_code(cfg.beta.preset);
+            if (code.empty() || !cfg.import_shared_theme(code, true)) cfg.set_theme_by_name("obsidian");
+        } else if (want == "cycle") {
+            cfg.cycle_theme();
+        } else {
+            cfg.set_theme_by_name(want);
+        }
+        cfg.save();
         self.impl->sync_theme_to_tabs();
-        self.impl->navigate("horeyeus://settings/?tab=themes");
+        // The reskins chooser also sends this; only Settings should jump to its Themes tab.
+        if (self.impl->active_url().rfind("horeyeus://settings", 0) == 0) self.impl->navigate("horeyeus://settings/?tab=themes");
     } else if (msg.rfind("theme_import:", 0) == 0 || msg.rfind("theme_install:", 0) == 0) {
         size_t off = (msg.rfind("theme_install:", 0) == 0) ? 14 : 13;
         if (self.impl->config.import_shared_theme(msg.substr(off), true)) {
@@ -2683,9 +3161,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     } else if (msg == "share_url") {
         self.impl->share_current_url();
     } else if (msg == "dl_clear_done:") {
-        self.impl->downloads.clear();
-        self.impl->update_toolbar_state();
-        self.impl->navigate("horeyeus://downloads/");
+        horeyeus::port::drop_finished_downloads(self.impl->downloads);
+        self.impl->downloads_changed();
     } else if (msg.rfind("site_save:", 0) == 0) {
         self.impl->privacy.save_site_data(msg.substr(10), "{}");
         self.impl->navigate("horeyeus://settings/?tab=privacy");
@@ -2762,8 +3239,275 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     }
 }
 
+// ==================== CONTROLLER: SHORTCUTS ====================
+- (void)runAction:(const std::string&)action {
+    auto* impl = self.impl;
+    WKWebView* wv = impl->active_view();
+    const NSInteger n = static_cast<NSInteger>(impl->tabs.size()), cur = static_cast<NSInteger>(impl->active_index());
+    if (action == "tab_switcher") [self showTabSwitcher];
+    else if (action == "new_tab") [self onNewTab:nil];
+    else if (action == "new_iso_tab") [self onNewIsoTab:nil];
+    else if (action == "new_tor_tab") [self onNewTorTab:nil];
+    else if (action == "reopen_tab") {
+        if (impl->closed_urls.empty()) { impl->show_toast("No closed tab to reopen."); return; }
+        NSString* url = [NSString stringWithUTF8String:impl->closed_urls.back().c_str()];
+        impl->closed_urls.pop_back();
+        [self createTabWithUrl:url isolated:NO tor:NO];
+    }
+    else if (action == "close_tab") [self closeTabAtIndex:cur];
+    else if (action == "next_tab" && n > 1) [self selectTabAtIndex:(cur + 1) % n];
+    else if (action == "prev_tab" && n > 1) [self selectTabAtIndex:(cur + n - 1) % n];
+    else if (action == "focus_url") { [impl->window makeFirstResponder:impl->url_field]; [impl->url_field selectText:nil]; }
+    else if (action == "reload") [self onReload:nil];
+    else if (action == "back") [self onBack:nil];
+    else if (action == "forward") [self onFwd:nil];
+    else if (action == "find") [self showFind:YES];
+    else if (action == "bookmark") [self onToggleBookmark:nil];
+    else if (action == "downloads") [self openPageTab:@"horeyeus://downloads/" reusing:@[@"horeyeus://downloads"]];
+    else if (action == "history") [self openPageTab:@"horeyeus://history/" reusing:@[@"horeyeus://history"]];
+    else if (action == "mute") impl->toggle_mute();
+    else if (action == "print") [self printPage];
+    else if (action == "settings") [self openPageTab:@"horeyeus://settings/" reusing:@[@"horeyeus://settings", @"horeyeus://extensions"]];
+    else if (action == "menu") { if (!impl->bar_buttons.empty()) [self onMenu:impl->bar_buttons.back()]; }
+    else if (action == "split") impl->toggle_split();
+    else if (action == "zoom_in") [self applyZoomDelta:0.1];
+    else if (action == "zoom_out") [self applyZoomDelta:-0.1];
+    else if (action == "zoom_reset") [self applyZoomDelta:0];
+    else if (action == "fullscreen") [impl->window toggleFullScreen:nil];
+    else if (action == "devtools" && wv) impl->show_toast("Right-click the page and choose Inspect Element.");
+}
+// Menu items carry the action name in representedObject.
+- (void)onAction:(NSMenuItem*)sender {
+    if ([sender.representedObject isKindOfClass:[NSString class]]) [self runAction:std::string([(NSString*)sender.representedObject UTF8String])];
+}
+
+// Every key press in the browser window passes here before the page and the menus see it. Cmd counts as Ctrl, so the
+// shortcuts saved on the other systems work unchanged; the ones macOS itself needs stay free (port_common.hpp).
+- (NSEvent*)handleKey:(NSEvent*)event {
+    auto* impl = self.impl;
+    if (event.window != impl->window || impl->window.attachedSheet) return event;
+    const NSEventModifierFlags f = event.modifierFlags;
+    const bool cmd = f & NSEventModifierFlagCommand, ctl = f & NSEventModifierFlagControl;
+    const bool opt = f & NSEventModifierFlagOption, shift = f & NSEventModifierFlagShift;
+    std::string key;
+    if (event.type == NSEventTypeFlagsChanged) {
+        // A single modifier pressed and released on its own is a shortcut too ("Right Shift").
+        NSString* name = nil;
+        bool down = false;
+        switch (event.keyCode) {
+            case 56: name = @"shift_l"; down = shift; break;
+            case 60: name = @"shift_r"; down = shift; break;
+            case 59: name = @"control_l"; down = ctl; break;
+            case 62: name = @"control_r"; down = ctl; break;
+            case 58: name = @"alt_l"; down = opt; break;
+            case 61: name = @"alt_r"; down = opt; break;
+            default: break;
+        }
+        const int held = int(cmd) + int(ctl) + int(opt) + int(shift);
+        if (down) { self.pendingTap = held == 1 ? name : nil; return event; }
+        if (!name || ![name isEqualToString:self.pendingTap ?: @""]) { self.pendingTap = nil; return event; }
+        self.pendingTap = nil;
+        key = name.UTF8String;
+        if (!impl->kb_recording.empty()) { [self recordShortcut:key]; return event; }
+        const std::string tap = impl->keymap.action_for(key);
+        if (!tap.empty()) [self runAction:tap];
+        return event;
+    }
+    self.pendingTap = nil;
+    key = horeyeus::port::key_name_from_mac(event.keyCode, std::string(event.charactersIgnoringModifiers.UTF8String ?: ""));
+    if (key.empty()) return event;
+    if (!impl->kb_recording.empty()) {
+        if (key == "escape") { impl->kb_recording.clear(); impl->show_toast("Shortcut not changed."); return nil; }
+        if (horeyeus::port::mac_key_is_reserved(cmd, ctl, opt, key)) { impl->show_toast("macOS uses that key itself. Press another one."); return nil; }
+        [self recordShortcut:std::string(cmd || ctl ? "ctrl+" : "") + (opt ? "alt+" : "") + (shift ? "shift+" : "") + key];
+        return nil;
+    }
+    if (key == "escape" && impl->find_h.constant > 0 && !cmd && !ctl && !opt) { [self showFind:NO]; return nil; }
+    if (horeyeus::port::mac_key_is_reserved(cmd, ctl, opt, key)) return event;
+    const std::string action = impl->keymap.match(cmd || ctl, opt, shift, false, key);
+    if (action.empty()) return event;
+    [self runAction:action];
+    return nil;
+}
+
+- (void)recordShortcut:(const std::string&)combo {
+    auto* impl = self.impl;
+    const std::string action = impl->kb_recording;
+    impl->kb_recording.clear();
+    const std::string note = horeyeus::port::save_recorded_shortcut(action, combo, impl->keymap, horeyeus::UserConfig::data_root_dir());
+    if (!note.empty()) impl->show_toast(note);
+    [self buildMainMenu];
+    for (WKWebView* wv : impl->tabs)
+        if ([wv.URL.scheme isEqualToString:@"horeyeus"] && [wv.URL.host isEqualToString:@"settings"]) [wv reload];
+}
+
+// ==================== CONTROLLER: TAB SWITCHER, FIND IN PAGE, PRINT ====================
+- (void)showTabSwitcher {
+    auto* impl = self.impl;
+    NSMenu* m = [[NSMenu alloc] initWithTitle:@"Tabs"];
+    NSMenuItem* current = nil;
+    for (size_t i = 0; i < impl->tabs.size(); ++i) {
+        NSString* title = impl->tabs[i].title.length ? impl->tabs[i].title : (impl->tabs[i].URL.absoluteString ?: @"Tab");
+        if (title.length > 70) title = [[title substringToIndex:70] stringByAppendingString:@"\u2026"];
+        NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:title action:@selector(onPickTab:) keyEquivalent:@""];
+        it.target = self;
+        it.tag = static_cast<NSInteger>(i);
+        if (i == impl->active_index()) { it.state = NSControlStateValueOn; current = it; }
+        [m addItem:it];
+    }
+    NSView* page = impl->tab_view;
+    [m popUpMenuPositioningItem:current atLocation:NSMakePoint(page.bounds.size.width / 2 - 160, page.bounds.size.height / 2) inView:page];
+}
+- (void)onPickTab:(NSMenuItem*)sender { [self selectTabAtIndex:sender.tag]; }
+
+- (void)showFind:(BOOL)show {
+    auto* impl = self.impl;
+    impl->find_h.constant = show ? 28 : 0;
+    impl->find_field.hidden = !show;
+    if (show) {
+        [impl->window makeFirstResponder:impl->find_field];
+        [impl->find_field selectText:nil];
+    } else {
+        [impl->window makeFirstResponder:impl->active_view()];
+    }
+}
+- (void)onFind:(NSSearchField*)sender {
+    auto* impl = self.impl;
+    if (sender.stringValue.length == 0) return;
+    WKFindConfiguration* how = [[WKFindConfiguration alloc] init];
+    how.backwards = (NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift) != 0;
+    how.caseSensitive = NO;
+    how.wraps = YES;
+    auto guard = impl->alive;
+    [impl->active_view() findString:sender.stringValue withConfiguration:how completionHandler:^(WKFindResult* result) {
+        if (guard->load() && !result.matchFound) impl->show_toast("No match on this page");
+    }];
+}
+
+// window.print() does nothing in a WKWebView: use its own print operation.
+- (void)printPage {
+    WKWebView* wv = self.impl->active_view();
+    if (!wv) return;
+    NSPrintInfo* info = [NSPrintInfo sharedPrintInfo];
+    info.horizontalPagination = NSPrintingPaginationModeFit;
+    info.verticallyCentered = NO;
+    NSPrintOperation* op = [wv printOperationWithPrintInfo:info];
+    op.view.frame = wv.bounds;
+    [op runOperationModalForWindow:self.impl->window delegate:nil didRunSelector:nil contextInfo:nil];
+}
+
+// ==================== CONTROLLER: MAIN MENU ====================
+// Without a main menu macOS sends no Cut / Copy / Paste / Select all keys to text fields and pages. Items with a
+// changeable shortcut show the current one; -handleKey: acts on it before the menu does.
+- (void)buildMainMenu {
+    auto* impl = self.impl;
+    NSMenu* bar = [[NSMenu alloc] initWithTitle:@"Main"];
+    auto menu = [&](NSString* title) -> NSMenu* {
+        NSMenuItem* holder = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+        NSMenu* m = [[NSMenu alloc] initWithTitle:title];
+        holder.submenu = m;
+        [bar addItem:holder];
+        return m;
+    };
+    auto fixed = [&](NSMenu* m, NSString* title, SEL sel, NSString* key, NSEventModifierFlags mods = NSEventModifierFlagCommand) {
+        NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:title action:sel keyEquivalent:key];
+        it.keyEquivalentModifierMask = mods;
+        [m addItem:it];
+    };
+    auto action = [&](NSMenu* m, NSString* title, const char* id) {
+        NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:title action:@selector(onAction:) keyEquivalent:@""];
+        it.target = self;
+        it.representedObject = [NSString stringWithUTF8String:id];
+        for (const std::string& combo : impl->keymap.combos(id)) {
+            const std::string key = combo.substr(combo.rfind('+') == std::string::npos ? 0 : combo.rfind('+') + 1);
+            if (key.size() != 1 || combo.find("ctrl+") == std::string::npos || horeyeus::port::mac_key_is_reserved(true, false, false, key)) continue;
+            it.keyEquivalent = [NSString stringWithUTF8String:key.c_str()];
+            it.keyEquivalentModifierMask = NSEventModifierFlagCommand | (combo.find("alt+") != std::string::npos ? NSEventModifierFlagOption : 0) |
+                                           (combo.find("shift+") != std::string::npos ? NSEventModifierFlagShift : 0);
+            break;
+        }
+        [m addItem:it];
+    };
+    auto page = [&](NSMenu* m, NSString* title, NSString* url) {
+        NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:title action:@selector(onOpenPage:) keyEquivalent:@""];
+        it.target = self;
+        it.representedObject = url;
+        [m addItem:it];
+    };
+    auto line = [&](NSMenu* m) { [m addItem:[NSMenuItem separatorItem]]; };
+
+    NSMenu* app = menu(@"Prowseir");
+    fixed(app, @"About Prowseir", @selector(onAbout:), @"");
+    fixed(app, @"Check for updates", @selector(onCheckUpdates:), @"");
+    line(app);
+    fixed(app, @"Settings\u2026", @selector(onSettingsTab:), @",");
+    line(app);
+    fixed(app, @"Hide Prowseir", @selector(hide:), @"h");
+    fixed(app, @"Hide others", @selector(hideOtherApplications:), @"h", NSEventModifierFlagCommand | NSEventModifierFlagOption);
+    fixed(app, @"Show all", @selector(unhideAllApplications:), @"");
+    line(app);
+    fixed(app, @"Quit Prowseir", @selector(terminate:), @"q");
+
+    NSMenu* file = menu(@"File");
+    action(file, @"New tab", "new_tab");
+    action(file, @"New isolated tab", "new_iso_tab");
+    action(file, @"New Tor tab", "new_tor_tab");
+    action(file, @"Reopen closed tab", "reopen_tab");
+    line(file);
+    action(file, @"Close tab", "close_tab");
+    action(file, @"Print or save as PDF", "print");
+
+    NSMenu* edit = menu(@"Edit");
+    fixed(edit, @"Undo", @selector(undo:), @"z");
+    fixed(edit, @"Redo", @selector(redo:), @"z", NSEventModifierFlagCommand | NSEventModifierFlagShift);
+    line(edit);
+    fixed(edit, @"Cut", @selector(cut:), @"x");
+    fixed(edit, @"Copy", @selector(copy:), @"c");
+    fixed(edit, @"Paste", @selector(paste:), @"v");
+    fixed(edit, @"Select all", @selector(selectAll:), @"a");
+    line(edit);
+    action(edit, @"Find in page", "find");
+
+    NSMenu* view = menu(@"View");
+    action(view, @"Reload", "reload");
+    action(view, @"Zoom in", "zoom_in");
+    action(view, @"Zoom out", "zoom_out");
+    action(view, @"Reset zoom", "zoom_reset");
+    line(view);
+    fixed(view, @"Reader mode", @selector(onReader:), @"");
+    action(view, @"Split screen", "split");
+    action(view, @"Mute tab", "mute");
+    fixed(view, @"Full screen", @selector(toggleFullScreen:), @"f", NSEventModifierFlagCommand | NSEventModifierFlagControl);
+
+    NSMenu* history = menu(@"History");
+    fixed(history, @"Back", @selector(onBack:), @"[");
+    fixed(history, @"Forward", @selector(onFwd:), @"]");
+    fixed(history, @"Home", @selector(onHome:), @"h", NSEventModifierFlagCommand | NSEventModifierFlagShift);
+    line(history);
+    fixed(history, @"Show history", @selector(onHistoryTab:), @"y");
+    page(history, @"Bookmarks", @"horeyeus://bookmarks/");
+    action(history, @"Downloads", "downloads");
+
+    NSMenu* win = menu(@"Window");
+    fixed(win, @"Minimise", @selector(performMiniaturize:), @"m");
+    fixed(win, @"Zoom", @selector(performZoom:), @"");
+    line(win);
+    action(win, @"Next tab", "next_tab");
+    action(win, @"Previous tab", "prev_tab");
+    action(win, @"Tab switcher", "tab_switcher");
+    [NSApp setMainMenu:bar];
+    [NSApp setWindowsMenu:win];
+}
+- (void)onCheckUpdates:(id)sender { self.impl->check_for_updates(); }
+- (void)onReader:(id)sender { self.impl->toggle_reader_mode(); }
+- (void)onSettingsTab:(id)sender { [self runAction:"settings"]; }
+- (void)onHistoryTab:(id)sender { [self runAction:"history"]; }
+
 // ==================== CONTROLLER: APP LIFECYCLE ====================
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)app { return YES; }
 - (void)applicationWillTerminate:(NSNotification*)notification {
+    if (self.keyMonitor) [NSEvent removeMonitor:self.keyMonitor];
+    self.keyMonitor = nil;
     self.impl->local_chatd_stop(true);
     self.impl->privacy.shutdown_and_delete_cache();
 }
@@ -2875,7 +3619,26 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;
         tv.tabViewType = NSNoTabsNoBorder;  // pages only: the pill tab strip below the toolbar replaces the native tabs
+        tv.delegate = ctrl;
         impl_->tab_view = tv;
+        // Pages sit in a split view: the right half is hidden until split screen is used.
+        NSView* pane = [[NSView alloc] initWithFrame:NSZeroRect];
+        pane.hidden = YES;
+        impl_->split_pane = pane;
+        NSSplitView* pages = [[NSSplitView alloc] initWithFrame:NSZeroRect];
+        pages.vertical = YES;
+        pages.dividerStyle = NSSplitViewDividerStyleThin;
+        pages.translatesAutoresizingMaskIntoConstraints = NO;
+        [pages addArrangedSubview:tv];
+        [pages addArrangedSubview:pane];
+        NSSearchField* find = [[NSSearchField alloc] initWithFrame:NSZeroRect];
+        find.placeholderString = @"Find in page (Return = next, Shift+Return = previous, Esc = close)";
+        find.sendsWholeSearchString = YES;
+        find.target = ctrl; find.action = @selector(onFind:);
+        find.translatesAutoresizingMaskIntoConstraints = NO;
+        find.hidden = YES;
+        impl_->find_field = find;
+        impl_->find_h = [find.heightAnchor constraintEqualToConstant:0];
         HoreyeusTabStrip* strip = [[HoreyeusTabStrip alloc] initWithFrame:NSZeroRect];
         strip.controller = ctrl;
         [strip registerForDraggedTypes:@[kHoreyeusTabPasteboardType]];
@@ -2900,7 +3663,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->bar_h = [bar.heightAnchor constraintEqualToConstant:46];
         impl_->toast_h = [toast.heightAnchor constraintEqualToConstant:18];
         impl_->cmd_h = [cmd.heightAnchor constraintEqualToConstant:(impl_->config.vim_mode_enabled ? 26 : 0)];
-        [root addSubview:bar]; [root addSubview:strip]; [root addSubview:tv]; [root addSubview:toast]; [root addSubview:cmd];
+        [root addSubview:bar]; [root addSubview:strip]; [root addSubview:pages]; [root addSubview:find]; [root addSubview:toast]; [root addSubview:cmd];
         [NSLayoutConstraint activateConstraints:@[
             [bar.topAnchor constraintEqualToAnchor:root.topAnchor],
             [bar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
@@ -2910,10 +3673,14 @@ void BrowserApp::init_ui(const std::string& initial_url) {
             [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             impl_->strip_h,
-            [tv.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
-            [tv.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
-            [tv.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
-            [tv.bottomAnchor constraintEqualToAnchor:toast.topAnchor],
+            [pages.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
+            [pages.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+            [pages.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+            [pages.bottomAnchor constraintEqualToAnchor:find.topAnchor],
+            [find.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:6],
+            [find.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-6],
+            [find.bottomAnchor constraintEqualToAnchor:toast.topAnchor],
+            impl_->find_h,
             [toast.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:6],
             [toast.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-6],
             [toast.bottomAnchor constraintEqualToAnchor:cmd.topAnchor constant:-2],
@@ -2936,6 +3703,9 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
         impl_->apply_toolbar_colors();  // palette tint + tab strip (needs the first tab)
         impl_->update_toolbar_state();
+        [ctrl buildMainMenu];
+        ctrl.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskFlagsChanged)
+                                                                handler:^NSEvent*(NSEvent* e) { return [controller handleKey:e]; }];
         [win makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
     }
