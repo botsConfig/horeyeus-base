@@ -42,6 +42,21 @@ To build a portable release tarball:
 make package VERSION=2.2.0   # needs Go (go:// and goudp:// parts)
 ```
 
+## Finding code
+
+`make legend` (needs GHC) builds `build/legend`, a map of the code read from the source on every run:
+
+```bash
+build/legend                   # every file: number, lines, what it is for
+build/legend P1                # sections of a file with line ranges (P1..P14 or part of a path)
+build/legend P1 bookmarks      # functions and types of matching sections; `all` = whole file
+build/legend find tor proxy    # files, sections and symbols whose name or description has every word
+make legend-check              # fails when a symbol has no description or a description has no code
+```
+
+Descriptions live in `scripts/legend/Descriptions/*.hs`, keyed by symbol name; `build/legend missing` lists what
+still needs one. Section markers in the source have one form: `// ==================== NAME ====================`.
+
 ## License
 
 Freeware for personal & non-commercial use ($0) — Copyright © 2026 Roman A. S. Arco (`by roman a. s. arco`). See [LICENSE](LICENSE) for full terms and Author's Rights clause.

@@ -1,3 +1,4 @@
+// Implements PrivacyManager: ephemeral session dirs, tracker/cookie removal, saved sites and cache deletion on exit.
 #include "privacy_manager.hpp"
 
 #include "config.hpp"
@@ -20,6 +21,7 @@ namespace horeyeus {
 
 namespace {
 
+// ==================== STRING AND FILE HELPERS ====================
 std::string lower_str(const std::string& s) {
     std::string out = s;
     for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -65,6 +67,7 @@ void copy_dir_recursive_safe(const fs::path& src, const fs::path& dst) {
 
 PrivacyManager::PrivacyManager() = default;
 
+// ==================== LIFECYCLE AND DIRECTORIES ====================
 PrivacyManager::~PrivacyManager() {
     if (alive_) alive_->store(false, std::memory_order_release);
     shutdown_and_delete_cache();
@@ -173,6 +176,7 @@ void PrivacyManager::attach_webkit(WebKitWebContext* ctx, WebKitWebsiteDataManag
 #endif
 }
 
+// ==================== TRACKER CLASSIFICATION ====================
 bool PrivacyManager::is_tracker_domain(const std::string& raw_host) {
     const std::string host = trim_dot(raw_host);
     if (host.empty()) return false;
@@ -248,6 +252,7 @@ void PrivacyManager::observe_third_party_hosts(const std::vector<std::string>& h
     stats_.observed_trackers = observed_trackers_.size();
 }
 
+// ==================== HISTORY ====================
 void PrivacyManager::record_history(const std::string& url) {
     if (url.empty() || url.rfind("about:", 0) == 0) return;
     if (!history_.empty() && history_.back() == url) return;
@@ -263,6 +268,7 @@ void PrivacyManager::clear_history() {
     }
 }
 
+// ==================== SAVED SITES INDEX ====================
 std::string PrivacyManager::extract_site_host(const std::string& raw_url) {
     std::string s = raw_url;
     size_t i = 0;
@@ -351,6 +357,7 @@ std::vector<std::string> PrivacyManager::saved_sites() const {
     return std::vector<std::string>(saved_sites_.begin(), saved_sites_.end());
 }
 
+// ==================== SITE STORAGE SNAPSHOTS ====================
 bool PrivacyManager::save_site_storage_snapshot(const std::string& host_or_url,
                                                 const std::string& local_storage_json) {
     const std::string host = extract_site_host(host_or_url);
@@ -458,6 +465,7 @@ size_t PrivacyManager::clear_all_saved_sites() {
     return count;
 }
 
+// ==================== SAVE ALL BROWSING DATA ====================
 void PrivacyManager::save_all_browsing_data(const std::vector<std::string>& open_tabs,
                                             std::function<void(const std::string& status)> on_done) {
     std::error_code ec;
@@ -578,6 +586,7 @@ void PrivacyManager::save_all_browsing_data(const std::vector<std::string>& open
 #endif
 }
 
+// ==================== TRACKER AND COOKIE CLEANUP ====================
 void PrivacyManager::remove_trackers(const std::vector<WebKitWebView*>& views,
                                      std::function<void(const std::string& status)> on_done) {
     stats_.tracker_blocking_active = true;
@@ -791,6 +800,7 @@ void PrivacyManager::refresh_cookie_count(std::function<void(size_t count)> on_c
 #endif
 }
 
+// ==================== CACHE PURGE AND SHUTDOWN ====================
 void PrivacyManager::purge_cache_now() {
 #if defined(__linux__)
     if (web_ctx_) {

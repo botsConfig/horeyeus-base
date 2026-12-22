@@ -1,3 +1,5 @@
+// Windows port of the browser window: native Win32 chrome (tab bar, toolbar, menus) with one WebView2 per tab.
+// Implements BrowserApp for Windows only; shares builtin pages, config and privacy code with the other ports.
 #include "navigation.hpp"
 #if defined(_WIN32)
 
@@ -59,6 +61,7 @@ namespace horeyeus {
 
 namespace {
 
+// ==================== CONTROL IDS AND MESSAGES ====================
 constexpr int kIdBack = 1001;
 constexpr int kIdFwd = 1002;
 constexpr int kIdReload = 1003;
@@ -122,6 +125,7 @@ constexpr UINT_PTR kEngineTimer = 1;
 constexpr UINT kEngineTimeoutMs = 20000;
 constexpr UINT kMsgVoteDone = WM_APP + 12;  // LPARAM: VoteDone* (heap, owned by the receiver)
 
+// ==================== TAB AND CHROME TYPES ====================
 struct VoteDone { bool ok = false; std::string err; std::string previous; };
 
 // One WebView2 per tab. Event handlers capture the WinTab* plus its `alive` flag; the flag is
@@ -153,6 +157,7 @@ struct Chrome {
     COLORREF tor = RGB(168, 85, 247), on_ok = RGB(0, 0, 0), on_danger = RGB(255, 255, 255);  // palette tor / on_ok / on_danger
 };
 
+// ==================== COLOUR, GDI DRAWING AND FONT HELPERS ====================
 COLORREF hex_rgb(const std::string& s, COLORREF fallback) {
     size_t i = (!s.empty() && s[0] == '#') ? 1 : 0;
     if (s.size() - i != 6) return fallback;
@@ -253,6 +258,7 @@ HFONT make_ui_font(int height, int weight) {
     return f;
 }
 
+// ==================== MESSAGES, TEXT CONVERSION AND CLIPBOARD ====================
 constexpr UINT kMsgLocalChatd = WM_APP + 15; // LPARAM: GoUdpLineMsg* from the local chatd (tab_id unused)
 constexpr UINT kMsgGoUdp = WM_APP + 14;     // LPARAM: GoUdpLineMsg* (heap, owned by the receiver)
 struct GoUdpLineMsg { int tab_id; uint64_t serial; std::string line; bool eof; };
@@ -328,7 +334,11 @@ std::string extract_json_str_win(const std::string& json, const std::string& key
 }
 
 } // namespace
+
+// ==================== BROWSER WINDOW IMPLEMENTATION ====================
 struct BrowserApp::Impl {
+
+    // ==================== WINDOW STATE ====================
     PrivacyManager& privacy;
     BookmarkManager& bookmarks;
     UserConfig& config;
@@ -399,6 +409,7 @@ struct BrowserApp::Impl {
     ICoreWebView2* page_wv() const { return (cur && !cur->goudp_view) ? cur->webview.Get() : nullptr; }
     std::string& cur_url() { return cur ? cur->url : fallback_url; }
 
+    // ==================== CONSTRUCTOR AND PAGE BOOT FLAGS ====================
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
         if (config.bridge_token.empty()) config.bridge_token = UserConfig::new_bridge_token();
@@ -429,6 +440,7 @@ struct BrowserApp::Impl {
         return std::max(1, static_cast<int>(std::lround(v * sc)));
     }
 
+    // ==================== CHROME COLOURS AND FONTS ====================
     // Recolours/refonts the native chrome from the current palette. Safe to call repeatedly.
     void rebuild_chrome() {
         const ThemePalette p = config.palette();
@@ -527,6 +539,7 @@ struct BrowserApp::Impl {
     void invalidate_tabbar() { if (tabbar) InvalidateRect(tabbar, nullptr, FALSE); }
     void invalidate_url() { if (hwnd) InvalidateRect(hwnd, &url_outer, FALSE); }
 
+    // ==================== ADDRESS SUGGESTIONS ====================
     // Suggestions under the address box: past searches, pages, bookmarks and starters in one ranked list
     // (suggest_combined in history_suggest.hpp, the same rule as the start page and Linux). The popup never takes
     // the focus: typing stays in the address box, Up/Down move the highlight, Enter or a click opens one.
@@ -599,7 +612,8 @@ struct BrowserApp::Impl {
         }
     }
 
-    // ---- Three-dots menu: owner-drawn popup in the theme colours, two columns of groups (New / Page / Library on
+    // ==================== THREE-DOTS MENU ====================
+    // Three-dots menu: owner-drawn popup in the theme colours, two columns of groups (New / Page / Library on
     // the left; Privacy / Appearance / Settings and help on the right). Each group has a header row, groups are
     // separated by a line, on/off items show a check, shortcuts sit in a right-aligned column. Items post the same
     // WM_COMMAND ids as before, so every action keeps its existing handler.
@@ -619,6 +633,7 @@ struct BrowserApp::Impl {
     std::vector<std::string> ext_menu_ids;  // extension id per kIdExtToggleBase + n row
     int menu_cols() const { return menu_is_ext ? 1 : 2; }
 
+    // ==================== EXTENSIONS POPUP ====================
     // Extensions popup (puzzle-piece button): one on/off row per installed extension, then Manage extensions.
     void build_ext_menu() {
         menu_rows.clear();
@@ -677,6 +692,7 @@ struct BrowserApp::Impl {
     int menu_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h), px(12)); }
     int ctl_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h), px(8)); }
 
+    // ==================== MENU ITEMS ====================
     void build_menu() {
         menu_rows.clear();
         int column = 0;
@@ -771,6 +787,7 @@ struct BrowserApp::Impl {
         add(L"About Prowseir " + to_wide(updater::kHorEyeUsVersion), false, kIdMenuAbout);
     }
 
+    // ==================== MENU LAYOUT AND PAINTING ====================
     // Row rectangles (client coordinates) and the popup height.
     void menu_layout(std::vector<RECT>& rects, int& total_h) const {
         rects.clear();
@@ -868,6 +885,7 @@ struct BrowserApp::Impl {
         }
     }
 
+    // ==================== THEME SYNC, FULLSCREEN AND LAYOUT ====================
     void sync_theme_to_webview() {
         rebuild_chrome();
         layout();
@@ -994,6 +1012,7 @@ struct BrowserApp::Impl {
         InvalidateRect(hwnd, &strip, FALSE);
     }
 
+    // ==================== BADGES AND NAVIGATION ====================
     // Refreshes the security badge, bookmark star and privacy counters for the active tab.
     void update_badges() {
         if (!hwnd) return;
@@ -1092,6 +1111,7 @@ struct BrowserApp::Impl {
         }
     }
 
+    // ==================== GOUDP APP TABS AND LOCAL SERVER ====================
     // Replaces the tab's WebView2: a goudp:// app gets one without browser scripts, and other pages never
     // share one with an app. Callbacks of the old view see a dead `alive` flag and do nothing.
     void recreate_view(WinTab* t, bool goudp) {
@@ -1213,6 +1233,7 @@ struct BrowserApp::Impl {
         go_udp_feed(t, parsed->kind, parsed->value);
     }
 
+    // ==================== COMMANDS AND RESKINS ====================
     void execute_command(const std::string& raw) {
         std::string cmd = raw;
         while (!cmd.empty() && (cmd.front() == ':' || std::isspace(static_cast<unsigned char>(cmd.front())))) cmd.erase(cmd.begin());
@@ -1336,6 +1357,7 @@ struct BrowserApp::Impl {
         if (cur_url().rfind("horeyeus://reskins", 0) == 0 || cur_url().rfind("horeyeus://settings", 0) == 0) navigate(cur_url());
     }
 
+    // ==================== PAGE MESSAGE BRIDGE ====================
     void handle_message(WinTab* tab, std::string msg, const std::string& source) {
         if(!tab)return;
         if(msg.size()>24*1024*1024)return;
@@ -1470,6 +1492,7 @@ struct BrowserApp::Impl {
         }
     }
 
+    // ==================== ADDRESS BAR AND ENGINE ERROR ====================
     // Updates the address bar unless the user is typing in it.
     void set_address(const std::string& u) {
         if (url_edit && GetFocus() != url_edit) SetWindowTextW(url_edit, to_wide(u).c_str());
@@ -1490,7 +1513,7 @@ struct BrowserApp::Impl {
         set_toast("WebView2 Runtime unavailable: pages cannot be shown");
     }
 
-    // ---- tabs ----
+    // ==================== TABS ====================
     WinTab* find_tab_id(int id) {
         for (auto& t : tabs) if (t->id == id) return t.get();
         return nullptr;
@@ -1592,6 +1615,7 @@ struct BrowserApp::Impl {
         open_tab(u, true);
     }
 
+    // ==================== TAB SETUP AND WEBVIEW2 EVENTS ====================
     void setup_tab(WinTab* t, ICoreWebView2Controller* ctrl) {
         t->controller = ctrl;
         ctrl->get_CoreWebView2(&t->webview);
@@ -1761,6 +1785,7 @@ struct BrowserApp::Impl {
         navigate_tab(t, t->url);
     }
 
+    // ==================== WEBVIEW2 ENGINE STARTUP ====================
     void init_webview() {
         std::wstring user_data = to_wide(privacy.data_dir());
         std::shared_ptr<bool> ia = alive;
@@ -1780,7 +1805,8 @@ struct BrowserApp::Impl {
         else if (!engine_ok) SetTimer(hwnd, kEngineTimer, kEngineTimeoutMs, nullptr);  // it can die without calling back
     }
 
-    // ---- tab drag (tab_drag.hpp): press + move past 8px. The pill follows the pointer along the strip and the
+    // ==================== TAB DRAG AND DROP ====================
+    // tab drag (tab_drag.hpp): press + move past 8px. The pill follows the pointer along the strip and the
     // other tabs take their new slots as it passes them. Letting go well outside the strip or the window opens the
     // tab in a new window; letting go over another Prowseir window's tab strip moves it there.
     struct TabDragState {
@@ -1908,7 +1934,7 @@ struct BrowserApp::Impl {
         return true;
     }
 
-    // ---- native drawing ----
+    // ==================== NATIVE DRAWING ====================
     struct TabGeom { std::vector<RECT> tabs; std::vector<RECT> closes; RECT plus{0, 0, 0, 0}; };
 
     TabGeom tab_geom(int width, int height) const {
@@ -2000,6 +2026,7 @@ struct BrowserApp::Impl {
         return h;
     }
 
+    // ==================== CONTROL AND WINDOW PAINTING ====================
     void draw_item(const DRAWITEMSTRUCT* d) {
         HDC dc = d->hDC;
         RECT r = d->rcItem;
@@ -2060,6 +2087,7 @@ struct BrowserApp::Impl {
     }
 };
 
+// ==================== SUGGESTION POPUP WINDOW PROC ====================
 // The history recommendation popup: painted rows, highlight follows the mouse, click opens. It is never
 // activated, so the address box keeps the keyboard.
 static LRESULT CALLBACK horeyeus_suggest_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2099,6 +2127,7 @@ static LRESULT CALLBACK horeyeus_suggest_proc(HWND h, UINT msg, WPARAM wp, LPARA
     }
 }
 
+// ==================== MENU POPUP WINDOW PROC ====================
 static LRESULT CALLBACK horeyeus_menu_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
@@ -2160,6 +2189,7 @@ static LRESULT CALLBACK horeyeus_menu_proc(HWND h, UINT msg, WPARAM wp, LPARAM l
     }
 }
 
+// ==================== TAB BAR WINDOW PROC ====================
 static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
@@ -2256,6 +2286,7 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
     }
 }
 
+// ==================== BUTTON AND ADDRESS EDIT SUBCLASSES ====================
 static WNDPROC g_old_btn_proc = nullptr;
 static WNDPROC g_old_edit_proc = nullptr;
 
@@ -2314,6 +2345,7 @@ static LRESULT CALLBACK horeyeus_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM l
     return CallWindowProcW(g_old_edit_proc, h, msg, wp, lp);
 }
 
+// ==================== MAIN WINDOW PROC ====================
 static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
@@ -2500,6 +2532,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
     }
 }
 
+// ==================== BROWSERAPP PUBLIC API ====================
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
     : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
 BrowserApp::~BrowserApp() {

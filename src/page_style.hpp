@@ -21,6 +21,7 @@
 
 namespace horeyeus {
 
+// ==================== FONT AND VARIABLES ====================
 inline const char* page_font_stack() {
     return "Inter,Cantarell,'Noto Sans','DejaVu Sans',system-ui,sans-serif";
 }
@@ -36,6 +37,7 @@ inline std::string page_vars_css(const ThemePalette& in) {
     return c;
 }
 
+// ==================== MOTION ====================
 // Motion for every built-in page: page enter, section fade, 120ms hover/press transitions, 160ms switch knob.
 // Wrapped in prefers-reduced-motion:no-preference so reduced-motion users get none. Pages with their own
 // dense layout (Notes) append it after page_vars_css.
@@ -59,6 +61,7 @@ html.hy-noenter body,html.hy-noenter .sec.active{animation:none}
 )CSS";
 }
 
+// ==================== BASE COMPONENT CSS ====================
 inline std::string page_base_css(const ThemePalette& pal) {
     std::string css = page_vars_css(pal);
     css += R"CSS(

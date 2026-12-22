@@ -1,3 +1,5 @@
+// Program entry of the browser: parses the command line, loads config and privacy state, then runs BrowserApp.
+// Shared by all platforms; the Linux branches set GTK/WebKit environment variables first.
 #include "bookmarks.hpp"
 #include "browser_ui.hpp"
 #include "config.hpp"
@@ -18,6 +20,7 @@
   #include <unistd.h>
 #endif
 
+// ==================== SHUTDOWN FLAG, SIGNALS AND HELP ====================
 namespace horeyeus {
 volatile std::sig_atomic_t g_shutdown_requested = 0;
 }
@@ -57,6 +60,7 @@ void print_help(const char* prog) {
         << "  Ctrl+M Mute tab | Ctrl+P Print/PDF | Ctrl+, Settings | F11 Fullscreen | F12 DevTools | Alt+Left/Right History\n";
 }
 
+// ==================== HAND-OVER TO THE LAUNCHER ====================
 // Started directly with horeyeus-launcher next to it: the launcher checks for an update and starts the
 // newest installed browser, with the same arguments. Windows shortcuts start the launcher themselves.
 void hand_over_to_launcher(int argc, char** argv) {
@@ -79,6 +83,7 @@ void hand_over_to_launcher(int argc, char** argv) {
 
 } // namespace
 
+// ==================== PROGRAM ENTRY ====================
 int main(int argc, char** argv) {
     std::string initial_url;
 

@@ -1,4 +1,5 @@
 #pragma once
+// Turns what the user types in the address bar into a URL or search, and parses web addresses (all platforms).
 
 #include "config.hpp"
 #include "go_pages.hpp"
@@ -15,6 +16,7 @@
 
 namespace horeyeus {
 
+// ==================== WEB ADDRESS PARSING ====================
 struct WebAddress {
     std::string scheme;
     std::string host;
@@ -117,6 +119,7 @@ inline WebAddress parse_web_address(const std::string& raw) {
     return u;
 }
 
+// ==================== ORIGIN AND TRACKING PARAMETERS ====================
 inline std::string url_origin_of(const std::string& raw) {
     WebAddress u = parse_web_address(raw);
     if (!u.valid) return {};
@@ -147,6 +150,7 @@ inline std::string strip_tracking_parameters(const std::string& url) {
     return out;
 }
 
+// ==================== ADDRESS BAR INPUT ====================
 // The address bar on every native platform uses the same routing rules.
 inline std::string normalize_browser_input(const std::string& raw, const UserConfig& cfg) {
     const auto first = raw.find_first_not_of(" \t\r\n\f\v");

@@ -9,6 +9,7 @@
 // the HTML shell and Go's wasm_exec.js, the site serves only the .wasm file.
 namespace horeyeus {
 
+// ==================== GO URLS ====================
 inline bool is_go_url(const std::string& url) {
     return url.size() >= 5 && std::tolower(static_cast<unsigned char>(url[0])) == 'g' &&
            std::tolower(static_cast<unsigned char>(url[1])) == 'o' && url.compare(2, 3, "://") == 0;
@@ -47,6 +48,7 @@ inline std::string go_origin(const std::string& url) {
     return target;
 }
 
+// ==================== GOUDP URLS ====================
 inline bool is_goudp_url(const std::string& url) {
     return url.size() >= 8 && std::tolower(static_cast<unsigned char>(url[0])) == 'g' &&
            std::tolower(static_cast<unsigned char>(url[1])) == 'o' && std::tolower(static_cast<unsigned char>(url[2])) == 'u' &&
@@ -96,6 +98,7 @@ inline bool is_valid_goudp_url(const std::string& full) {
     return true;
 }
 
+// ==================== GO PAGE DISPATCH SCRIPT ====================
 // Picks what a go:// page is by its Content-Type. Runs before anything the server sent does.
 inline constexpr const char* kGoDispatchJs = R"GOJS(
 (async()=>{
@@ -158,6 +161,7 @@ inline std::string go_shell_html() {
            kGoWasmExecJs + kGoDispatchJs + "</script></body></html>";
 }
 
+// ==================== GOUDP PAGE SCRIPT ====================
 // The goudp:// app gets identity, stored data and messages from the native helper, and no network:
 // the policy forbids every request, and the browser refuses navigations the page starts.
 inline constexpr const char* kGoUdpJs = R"GOJS(
