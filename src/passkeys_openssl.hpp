@@ -21,6 +21,7 @@ namespace passkeys {
 
 class OpenSslCryptoBackend final : public CryptoBackend {
 public:
+    // ==================== RANDOM, HASH AND KEY DERIVATION ====================
     bool random_bytes(uint8_t* out, size_t n) override {
         if (n == 0) return true;
         return n <= static_cast<size_t>(INT_MAX) && RAND_bytes(out, static_cast<int>(n)) == 1;
@@ -46,6 +47,7 @@ public:
         return true;
     }
 
+    // ==================== AES-256-GCM ====================
     bool aes256gcm_encrypt(const Bytes& key, const Bytes& iv, const Bytes& aad, const Bytes& plaintext,
                            Bytes& out) override {
         out.clear();
@@ -102,6 +104,7 @@ public:
         return true;
     }
 
+    // ==================== P-256 KEYS AND SIGNATURES ====================
     bool generate_p256(const std::string& cred_id_b64url, GeneratedKey& out) override {
         (void)cred_id_b64url;
         Pkey key(EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256"));
@@ -164,6 +167,7 @@ public:
     }
 
 private:
+    // ==================== PRIVATE HELPERS ====================
     struct PkeyDel { void operator()(EVP_PKEY* k) const { EVP_PKEY_free(k); } };
     struct CtxDel { void operator()(EVP_CIPHER_CTX* c) const { EVP_CIPHER_CTX_free(c); } };
     using Pkey = std::unique_ptr<EVP_PKEY, PkeyDel>;

@@ -23,6 +23,7 @@
 
 namespace horeyeus {
 
+// ==================== GO RUNTIME SCHEME ====================
 // horeyeus-go://runtime/goruntime.wasm answers only a view that is showing a go:// page.
 inline void on_go_runtime_request(WebKitURISchemeRequest* request, gpointer) {
     WebKitWebView* view = webkit_uri_scheme_request_get_web_view(request);
@@ -65,6 +66,7 @@ inline void register_go_runtime_scheme(WebKitWebContext* context) {
     webkit_security_manager_register_uri_scheme_as_cors_enabled(security, "horeyeus-go");
 }
 
+// ==================== WEBVIEW SETTINGS AND PERMISSIONS ====================
 // The page policy does not cover <link rel=preconnect|preload|prefetch>: each can resolve a name of
 // the app's choosing and so carry data out. They are WebKit features (2.42+, looked up at run time),
 // switched off while a view shows a goudp:// page and back to their defaults afterwards.
@@ -138,6 +140,7 @@ inline gboolean on_goudp_permission_request(WebKitWebView* view, gpointer reques
     return 1;
 }
 
+// ==================== GOUDP HELPER SESSIONS ====================
 struct GoUdpSession {
     WebKitWebView* view = nullptr;  // not used once stopped
     std::string url;                // the page's address, set when the helper starts
@@ -286,6 +289,7 @@ inline void go_udp_stop(const GoUdp& s, bool now) {
     }, new GoUdp(s));
 }
 
+// ==================== LOCAL CHAT SERVER ====================
 // "Run a server on this PC" (Linux). The stdin pipe stays open: chatd ends when the browser does.
 struct LocalChatd {
     GSubprocess* process = nullptr;

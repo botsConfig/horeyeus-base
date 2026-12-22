@@ -1,3 +1,4 @@
+// Unit and integration tests for the shared browser code (run by make test), including passkeys and the vault.
 #include "../src/bookmarks.hpp"
 #include "../src/builtin_extra_pages.hpp"
 #include "../src/builtin_pages.hpp"
@@ -32,6 +33,7 @@
 #include <string>
 #include <vector>
 
+// ==================== TEST HELPERS ====================
 namespace fs = std::filesystem;
 
 static int g_passed = 0;
@@ -47,6 +49,7 @@ static int run_passkey_tests();
         ++g_passed;                                                                            \
     } while (0)
 
+// ==================== TEST MAIN ====================
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--emit-html") {
         fs::path output = argv[2];
@@ -82,6 +85,7 @@ int main(int argc, char** argv) {
     }
     std::error_code ec;
 
+    // ==================== CONFIG, URL ENCODING AND SEARCH ROUTING ====================
     // 1. Config persistence, URL encoding & search engine routing
     CHECK(horeyeus::url_encode("hello world&a=1") == "hello%20world%26a%3D1",
           "url_encode should percent-encode spaces and reserved characters");
@@ -112,7 +116,7 @@ int main(int argc, char** argv) {
     }
     fs::remove(tmp_cfg, ec);
 
-    // ---- Developer beta layouts (beta_layouts.hpp) ----
+    // ==================== DEVELOPER BETA LAYOUTS ====================
     {
         namespace beta = horeyeus::beta;
         const char* prev_dev = std::getenv("HOREYEUS_DEV");
@@ -133,6 +137,7 @@ int main(int argc, char** argv) {
                   fresh.get(beta::kTabPosition) == "top" && !fresh.active(),
               "Fresh beta layout should be the classic layout");
 
+        // ==================== BETA PRESETS ====================
         // Every preset is complete, uses only valid values and ships a theme that imports.
         for (const auto& p : beta::presets()) {
             CHECK(p.values.size() == beta::options().size(), std::string("Preset covers every option: ") + p.id);
@@ -184,6 +189,7 @@ int main(int argc, char** argv) {
         CHECK(l.set(beta::kDensity, "compact") && l.preset == "custom" && l.get(beta::kDensity) == "compact",
               "Hand-mixing an option switches the preset to custom");
 
+        // ==================== CONFIG.INI ROUND TRIP ====================
         // config.ini round-trip through UserConfig (file + text), invalid values ignored.
         const std::string beta_cfg = (tmp_root / "horeyeus-base-test-beta.ini").string();
         fs::remove(beta_cfg, ec);
@@ -208,6 +214,7 @@ int main(int argc, char** argv) {
         CHECK(bc3.beta.stored(beta::kTabStyle) == "pill" && bc3.beta.preset == "custom",
               "Invalid beta values in config.ini are ignored");
 
+        // ==================== HOME ENGAGEMENT STATS ====================
         // Home progress and badges: local-only engagement stats (engagement.hpp).
         {
             horeyeus::UserConfig eng_cfg;
@@ -295,6 +302,7 @@ int main(int argc, char** argv) {
         bc3.import_config_text("beta_preset=avionics\n");
         CHECK(bc3.beta.preset == "avionics", "Known preset ids load from config.ini");
 
+        // ==================== PAGE ACTIONS ====================
         // Page actions routed around the bridge (page_actions.hpp): token required, batched, back stays internal.
         {
             namespace pa = horeyeus::page_actions;
@@ -323,6 +331,7 @@ int main(int argc, char** argv) {
                   "Toolbar controls become pills when round and rectangles when square");
         }
 
+        // ==================== REBINDABLE SHORTCUTS ====================
         // Rebindable shortcuts (keybinds.hpp): canonical form, display, several per action, conflicts, taps.
         {
             namespace kb = horeyeus::keybinds;
@@ -352,6 +361,7 @@ int main(int argc, char** argv) {
             CHECK(km2.match(true, false, false, false, "t") == "new_tab", "reset_all restores defaults");
         }
 
+        // ==================== SITE MODES ====================
         // Site modes (site_modes.hpp): parent-domain rules, no TLD match, ini round-trip, base domain.
         {
             namespace sm = horeyeus::site_modes;
@@ -383,6 +393,7 @@ int main(int argc, char** argv) {
             fs::remove_all(sd, ec);
         }
 
+        // ==================== CORNER STYLES ====================
         // Themes -> Corners (corner_style.hpp): theme default changes nothing; square/round/angled apply.
         {
             namespace corners = horeyeus::corners;
@@ -462,6 +473,7 @@ int main(int argc, char** argv) {
                   "An already-prompted config shows the Reskins page, never the onboarding");
         }
 
+        // ==================== BUILT-IN PAGE LANGUAGES ====================
         // Built-in page languages (ui_i18n.hpp): English default, seed hand-off, URL switch, injection.
         {
             namespace ui_i18n = horeyeus::ui_i18n;
@@ -494,6 +506,7 @@ int main(int argc, char** argv) {
             fs::remove_all(lang_dir, ec);
         }
 
+        // ==================== RESKIN RUNTIME ====================
         // Reskin seed consumption, vote validation, and JSON payload builder (reskin_runtime.hpp).
         {
             namespace reskin = horeyeus::reskin;
@@ -537,6 +550,7 @@ int main(int argc, char** argv) {
         set_dev(saved_dev.empty() ? nullptr : saved_dev.c_str());
     }
 
+    // ==================== ADDRESS BAR INPUT ====================
     // Shared native address-bar behavior: direct navigation, search shortcuts and unsafe schemes.
     {
         horeyeus::UserConfig cfg;
@@ -566,6 +580,7 @@ int main(int argc, char** argv) {
     }
 
 #if !defined(_WIN32)
+    // ==================== UPDATER PACKAGE APPLY ====================
     // An installed 2.1.0 launcher applies the Linux tar.gz with apply_update_package. HOREYEUS_TEST_PACKAGE
     // (make test-package) is the built one; otherwise a stand-in with the same layout.
     {
@@ -604,6 +619,7 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // ==================== GO PAGES ====================
     // go:// pages (Go compiled to WebAssembly).
     {
         horeyeus::UserConfig cfg;
@@ -639,6 +655,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ==================== GOUDP HELPER LINES AND COMMANDS ====================
     // goudp:// helper lines and page commands (shared by the Linux, macOS and Windows ports).
     {
         using horeyeus::go_udp_filter_line;
@@ -667,6 +684,7 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::go_udp_js_escape("a'b\\c\n") == "a\\'b\\\\c ", "goudp JS escaping");
     }
 
+    // ==================== HISTORY SUGGESTIONS ====================
     // Address-bar recommendations from history.
     {
         using horeyeus::suggest_from_history;
@@ -688,6 +706,7 @@ int main(int argc, char** argv) {
         CHECK(suggest_from_history(h, "g", 2).size() == 2, "history suggest: limit");
     }
 
+    // ==================== SIMILAR SEARCHES AND COMBINED LIST ====================
     // Similar searches and the combined address-bar list.
     {
         using namespace horeyeus;
@@ -728,6 +747,7 @@ int main(int argc, char** argv) {
         CHECK(suggest_for_address_bar(h, "r", 3).size() == 3, "address bar: limit");
     }
 
+    // ==================== COMBINED SUGGESTIONS ====================
     // Combined suggestions: past searches, pages, bookmarks, recommended (one ranking rule, see history_suggest.hpp).
     {
         using namespace horeyeus;
@@ -815,6 +835,7 @@ int main(int argc, char** argv) {
         CHECK(only_web, "combined: only http(s) pages are suggested");
     }
 
+    // ==================== START PAGE SUGGESTION DROPDOWN ====================
     // Start page: suggestion dropdown and embedded data in the classic and beta layouts.
     {
         horeyeus::UserConfig sc;
@@ -838,6 +859,7 @@ int main(int argc, char** argv) {
         CHECK(empty_html.find("const SUGGEST_DATA=[") != std::string::npos, "start page suggestion data exists without history");
     }
 
+    // ==================== START PAGE DRIFTLINE PANEL ====================
     // Start page: Driftline button and panel in every home layout.
     {
         horeyeus::UserConfig hc;
@@ -851,6 +873,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ==================== GOUDP DIRECT CHAT LINKS ====================
     // goudp:// "#dm=<chat name>" links (direct chats from Driftline profiles).
     {
         const std::string base = "goudp://203.0.113.5:20001/" + std::string(43, 'A');
@@ -866,6 +889,7 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::normalize_browser_input(base + "#dm=alice", dcfg) == base + "#dm=alice", "#dm link passes the address bar");
     }
 
+    // ==================== THEMES ====================
     // 2. All 7 High-Contrast Themes round-trip & cycle
     {
         horeyeus::UserConfig ucfg;
@@ -883,6 +907,7 @@ int main(int argc, char** argv) {
         CHECK(ucfg.theme_name() == "obsidian", "Cycling 7 times should wrap back to obsidian");
     }
 
+    // ==================== PRIVACY MANAGER ====================
     // 3. Isolated PrivacyManager (uses /tmp/horeyeus-base-session-* & auto-deletes cache on close)
     std::string tmp_saved = (tmp_root / "horeyeus-base-test-saved").string();
     fs::remove_all(tmp_saved, ec);
@@ -920,6 +945,7 @@ int main(int argc, char** argv) {
     }
     fs::remove_all(tmp_saved, ec);
 
+    // ==================== BOOKMARKS ====================
     // 4. Clean Bookmarks (zero AI claim fields)
     std::string tmp_bm = (tmp_root / "horeyeus-base-test-bm").string();
     fs::remove_all(tmp_bm, ec);
@@ -939,6 +965,7 @@ int main(int argc, char** argv) {
     }
     fs::remove_all(tmp_bm, ec);
 
+    // ==================== BUILT-IN HOME AND BOOKMARKS PAGES ====================
     // 5. Built-in Home & Bookmarks HTML verify zero AI / Clearview Atlas / Deception Test Lab UI
     {
         horeyeus::BookmarkManager bm;
@@ -994,6 +1021,7 @@ int main(int argc, char** argv) {
         fs::remove_all(tmp_bm_html, ec);
     }
 
+    // ==================== CONFIG EXPORT/IMPORT AND EXTENSIONS ====================
     // 6. Config Export/Import + Allow Popups + Extensions Manager (Auto-Import, Site Matching & Live Script Bridge)
     {
         horeyeus::UserConfig c1;
@@ -1179,6 +1207,7 @@ int main(int argc, char** argv) {
         fs::remove_all(tmp_ext_dir, ec);
     }
 
+    // ==================== SITE DATA, HISTORY, ACCOUNT, EXTRA PAGES, UPDATER ====================
     // HOR EYE US: Per-site data saving, History, Unified Account, Extra UI pages, and Auto-Updater
     {
         std::error_code ec;
@@ -1371,6 +1400,7 @@ int main(int argc, char** argv) {
         fs::remove_all(tmp_hyu, ec);
     }
 
+    // ==================== LEGACY COMPATIBILITY ====================
     // Legacy (pre-rename) compatibility: saved URLs, prowseir:// links, data dir, extension + bridge aliases
     {
         const std::string cur(horeyeus::kDefaultOrigin);
@@ -1584,7 +1614,7 @@ int main(int argc, char** argv) {
     return 0;
 }
 
-// ==================== HOR EYE US Passkeys ====================
+// ==================== PASSKEY TEST HELPERS ====================
 namespace pk = horeyeus::passkeys;
 
 namespace {
@@ -1640,7 +1670,7 @@ std::string get_request(const std::string& allow_json = "[]", const std::string&
 
 }  // namespace
 
-// ==================== Password Vault ====================
+// ==================== PASSWORD VAULT TESTS ====================
 static int run_vault_tests() {
 #if defined(__linux__)
     namespace hy = horeyeus;
@@ -1774,7 +1804,7 @@ static int run_vault_tests() {
 static int run_passkey_tests() {
     std::error_code ec;
 
-    // --- base64url (RFC 4648 vectors, URL alphabet, no padding) ---
+    // ==================== BASE64URL ====================
     const std::pair<const char*, const char*> b64v[] = {
         {"", ""}, {"f", "Zg"}, {"fo", "Zm8"}, {"foo", "Zm9v"}, {"foob", "Zm9vYg"}, {"fooba", "Zm9vYmE"}, {"foobar", "Zm9vYmFy"}};
     for (const auto& v : b64v) {
@@ -1790,7 +1820,7 @@ static int run_passkey_tests() {
               "b64url_decode rejects the standard alphabet and impossible lengths");
     }
 
-    // --- CBOR / COSE bytes ---
+    // ==================== CBOR AND COSE BYTES ====================
     CHECK(bytes_hex(cbor_int(0)) == "00" && bytes_hex(cbor_int(23)) == "17" && bytes_hex(cbor_int(24)) == "1818" &&
               bytes_hex(cbor_int(500)) == "1901f4" && bytes_hex(cbor_int(70000)) == "1a00011170",
           "CBOR unsigned integer encodings");
@@ -1810,7 +1840,7 @@ static int run_passkey_tests() {
         CHECK(bytes_hex(cose) == expect && cose.size() == 77, "COSE EC2 key {1:2,3:-7,-1:1,-2:x,-3:y}");
         CHECK(pk::cose_ec2_p256_key(pk::Bytes(31, 1), y).empty(), "COSE key rejects bad coordinate sizes");
 
-        // --- authenticatorData layout ---
+        // ==================== AUTHENTICATOR DATA LAYOUT ====================
         const pk::Bytes rp_hash(32, 0xAA);
         const pk::Bytes cred(16, 0x5C);
         const pk::Bytes ad = pk::build_auth_data(rp_hash, 0x45, 0x01020304u, &cred, &cose);
@@ -1830,7 +1860,7 @@ static int run_passkey_tests() {
               "attestationObject {fmt:none, attStmt:{}, authData}");
     }
 
-    // --- clientDataJSON & JSON escaping ---
+    // ==================== CLIENT DATA JSON AND ESCAPING ====================
     CHECK(pk::build_client_data_json("webauthn.get", "abc-_", "https://example.com") ==
               "{\"type\":\"webauthn.get\",\"challenge\":\"abc-_\",\"origin\":\"https://example.com\",\"crossOrigin\":false}",
           "clientDataJSON field order and challenge kept verbatim");
@@ -1849,7 +1879,7 @@ static int run_passkey_tests() {
               "JSON parser rejects trailing commas, garbage and raw control characters");
     }
 
-    // --- rpId validation table ---
+    // ==================== RP ID VALIDATION ====================
     struct RpCase { const char* origin; const char* rp; bool present; bool ok; const char* expect_rp; const char* expect_origin; };
     const RpCase cases[] = {
         {"https://example.com/login?x=1", "", false, true, "example.com", "https://example.com"},
@@ -1888,7 +1918,7 @@ static int run_passkey_tests() {
         else CHECK(r.error_name == "SecurityError" && !r.message.empty(), "rejected rpId case reports SecurityError");
     }
 
-    // --- shim envelope & shim source ---
+    // ==================== SHIM ENVELOPE AND SOURCE ====================
     {
         const std::string tok = "tok_ABC-123";
         {
@@ -1921,7 +1951,7 @@ static int run_passkey_tests() {
               "shim is top-frame only and never touches the privileged bridge");
     }
 
-    // --- display-string sanitizer (page-supplied names in prompts / on horeyeus://passkeys) ---
+    // ==================== DISPLAY STRING SANITIZER ====================
     {
         CHECK(pk::sanitize_display_text("Evil\n\nSite (passkey is bound to): bank.example\r\nVerified") ==
                   "Evil Site (passkey is bound to): bank.example Verified",
@@ -1939,7 +1969,7 @@ static int run_passkey_tests() {
         CHECK(dst == "123456" && secret.empty() && buf[0] == 0 && buf[5] == 0, "take_secret copies then wipes the source buffer (SSO)");
     }
 
-    // --- DocumentTracker: committed origin, generation, back-off (regression: loading-URI origin spoof) ---
+    // ==================== DOCUMENT TRACKER (REGRESSION: LOADING-URI ORIGIN SPOOF) ====================
     {
         pk::DocumentTracker docs;
         int view_obj = 0;
@@ -1989,7 +2019,7 @@ static int run_passkey_tests() {
     }
 
 #if defined(__linux__)
-    // --- OpenSSL backend primitives ---
+    // ==================== OPENSSL BACKEND PRIMITIVES ====================
     pk::OpenSslCryptoBackend crypto;
     CHECK(bytes_hex(crypto.hash(std::string("abc"))) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
           "SHA-256 test vector");
@@ -2016,7 +2046,7 @@ static int run_passkey_tests() {
         CHECK(!crypto.aes256gcm_decrypt(pk::Bytes(32, 0x12), iv, aad, pk::Bytes(22, 0), pt), "AES-256-GCM rejects the wrong key");
     }
 
-    // --- Authenticator: create -> get with real signatures, PIN rules, store round trip ---
+    // ==================== AUTHENTICATOR CREATE AND GET, PIN RULES, STORE ====================
     const fs::path pk_dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_passkeys";
     fs::remove_all(pk_dir, ec);
     const fs::path store_path = pk_dir / "passkeys.json";
@@ -2253,7 +2283,7 @@ static int run_passkey_tests() {
               "a corrupt store is reported and never overwritten");
     }
 
-    // --- PIN KEK bound to an OS secret (fake keyring) ---
+    // ==================== PIN KEK BOUND TO OS SECRET ====================
     {
         struct FakeOs final : pk::OsSecretStore {
             bool avail = true;

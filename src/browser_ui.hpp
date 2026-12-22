@@ -1,4 +1,6 @@
 #pragma once
+// Declares BrowserTab and BrowserApp, the browser window shared by all desktop ports.
+// Linux (GTK/WebKitGTK) has the full class here; macOS and Windows get a small class with a hidden Impl.
 
 #include "bookmarks.hpp"
 #include "config.hpp"
@@ -21,6 +23,7 @@
 
 namespace horeyeus {
 
+// ==================== LINUX BROWSER TAB ====================
 namespace passkeys { class GtkPasskeyBridge; class OpenSslCryptoBackend; }
 class Vault;
 
@@ -56,8 +59,11 @@ struct BrowserTab {
     ~BrowserTab() { if (thumb) g_object_unref(thumb); }
 };
 
+// ==================== LINUX BROWSERAPP CLASS ====================
 class BrowserApp {
 public:
+
+    // ==================== CONSTRUCTION AND TABS ====================
     BrowserApp(PrivacyManager& privacy,
                BookmarkManager& bookmarks,
                UserConfig& config);
@@ -81,6 +87,7 @@ public:
     void load_uri_in_tab(BrowserTab* tab, const std::string& url);
     void adjust_zoom(double delta, bool reset = false);
 
+    // ==================== PRIVACY CONTROLS ====================
     // Privacy Tier Features (all OFF / 100% by default, easily toggled ON/OFF)
     void toggle_tab_isolation_mode();
     void toggle_active_tab_isolation();
@@ -91,6 +98,7 @@ public:
     void adjust_window_scale(double delta, bool reset = false);
     void update_privacy_control_buttons();
 
+    // ==================== SETTINGS, MENUS AND PAGES ====================
     // Settings, Extensions, Downloads, History, Account, Share, Three-Dots Menu
     void open_settings(const std::string& tab = "general");
     void open_downloads_page();
@@ -131,11 +139,13 @@ public:
     void toggle_browser_fullscreen();
     std::string build_user_agent() const;
 
+    // ==================== THEME AND APPEARANCE ====================
     // Theme & appearance (7 high-contrast themes)
     void apply_theme_css();
     void set_theme(const std::string& name);
     void cycle_theme();
 
+    // ==================== FIND BAR AND COMMAND PROMPT ====================
     // Find-in-page bar (Ctrl+F)
     void open_find_bar();
     void close_find_bar();
@@ -147,6 +157,7 @@ public:
     void execute_command(const std::string& raw_cmd);
     void show_status_toast(const std::string& msg, int duration_ms = 7500);
 
+    // ==================== BOOKMARKS AND PRIVACY PANEL ====================
     // Bookmarks
     void toggle_bookmark_current_page();
     void update_bookmark_button();
@@ -158,6 +169,7 @@ public:
     void close_privacy_panel();
     void update_privacy_badge();
 
+    // ==================== BETA LAYOUTS AND RESKINS ====================
     // Developer beta layouts (HOREYEUS_DEV=1; see beta_layouts.hpp). Applies tab placement,
     // new-tab button, toolbar arrangement and tab label sizing live; CSS comes from apply_theme_css().
     void apply_beta_layout();
@@ -173,6 +185,7 @@ public:
     void switch_reskin(const std::string& id);   // activate an installed reskin live ("classic" = Original)
     void send_reskin_vote(const std::string& payload);  // "<fav>:<csv>:1" (explicit consent click)
 
+// ==================== PRIVATE INTERNALS ====================
 private:
     void arrange_toolbar(const std::string& toolbar, const std::string& tab_position, const std::string& newtab_button);
     void reload_beta_pages(bool theme_changed);
@@ -192,6 +205,7 @@ private:
     std::vector<WebKitWebView*> all_web_views() const;
     std::vector<std::string> all_open_urls() const;
 
+    // ==================== SIGNAL TRAMPOLINES AND SHORTCUTS ====================
     // GTK / WebKit static signal trampolines
     static gboolean on_window_key_press(GtkWidget* widget, GdkEvent* event, gpointer data);
     static gboolean on_window_key_release(GtkWidget* widget, GdkEvent* event, gpointer data);
@@ -259,6 +273,8 @@ private:
     static gboolean on_enter_fullscreen(WebKitWebView* view, gpointer data);
     static gboolean on_leave_fullscreen(WebKitWebView* view, gpointer data);
     static void on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer data);
+
+    // ==================== SITE MODES, MANAGERS AND TOOLBAR WIDGETS ====================
     std::deque<std::string> recent_act_nonces_;  // horeyeus://act/ replay guard
     // Per-site tab modes (site_modes.hpp) and the bar that asks for unknown sites.
     site_modes::Rules site_rules_;
@@ -329,6 +345,8 @@ private:
     std::vector<GtkWidget*> menu_cat_btns_;
     void render_menu_items();
     void select_menu_category(size_t index);
+
+    // ==================== TAB MENU AND TAB DRAG ====================
     // Tab right-click menu.
     void show_tab_menu(BrowserTab* tab, GdkEvent* event);
     void rename_tab(BrowserTab* tab);
@@ -410,6 +428,8 @@ private:
     void tab_slide_clear(BrowserTab* tab);      // drop the slide of `tab` (nullptr: all slides and the tick)
     void tab_slide_ensure_tick();
     bool tab_slide_step(gint64 now_us);         // false once nothing is left to animate
+
+    // ==================== PANELS, DOWNLOADS AND FIND BAR WIDGETS ====================
     GtkWidget* privacy_btn_ = nullptr;
     GtkWidget* cmd_toggle_btn_ = nullptr;
     GtkWidget* load_bar_ = nullptr;
@@ -450,6 +470,7 @@ private:
     guint toast_source_id_ = 0;
     guint shutdown_timer_id_ = 0;
 
+    // ==================== TAB LIST AND VIEW STATE ====================
     std::vector<std::unique_ptr<BrowserTab>> tabs_;
     std::vector<std::string> closed_tabs_stack_;
     BrowserTab* current_tab_ = nullptr;
@@ -469,6 +490,7 @@ private:
     bool fs_restore_split_ = false;
     bool fs_restore_notebook_ = false;
 
+    // ==================== PASSKEYS AND PASSWORD VAULT ====================
     // Prowseir Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
     std::unique_ptr<passkeys::GtkPasskeyBridge> passkeys_;
     // Password vault (vault.hpp); vault_ refers to vault_crypto_, so keep this order.
@@ -480,6 +502,7 @@ private:
 
 namespace horeyeus {
 
+// ==================== BROWSERAPP STUB FOR MAC AND WINDOWS ====================
 class BrowserApp {
 public:
     BrowserApp(PrivacyManager& privacy,

@@ -1,4 +1,6 @@
 #pragma once
+// Builds the HTML of the built-in horeyeus:// pages: start page (classic and beta layouts), bookmarks,
+// settings, reskin chooser and first-run onboarding. Shared by all three ports (GTK, macOS, Windows).
 
 #include "bookmarks.hpp"
 #include "builtin_extra_pages.hpp"
@@ -24,6 +26,7 @@
 
 namespace horeyeus {
 
+// ==================== HTML HELPERS AND LOGO ART ====================
 inline std::string html_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 16);
@@ -145,7 +148,8 @@ inline std::string build_creator_arch_svg(const std::string& fg_color = "#FFFFFF
     return svg.str();
 }
 
-// ===== Reskins: chooser page (horeyeus://reskins/) + mini wireframe previews =====
+// ==================== RESKIN CHOOSER PREVIEWS ====================
+// Reskins: chooser page (horeyeus://reskins/) + mini wireframe previews
 inline std::string reskin_display_name(const std::string& id) {
     if (id == "classic") return "Original";
     if (const beta::Preset* p = beta::find_preset(id)) return p->name;
@@ -317,6 +321,7 @@ inline std::string reskin_last_favourite(const UserConfig& cfg) {
     return v.substr(0, v.find('|'));
 }
 
+// ==================== ONBOARDING PAGE ====================
 // First-run onboarding: four skippable steps (welcome, look, search engine, privacy).
 // Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps).
 // Same bridge calls and first-run flag (beta.prompted, set by reskins_install / reskins_done) as the old chooser.
@@ -462,6 +467,7 @@ show(1);
     return o.str();
 }
 
+// ==================== RESKINS PAGE ====================
 inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run) {
     if (first_run) return build_onboarding_page_html(cfg);  // the first-run chooser is now the 4-step onboarding
     const ThemePalette pal = cfg.palette();
@@ -594,6 +600,7 @@ if(location.hash==='#vote')openVote();else{try{history.scrollRestoration='manual
     return o.str();
 }
 
+// ==================== TOR BLOCKED PAGE AND START PAGE SCRIPT ====================
 inline std::string build_tor_blocked_page_html(const UserConfig& cfg) {
     return "<!doctype html><title>Tor Blocked (Fail-Closed)</title><style>body{background:#10141c;color:white;font:18px system-ui;max-width:680px;margin:12vh auto}button{padding:14px;margin:12px}</style><h1>Tor Blocked (Fail-Closed)</h1><p>The requested address has not been opened. Restore Tor and retry, or explicitly choose a clearnet connection.</p><button onclick=\"post('tor_retry')\">Retry Tor</button><button onclick=\"post('tor_direct')\">Open Directly (Clearnet)</button><script>function post(m){window.webkit.messageHandlers.horeyeus.postMessage(" + ExtensionsManager::js_string_literal("@internal:" + cfg.bridge_token + ":") + "+m)}</script>";
 }
@@ -624,7 +631,7 @@ document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isC
 }
 
 
-// ===== Start page search suggestions =====
+// ==================== START PAGE SEARCH SUGGESTIONS ====================
 // The ranking rule is documented once in history_suggest.hpp ("ONE RULE") and mirrored in
 // home_suggest_script() below. Data is embedded at build time (nothing is fetched while typing).
 inline std::string home_suggest_data_json(const BookmarkManager& bm, const PrivacyManager* pm) {
@@ -741,7 +748,8 @@ input.addEventListener('keydown',e=>{
 )SUGG";
 }
 
-// ===== Developer beta start page layouts (dock / centered / cards / hud / panels) =====
+// ==================== BETA START PAGE LAYOUTS ====================
+// Developer beta start page layouts (dock / centered / cards / hud / panels)
 inline std::string beta_icon_svg(const std::string& name, int px = 18, const std::string& cls = "i") {
     static const std::vector<std::pair<const char*, const char*>> kPaths = {
         {"eye", "<path d=\"M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>"},
@@ -809,6 +817,7 @@ inline std::string beta_home_rail_note_html(const AccountSession& acc, size_t sa
 }
 
 
+// ==================== DRIFTLINE PANEL ====================
 // Driftline: the goudp:// encrypted chat. A start-page button opens this panel; "Open chat" follows a
 // real link (each port opens goudp:// only from a user's click) and the Android app is linked below.
 inline std::string driftline_button_html() {
@@ -871,6 +880,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.getElemen
 </script>)DLP";
 }
 
+// ==================== BETA HOME SECTIONS ====================
 inline std::string beta_home_topline_html(const UserConfig& cfg, const AccountSession& acc, const std::string& eyebrow) {
     std::ostringstream o;
     o << "<header class=\"topline\"><span class=\"eyebrow\">" << eyebrow << "</span><div class=\"toplinks\">"
@@ -1003,6 +1013,7 @@ top0();addEventListener('load',top0);addEventListener('pageshow',top0);})();
 )JS";
 }
 
+// ==================== BETA HOME CSS ====================
 inline const char* beta_home_css_base() {
     return R"CSS(
 *{box-sizing:border-box}html{overflow-anchor:none;scroll-behavior:auto}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--f);line-height:1.5;font-variant-numeric:tabular-nums;overflow-anchor:none}
@@ -1145,6 +1156,7 @@ nav a{padding:10px 12px;border-radius:0;border-left:3px solid transparent;font-s
 )CSS";
 }
 
+// ==================== HOME PROGRESS CARD ====================
 // Home progress card (streak ring, week ring, badge ring, badge chips). Local stats only.
 inline const char* home_progress_css() {
     return R"CSS(
@@ -1252,6 +1264,7 @@ inline size_t home_enabled_ext_count(const std::vector<HoreyeusExtension>* exts)
     return n;
 }
 
+// ==================== HOME PAGE BUILDERS ====================
 inline std::string build_beta_home_html(const std::string& layout,
                                         const BookmarkManager& bm,
                                         const UserConfig& cfg,
@@ -1469,6 +1482,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
     return out.str();
 }
 
+// ==================== BOOKMARKS PAGE ====================
 inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const UserConfig& cfg) {
     const auto pal = cfg.palette();
     std::ostringstream out;
@@ -1509,6 +1523,7 @@ function updateLibrary(){const q=document.getElementById('library-search').value
     return out.str();
 }
 
+// ==================== SETTINGS PANES FOR THEMES AND RESKINS ====================
 inline const char* beta_settings_css() {
     return R"CSS(
 .bt-intro{margin:0 0 12px}
@@ -1616,6 +1631,7 @@ inline std::string build_reskins_settings_pane_html(const UserConfig& cfg) {
     return o.str();
 }
 
+// ==================== SETTINGS PAGE HELPERS ====================
 // Old tab ids (and the new section ids) -> the section that shows them.
 inline std::string settings_section_for_tab(const std::string& tab) {
     if (tab == "general" || tab == "appearance" || tab == "privacy" || tab == "browsing" || tab == "account" ||
@@ -1628,7 +1644,8 @@ inline std::string settings_section_for_tab(const std::string& tab) {
     return "general";
 }
 
-// ---- Settings page building blocks (all text is plain English; ui_i18n translates it at load) ----
+// ==================== SETTINGS BUILDING BLOCKS ====================
+// Settings page building blocks (all text is plain English; ui_i18n translates it at load)
 inline std::string settings_row(const std::string& title, const std::string& desc, const std::string& keywords, const std::string& ctl) {
     return "<div class=\"row\" data-keywords=\"" + html_escape(keywords) + "\"><div><span class=\"row-title\">" + title + "</span>" +
            (desc.empty() ? std::string() : "<span class=\"row-desc\">" + desc + "</span>") + "</div><div class=\"row-ctl\">" + ctl + "</div></div>";
@@ -1692,6 +1709,7 @@ inline const char* settings_page_css() {
 )CSS";
 }
 
+// ==================== SETTINGS PAGE BUILDER ====================
 inline std::string build_settings_page_html(const UserConfig& cfg,
                                             const ExtensionsManager& exts,
                                             const std::string& initial_tab = "general",
@@ -1716,6 +1734,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
     std::string active_title = "General";
     for (const auto& n : nav) if (active_sec == n.id) active_title = n.label;
 
+    // ==================== SETTINGS PAGE HEAD AND SCRIPT ====================
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         << "<title>Prowseir // Settings, Privacy, Account &amp; Extensions</title><style>"
@@ -1836,7 +1855,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<header class=\"page-head\"><div><h1 id=\"sec-title\">" << active_title << "</h1><p>Make Prowseir feel right for you.</p></div></header>"
         << "<p class=\"nores\" id=\"no-results\" hidden>No settings match your search.</p>";
 
-    // ===== General =====
+    // ==================== GENERAL ====================
     out << sec_open("general", "General")
         << "<div class=\"card\"><h2>Search and startup</h2>";
     {
@@ -1867,7 +1886,7 @@ document.addEventListener('DOMContentLoaded',()=>{
                             "<button type=\"button\" class=\"btn\" onclick=\"post('check_updates')\">Check for updates now</button>")
         << "</div></section>";
 
-    // ===== Appearance =====
+    // ==================== APPEARANCE ====================
     out << sec_open("appearance", "Appearance")
         << "<div class=\"card\" id=\"themes\" data-keywords=\"theme colours colors dark light palette preview\"><h2>Theme</h2>"
         << "<p class=\"muted\">Click a theme to apply it live. Hover to preview it here.</p>"
@@ -1938,7 +1957,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<label class=\"btn file-btn\">Load .ptheme<input type=\"file\" accept=\".ptheme,.txt,.json\" onchange=\"loadPthemeFile(this)\"></label></div></div>"
         << "</section>";
 
-    // ===== Privacy and security =====
+    // ==================== PRIVACY AND SECURITY ====================
     out << sec_open("privacy", "Privacy and security")
         << "<div class=\"card\"><h2>Tracking protection</h2>"
         << settings_row("Strict third-party tracker blocking", "Turn on ITP and block third-party cookies every time the browser starts (off by default)",
@@ -1990,7 +2009,7 @@ document.addEventListener('DOMContentLoaded',()=>{
     }
     out << build_saved_sites_settings_section(pm) << "</section>";
 
-    // ===== Tabs and browsing =====
+    // ==================== TABS AND BROWSING ====================
     out << sec_open("browsing", "Tabs and browsing")
         << "<div class=\"card\"><h2>Tabs and windows</h2>"
         << settings_row("Allow pop-up windows", "Let websites open native pop-up windows (window.open and target=_blank)", "popups pop-up windows blocker",
@@ -2018,7 +2037,7 @@ document.addEventListener('DOMContentLoaded',()=>{
                         "<button type=\"button\" class=\"btn btn-primary\" onclick=\"post('devtools')\">Open developer tools</button>")
         << "</div></section>";
 
-    // ===== Account and sync =====
+    // ==================== ACCOUNT AND SYNC ====================
     out << sec_open("account", "Account and sync") << "<div class=\"card\" data-keywords=\"account sign in sync forum karma\"><h2>Prowseir account</h2>";
     if (acc.is_signed_in()) {
         out << "<div class=\"row\"><div><span class=\"row-title\">Signed in as @" << html_escape(acc.username) << "</span>"
@@ -2033,7 +2052,7 @@ document.addEventListener('DOMContentLoaded',()=>{
     }
     out << "</div></section>";
 
-    // ===== Extensions =====
+    // ==================== EXTENSIONS ====================
     out << sec_open("extensions", "Extensions")
         << "<div class=\"card\" data-keywords=\"extensions themes market store forum docs\"><h2>Extensions and themes</h2>"
         << "<p class=\"muted\">Add useful tools and choose where they can run. You can change your choices whenever you like.</p>"
@@ -2102,7 +2121,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<label class=\"btn btn-primary file-btn\">Import .pext file<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label></div>"
         << "</details></section>";
 
-    // ===== Shortcuts =====
+    // ==================== SHORTCUTS ====================
     {
         keybinds::Keymap km;
         km.load(UserConfig::data_root_dir());
@@ -2128,7 +2147,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         out << "</div></section>";
     }
 
-    // ===== Advanced =====
+    // ==================== ADVANCED ====================
     out << sec_open("advanced", "Advanced")
         << "<div class=\"card\"><h2>Performance</h2>"
         << settings_row("GPU hardware acceleration", "Force WebKit GPU compositing and the DMA-BUF renderer on every page (applies to new tabs and the next launch). Off by default",

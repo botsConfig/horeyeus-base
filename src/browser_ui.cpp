@@ -1,3 +1,5 @@
+// browser_ui.cpp: Linux port of the browser window (GTK3 + WebKitGTK through the hand-written ABI in gtk_webkit_abi.hpp).
+// Holds tabs, toolbar, menus, tab drag, privacy panel, the page message bridge and the horeyeus:// built-in pages.
 #include <csignal>
 #include "go_native_linux.hpp"
 #include "history_suggest.hpp"
@@ -44,12 +46,14 @@ namespace fs = std::filesystem;
 
 namespace horeyeus {
 
+// ==================== FILE-LOCAL HELPERS ====================
 namespace {
 
 bool is_web_uri(const std::string& uri) {
     return uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0;
 }
 
+// ==================== THEME CSS BUILDERS ====================
 // Reskin / developer beta layouts: tab look, placement-aware tab-bar chrome and density. Only emitted
 // for an active installed reskin (or HOREYEUS_DEV=1) and only for non-classic values, so the
 // Original look's CSS stays byte-identical.
@@ -342,6 +346,7 @@ std::string build_theme_css(const UserConfig& cfg) {
     return css.str();
 }
 
+// ==================== SMALL STRING AND GTK HELPERS ====================
 std::string trim_ws(const std::string& s) {
     size_t i = 0;
     while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
@@ -458,6 +463,7 @@ int extract_json_int_field(const std::string& json, const std::string& key, int 
     try { return std::stoi(json.substr(i, j - i)); } catch (...) { return fallback; }
 }
 
+// ==================== WINDOW SPAWN AND ALIVE FLAG ====================
 // Starts another window of this browser: the same binary with `url`, detached (double fork, so nothing is
 // left to reap and the new window outlives this one). Only async-signal-safe calls run between the forks.
 bool spawn_browser_window(const std::string& url) {
@@ -497,6 +503,7 @@ std::shared_ptr<std::atomic<bool>>& app_alive_flag() {
 
 } // namespace
 
+// ==================== APP LIFECYCLE, PROXY, JS POLICY AND THEME CSS ====================
 BrowserApp::BrowserApp(PrivacyManager& privacy,
                        BookmarkManager& bookmarks,
                        UserConfig& config)
@@ -573,6 +580,7 @@ void BrowserApp::apply_theme_css() {
     }
 }
 
+// ==================== BETA LAYOUT AND TOOLBAR ARRANGEMENT ====================
 namespace {
 
 // Moves `w` into GtkBox `box` (keeping it alive across the reparent) and sets its packing.
@@ -620,7 +628,7 @@ void BrowserApp::apply_beta_layout() {
     const std::string toolbar = config_.beta.get(beta::kToolbar);
     const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
 
-    // ---- Tab placement ----
+    // ==================== TAB PLACEMENT ====================
     GtkStyleContext* tsc = gtk_widget_get_style_context(tab_bar_);
     for (const char* cls : {"tabs-top", "tabs-bottom", "tabs-left", "tabs-inline"}) gtk_style_context_remove_class(tsc, cls);
     gtk_style_context_add_class(tsc, ("tabs-" + pos).c_str());
@@ -648,7 +656,7 @@ void BrowserApp::apply_beta_layout() {
         beta_move_into_box(tab_bar_, content_row_, 0, false, 0);
     }  // "inline" is placed by arrange_toolbar() between the nav buttons and the address bar.
 
-    // ---- New-tab button ----
+    // ==================== NEW-TAB BUTTON ====================
     if (newtab == "start") beta_move_into_box(new_tab_btn_, tab_row_, 0, false, 2);
     else if (newtab == "end") beta_move_into_box(new_tab_btn_, tab_row_, 1, false, 2);
     if (auto* cap = static_cast<GtkWidget*>(g_object_get_data(new_tab_btn_, "caption"))) {
@@ -656,10 +664,12 @@ void BrowserApp::apply_beta_layout() {
         else gtk_widget_hide(cap);
     }
 
-    // ---- Toolbar arrangement (also hosts inline tabs / toolbar "+") ----
+    // ==================== TOOLBAR ARRANGEMENT ====================
+    // Also hosts inline tabs and the toolbar "+" button.
     arrange_toolbar(toolbar, pos, newtab);
 
-    // ---- Tab labels (width + bracket caps) ----
+    // ==================== TAB LABELS ====================
+    // Width and bracket caps.
     const int chars = tab_label_chars();
     for (const auto& t : tabs_) {
         if (t->tab_label) gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), chars);
@@ -763,6 +773,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     else { gtk_widget_hide(tb_spacer_l_); gtk_widget_hide(tb_spacer_r_); }
 }
 
+// ==================== RESKINS AND EXTENSION ACTIONS ====================
 void BrowserApp::reload_beta_pages(bool theme_changed) {
     for (const auto& t : tabs_) {
         if (!t->web_view) continue;
@@ -896,6 +907,7 @@ void BrowserApp::send_reskin_vote(const std::string& payload) {
     }).detach();
 }
 
+// ==================== USER AGENT, THEME SYNC AND MEDIA SETTINGS ====================
 std::string BrowserApp::build_user_agent() const {
     return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Horeyeus/" +
            std::string(updater::kHorEyeUsVersion) + " (Theme/" + config_.theme_name() + ")";
@@ -974,6 +986,7 @@ void BrowserApp::sync_media_settings_to_webviews() {
     }
 }
 
+// ==================== FULLSCREEN ====================
 void BrowserApp::enter_media_fullscreen(WebKitWebView* view, bool from_auto_media) {
     if (!window_) return;
     if (!is_html_fullscreen_) {
@@ -1070,6 +1083,7 @@ void BrowserApp::toggle_browser_fullscreen() {
     }
 }
 
+// ==================== USER SCRIPTS AND LIVE EXTENSIONS ====================
 void BrowserApp::rebuild_user_scripts() {
     if (!ucm_) return;
     std::vector<WebKitUserContentManager*> managers{ucm_};
@@ -1140,6 +1154,7 @@ void BrowserApp::remove_extension_live_from_all_tabs(const std::string& ext_id) 
     }
 }
 
+// ==================== BUILT-IN PAGES, SHARING AND PAGE ACTIONS ====================
 void BrowserApp::open_settings(const std::string& tab) {
     std::string target = "horeyeus://settings/";
     if (tab == "extensions") target = "horeyeus://extensions/";
@@ -1293,6 +1308,7 @@ void BrowserApp::print_current_page() {
     webkit_web_view_evaluate_javascript(current_tab_->web_view, "try{window.print();}catch(_){}", -1, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
+// ==================== DOWNLOADS BUTTON, ACCOUNT SYNC AND UPDATE CHECK ====================
 void BrowserApp::update_downloads_button() {
     if (!downloads_btn_) return;
     size_t active_cnt = 0;
@@ -1405,6 +1421,7 @@ void BrowserApp::check_for_updates_now() {
 #endif
 }
 
+// ==================== THREE-DOTS MENU AND EXTENSIONS POPOVER ====================
 void BrowserApp::open_three_dots_menu() {
     if (!menu_popover_ || !menu_box_) return;
     rebuild_three_dots_menu();
@@ -1756,7 +1773,7 @@ void BrowserApp::render_menu_items() {
     gtk_widget_show_all(menu_box_);
 }
 
-// ==================== TAB RIGHT-CLICK MENU ====================
+// ==================== TAB CONTEXT MENU AND EXTENSION PROMPT ====================
 
 bool BrowserApp::tab_alive(BrowserTab* tab) const {
     for (const auto& t : tabs_) if (t.get() == tab) return true;
@@ -1998,6 +2015,7 @@ void BrowserApp::prompt_install_extension(const HoreyeusExtension& incoming) {
     gtk_widget_show_all(dlg);
 }
 
+// ==================== SPLIT SCREEN ====================
 void BrowserApp::toggle_split_screen(const std::string& second_url) {
     if (split_tab_) { close_split_screen(); return; }
     BrowserTab* candidate = nullptr;
@@ -2060,6 +2078,7 @@ void BrowserApp::close_split_screen() {
     update_tab_styles();
 }
 
+// ==================== THEME, SCALE AND PRIVACY TOGGLES ====================
 void BrowserApp::set_theme(const std::string& name) {
     config_.set_theme_by_name(name);
     config_.save();
@@ -2260,6 +2279,7 @@ void BrowserApp::update_privacy_control_buttons() {
     }
 }
 
+// ==================== UI STARTUP ====================
 void BrowserApp::init_ui(const std::string& initial_url) {
     // Installer hand-off (reskins picked in the installer): consumed once, then deleted.
     if (reskin::consume_seed_file(config_, UserConfig::data_root_dir())) config_.save();
@@ -2332,7 +2352,9 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     ui_ready_ = true;
 }
 
+// ==================== WINDOW CONSTRUCTION ====================
 void BrowserApp::build_window() {
+    // ==================== TOP-LEVEL WINDOW ====================
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(window_, "horeyeus-window");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "Prowseir");
@@ -2374,7 +2396,7 @@ void BrowserApp::build_window() {
     root_box_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(reinterpret_cast<GtkContainer*>(window_), root_box_);
 
-    // ==================== 1. SCALABLE TAB BAR ====================
+    // ==================== TAB BAR ====================
     tab_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_set_name(tab_bar_, "tab-bar");
 
@@ -2407,7 +2429,7 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), tab_bar_, 0, 1, 0);
     setup_tab_drop_target();
 
-    // ==================== 2. CLEAN SACRED-GEOMETRY TOP BAR + THREE-DOTS MENU ====================
+    // ==================== TOOLBAR AND ADDRESS BAR ====================
     home_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     gtk_widget_set_name(home_bar_, "home-bar");
 
@@ -2568,6 +2590,7 @@ void BrowserApp::build_window() {
     gtk_widget_set_size_request(load_bar_, -1, 3);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), load_bar_, 0, 1, 0);
 
+    // ==================== SITE-MODE BAR ====================
     // Site-mode bar: asks how a never-visited site should open (typed links only).
     site_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_name(site_bar_, "site-bar");
@@ -2601,7 +2624,7 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(site_bar_), site_x, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), site_bar_, 0, 1, 0);
 
-    // ==================== 3. SPLIT WORKSPACE ====================
+    // ==================== SPLIT WORKSPACE ====================
     // content_row_ is a plain horizontal wrapper; the beta "left" tab placement packs the tab bar
     // in front of paned_ here. With the classic layout it only ever holds paned_.
     content_row_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -2654,6 +2677,7 @@ void BrowserApp::build_window() {
     gtk_paned_pack2(reinterpret_cast<GtkPaned*>(workspace_paned_), split_container_, 1, 1);
     gtk_paned_pack1(reinterpret_cast<GtkPaned*>(paned_), workspace_paned_, 1, 1);
 
+    // ==================== PRIVACY PANEL ====================
     privacy_panel_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_set_name(privacy_panel_, "privacy-panel");
     gtk_widget_set_size_request(privacy_panel_, 380, -1);
@@ -2688,7 +2712,7 @@ void BrowserApp::build_window() {
 
     gtk_paned_pack2(reinterpret_cast<GtkPaned*>(paned_), privacy_panel_, 0, 1);
 
-    // ==================== 4. FIND BAR + TOAST + ':' COMMAND BAR ====================
+    // ==================== FIND, TOAST AND COMMAND BARS ====================
     find_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     gtk_widget_set_name(find_bar_, "find-bar");
     GtkWidget* flbl = gtk_label_new("FIND:");
@@ -2745,6 +2769,7 @@ void BrowserApp::build_window() {
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(cmd_bar_), hint, 0, 0, 0);
     gtk_box_pack_end(reinterpret_cast<GtkBox*>(root_box_), cmd_bar_, 0, 1, 0);
 
+    // ==================== INITIAL VISIBILITY ====================
     gtk_widget_show_all(window_);
     if (const char* om = std::getenv("HOREYEUS_OPEN_MENU_AT_START"); om && om[0] == '1') {
         // Screenshot helper: pop the three-dots menu open shortly after start.
@@ -2769,6 +2794,7 @@ void BrowserApp::build_window() {
     apply_beta_layout();
 }
 
+// ==================== MAIN LOOP AND TAB WEB VIEW REBUILD ====================
 extern volatile std::sig_atomic_t g_shutdown_requested;
 void BrowserApp::run() {
     shutdown_timer_id_ = g_timeout_add(100, +[](gpointer d)->gboolean {
@@ -2890,6 +2916,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     if(was_split && tab!=current_tab_)split_with_tab(tab);
 }
 
+// ==================== TAB OPEN, CLOSE AND SELECT ====================
 BrowserTab* BrowserApp::open_tab(const std::string& url,
                                  bool switch_to,
                                  bool force_isolated,
@@ -3148,7 +3175,7 @@ void BrowserApp::select_tab(BrowserTab* tab) {
     if (tab->web_view) gtk_widget_grab_focus(reinterpret_cast<GtkWidget*>(tab->web_view));
 }
 
-// ---- Tab drag (reorder / pull out) ----------------------------------------------------------------------
+// ==================== TAB DRAG (REORDER AND PULL OUT) ====================
 // Press on a tab and move past 8px: a floating copy follows the pointer, the real tab is dimmed, and it takes
 // the slot of any neighbour whose midpoint the pointer crosses (tabs_ and the strip stay in step). Letting go
 // more than 40px off the strip, or outside the window, opens the tab in a new window. Single clicks are untouched.
@@ -3299,7 +3326,7 @@ void BrowserApp::tab_drag_move_to(size_t target) {
     tab_slide_ensure_tick();
 }
 
-// ---- Tab slide offsets ------------------------------------------------------------------------------------
+// ==================== TAB SLIDE OFFSETS ====================
 // A tab is shifted along the strip by a per-widget CSS provider holding a margin pair (+offset at the start side,
 // -offset at the end side), so its footprint in the strip does not change and the neighbours stay where they are.
 BrowserApp::TabSlide* BrowserApp::tab_slide_get(BrowserTab* tab, bool vertical) {
@@ -3471,7 +3498,7 @@ void BrowserApp::tab_drag_end(bool commit_pull_out) {
     }, new Out{this, tab, app_alive_flag()});
 }
 
-// ---- Hand-over of a tab to another window (drag-and-drop) -----------------------------------------------
+// ==================== TAB HAND-OVER TO ANOTHER WINDOW ====================
 // Wayland gives a client neither global window positions nor the pointer outside its own surfaces, so nothing here
 // uses root coordinates. Once the pointer leaves the strip the press turns into a GTK drag whose payload is only
 // "url\ntitle"; the compositor routes it to whichever window of this browser (any process) is under the pointer.
@@ -3618,6 +3645,7 @@ void BrowserApp::tab_dnd_dest_received(GtkWidget* via, GdkDragContext* ctx, gint
     gtk_drag_finish(ctx, 1, 1, time);  // success + delete: the other window closes its copy
 }
 
+// ==================== TAB ORDER, SELECTION AND STYLES ====================
 // Slot geometry of every tab along the strip axis (without any slide offset). False until every tab is laid out.
 bool BrowserApp::tab_layout(std::vector<int>& starts, std::vector<int>& sizes) const {
     starts.clear();
@@ -3738,6 +3766,7 @@ void BrowserApp::update_nav_buttons() {
     gtk_icons::set(static_cast<GtkWidget*>(g_object_get_data(reload_btn_, "icon")), page_is_loading_ ? "x" : "rotate-cw");
 }
 
+// ==================== PASSWORDS AND PDF ====================
 // https only, vault unlocked, exact host. Runs in its own script world: the page sees only the filled
 // fields, never a bridge or the vault.
 void BrowserApp::fill_password(const std::string& entry_id) {
@@ -3895,6 +3924,7 @@ void BrowserApp::handle_vault_message(const std::string& msg) {
         if (t->uri.rfind("horeyeus://passwords", 0) == 0) load_uri_in_tab(t.get(), "horeyeus://passwords/");
 }
 
+// ==================== SECURITY BADGE AND NAVIGATION ====================
 void BrowserApp::update_security_badge() {
     if (!sec_badge_ || !current_tab_) return;
     GtkStyleContext* sc = gtk_widget_get_style_context(sec_badge_);
@@ -4491,7 +4521,7 @@ std::vector<std::string> BrowserApp::all_open_urls() const {
     return urls;
 }
 
-// ==================== STATIC SIGNAL CALLBACKS ====================
+// ==================== KEYBOARD SHORTCUTS AND RECORDING ====================
 
 gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
@@ -4800,6 +4830,7 @@ void BrowserApp::open_tab_switcher() {
     switcher_move(switcher_cards_.size() > 1 ? 1 : 0);
 }
 
+// ==================== WINDOW AND TOOLBAR BUTTON CALLBACKS ====================
 void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     if (app_alive_flag()) app_alive_flag()->store(false);
@@ -4900,6 +4931,7 @@ void BrowserApp::on_extensions_btn_clicked(GtkButton*, gpointer data) {
     static_cast<BrowserApp*>(data)->open_extensions_popover();
 }
 
+// ==================== DOWNLOADS ====================
 void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     if (!app || !download) return;
@@ -5025,6 +5057,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 }
 
+// ==================== POP-UP WINDOWS ====================
 GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationAction* action, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     if (!app->config_.allow_popups) {
@@ -5103,6 +5136,7 @@ GtkWidget* BrowserApp::on_create_popup(WebKitWebView* view, WebKitNavigationActi
     return reinterpret_cast<GtkWidget*>(popup_wv);
 }
 
+// ==================== ADDRESS BAR, SUGGESTIONS, COMMAND AND FIND CALLBACKS ====================
 void BrowserApp::on_privacy_btn_clicked(GtkButton*, gpointer data) {
     static_cast<BrowserApp*>(data)->toggle_privacy_panel();
 }
@@ -5281,6 +5315,7 @@ gboolean BrowserApp::on_find_key_press(GtkWidget*, GdkEvent* event, gpointer dat
     return 0;
 }
 
+// ==================== PAGE MESSAGE BRIDGE ====================
 void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJavascriptResult* res, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     if (!res) return;
@@ -5298,9 +5333,11 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
     handle_page_message(app, sender, source ? source : "", std::move(msg));
 }
 
+// ==================== PAGE MESSAGE HANDLER ====================
 // Shared by the WebKit message bridge and the token-checked horeyeus://act/ route (route_page_action).
 void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::string source_uri, std::string msg) {
     if (!app || !sender || !sender->web_view) return;
+    // ==================== TRUST AND ORIGIN CHECK ====================
     const std::string prefix = "@internal:" + app->config_.bridge_token + ":";
     const std::string src_origin = origin_of_url(source_uri);
     const std::string allowed_proj_origin = origin_of_url(
@@ -5325,6 +5362,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg.rfind("account_sync:", 0) == 0 || msg == "account_signout:") {
         if (src_origin.empty() || src_origin != allowed_proj_origin || msg.size() > 8192) return;
     } else return;
+    // ==================== TOR-BLOCKED PAGE ACTIONS ====================
     if (trusted && (msg == "tor_retry" || msg == "tor_direct")) {
         std::string target=sender->pending_tor_url;
         if(target.empty())return;
@@ -5338,6 +5376,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         return;
     }
 
+    // ==================== DISPATCH: PAGE COMMANDS, DOWNLOADS, SITE DATA, HISTORY ====================
     if (msg == "open_cmd") {
         if (app->config_.vim_mode_enabled) app->open_command_prompt();
     } else if (msg == "devtools" || msg == "cfg_devtools") {
@@ -5396,6 +5435,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->load_uri_in_tab(app->current_tab_, "horeyeus://history/");
         app->show_status_toast("HISTORY CLEARED");
     } else if (trusted && msg.rfind("passkey_delete:", 0) == 0 && source_uri.rfind("horeyeus://passkeys", 0) == 0) {
+        // ==================== PASSKEYS AND PASSWORD VAULT ====================
         const std::string cred_id = msg.substr(15);
         std::string err;
         bool ok = !cred_id.empty() && cred_id.size() <= 200 && app->passkeys_ && app->passkeys_->remove(cred_id, &err);
@@ -5408,6 +5448,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
                                                   source_uri.rfind("horeyeus://settings", 0) == 0)) {
         app->toggle_password_manager();
     } else if (msg.rfind("account_sync:", 0) == 0) {
+        // ==================== ACCOUNT SIGN-IN AND SIGN-OUT ====================
         std::string payload = msg.substr(13);
         std::string u = strip_ctrl_chars(trim_ws(extract_json_string_field(payload, "username")));
         std::string tok = strip_ctrl_chars(trim_ws(extract_json_string_field(payload, "token")));
@@ -5448,6 +5489,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=account");
         app->show_status_toast("SIGNED OUT OF UNIFIED ACCOUNT");
     } else if (msg.rfind("cfg_auto_update:", 0) == 0) {
+        // ==================== SETTINGS TOGGLES (cfg_*) ====================
         app->config_.auto_update_enabled = (msg.substr(16) == "1");
         app->config_.save();
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
@@ -5492,6 +5534,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (app->config_.smooth_media_playback ? "ON (GPU video & MSE enabled)" : "OFF"));
     } else if (msg == "cfg_theme:cycle") {
+        // ==================== THEMES ====================
         app->cycle_theme();
     } else if (msg.rfind("cfg_theme:", 0) == 0) {
         const std::string want = msg.substr(10);
@@ -5514,6 +5557,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->show_status_toast("Invalid shared theme code or .ptheme format.");
         }
     } else if (msg.rfind("kb_record:", 0) == 0) {
+        // ==================== SHORTCUTS AND SITE MODES ====================
         app->start_shortcut_recording(msg.substr(10));
     } else if (msg.rfind("kb_del:", 0) == 0) {
         const std::string v = msg.substr(7);
@@ -5537,6 +5581,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->site_rules_.ask = (msg.substr(9) != "0");
         app->site_rules_.save(UserConfig::data_root_dir());
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
+        // ==================== MORE SETTINGS, CONFIG EXPORT AND IMPORT ====================
         app->config_.search_engine = msg.substr(11);
         app->config_.save();
         app->show_status_toast("DEFAULT SEARCH ENGINE -> " + app->config_.search_engine);
@@ -5628,6 +5673,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg == "split_toggle") {
         app->toggle_split_screen();
     } else if (msg.rfind("ext_install:", 0) == 0) {
+        // ==================== EXTENSION INSTALL AND SAVE ====================
         HoreyeusExtension incoming = ExtensionsManager::parse_json_payload(msg.substr(12));
         if (!incoming.name.empty() || !incoming.id.empty()) app->prompt_install_extension(incoming);
     } else if (msg.rfind("ext_save:", 0) == 0) {
@@ -5643,6 +5689,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->show_status_toast("EXTENSION UPDATED LIVE: " + saved.name);
         }
     } else if (trusted && msg.rfind("reskins_install:", 0) == 0) {
+        // ==================== RESKINS ====================
         std::vector<std::string> ids;
         if (!reskin::parse_ids_csv(msg.substr(16), ids)) { app->show_status_toast("Unknown reskin selection."); return; }
         const std::string before = app->config_.beta.preset;
@@ -5663,6 +5710,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (trusted && msg.rfind("reskin_vote:", 0) == 0) {
         app->send_reskin_vote(msg.substr(12));
     } else if (trusted && msg == "driftline_local_start" && source_uri.rfind("horeyeus://home", 0) == 0) {
+        // ==================== DRIFTLINE LOCAL SERVER ====================
         if (app->local_chatd_ && !app->local_chatd_->stopped && !app->local_chatd_->url.empty()) {
             app->copy_text_to_clipboard(app->local_chatd_->url);
             app->show_status_toast("Your server is running: " + app->local_chatd_->url + " (address copied)", 9000);
@@ -5688,6 +5736,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->load_uri_in_tab(sender, app->config_.homepage.empty() ? "horeyeus://home/" : app->config_.homepage);
     } else if (trusted && beta::dev_enabled() &&
                (msg.rfind("cfg_beta_preset:", 0) == 0 || msg.rfind("cfg_beta:", 0) == 0)) {
+        // ==================== DEVELOPER BETA LAYOUTS ====================
         bool changed = false;
         bool theme_changed = false;
         std::string note;
@@ -5718,6 +5767,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (theme_changed && app->privacy_panel_ && gtk_widget_is_visible(app->privacy_panel_)) app->render_privacy_panel();
         app->show_status_toast(note, 3500);
     } else if (trusted && msg.rfind("ext_action:", 0) == 0) {
+        // ==================== EXTENSION ACTIONS, TOGGLE AND DELETE ====================
         const std::string rest = msg.substr(11);
         const size_t colon = rest.find(':');
         if (colon != std::string::npos) app->run_extension_action(rest.substr(0, colon), rest.substr(colon + 1));
@@ -5742,6 +5792,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->show_status_toast("REMOVED EXTENSION LIVE: " + id);
         }
     } else if (msg == "priv_isolate_toggle") {
+        // ==================== PRIVACY BUTTONS, BOOKMARKS AND TRACKER REPORTS ====================
         app->toggle_tab_isolation_mode();
     } else if (msg == "priv_new_iso_tab") {
         app->open_tab("horeyeus://home/", true, true, false);
@@ -5783,6 +5834,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     }
 }
 
+// ==================== PAGE LOAD AND NAVIGATION CALLBACKS ====================
 void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     BrowserTab* tab = nullptr;
@@ -6016,6 +6068,7 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
     return 1;
 }
 
+// ==================== HOREYEUS:// PAGE SCHEME ====================
 void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     const gchar* raw_uri = webkit_uri_scheme_request_get_uri(request);

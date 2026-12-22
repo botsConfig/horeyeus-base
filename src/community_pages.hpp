@@ -13,6 +13,7 @@
 
 namespace horeyeus {
 
+// ==================== PAGE HELPERS ====================
 inline std::string community_escape(const std::string& in) {
     std::string out;
     for (char c : in) {
@@ -60,6 +61,7 @@ inline std::string community_api_js(const UserConfig& cfg) {
            "</script>";
 }
 
+// ==================== MARKET PAGE ====================
 inline std::string build_market_page_html(const UserConfig& cfg) {
     std::ostringstream o;
     o << community_page_head(cfg, "Extensions &amp; Themes // Prowseir")
@@ -120,6 +122,7 @@ load();
     return o.str();
 }
 
+// ==================== FORUM PAGE ====================
 inline std::string build_forum_page_html(const UserConfig& cfg, const AccountSession& acc) {
     std::ostringstream o;
     o << community_page_head(cfg, "Forum // Prowseir")

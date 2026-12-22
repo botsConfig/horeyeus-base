@@ -14,6 +14,7 @@
 
 namespace horeyeus::page_actions {
 
+// ==================== URL PARSING ====================
 inline std::string url_decode(const std::string& s) {
     std::string out;
     out.reserve(s.size());
@@ -61,6 +62,7 @@ struct ActRequest {
     std::string nonce;
 };
 
+// ==================== ACT REQUEST AND RETURN PAGE ====================
 // Validates a horeyeus://act/ URI against the bridge token. back must be a horeyeus:// page.
 inline ActRequest parse_act(const std::string& uri, const std::string& token) {
     ActRequest r;
@@ -90,6 +92,7 @@ inline std::string return_page(const std::string& back) {
            "<script>location.replace('" + safe + "')</script></body>";
 }
 
+// ==================== ROUTING SCRIPT ====================
 // Script injected into built-in pages (GTK): reroutes post() through horeyeus://act/ after load.
 inline std::string route_script(const std::string& token) {
     std::string tok;

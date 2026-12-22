@@ -25,6 +25,7 @@ namespace passkeys {
 
 class LibsecretOsSecretStore final : public OsSecretStore {
 public:
+    // ==================== OSSECRETSTORE API ====================
     std::string provider() const override { return "secret-service"; }
 
     bool available() override {
@@ -66,6 +67,8 @@ public:
     }
 
 private:
+    // ==================== LIBSECRET ABI AND RUNTIME BINDING ====================
+    // Mirrors the libsecret structures by hand and loads the library with dlopen.
     static constexpr const char* kApplication = "org.horeyeus.passkeys";
 
     // ABI of libsecret's SecretSchema (secret-schema.h): stable since libsecret 0.7.

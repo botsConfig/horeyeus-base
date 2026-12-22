@@ -1,3 +1,6 @@
+// macOS port of the browser window (Objective-C++, ARC): WKWebView tabs, AppKit toolbar and pill tab strip,
+// Prowseir Passkeys glue, goudp:// app tabs and the horeyeus:// page scheme handler.
+// ==================== INCLUDES ====================
 #include "navigation.hpp"
 #if defined(__APPLE__)
 
@@ -36,6 +39,7 @@
 #include <string>
 #include <vector>
 
+// ==================== PASSKEY SYSTEM IMPORTS ====================
 // Prowseir Passkeys (macOS): Security.framework keys, LocalAuthentication user verification,
 // CommonCrypto SHA-256 / PBKDF2. Imported after the portable headers so no Apple macro touches them.
 #import <LocalAuthentication/LocalAuthentication.h>
@@ -48,6 +52,7 @@ typedef void (^HoreyeusPasskeyReplyBlock)(id reply, NSString* errorMessage);
 
 namespace fs = std::filesystem;
 
+// ==================== GOUDP TAB INTERFACE ====================
 // goudp:// (see go_pages.hpp): one per app tab. It owns that tab's WKWebView set-up: serves the shell for
 // the one goudp:// address (no other request and no navigation), takes the page's messages, and runs the
 // horeyeus-udp helper. The view has no browser scripts, no bridge and a data store of its own.
@@ -59,6 +64,7 @@ namespace fs = std::filesystem;
 - (void)stop;
 @end
 
+// ==================== FILE-LOCAL HELPERS ====================
 namespace horeyeus {
 
 namespace {
@@ -131,7 +137,8 @@ int extract_json_num(const std::string& json, const std::string& key, int fb = 0
 
 } // namespace
 
-// ==================== Prowseir Passkeys — macOS glue ====================
+// ==================== PASSKEYS: MACOS GLUE ====================
+// Prowseir Passkeys — macOS glue
 //  * Shim: build_passkey_shim_script(token, /*force_install=*/true) as a document-start WKUserScript,
 //    forMainFrameOnly:YES, page world (the native PublicKeyCredential fails without Apple's entitlement).
 //  * Handler "horeyeusPasskey": WKScriptMessageHandlerWithReply on macOS 11+, otherwise a plain
@@ -152,6 +159,7 @@ int extract_json_num(const std::string& json, const std::string& key, int fb = 0
 namespace passkeys {
 namespace mac {
 
+// ==================== PASSKEYS: STRING HELPERS ====================
 inline NSString* ns_utf8(const std::string& s) {
     NSString* r = [[NSString alloc] initWithBytes:s.data() length:s.size() encoding:NSUTF8StringEncoding];
     return r ? r : @"";
@@ -166,6 +174,7 @@ inline std::string std_utf8(NSString* s) {
 inline constexpr const char* kKeychainTagPrefix = "org.horeyeus.passkey.";
 inline constexpr const char* kKeychainLabel = "HorEYEuS Passkey";
 
+// ==================== PASSKEYS: CRYPTO BACKEND ====================
 class MacCryptoBackend final : public CryptoBackend {
 public:
     bool random_bytes(uint8_t* out, size_t n) override {
@@ -368,6 +377,7 @@ private:
     }
 };
 
+// ==================== PASSKEYS: CEREMONY STATE ====================
 struct MacPasskeyCore {
     MacCryptoBackend crypto;
     Authenticator auth{crypto};
@@ -431,6 +441,7 @@ private:
     bool verify_user(const PromptRequest& request);
 };
 
+// ==================== PASSKEYS: BRIDGE ====================
 class MacPasskeyBridge {
 public:
     struct Sender {
@@ -697,6 +708,7 @@ private:
     }
 };
 
+// ==================== PASSKEYS: CONSENT SHEET AND USER VERIFICATION ====================
 // Main thread: consent (+ account chooser) sheet on the browser window.
 inline void show_consent_sheet(const std::shared_ptr<MacCeremony>& c, const std::shared_ptr<MacBridgeShared>& sh,
                                const PromptRequest& req, uint64_t seq) {
@@ -875,7 +887,8 @@ inline bool MacPromptUi::prompt(const PromptRequest& request, PromptResult& resu
 }  // namespace mac
 }  // namespace passkeys
 
-// ---- Toolbar and tab-strip helpers: theme palette -> AppKit (redesign step 5) ----
+// ==================== TOOLBAR AND TAB-STRIP HELPERS ====================
+// Toolbar and tab-strip helpers: theme palette -> AppKit (redesign step 5)
 // "#RRGGBB" -> NSColor; anything else falls back to the system label colour.
 static NSColor* hy_color(const std::string& hex, CGFloat alpha = 1.0) {
     if (hex.size() != 7 || hex[0] != '#') return [NSColor labelColor];
@@ -910,7 +923,9 @@ static NSFont* hy_ui_font(CGFloat size) {
                ?: [NSFont systemFontOfSize:size weight:NSFontWeightMedium];
 }
 
+// ==================== BROWSER APP IMPL ====================
 struct BrowserApp::Impl {
+    // ==================== STATE ====================
     PrivacyManager& privacy;
     BookmarkManager& bookmarks;
     UserConfig& config;
@@ -946,6 +961,7 @@ struct BrowserApp::Impl {
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
     std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // Prowseir Passkeys
 
+    // ==================== CONSTRUCTOR ====================
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
         config.bridge_token=UserConfig::new_bridge_token();
@@ -971,6 +987,7 @@ struct BrowserApp::Impl {
             [this]() -> NSWindow* { return window; });
     }
 
+    // ==================== USER AGENT, FULLSCREEN, CLIPBOARD ====================
     std::string build_user_agent() const {
         return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Horeyeus/" +
                std::string(updater::kHorEyeUsVersion) + " (Theme/" + config.theme_name() + ")";
@@ -1020,6 +1037,7 @@ struct BrowserApp::Impl {
         }
     }
 
+    // ==================== THEME AND TOOLBAR STATE ====================
     void sync_theme_to_tabs() {
         NSString* ua = [NSString stringWithUTF8String:build_user_agent().c_str()];
         NSString* njs = [NSString stringWithUTF8String:build_boot_flags_js().c_str()];
@@ -1076,6 +1094,7 @@ struct BrowserApp::Impl {
         if (downloads_btn) downloads_btn.hidden = downloads.empty();
     }
 
+    // ==================== TAB ACCESS, TOAST, LAYOUT ====================
     size_t active_index() const {
         if (!tab_view || tabs.empty()) return 0;
         NSTabViewItem* item = [tab_view selectedTabViewItem];
@@ -1122,6 +1141,7 @@ struct BrowserApp::Impl {
 
     std::function<void(size_t, const std::string&)> replace_view;  // see replaceViewAt:withUrl:
 
+    // ==================== LOCAL DRIFTLINE SERVER ====================
     // "Run a server on this PC" (Driftline): a bundled chatd, stopped with the browser.
     std::shared_ptr<GoUdpProcess> local_chatd;
     std::string local_chatd_addr;
@@ -1177,6 +1197,7 @@ struct BrowserApp::Impl {
         ++local_chatd_serial;
     }
 
+    // ==================== NAVIGATION ====================
     void navigate(const std::string& raw) {
         WKWebView* wv = active_view();
         if (!wv) return;
@@ -1195,6 +1216,7 @@ struct BrowserApp::Impl {
 
     std::function<void(const std::string&,bool,bool)> create_tab;
 
+    // ==================== RESKINS ====================
     void reload_reskin_pages() {
         for (WKWebView* wv : tabs) {
             if (![wv.URL.scheme isEqualToString:@"horeyeus"]) continue;
@@ -1259,6 +1281,7 @@ struct BrowserApp::Impl {
             });
         });
     }
+    // ==================== VIM-STYLE COMMANDS ====================
     void execute_command(const std::string& raw) {
         std::string cmd = raw;
         while (!cmd.empty() && (cmd.front() == ':' || std::isspace(static_cast<unsigned char>(cmd.front())))) cmd.erase(cmd.begin());
@@ -1329,6 +1352,7 @@ struct BrowserApp::Impl {
 
 } // namespace horeyeus
 
+// ==================== HOREYEUS:// SCHEME HANDLER ====================
 @interface HoreyeusBaseSchemeHandler : NSObject <WKURLSchemeHandler>
 @property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
 @end
@@ -1397,6 +1421,7 @@ struct BrowserApp::Impl {
 - (void)webView:(WKWebView*)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {}
 @end
 
+// ==================== PASSKEY MESSAGE HANDLER ====================
 // Unprivileged "horeyeusPasskey" handler (never the privileged "horeyeus" bridge or its @internal token).
 @interface HoreyeusPasskeyHandler : NSObject <WKScriptMessageHandler, WKScriptMessageHandlerWithReply>
 @property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
@@ -1419,6 +1444,7 @@ struct BrowserApp::Impl {
 }
 @end
 
+// ==================== GOUDP APP TAB ====================
 @implementation HoreyeusGoUdpTab {
     std::string url_;  // the goudp:// address without "#dm=..."
     std::string dm_;   // chat name from "#dm=", opened by the app once signed in
@@ -1547,6 +1573,7 @@ struct BrowserApp::Impl {
 }
 @end
 
+// ==================== TAB STRIP VIEWS ====================
 // A tab on its way to another window travels as this pasteboard type: "url\ntitle" (tab_drag.hpp), nothing else.
 static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.tab";
 
@@ -1595,6 +1622,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 
 @implementation HoreyeusBaseMacController
 
+// ==================== CONTROLLER: WEB VIEW CREATION ====================
 - (WKWebView*)makeWebViewIsolated:(BOOL)iso tor:(BOOL)useTor {
     WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
     cfg.websiteDataStore = (iso || useTor || self.impl->config.isolate_tabs)
@@ -1681,7 +1709,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (impl->url_field && i == impl->active_index()) [impl->url_field setStringValue:url.absoluteString];
 }
 
-// ---- Pill tab strip (the NSTabView itself is NSTabViewTypeNoTabs and only holds the pages) ----
+// ==================== CONTROLLER: PILL TAB STRIP ====================
+// Pill tab strip (the NSTabView itself is NSTabViewTypeNoTabs and only holds the pages)
 // One pill per tab: card background + 2pt accent indicator when active, a 6pt status dot for isolated
 // (info) and Tor (tor) tabs, a 44pt title hit area and a 44pt close hit area. Rebuilt on every change.
 - (NSView*)makeTabPillAt:(size_t)i active:(BOOL)active palette:(const horeyeus::ThemePalette&)p {
@@ -1821,7 +1850,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 
 - (void)onSelectTab:(NSButton*)sender { [self selectTabAtIndex:sender.tag]; }
 
-// ---- Tab drag (tab_drag.hpp; same rules as Linux) ----
+// ==================== CONTROLLER: TAB DRAG ====================
+// Tab drag (tab_drag.hpp; same rules as Linux)
 // Slots of the pills along the strip, in tab order (strip coordinates).
 - (void)tabSlotsStarts:(std::vector<int>&)starts sizes:(std::vector<int>&)sizes {
     starts.clear();
@@ -2028,6 +2058,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (impl->tabs.size() > 1) [self closeTabAtIndex:static_cast<NSInteger>(idx)];
 }
 
+// ==================== CONTROLLER: CLOSE AND CREATE TABS ====================
 - (void)onCloseTab:(NSButton*)sender { [self closeTabAtIndex:sender.tag]; }
 - (void)onCloseActiveTab:(id)sender { [self closeTabAtIndex:static_cast<NSInteger>(self.impl->active_index())]; }
 
@@ -2083,6 +2114,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     return wv;
 }
 
+// ==================== CONTROLLER: NAVIGATION POLICY AND PASSKEY HOOKS ====================
 - (void)webView:(WKWebView*)webView decidePolicyForNavigationAction:(WKNavigationAction*)navigationAction
     preferences:(WKWebpagePreferences*)preferences
     decisionHandler:(void (^)(WKNavigationActionPolicy, WKWebpagePreferences*))decisionHandler {
@@ -2124,6 +2156,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (self.impl->passkey_bridge) self.impl->passkey_bridge->on_navigation(webView, horeyeus::passkeys::NavEvent::Committed);
 }
 
+// ==================== CONTROLLER: TOOLBAR AND PAGE ACTIONS ====================
 // An app's WKWebView has no history of its own: back leaves the app, reload restarts it.
 - (void)onBack:(id)sender {
     if (self.impl->active_is_goudp()) { self.impl->navigate("horeyeus://home/"); return; }
@@ -2238,6 +2271,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (sender.tag >= 0 && static_cast<size_t>(sender.tag) < list.size()) self.impl->switch_reskin(list[static_cast<size_t>(sender.tag)].id);
 }
 - (void)onChooseReskins:(id)sender { self.impl->navigate("horeyeus://reskins/"); }
+// ==================== CONTROLLER: OPTIONS AND EXTENSIONS MENUS ====================
 // Menu button: same groups, order and sentence-case labels as the Linux menu (New / Tabs / Page / Library / Privacy /
 // Appearance / Settings and help). Items the Mac port has no action for are left out, not stubbed: Reopen closed tab,
 // Tab switcher, Duplicate tab, Split screen, Mute tab, Reader mode, Find in page, Market, Forum, Passwords, Open PDF,
@@ -2406,6 +2440,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if ([at hasPrefix:@"horeyeus://settings"] || [at hasPrefix:@"horeyeus://extensions"]) impl->navigate("horeyeus://extensions/");
 }
 - (void)onOpenBeta:(id)sender { [self openPageTab:@"horeyeus://settings/?tab=beta" reusing:@[@"horeyeus://settings", @"horeyeus://extensions"]]; }
+// ==================== CONTROLLER: ADDRESS FIELD AND SUGGESTIONS ====================
 - (void)onUrlEnter:(NSTextField*)sender {
     [self showSuggestions:NO];
     self.impl->navigate(std::string([[sender stringValue] UTF8String] ?: ""));
@@ -2455,6 +2490,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     self.impl->execute_command(raw);
 }
 
+// ==================== CONTROLLER: PAGE LOAD HOOK ====================
 - (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {
     [self rebuildTabStrip];  // page title -> tab pill
     self.impl->update_toolbar_state();
@@ -2488,6 +2524,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     }
 }
 
+// ==================== CONTROLLER: PAGE-TO-BROWSER MESSAGES ====================
 - (void)userContentController:(WKUserContentController*)ucc didReceiveScriptMessage:(WKScriptMessage*)message {
     if (![message.body isKindOfClass:[NSString class]]) return;
     std::string msg([(NSString*)message.body UTF8String]);
@@ -2694,12 +2731,14 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     }
 }
 
+// ==================== CONTROLLER: APP LIFECYCLE ====================
 - (void)applicationWillTerminate:(NSNotification*)notification {
     self.impl->local_chatd_stop(true);
     self.impl->privacy.shutdown_and_delete_cache();
 }
 @end
 
+// ==================== BROWSERAPP: CONSTRUCTION AND WINDOW SETUP ====================
 namespace horeyeus {
 
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
