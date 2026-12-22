@@ -3984,11 +3984,7 @@ void BrowserApp::navigate_active(const std::string& raw_input) {
 // ==================== PER-SITE TAB MODES (typed links only) ====================
 
 bool BrowserApp::host_in_history(const std::string& host) {
-    for (const auto& u : privacy_.history()) {
-        const std::string h = site_modes::host_of_url(u);
-        if (h == host) return true;
-    }
-    return false;
+    return port::host_in_history(host, privacy_.history());
 }
 
 // Address-bar entry: a site's saved mode (isolated / Tor / standard) decides how it opens. Sites never
@@ -5349,10 +5345,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg == "find_open:") {
         app->open_find_bar();
     } else if (msg == "dl_clear_done:") {
-        app->downloads_.erase(
-            std::remove_if(app->downloads_.begin(), app->downloads_.end(),
-                           [](const DownloadItemInfo& d) { return d.status != "downloading"; }),
-            app->downloads_.end());
+        port::drop_finished_downloads(app->downloads_);
         app->update_downloads_button();
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://downloads/");
@@ -5746,13 +5739,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         }
         app->show_status_toast("DELETED BOOKMARK: " + url);
     } else if (msg.rfind("resources:", 0) == 0) {
-        std::vector<std::string> hosts;
-        std::stringstream ss(msg.substr(10));
-        std::string item;
-        while (std::getline(ss, item, ',')) {
-            if(hosts.size()==64)break;
-            if(!item.empty() && item.size()<=253 && item.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")==std::string::npos) hosts.push_back(item);
-        }
+        const std::vector<std::string> hosts = port::parse_resource_hosts(msg);
         if (!hosts.empty()) {
             app->privacy_.observe_third_party_hosts(hosts);
             app->update_privacy_badge();
