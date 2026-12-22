@@ -19,6 +19,7 @@
 #include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
 #include "../src/page_messages.hpp"
+#include "../src/port_common.hpp"
 #include "../src/community_pages.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
@@ -387,7 +388,11 @@ int main(int argc, char** argv) {
             if (!in_file) continue;  // built outside the checkout
             std::stringstream text;
             text << in_file.rdbuf();
-            const std::string code = text.str();
+            std::string code = text.str();
+            if (code.find("port::apply_setting(") != std::string::npos) {  // messages handled by the shared code
+                std::ifstream shared(src / "port_common.hpp");
+                code.append(std::istreambuf_iterator<char>(shared), std::istreambuf_iterator<char>());
+            }
             for (const auto& m : pmsg::all()) {
                 if (!(m.ports & bit)) continue;
                 const bool by_command = !pmsg::data_command(m.name).empty() && code.find("page_messages::data_command(") != std::string::npos;
@@ -396,6 +401,55 @@ int main(int argc, char** argv) {
                       std::string(file) + " does not handle the page message '" + m.name + "'");
             }
         }
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== SHARED PORT CODE ====================
+    {
+        namespace port = horeyeus::port;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_port_common";
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        horeyeus::UserConfig cfg;
+        horeyeus::keybinds::Keymap keys;
+        horeyeus::site_modes::Rules rules;
+        const std::string root = dir.string();
+        CHECK(port::apply_setting("kb_del:new_tab|ctrl+t", cfg, keys, rules, root).handled && keys.combos("new_tab").empty(),
+              "kb_del removes a shortcut");
+        CHECK(port::apply_setting("kb_reset_all", cfg, keys, rules, root).handled && keys.action_for("ctrl+t") == "new_tab",
+              "kb_reset_all restores the defaults");
+        CHECK(port::apply_setting("site_mode_set:example.com=iso", cfg, keys, rules, root).handled &&
+                  rules.mode_for("www.example.com") == "iso", "site_mode_set stores a rule");
+        horeyeus::site_modes::Rules reread;
+        reread.load(root);
+        CHECK(reread.mode_for("example.com") == "iso", "Site rules set from the page are saved");
+        port::apply_setting("site_ask:0", cfg, keys, rules, root);
+        CHECK(!rules.ask && !port::apply_setting("cfg_engine:ddg", cfg, keys, rules, root).handled, "Unknown messages are left to the port");
+        CHECK(port::save_recorded_shortcut("reload", "ctrl+t", keys, root).find("removed from \"New tab\"") != std::string::npos &&
+                  keys.action_for("ctrl+t") == "reload", "A recorded shortcut moves to the new action");
+        CHECK(port::save_recorded_shortcut("reload", "k", keys, root).rfind("Not saved", 0) == 0, "A bare letter is refused as a shortcut");
+
+        const port::ApiCall call = port::parse_api_call("horeyeus://market/__api/extensions?t=tok&q=a%20b&bad-key=1&post=1&body=%7B%7D", "tok");
+        CHECK(call.ok && call.endpoint == "extensions" && call.query == "q=a%20b" && call.body == "{}", "API calls are parsed and re-encoded");
+        CHECK(!port::parse_api_call("horeyeus://market/__api/extensions?t=no", "tok").ok &&
+                  !port::parse_api_call("horeyeus://market/__api/admin?t=tok", "tok").ok &&
+                  !port::parse_api_call("horeyeus://market/__api/forum?t=", "").ok, "API calls need the token and a known endpoint");
+
+        horeyeus::HoreyeusExtension on, off;
+        on.id = "one"; on.name = "One"; on.enabled = true; on.dock_actions = {{"go", "Go now"}};
+        off.id = "two"; off.name = "Two"; off.enabled = false;
+        const std::vector<horeyeus::HoreyeusExtension> exts = {on, off};
+        CHECK(port::find_ext_action("one:go", exts).ext == &exts[0] && port::find_ext_action("one:go", exts).label == "Go now" &&
+                  !port::find_ext_action("two:go", exts).ext && !port::find_ext_action("one:');x('", exts).ext,
+              "Only valid actions of enabled extensions run");
+
+        std::ofstream(dir / "a.zip") << "x";
+        CHECK(port::unique_download_path(dir, "a.zip").filename() == "a-1.zip" && port::unique_download_path(dir, "../../b.txt").parent_path() == dir,
+              "Downloads never overwrite a file or leave the folder");
+        CHECK(port::key_name_from_windows_vk('T') == "t" && port::key_name_from_windows_vk(0xDC) == "backslash" &&
+                  port::key_name_from_windows_vk(0x7A) == "f11" && port::key_name_from_windows_vk(0x11).empty(), "Windows key codes");
+        CHECK(port::key_name_from_mac(17, "T") == "t" && port::key_name_from_mac(43, ",") == "comma" && port::key_name_from_mac(48, "\t") == "tab" &&
+                  port::key_name_from_mac(103, "").compare("f11") == 0, "macOS key codes");
         fs::remove_all(dir, ec);
     }
 

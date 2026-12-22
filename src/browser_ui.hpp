@@ -179,7 +179,7 @@ public:
     int homebar_fit_tier_ = 0;
     GtkWidget* home_bar_scroll_ = nullptr;  // lets the window get narrower than the bar's minimum width
     bool homebar_fit_pending_ = false;
-    void run_extension_action(const std::string& ext_id, const std::string& action_id);
+    void run_extension_action(const std::string& payload);  // "<extension id>:<action id>"
 
     // Reskins (beta_layouts.hpp / reskin_runtime.hpp): user-installed whole looks.
     void switch_reskin(const std::string& id);   // activate an installed reskin live ("classic" = Original)
