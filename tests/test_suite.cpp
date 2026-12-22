@@ -443,6 +443,16 @@ int main(int argc, char** argv) {
                   !port::find_ext_action("two:go", exts).ext && !port::find_ext_action("one:');x('", exts).ext,
               "Only valid actions of enabled extensions run");
 
+        CHECK(port::parse_resource_hosts("resources:a.com,,b-c.net,<x>,evil host").size() == 2 &&
+                  port::parse_resource_hosts("resources:" + std::string(5000, 'a')).empty(), "Reported hosts are checked");
+        CHECK(port::host_in_history("a.com", {"https://a.com/x"}) && !port::host_in_history("b.com", {"https://a.com/x"}), "Visited hosts are found");
+        std::vector<horeyeus::DownloadItemInfo> dls(2);
+        dls[1].status = "completed";
+        port::drop_finished_downloads(dls);
+        CHECK(dls.size() == 1 && dls[0].status == "downloading", "Clearing finished downloads keeps the running ones");
+        CHECK(port::mac_key_is_reserved(true, false, false, "q") && port::mac_key_is_reserved(false, false, true, "left") &&
+                  port::mac_key_is_reserved(false, true, false, "a") && !port::mac_key_is_reserved(true, false, false, "t") &&
+                  !port::mac_key_is_reserved(false, true, false, "tab"), "macOS keeps its own shortcuts");
         std::ofstream(dir / "a.zip") << "x";
         CHECK(port::unique_download_path(dir, "a.zip").filename() == "a-1.zip" && port::unique_download_path(dir, "../../b.txt").parent_path() == dir,
               "Downloads never overwrite a file or leave the folder");

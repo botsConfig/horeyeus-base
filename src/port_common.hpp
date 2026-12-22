@@ -211,6 +211,32 @@ inline std::filesystem::path unique_download_path(const std::filesystem::path& d
     return dest;
 }
 
+// "Clear finished": running downloads stay in the list.
+inline void drop_finished_downloads(std::vector<DownloadItemInfo>& list) {
+    list.erase(std::remove_if(list.begin(), list.end(), [](const DownloadItemInfo& d) { return d.status != "downloading"; }), list.end());
+}
+
+// ==================== PAGE REPORTS AND HISTORY LOOKUPS ====================
+// "resources:<host>,<host>": third-party hosts a web page loaded. Untrusted input, so it is checked and capped.
+inline std::vector<std::string> parse_resource_hosts(const std::string& msg) {
+    std::vector<std::string> hosts;
+    if (msg.rfind("resources:", 0) != 0 || msg.size() > 4106) return hosts;
+    size_t start = 10;
+    while (start < msg.size() && hosts.size() < 64) {
+        size_t end = msg.find(',', start);
+        if (end == std::string::npos) end = msg.size();
+        const std::string h = msg.substr(start, end - start);
+        if (!h.empty() && h.size() <= 253 && std::all_of(h.begin(), h.end(), [](unsigned char c) { return (c < 0x80 && std::isalnum(c)) || c == '.' || c == '-'; }))
+            hosts.push_back(h);
+        start = end + 1;
+    }
+    return hosts;
+}
+
+inline bool host_in_history(const std::string& host, const std::vector<std::string>& history) {
+    return std::any_of(history.begin(), history.end(), [&](const std::string& u) { return site_modes::host_of_url(u) == host; });
+}
+
 // ==================== NATIVE KEY NAMES ====================
 // Both return the key names keybinds.hpp uses, "" for keys that cannot be part of a shortcut.
 inline std::string key_name_from_windows_vk(unsigned vk) {
@@ -283,6 +309,15 @@ inline std::string key_name_from_mac(unsigned short key_code, const std::string&
     }
     if (chars.size() != 1 || static_cast<unsigned char>(chars[0]) <= 0x20 || static_cast<unsigned char>(chars[0]) >= 0x7F) return "";
     return keybinds::key_from_display(std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(chars[0])))));
+}
+
+// Shortcuts written for Ctrl run with Cmd on macOS. These combinations keep their system meaning there: hide, minimise,
+// quit, app switching, word-wise cursor movement (Option) and the Emacs-style text keys (Control + letter).
+inline bool mac_key_is_reserved(bool cmd, bool control, bool option, const std::string& key) {
+    if (cmd && !control && (key == "h" || key == "m" || key == "q" || key == "tab" || key == "space")) return true;
+    if (option && !cmd && !control)
+        return key == "left" || key == "right" || key == "up" || key == "down" || key == "backspace" || key == "delete";
+    return control && !cmd && !option && key.size() == 1 && std::isalpha(static_cast<unsigned char>(key[0]));
 }
 
 } // namespace horeyeus::port
