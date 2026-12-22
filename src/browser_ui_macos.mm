@@ -11,6 +11,7 @@
 #include "builtin_pages.hpp"
 #include "extensions_manager.hpp"
 #include "js_payloads.hpp"
+#include "page_messages.hpp"
 #include "passkeys.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
@@ -1134,6 +1135,14 @@ struct BrowserApp::Impl {
         return out;
     }
 
+    // Every data store in use: the shared one plus the private ones of isolated tabs.
+    NSSet<WKWebsiteDataStore*>* data_stores() const {
+        NSMutableSet<WKWebsiteDataStore*>* out = [NSMutableSet set];
+        if (shared_store) [out addObject:shared_store];
+        for (WKWebView* wv : web_tabs()) if (wv.configuration.websiteDataStore) [out addObject:wv.configuration.websiteDataStore];
+        return out;
+    }
+
     bool active_is_goudp() const {
         const size_t i = active_index();
         return i < tab_goudp.size() && tab_goudp[i] != nil;
@@ -1290,13 +1299,28 @@ struct BrowserApp::Impl {
             [NSApp terminate:nil];
         } else if (cmd == "s") {
             std::vector<std::string> urls;
-            for (WKWebView* wv : web_tabs()) if (wv.URL.absoluteString) urls.emplace_back([wv.URL.absoluteString UTF8String]);
+            for (size_t i = 0; i < tabs.size(); ++i) {  // never private tabs (same as Linux)
+                if (config.tor_whole_browser || tab_isolated[i] || tab_tor[i] || tab_goudp[i]) continue;
+                if (tabs[i].URL.absoluteString) urls.emplace_back([tabs[i].URL.absoluteString UTF8String]);
+            }
             privacy.save_all_browsing_data(urls, [this](const std::string& st) { show_toast(st); });
         } else if (cmd == "rt") {
             for (WKWebView* wv : web_tabs()) [wv evaluateJavaScript:[NSString stringWithUTF8String:kStripDomTrackersScript] completionHandler:nil];
+            // Only the sites on the tracker list lose their stored data.
+            NSSet<NSString*>* kinds = [WKWebsiteDataStore allWebsiteDataTypes];
+            for (WKWebsiteDataStore* store in data_stores())
+                [store fetchDataRecordsOfTypes:kinds completionHandler:^(NSArray<WKWebsiteDataRecord*>* records) {
+                    NSMutableArray<WKWebsiteDataRecord*>* bad = [NSMutableArray array];
+                    for (WKWebsiteDataRecord* r in records)
+                        if (PrivacyManager::is_tracker_domain(r.displayName.UTF8String ?: "")) [bad addObject:r];
+                    if (bad.count) [store removeDataOfTypes:kinds forDataRecords:bad completionHandler:^{}];
+                }];
             privacy.remove_trackers({}, [this](const std::string& st) { show_toast(st); });
         } else if (cmd == "rc") {
             for (WKWebView* wv : web_tabs()) [wv evaluateJavaScript:[NSString stringWithUTF8String:kClearDocCookiesScript] completionHandler:nil];
+            // The page script above cannot see HttpOnly cookies: clear the stores themselves too.
+            for (WKWebsiteDataStore* store in data_stores())
+                [store removeDataOfTypes:[NSSet setWithObject:WKWebsiteDataTypeCookies] modifiedSince:[NSDate distantPast] completionHandler:^{}];
             privacy.remove_all_cookies({}, [this](const std::string& st) { show_toast(st); });
         } else if (cmd == "isolate" || cmd == "iso") {
             config.isolate_tabs = !config.isolate_tabs;
@@ -1339,7 +1363,13 @@ struct BrowserApp::Impl {
         } else if (cmd == "bms") navigate("horeyeus://bookmarks/");
         else if (cmd == "home") navigate(config.homepage);
         else if (cmd == "settings") navigate("horeyeus://settings/");
-        else if (cmd == "c") privacy.purge_cache_now();
+        else if (cmd == "c") {
+            NSSet<NSString*>* kinds = [NSSet setWithObjects:WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, nil];
+            for (WKWebsiteDataStore* store in data_stores())
+                [store removeDataOfTypes:kinds modifiedSince:[NSDate distantPast] completionHandler:^{}];
+            privacy.purge_cache_now();
+            show_toast("CACHE PURGED NOW (all cache also auto-deletes on close).");
+        }
         else if (cmd == "tiso" || cmd.rfind("tiso ",0)==0) {if(create_tab)create_tab(cmd.size()>5?normalize_browser_input(cmd.substr(5),config):"horeyeus://home/",true,false);}
         else if (cmd == "tortab" || cmd.rfind("tortab ",0)==0) {if(create_tab)create_tab(cmd.size()>7?normalize_browser_input(cmd.substr(7),config):"horeyeus://home/",true,true);}
         else if (cmd == "cleantrack") {config.strip_tracking_params=!config.strip_tracking_params;config.save();}
@@ -2565,6 +2595,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     else if (msg == "priv_tor_browser_toggle") self.impl->execute_command("tor");
     else if (msg == "priv_new_tor_tab") [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:YES];
     else if (msg == "priv_js_toggle") self.impl->execute_command("js");
+    else if (trusted && !horeyeus::page_messages::data_command(msg).empty()) self.impl->execute_command(horeyeus::page_messages::data_command(msg));
     else if (msg.rfind("priv_scale:", 0) == 0) self.impl->execute_command("scale " + msg.substr(11));
     else if (msg.rfind("cfg_theme:", 0) == 0) {
         self.impl->config.set_theme_by_name(msg.substr(10));

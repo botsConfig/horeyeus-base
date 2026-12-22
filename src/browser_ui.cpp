@@ -17,6 +17,7 @@
 #include "gtk_icons.hpp"
 #include "corner_style.hpp"
 #include "page_actions.hpp"
+#include "page_messages.hpp"
 #include "tab_drag.hpp"
 #include "community_api.hpp"
 #include "community_pages.hpp"
@@ -5009,9 +5010,11 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
             auto* c = static_cast<DlCtx*>(d);
             if (!c || !c->alive || !c->alive->load()) return;
             std::string name = "download";
+            bool canceled = false;
             for (auto& entry : c->app->downloads_) {
                 if (entry.id == c->id) {
-                    entry.status = std::string("failed: ") + (err && err->message ? err->message : "error");
+                    canceled = entry.status == "canceled";
+                    if (!canceled) entry.status = std::string("failed: ") + (err && err->message ? err->message : "error");
                     name = entry.filename;
                     break;
                 }
@@ -5021,7 +5024,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
                                [&](const ActiveDownload& a) { return a.id == c->id; }),
                 c->app->active_downloads_.end());
             c->app->update_downloads_button();
-            c->app->show_status_toast("DOWNLOAD FAILED: " + name, 6000);
+            c->app->show_status_toast((canceled ? "DOWNLOAD CANCELED: " : "DOWNLOAD FAILED: ") + name, 6000);
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 
@@ -5032,12 +5035,14 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
             if (!c || !c->alive || !c->alive->load()) return;
             std::string name = "download";
             std::string dest;
+            bool completed = false;  // "finished" also follows a failure or a cancel
             for (auto& entry : c->app->downloads_) {
                 if (entry.id == c->id) {
                     if (entry.status == "downloading") {
                         entry.status = "completed";
                         entry.progress = 1.0;
                     }
+                    completed = entry.status == "completed";
                     entry.bytes = webkit_download_get_received_data_length(dl);
                     name = entry.filename;
                     dest = entry.dest_path;
@@ -5052,7 +5057,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
             if (c->app->current_tab_ && c->app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0) {
                 c->app->load_uri_in_tab(c->app->current_tab_, "horeyeus://downloads/");
             }
-            c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
+            if (completed) c->app->show_status_toast("DOWNLOADED: " + (dest.empty() ? name : dest), 7000);
         }),
         new DlCtx{app, item.id, alive}, +[](gpointer d, void*) { delete static_cast<DlCtx*>(d); }, 0);
 }
@@ -5383,6 +5388,8 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->execute_command("devtools");
     } else if (msg == "share_url") {
         app->share_current_url();
+    } else if (trusted && !page_messages::data_command(msg).empty()) {  // "Delete browsing data" buttons
+        app->execute_command(page_messages::data_command(msg));
     } else if (msg == "check_updates") {
         app->check_for_updates_now();
     } else if (msg == "new_tab:") {
@@ -5402,6 +5409,19 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             std::remove_if(app->downloads_.begin(), app->downloads_.end(),
                            [](const DownloadItemInfo& d) { return d.status != "downloading"; }),
             app->downloads_.end());
+        app->update_downloads_button();
+        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://downloads/");
+    } else if (msg.rfind("dl_cancel:", 0) == 0) {
+        const std::string id = msg.substr(10);
+        for (auto& d : app->downloads_) {
+            if (std::to_string(d.id) != id || d.status != "downloading") continue;
+            d.status = "canceled";  // the "failed" signal keeps this
+            WebKitDownload* handle = nullptr;
+            for (const auto& a : app->active_downloads_) if (a.id == d.id) handle = a.handle;
+            if (handle) webkit_download_cancel(handle);  // may change active_downloads_: nothing of it is used after this
+            break;
+        }
         app->update_downloads_button();
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://downloads", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://downloads/");
