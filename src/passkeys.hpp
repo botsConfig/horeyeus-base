@@ -48,7 +48,7 @@ namespace passkeys {
 
 using Bytes = std::vector<uint8_t>;
 
-// ==================== Constants ====================
+// ==================== CONSTANTS ====================
 inline constexpr const char* kAuthenticatorName = "HOR EYE US Passkeys";
 inline constexpr const char* kMessageHandlerName = "horeyeusPasskey";
 inline constexpr const char* kStoreFileName = "passkeys.json";
@@ -87,7 +87,7 @@ inline constexpr const char* kKnownPublicSuffixes[] = {
     "azurewebsites.net", "cloudfront.net", "s3.amazonaws.com", "glitch.me", "fly.dev", "onrender.com",
 };
 
-// ==================== Memory hygiene ====================
+// ==================== MEMORY HYGIENE ====================
 inline void secure_wipe(void* p, size_t n) {
     volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
     while (n--) *v++ = 0;
@@ -122,7 +122,7 @@ inline std::string to_lower_ascii(std::string s) {
     return s;
 }
 
-// ==================== UTF-8 helpers ====================
+// ==================== UTF-8 HELPERS ====================
 inline std::string sanitize_utf8(const std::string& in) {
     static const char kRepl[] = "\xEF\xBF\xBD";
     std::string out;
@@ -221,7 +221,8 @@ inline std::string sanitize_display_text(const std::string& in, size_t max_chars
     return out;
 }
 
-// ==================== base64url (RFC 4648 §5, no padding on output) ====================
+// ==================== BASE64URL ====================
+// RFC 4648 section 5, no padding on output.
 inline std::string b64url_encode(const uint8_t* data, size_t n) {
     static constexpr char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     std::string out;
@@ -283,7 +284,8 @@ inline bool b64url_decode(const std::string& in, Bytes& out) {
     return true;
 }
 
-// ==================== Minimal JSON (parse + serialize) ====================
+// ==================== MINIMAL JSON ====================
+// Parse and serialize.
 struct Json {
     enum class Type { Null, Bool, Number, String, Array, Object };
     Type type = Type::Null;
@@ -425,6 +427,7 @@ inline std::string Json::dump() const {
     return out;
 }
 
+// ==================== JSON PARSER ====================
 class JsonParser {
 public:
     JsonParser(const std::string& text, size_t max_depth) : s_(text), max_depth_(max_depth) {}
@@ -595,7 +598,8 @@ inline bool json_parse(const std::string& text, Json& out, size_t max_depth = 32
     return true;
 }
 
-// ==================== Minimal CBOR encoder (RFC 8949 subset used by WebAuthn) ====================
+// ==================== MINIMAL CBOR ENCODER ====================
+// RFC 8949 subset used by WebAuthn.
 class CborWriter {
 public:
     Bytes out;
@@ -625,6 +629,8 @@ private:
     }
 };
 
+// ==================== WEBAUTHN DATA BUILDERS ====================
+// COSE key, authenticatorData, attestation object, clientDataJSON.
 // COSE_Key for an EC2 P-256 ES256 public key in CTAP2 canonical key order {1:2, 3:-7, -1:1, -2:x, -3:y}.
 inline Bytes cose_ec2_p256_key(const Bytes& x, const Bytes& y) {
     if (x.size() != 32 || y.size() != 32) return {};
@@ -700,7 +706,7 @@ inline bool is_valid_challenge(const std::string& b64) {
     return b64url_decode(b64, tmp) && !tmp.empty();
 }
 
-// ==================== Origin & rpId validation ====================
+// ==================== ORIGIN AND RPID VALIDATION ====================
 struct Origin {
     bool valid = false;
     std::string scheme;
@@ -851,7 +857,8 @@ inline RpIdResult resolve_rp_id(const std::string& origin_url, const std::string
     return r;
 }
 
-// ==================== Backend & UI interfaces (platform code plugs in here) ====================
+// ==================== BACKEND AND UI INTERFACES ====================
+// Platform code plugs in here.
 struct GeneratedKey {
     // Linux/OpenSSL: PKCS#8 DER private key (wrapped with the PIN KEK before it is stored).
     // macOS: an opaque keychain reference (label/tag) when wraps_private_keys() is false.
@@ -893,6 +900,7 @@ public:
     Bytes hash(const std::string& s) { return sha256(reinterpret_cast<const uint8_t*>(s.data()), s.size()); }
 };
 
+// ==================== HMAC AND HKDF ====================
 // HMAC-SHA256 (RFC 2104) on top of the backend's SHA-256.
 inline Bytes hmac_sha256(CryptoBackend& crypto, const Bytes& key, const Bytes& msg) {
     Bytes k = key.size() > 64 ? crypto.hash(key) : key;
@@ -931,6 +939,7 @@ inline Bytes hkdf_sha256(CryptoBackend& crypto, const Bytes& ikm, const Bytes& s
     return okm;
 }
 
+// ==================== OS SECRET STORE AND PROMPT INTERFACES ====================
 // OS-held secret that is mixed into the PIN KEK (Linux: Secret Service via libsecret), so that a copied
 // passkeys.json alone cannot be brute-forced offline. Implementations may block (keyring unlock prompt);
 // they are only called on the ceremony worker thread.
@@ -993,7 +1002,8 @@ struct CeremonyContext {
     bool private_mode = false;  // tab is in Isolation or Tor mode
 };
 
-// ==================== Credential metadata store (passkeys.json) ====================
+// ==================== CREDENTIAL METADATA STORE ====================
+// The passkeys.json file.
 struct PasskeyEntry {
     std::string cred_id;       // b64url(16 random bytes)
     std::string rp_id;
@@ -1176,7 +1186,7 @@ private:
     }
 };
 
-// ==================== Reply helpers ====================
+// ==================== REPLY HELPERS ====================
 inline std::string error_reply(const std::string& name, const std::string& message) {
     Json j = Json::object();
     j.set("ok", false);
@@ -1199,7 +1209,7 @@ inline std::string account_label(const std::string& raw_name, const std::string&
     return name + " (" + display + ")";
 }
 
-// ==================== Authenticator ====================
+// ==================== AUTHENTICATOR ====================
 class Authenticator {
 public:
     Authenticator(CryptoBackend& crypto, std::filesystem::path store_path = PasskeyStore::default_path())
@@ -1211,6 +1221,7 @@ public:
         };
     }
 
+    // ==================== PUBLIC API ====================
     // request_json is the shim message: {"op":"create"|"get","timeout":ms,"publicKey":{...},...}.
     // Returns {"ok":true,"credential":{...}} or {"ok":false,"name":"<DOMException name>","message":"..."}.
     std::string handle(const std::string& request_json, const CeremonyContext& ctx, PromptUi& ui) {
@@ -1264,6 +1275,7 @@ public:
         return false;
     }
 
+    // ==================== CONFIGURATION ====================
     const PasskeyStore& store() const { return store_; }
     // Optional OS secret mixed into the PIN KEK (Linux: libsecret). Not owned; must outlive the Authenticator.
     void set_os_secret_store(OsSecretStore* os) { os_ = os; }
@@ -1272,6 +1284,7 @@ public:
     void set_new_pin_iterations(uint32_t iterations) { new_pin_iterations_ = iterations; }
 
 private:
+    // ==================== STATE ====================
     CryptoBackend& crypto_;
     PasskeyStore store_;
     OsSecretStore* os_ = nullptr;
@@ -1280,6 +1293,7 @@ private:
     int failures_ = 0;
     long long lockout_until_ms_ = 0;
 
+    // ==================== PRIVATE HELPERS ====================
     long long now_ms() const { return clock_ ? clock_() : 0; }
 
     static std::string cred_aad(const std::string& cred_id, const std::string& rp_id) {
@@ -1288,6 +1302,7 @@ private:
 
     bool fill_random(Bytes& b) { return b.empty() || crypto_.random_bytes(b.data(), b.size()); }
 
+    // ==================== PIN AND KEY DERIVATION ====================
     // KEK = PBKDF2(PIN) when os_secret is empty (v1 stores), else HKDF(PBKDF2(PIN) || os_secret, salt, v2 info).
     bool derive_kek(const std::string& pin, const Bytes& salt, uint32_t iterations, const Bytes& os_secret, Bytes& kek) {
         secure_wipe(kek);
@@ -1350,6 +1365,7 @@ private:
         return false;
     }
 
+    // ==================== PIN RULES AND NOTICES ====================
     // Bound stores (OS secret): at least 6 characters. Unbound stores (passkeys.json alone decides how hard
     // an offline guess is): at least 8 characters and not only digits.
     static bool pin_acceptable(const std::string& pin, bool bound, std::string& why) {
@@ -1387,6 +1403,7 @@ private:
         (void)ui.prompt(req, res);
     }
 
+    // ==================== UNLOCK LOOP ====================
     // PIN loop: set-up on first use, otherwise verify with 5-strikes / 60 s lockout. Fills kek on success.
     bool unlock(PasskeyStoreData& data, PromptRequest& req, PromptUi& ui, long long deadline, Bytes& kek,
                 size_t& account_index, std::string& err_name, std::string& err_msg) {
@@ -1465,6 +1482,7 @@ private:
         return false;
     }
 
+    // ==================== CREATE A PASSKEY ====================
     std::string do_create(const Json& pk, const CeremonyContext& ctx, PromptUi& ui, long long deadline) {
         const Json* rp = pk.find("rp");
         const Json* user = pk.find("user");
@@ -1604,6 +1622,7 @@ private:
         return out.dump();
     }
 
+    // ==================== SIGN IN WITH A PASSKEY ====================
     std::string do_get(const Json& pk, const CeremonyContext& ctx, PromptUi& ui, long long deadline) {
         const Json* rp_id_v = pk.find("rpId");
         const bool rp_present = rp_id_v && !rp_id_v->is_null();
@@ -1697,7 +1716,8 @@ private:
     }
 };
 
-// ==================== Message envelope helpers (used by the platform glue) ====================
+// ==================== MESSAGE ENVELOPE HELPERS ====================
+// Used by the platform glue.
 struct ShimEnvelope {
     bool ok = false;
     std::string op;          // "create" | "get" | "cancel"
@@ -1741,7 +1761,8 @@ inline long long steady_now_ms() {
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-// ==================== Per-view document tracking (used by the platform glue, main thread only) ====================
+// ==================== PER-VIEW DOCUMENT TRACKING ====================
+// Used by the platform glue, main thread only.
 // The ceremony origin is the origin COMMITTED in the sending view, never the view's active/loading URI
 // (webkit_web_view_get_uri / WKWebView.URL report a provisional URL while a navigation is pending, which
 // would let https://evil.example start a navigation to a victim site and get a victim-rpId assertion).
@@ -1850,7 +1871,8 @@ inline std::string build_shim_delivery_script(const std::string& request_id, con
            "," + json_quote(reply_json) + ");}catch(_){}})();";
 }
 
-// ==================== JS shim (inject at document-start, TOP FRAME ONLY; never on Windows) ====================
+// ==================== JS SHIM ====================
+// Inject at document-start, TOP FRAME ONLY; never on Windows.
 // __HOREYEUS_PK_TOKEN__ -> per-browser-session random token (JSON string); __HOREYEUS_PK_FORCE__ -> true on macOS.
 inline constexpr const char* kPasskeyShimTemplate = R"HPKJS(
 (function () {
@@ -2246,6 +2268,7 @@ inline constexpr const char* kPasskeyShimTemplate = R"HPKJS(
 })();
 )HPKJS";
 
+// ==================== SHIM SCRIPT BUILDER ====================
 // Builds the shim with the session token baked in. force_install=true on macOS (native
 // PublicKeyCredential exists but fails without the entitlement); Linux passes false.
 inline std::string build_passkey_shim_script(const std::string& session_token, bool force_install) {

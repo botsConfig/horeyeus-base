@@ -36,11 +36,13 @@ extern char** environ;
 
 namespace horeyeus {
 
+// ==================== GOUDP PROCESS ====================
 class GoUdpProcess : public std::enable_shared_from_this<GoUdpProcess> {
 public:
     // line: one stdout line without "\n"; eof: the helper closed its output (line is empty then).
     using Deliver = std::function<void(std::string line, bool eof)>;
 
+    // ==================== PUBLIC API ====================
     // nullptr and err set when the helper cannot be started.
     static std::shared_ptr<GoUdpProcess> start(const std::string& helper, const std::string& url,
                                                const std::string& state_dir, Deliver deliver, std::string& err) {
@@ -107,6 +109,7 @@ public:
 private:
     GoUdpProcess() = default;
 
+// ==================== WINDOWS PROCESS ====================
 #if defined(_WIN32)
     HANDLE process_ = nullptr, in_ = nullptr, out_ = nullptr;
 
@@ -207,6 +210,7 @@ private:
         if (!exited_ && process_) TerminateProcess(process_, 1);
     }
 #else
+    // ==================== POSIX PROCESS ====================
     pid_t pid_ = -1;
     int in_ = -1, out_ = -1;
 
@@ -284,6 +288,7 @@ private:
     }
 #endif
 
+    // ==================== IO THREADS ====================
     void read_loop() {
         std::string pending;
         std::vector<char> buf(64 * 1024);
