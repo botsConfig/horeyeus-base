@@ -16,6 +16,7 @@
 
 namespace horeyeus::corners {
 
+// ==================== STYLE LIST ====================
 inline const std::vector<std::pair<std::string, std::string>>& styles() {
     static const std::vector<std::pair<std::string, std::string>> k = {
         {"square", "Square"},
@@ -43,6 +44,7 @@ inline std::string style_from_uri(const std::string& uri) {
     return is_style(v) ? v : "";
 }
 
+// ==================== PAGE CSS ====================
 // Stylesheet for the built-in pages ("" for theme).
 inline std::string page_css(const std::string& style) {
     if (style == "square") return "*,*::before,*::after{border-radius:0!important}";
@@ -89,6 +91,7 @@ inline std::string apply_to_page(const std::string& html, const std::string& sty
     return html + tag;
 }
 
+// ==================== NATIVE FRAME AND TOOLBAR ====================
 // GTK3 browser-frame rules, appended after the theme/reskin CSS so they win ("" for theme).
 inline std::string gtk_css(const std::string& style, double ui_scale) {
     if (!is_style(style) || style == "theme") return "";

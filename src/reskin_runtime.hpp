@@ -16,6 +16,7 @@
 
 namespace horeyeus::reskin {
 
+// ==================== IDS AND NAMES ====================
 inline constexpr size_t kMaxIds = 6;  // classic + the five reskins
 
 // Name shown to users ("Original" for the classic layout).
@@ -40,7 +41,8 @@ inline bool parse_ids_csv(const std::string& csv, std::vector<std::string>& out)
     return true;
 }
 
-// ---- Installer seed (<data_root>/reskins.seed) ----
+// ==================== INSTALLER SEED ====================
+// Installer seed (<data_root>/reskins.seed)
 inline std::filesystem::path seed_path(const std::string& data_root) {
     return std::filesystem::path(data_root) / "reskins.seed";
 }
@@ -72,7 +74,8 @@ inline bool theme_is_reskin_theme(const UserConfig& cfg) {
     return false;
 }
 
-// ---- Opt-in anonymous vote ----
+// ==================== ANONYMOUS VOTE ====================
+// Opt-in anonymous vote
 inline std::string new_vote_id() {
     static constexpr char kHex[] = "0123456789abcdef";
     std::random_device rd;
@@ -179,7 +182,8 @@ inline std::string vote_url() {
     return origin + "/api/reskin-vote";
 }
 
-// ---- Skin broadcast (extensions restyle with the reskin without a skin .pext) ----
+// ==================== SKIN BROADCAST ====================
+// Skin broadcast (extensions restyle with the reskin without a skin .pext)
 struct StyleTokens { int radius; int pill_radius; const char* font; const char* variant; };
 
 inline StyleTokens style_tokens_for_tab_style(const std::string& tab_style) {

@@ -16,6 +16,7 @@
 
 namespace horeyeus::community {
 
+// ==================== REQUEST VALIDATION ====================
 inline bool allowed_endpoint(const std::string& e) { return e == "extensions" || e == "forum"; }
 
 // Query strings are forwarded only when they use plain URL characters.
@@ -36,6 +37,7 @@ inline std::string client_token(const std::string& theme) {
     return std::string("Horeyeus/") + updater::kHorEyeUsVersion + " (Base; Theme/" + t + ")";
 }
 
+// ==================== NATIVE REQUEST ====================
 struct Response {
     int status = 0;
     std::string body;

@@ -15,6 +15,7 @@
 
 namespace horeyeus::site_modes {
 
+// ==================== MODE NAMES ====================
 inline bool is_mode(const std::string& m) { return m == "iso" || m == "tor" || m == "std"; }
 
 inline std::string mode_label(const std::string& m) {
@@ -24,6 +25,7 @@ inline std::string mode_label(const std::string& m) {
     return "";
 }
 
+// ==================== HOST HELPERS ====================
 // Lower-case host without a trailing dot; "" when it does not look like a host name.
 inline std::string normalize_host(std::string h) {
     for (auto& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -75,6 +77,7 @@ inline std::string base_domain(const std::string& host_in) {
     return out;
 }
 
+// ==================== RULES ====================
 class Rules {
 public:
     bool ask = true;
@@ -105,6 +108,7 @@ public:
     // True when a newly entered link for this host should show the question.
     bool should_ask(const std::string& host) const { return ask && !normalize_host(host).empty() && mode_for(host).empty(); }
 
+    // ==================== PERSISTENCE ====================
     std::string serialize() const {
         std::string out = "# HorEYEuS site modes (by roman a. s. arco)\nask=" + std::string(ask ? "1" : "0") + "\n";
         for (const auto& [h, m] : sites) out += "site." + h + "=" + m + "\n";

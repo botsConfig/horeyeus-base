@@ -1,4 +1,5 @@
 #pragma once
+// Settings model for the browser: UserConfig (config.ini, themes, share codes), account session and legacy data migration.
 
 #include "platform.hpp"
 #include "beta_layouts.hpp"
@@ -19,7 +20,7 @@
 
 namespace horeyeus {
 
-// ---- Legacy (pre-rename) compatibility ------------------------------------------------------
+// ==================== LEGACY COMPATIBILITY (PRE-RENAME) ====================
 // Builds released before the 2026-11 rename stored user data under "prowseir-base", used the
 // internal "prowseir://" scheme and pointed at the old Worker origin. Carry that state forward.
 inline constexpr const char* kDefaultOrigin = "https://horeyeus.com";
@@ -43,6 +44,7 @@ inline std::string migrate_legacy_url(std::string v) {
     return v;
 }
 
+// ==================== URL ENCODING ====================
 inline std::string url_encode(const std::string& raw) {
     std::string out;
     out.reserve(raw.size() * 2);
@@ -60,6 +62,7 @@ inline std::string url_encode(const std::string& raw) {
     return out;
 }
 
+// ==================== THEME PALETTE TYPES ====================
 enum class ThemeMode {
     DarkObsidian = 0,      // Balanced high-contrast obsidian (#090B10 + #FFFFFF + #FFD400)
     PureBlack = 1,         // Pure OLED black (#000000 + #FFFFFF + #FFD400)
@@ -115,6 +118,7 @@ inline ThemePalette with_derived_colors(ThemePalette p) {
     return p;
 }
 
+// ==================== USER CONFIG ====================
 struct UserConfig {
     // Transient per-session capability token (never persisted to config.ini or exposed to external origins)
     std::string bridge_token = new_bridge_token();
@@ -166,6 +170,7 @@ struct UserConfig {
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
 
+    // ==================== SESSION, PATHS AND SCALE ====================
     void reset_session_privacy_controls() {
         isolate_tabs = false;
         tor_whole_browser = false;
@@ -189,6 +194,7 @@ struct UserConfig {
         return platform::user_data_dir("horeyeus-base");
     }
 
+    // ==================== THEME LIST AND SANITIZERS ====================
     static const std::vector<std::pair<std::string, std::string>>& all_themes() {
         static const std::vector<std::pair<std::string, std::string>> kThemes = {
             {"obsidian", "Playful Violet"},
@@ -257,6 +263,7 @@ struct UserConfig {
         return out;
     }
 
+    // ==================== THEME SELECTION ====================
     std::string theme_name() const {
         switch (theme) {
             case ThemeMode::DarkObsidian: return "obsidian";
@@ -345,6 +352,7 @@ struct UserConfig {
         }
     }
 
+    // ==================== THEME SHARE CODES ====================
     static std::string export_theme_share_code_for_palette(const std::string& label, const ThemePalette& p) {
         auto nh = [](const std::string& hex, const char* def) {
             std::string clean = sanitize_hex_color(hex, def);
@@ -412,6 +420,7 @@ struct UserConfig {
         return out.str();
     }
 
+    // ==================== IMPORT SHARED THEME ====================
     bool import_shared_theme(const std::string& raw, bool activate = true) {
         size_t ppos = raw.find("PTHEME1:");
         if (ppos != std::string::npos) {
@@ -543,6 +552,7 @@ struct UserConfig {
         return true;
     }
 
+    // ==================== SEARCH URL, CONFIG IMPORT AND EXPORT ====================
     std::string search_url_for(const std::string& encoded_query) const {
         if (search_engine == "wikipedia" || search_engine == "wiki") {
             return "https://en.wikipedia.org/w/index.php?search=" + encoded_query;
@@ -669,6 +679,7 @@ struct UserConfig {
         return out_path.string();
     }
 
+    // ==================== LOAD AND SAVE ====================
     void load(const std::string& override_path = "") {
         std::string p = override_path.empty() ? config_path() : override_path;
         std::ifstream in(p);
@@ -710,6 +721,7 @@ struct UserConfig {
     }
 };
 
+// ==================== DOWNLOADS AND ACCOUNT SESSION ====================
 struct DownloadItemInfo {
     uint64_t id = 0;
     std::string filename;
@@ -755,6 +767,7 @@ inline AccountSession load_account_session(const std::string& data_dir = UserCon
     return acc;
 }
 
+// ==================== LEGACY DATA DIR MIGRATION ====================
 // One-time copy of a legacy "prowseir-base" data directory into the current one, so users of
 // pre-rename builds keep bookmarks, settings, notes, saved sites, extensions and their account.
 // Only runs when the current directory does not exist yet. The legacy directory is left intact.

@@ -48,7 +48,8 @@
 namespace horeyeus {
 namespace passkeys {
 
-// ==================== Runtime-resolved WebKitGTK >= 2.40 reply API ====================
+// ==================== WEBKITGTK REPLY API ====================
+// Runtime-resolved WebKitGTK >= 2.40 reply API.
 struct WebKitReplyApi {
     HoreyeusRegisterMessageHandlerWithReplyFn register_with_reply = nullptr;
     HoreyeusScriptMessageReplyRefFn ref = nullptr;
@@ -76,7 +77,7 @@ struct WebKitReplyApi {
     }
 };
 
-// ==================== Shared state ====================
+// ==================== SHARED STATE ====================
 struct PasskeyCore {
     OpenSslCryptoBackend crypto;
     LibsecretOsSecretStore os_secret;
@@ -149,7 +150,8 @@ inline void deliver_by_eval(WebKitWebView* view, const std::string& request_id, 
     webkit_web_view_evaluate_javascript(view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
-// ==================== Main-thread modal dialog ====================
+// ==================== PROMPT DIALOG ====================
+// Main-thread dialog (deliberately non-modal, see show_prompt_dialog).
 namespace gtk_detail {
 
 inline GtkWidget* label(const std::string& text, const char* css_class, bool selectable = false) {
@@ -361,7 +363,7 @@ inline void show_prompt_dialog(GtkWindow* parent, const std::shared_ptr<GtkCerem
 
 }  // namespace gtk_detail
 
-// ==================== Worker-side PromptUi ====================
+// ==================== WORKER-SIDE PROMPTUI ====================
 class WorkerPromptUi final : public PromptUi {
 public:
     WorkerPromptUi(std::shared_ptr<GtkCeremony> c, std::shared_ptr<BridgeShared> sh) : c_(std::move(c)), sh_(std::move(sh)) {}
@@ -373,7 +375,7 @@ private:
     std::shared_ptr<BridgeShared> sh_;
 };
 
-// ==================== Bridge ====================
+// ==================== BRIDGE ====================
 class GtkPasskeyBridge {
 public:
     struct Sender {
@@ -384,6 +386,7 @@ public:
     using SenderLookup = std::function<Sender(WebKitUserContentManager*)>;
     using ParentWindow = std::function<GtkWindow*()>;
 
+    // ==================== CONSTRUCTION AND SETUP ====================
     GtkPasskeyBridge(SenderLookup lookup, ParentWindow parent, std::shared_ptr<std::atomic<bool>> app_alive)
         : lookup_(std::move(lookup)), parent_(std::move(parent)), core_(std::make_shared<PasskeyCore>()),
           shared_(std::make_shared<BridgeShared>()) {
@@ -433,6 +436,7 @@ public:
         }
     }
 
+    // ==================== TAB AND NAVIGATION EVENTS ====================
     // load-changed of a tab's web view (main thread). STARTED / REDIRECTED / COMMITTED all bump the view's
     // navigation generation and close any open prompt; COMMITTED records the committed origin.
     void on_load_event(WebKitWebView* view, WebKitLoadEvent ev) {
@@ -471,6 +475,7 @@ public:
         cancel(c);
     }
 
+    // ==================== PASSKEY MANAGEMENT PAGE ====================
     // horeyeus://passkeys helpers (main thread). Listing reads the atomically-replaced file directly.
     std::vector<PasskeyEntry> list(std::string* err = nullptr) const {
         PasskeyStoreData d;
@@ -486,6 +491,7 @@ public:
         return core_->auth.delete_credential(cred_id, err);
     }
 
+    // ==================== RESULT DELIVERY ====================
     // Worker -> main thread delivery.
     void finish(const std::shared_ptr<GtkCeremony>& c, const std::string& json) {
         auto t = threads_.find(c->serial);
@@ -538,6 +544,7 @@ public:
     GtkWindow* parent_window() const { return parent_ ? parent_() : nullptr; }
 
 private:
+    // ==================== STATE ====================
     SenderLookup lookup_;
     ParentWindow parent_;
     std::shared_ptr<PasskeyCore> core_;
@@ -549,6 +556,7 @@ private:
     std::map<uint64_t, std::thread> threads_;
     uint64_t next_serial_ = 1;
 
+    // ==================== CANCELLATION ====================
     static void cancel(const std::shared_ptr<GtkCeremony>& c) {
         {
             std::lock_guard<std::mutex> lk(c->m);
@@ -580,6 +588,7 @@ private:
         }, new Deferred{shared_, view, c->serial});
     }
 
+    // ==================== MESSAGE HANDLING ====================
     static gboolean on_message_with_reply(WebKitUserContentManager* ucm, JSCValue* value,
                                           WebKitScriptMessageReply* reply, gpointer data) {
         auto* sh = static_cast<std::shared_ptr<BridgeShared>*>(data);
@@ -691,6 +700,8 @@ private:
     }
 };
 
+// ==================== WORKER PROMPT DEFINITION ====================
+// Out-of-class definition of WorkerPromptUi::prompt (needs GtkPasskeyBridge above).
 inline bool WorkerPromptUi::prompt(const PromptRequest& request, PromptResult& result) {
     std::unique_lock<std::mutex> lk(c_->m);
     if (c_->cancelled) return false;

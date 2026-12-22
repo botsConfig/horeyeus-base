@@ -1,4 +1,6 @@
 #pragma once
+// Extra built-in pages: downloads, history, account, passkeys and passwords, plus the saved-sites settings
+// section and the Prowseir eye logo SVG. Same HTML on all ports.
 
 #include "config.hpp"
 #include "horeyeus_logo_data.hpp"
@@ -19,6 +21,7 @@
 
 namespace horeyeus {
 
+// ==================== SHARED HELPERS AND LOGO ====================
 inline std::string extra_html_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 16);
@@ -62,6 +65,7 @@ inline std::string build_extra_page_css(const ThemePalette& pal) {
     return page_base_css(pal);
 }
 
+// ==================== DOWNLOADS, HISTORY AND ACCOUNT PAGES ====================
 inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>& downloads,
                                               const UserConfig& cfg) {
     const auto pal = cfg.palette();
@@ -228,6 +232,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
     return out.str();
 }
 
+// ==================== SAVED SITES SETTINGS SECTION ====================
 inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) {
     std::ostringstream out;
     out << "<div class=\"card\"><h2>Cookies and saved data</h2>"
@@ -260,6 +265,7 @@ inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) 
     return out.str();
 }
 
+// ==================== PASSKEYS PAGE ====================
 // horeyeus://passkeys — list / delete Prowseir Passkeys (deletes go through the privileged bridge).
 inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyEntry>& entries,
                                             const UserConfig& cfg,
@@ -332,6 +338,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
     return out.str();
 }
 
+// ==================== PASSWORDS PAGE ====================
 // horeyeus://passwords — password vault (all actions go through the privileged bridge). Stored
 // passwords are never written into the page; they only leave the vault through "Fill password".
 inline std::string build_passwords_page_html(bool exists, bool unlocked, const std::vector<VaultEntry>& entries,

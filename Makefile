@@ -51,7 +51,7 @@ TARGET       := horeyeus-base
 LAUNCHER_TARGET := horeyeus-launcher
 TEST_TARGET  := build/test_suite
 
-.PHONY: all test test-package install uninstall package clean go-runtime go-udp
+.PHONY: all test test-package install uninstall package clean go-runtime go-udp legend legend-check
 
 all: $(TARGET) $(LAUNCHER_TARGET)
 
@@ -99,6 +99,19 @@ test: $(TEST_TARGET)
 $(TEST_TARGET): $(CORE_OBJS) tests/test_suite.cpp src/*.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $(CORE_OBJS) tests/test_suite.cpp $(TEST_LIBS)
+
+# Code legend (needs GHC, not part of `all` or `test`): build/legend prints where every file, section,
+# function and type is and what it does. `make legend-check` fails when code and descriptions disagree.
+LEGEND_SRC := $(wildcard scripts/legend/*.hs scripts/legend/Descriptions/*.hs)
+
+legend: build/legend
+
+build/legend: $(LEGEND_SRC)
+	@mkdir -p build/legend-obj
+	ghc -O1 -v0 -iscripts/legend -outputdir build/legend-obj -o $@ scripts/legend/Legend.hs
+
+legend-check: build/legend
+	./build/legend check
 
 # The Linux package carries the Go parts next to the binary, where the browser looks for them.
 ifneq ($(UNAME_S),Darwin)

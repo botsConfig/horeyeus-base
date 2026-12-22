@@ -16,6 +16,7 @@
 
 namespace horeyeus::beta {
 
+// ==================== OPTION AND PRESET DATA ====================
 struct Choice { const char* value; const char* label; const char* hint; };
 struct Option { const char* key; const char* label; std::vector<Choice> choices; };
 struct Preset {
@@ -106,6 +107,7 @@ inline const std::vector<Preset>& presets() {
     return list;
 }
 
+// ==================== LOOKUPS AND VALIDATION ====================
 inline bool dev_enabled() {
     const char* v = std::getenv("HOREYEUS_DEV");
     return v && std::string(v) == "1";
@@ -145,6 +147,7 @@ inline bool valid_vote_id(const std::string& v) {
     return true;
 }
 
+// ==================== PERSISTED LAYOUT STATE ====================
 // Persisted state. Lives inside UserConfig as `beta`.
 struct Layout {
     std::string preset = "classic";  // preset id, or "custom" after hand-mixing (dev only)
