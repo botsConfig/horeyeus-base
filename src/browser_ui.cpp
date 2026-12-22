@@ -18,6 +18,7 @@
 #include "corner_style.hpp"
 #include "page_actions.hpp"
 #include "page_messages.hpp"
+#include "port_common.hpp"
 #include "tab_drag.hpp"
 #include "community_api.hpp"
 #include "community_pages.hpp"
@@ -790,19 +791,10 @@ void BrowserApp::reload_beta_pages(bool theme_changed) {
     }
 }
 
-void BrowserApp::run_extension_action(const std::string& ext_id, const std::string& action_id) {
-    auto valid_id = [](const std::string& v, size_t max_len) {
-        if (v.empty() || v.size() > max_len) return false;
-        for (unsigned char ch : v) {
-            if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')) return false;
-        }
-        return true;
-    };
-    if (!valid_id(ext_id, 64) || !valid_id(action_id, 24)) return;
-    const HoreyeusExtension* ext = nullptr;
-    for (const auto& e : extensions_.all()) if (e.id == ext_id) { ext = &e; break; }
-    if (!ext || !ext->enabled) {
-        show_status_toast("Extension is not installed or is turned off: " + ext_id);
+void BrowserApp::run_extension_action(const std::string& payload) {
+    const port::ExtAction act = port::find_ext_action(payload, extensions_.all());
+    if (!act.ext) {
+        if (!act.error.empty()) show_status_toast(act.error);
         return;
     }
     BrowserTab* target = nullptr;
@@ -814,18 +806,12 @@ void BrowserApp::run_extension_action(const std::string& ext_id, const std::stri
         }
     }
     if (!target || !target->web_view) {
-        show_status_toast("Open a website first: " + ext->name + " works on web pages");
+        show_status_toast("Open a website first: " + act.ext->name + " works on web pages");
         return;
     }
-    std::string label = action_id;
-    for (const auto& a : ext->dock_actions) if (a.first == action_id) { label = a.second; break; }
     if (target != current_tab_) select_tab(target);
-    const std::string js =
-        "(function(){try{window.dispatchEvent(new CustomEvent('horeyeus-ext-action',{detail:{id:" +
-        ExtensionsManager::js_string_literal(ext_id) + ",action:" + ExtensionsManager::js_string_literal(action_id) +
-        "}}));}catch(_){}})();";
-    webkit_web_view_evaluate_javascript(target->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
-    show_status_toast(ext->name + ": " + label, 2500);
+    webkit_web_view_evaluate_javascript(target->web_view, act.script.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+    show_status_toast(act.ext->name + ": " + act.label, 2500);
 }
 
 void BrowserApp::reload_reskin_pages() {
@@ -1286,19 +1272,7 @@ void BrowserApp::toggle_reader_mode() {
         return;
     }
     current_tab_->reader_mode = !current_tab_->reader_mode;
-    const ThemePalette pal = config_.palette();
-    std::string css =
-        "html,body{background:" + pal.bg + " !important;color:" + pal.fg + " !important;}"
-        "body{max-width:74ch !important;margin:32px auto !important;padding:0 24px !important;font-family:Georgia,'Times New Roman',serif !important;font-size:19px !important;line-height:1.72 !important;}"
-        "nav,aside,footer,header,[role='banner'],[role='navigation'],.sidebar,.ads,[id*='cookie']{display:none !important;}"
-        "a{color:" + pal.accent + " !important;} img,video{max-width:100% !important;height:auto !important;}";
-    std::string js;
-    if (current_tab_->reader_mode) {
-        js = "(function(){try{var id='__horeyeus_reader_css';var st=document.getElementById(id)||document.createElement('style');st.id=id;st.textContent=" +
-             ExtensionsManager::js_string_literal(css) + ";(document.head||document.documentElement).appendChild(st);}catch(_){}})();";
-    } else {
-        js = "(function(){try{var st=document.getElementById('__horeyeus_reader_css');if(st)st.remove();}catch(_){}})();";
-    }
+    const std::string js = port::reader_mode_script(config_.palette(), current_tab_->reader_mode);
     if (current_tab_->udp) return;
     webkit_web_view_evaluate_javascript(current_tab_->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     show_status_toast(current_tab_->reader_mode ? "READER MODE ON (click again to restore full layout)" : "READER MODE OFF", 3500);
@@ -4367,13 +4341,8 @@ void BrowserApp::update_bookmark_button() {
 }
 
 void BrowserApp::export_bookmarks() {
-    std::error_code ec;
-    fs::path dir = fs::path(bookmarks_.storage_dir()) / "exports";
-    fs::create_directories(dir, ec);
-    fs::path out_path = dir / ("bookmarks-" + std::to_string(std::time(nullptr)) + ".txt");
-    std::ofstream out(out_path);
-    out << bookmarks_.export_all_text();
-    show_status_toast("EXPORTED BOOKMARKS -> " + out_path.string());
+    const std::string path = port::export_bookmarks_file(bookmarks_);
+    show_status_toast(path.empty() ? "Bookmark export failed" : "EXPORTED BOOKMARKS -> " + path);
 }
 
 // ==================== PRIVACY TIER SIDEBAR ====================
@@ -4669,23 +4638,9 @@ void BrowserApp::start_shortcut_recording(const std::string& action) {
 void BrowserApp::finish_shortcut_recording(const std::string& combo) {
     const std::string action = kb_recording_;
     kb_recording_.clear();
-    const keybinds::Action* a = keybinds::find_action(action);
-    if (!a) return;
-    const std::string canon = keybinds::canonical(combo);
-    if (!keybinds::is_safe(canon)) {
-        show_status_toast("Not saved: " + keybinds::display(canon.empty() ? combo : canon) +
-                          " would get in the way of typing. Add Ctrl, Alt or Super, or use an F-key.", 8000);
-        return;
-    }
-    const std::string previous = keymap_.action_for(canon);
-    if (!keymap_.add(action, canon)) { show_status_toast("Not saved: that key can't be used as a shortcut."); return; }
-    keymap_.save(UserConfig::data_root_dir());
-    std::string note = keybinds::display(canon) + " -> " + a->label;
-    if (!previous.empty() && previous != action) {
-        const keybinds::Action* p = keybinds::find_action(previous);
-        if (p) note += std::string(" (removed from \"") + p->label + "\")";
-    }
-    show_status_toast("Shortcut saved: " + note, 6000);
+    const std::string note = port::save_recorded_shortcut(action, combo, keymap_, UserConfig::data_root_dir());
+    if (note.empty()) return;
+    show_status_toast(note, 8000);
     reload_shortcuts_pages();
 }
 
@@ -4962,18 +4917,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
         reinterpret_cast<GCallback>(+[](WebKitDownload* dl, const gchar* suggested, gpointer d) -> gboolean {
             auto* c = static_cast<DlCtx*>(d);
             if (!c || !c->alive || !c->alive->load()) return 0;
-            fs::path dir = platform::downloads_dir();
-            std::error_code ec;
-            fs::create_directories(dir, ec);
-            std::string base = platform::sanitize_filename(
-                (suggested && *suggested) ? suggested : "horeyeus-download.bin",
-                "horeyeus-download.bin");
-            fs::path dest = dir / base;
-            const std::string stem = dest.stem().string();
-            const std::string ext = dest.extension().string();
-            for (int n = 1; n < 1000 && fs::exists(dest, ec); ++n) {
-                dest = dir / (stem + "-" + std::to_string(n) + ext);
-            }
+            const fs::path dest = port::unique_download_path(platform::downloads_dir(), suggested ? suggested : "");
             for (auto& entry : c->app->downloads_) {
                 if (entry.id == c->id) {
                     entry.filename = dest.filename().string();
@@ -5579,27 +5523,9 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg.rfind("kb_record:", 0) == 0) {
         // ==================== SHORTCUTS AND SITE MODES ====================
         app->start_shortcut_recording(msg.substr(10));
-    } else if (msg.rfind("kb_del:", 0) == 0) {
-        const std::string v = msg.substr(7);
-        const size_t bar = v.find('|');
-        if (bar != std::string::npos && app->keymap_.remove(v.substr(0, bar), v.substr(bar + 1)))
-            app->keymap_.save(UserConfig::data_root_dir());
-    } else if (msg.rfind("kb_reset:", 0) == 0) {
-        app->keymap_.reset(msg.substr(9));
-        app->keymap_.save(UserConfig::data_root_dir());
-    } else if (msg == "kb_reset_all") {
-        app->keymap_.reset_all();
-        app->keymap_.save(UserConfig::data_root_dir());
-    } else if (msg.rfind("site_mode_set:", 0) == 0) {
-        const std::string v = msg.substr(14);
-        const size_t eq = v.find('=');
-        if (eq != std::string::npos && app->site_rules_.set(v.substr(0, eq), v.substr(eq + 1)))
-            app->site_rules_.save(UserConfig::data_root_dir());
-    } else if (msg.rfind("site_mode_del:", 0) == 0) {
-        if (app->site_rules_.remove(msg.substr(14))) app->site_rules_.save(UserConfig::data_root_dir());
-    } else if (msg.rfind("site_ask:", 0) == 0) {
-        app->site_rules_.ask = (msg.substr(9) != "0");
-        app->site_rules_.save(UserConfig::data_root_dir());
+    } else if (const port::SettingResult set = port::apply_setting(msg, app->config_, app->keymap_, app->site_rules_, UserConfig::data_root_dir());
+               set.handled) {
+        if (!set.toast.empty()) app->show_status_toast(set.toast);  // the act route brings the page back redrawn
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
         // ==================== MORE SETTINGS, CONFIG EXPORT AND IMPORT ====================
         app->config_.search_engine = msg.substr(11);
@@ -5624,24 +5550,6 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg.rfind("cfg_homepage:", 0) == 0) {
         std::string hp = trim_ws(msg.substr(13));
         if (!hp.empty()) { app->config_.homepage = hp; app->config_.save(); app->show_status_toast("HOMEPAGE SAVED -> " + hp); }
-    } else if (msg.rfind("cfg_store_url:", 0) == 0) {
-        std::string u = trim_ws(msg.substr(14));
-        if (!u.empty()) {
-            app->config_.extensions_store_url = u;
-            app->config_.save();
-            if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-                app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
-            app->show_status_toast("EXTENSIONS STORE URL SAVED -> " + u);
-        }
-    } else if (msg.rfind("cfg_forum_url:", 0) == 0) {
-        std::string u = trim_ws(msg.substr(14));
-        if (!u.empty()) {
-            app->config_.forum_url = u;
-            app->config_.save();
-            if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-                app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
-            app->show_status_toast("FORUM URL SAVED -> " + u);
-        }
     } else if (msg.rfind("cfg_tor_port:", 0) == 0) {
         try {
             int p = std::stoi(trim_ws(msg.substr(13)));
@@ -5788,9 +5696,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->show_status_toast(note, 3500);
     } else if (trusted && msg.rfind("ext_action:", 0) == 0) {
         // ==================== EXTENSION ACTIONS, TOGGLE AND DELETE ====================
-        const std::string rest = msg.substr(11);
-        const size_t colon = rest.find(':');
-        if (colon != std::string::npos) app->run_extension_action(rest.substr(0, colon), rest.substr(colon + 1));
+        app->run_extension_action(msg.substr(11));
     } else if (msg.rfind("ext_toggle:", 0) == 0) {
         std::string id = msg.substr(11);
         if (const HoreyeusExtension* ex = app->extensions_.find(id)) {
@@ -6120,35 +6026,18 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     const std::string path = (slash == std::string::npos) ? "/" : rest.substr(slash);
     if (path.rfind("/__api/", 0) == 0) {
         // Built-in market/forum data: the browser makes the request natively (community_api.hpp).
-        const auto q = page_actions::parse_query(uri);
-        const std::string endpoint = path.substr(7);
-        if (page_actions::first(q, "t") != app->config_.bridge_token || app->config_.bridge_token.empty() ||
-            !community::allowed_endpoint(endpoint)) {
+        const port::ApiCall call = port::parse_api_call(uri, app->config_.bridge_token);
+        if (!call.ok) {
             finish_scheme_with_string(request, community::error_json("Not allowed."), "application/json; charset=utf-8");
             return;
         }
-        std::string fwd, body = page_actions::first(q, "post") == "1" ? page_actions::first(q, "body") : std::string();
-        static const char* kHex = "0123456789ABCDEF";
-        for (const auto& [k, v] : q) {
-            if (k == "t" || k == "post" || k == "body" || k.empty()) continue;
-            std::string enc;
-            for (unsigned char c : v) {
-                if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') enc.push_back(static_cast<char>(c));
-                else { enc.push_back('%'); enc.push_back(kHex[c >> 4]); enc.push_back(kHex[c & 15]); }
-            }
-            bool key_ok = true;
-            for (unsigned char c : k) if (!(std::isalnum(c) || c == '_')) key_ok = false;
-            if (key_ok) fwd += (fwd.empty() ? "" : "&") + k + "=" + enc;
-        }
-        const std::string origin = app->account_.api_origin.empty() ? "https://horeyeus.com" : app->account_.api_origin;
-        const std::string token = app->account_.token, theme = app->config_.theme_name();
+        const std::string origin = app->account_.api_origin, token = app->account_.token, theme = app->config_.theme_name();
         const std::string proxy = app->config_.tor_whole_browser ? app->active_tor_proxy_uri_ : std::string();
-        const std::string tmp = (fs::path(UserConfig::data_root_dir()) / "tmp").string();
+        const std::string root = UserConfig::data_root_dir();
         g_object_ref(request);
-        std::thread([request, origin, endpoint, fwd, body, token, theme, proxy, tmp]() {
-            community::Response r = community::request(origin, endpoint, fwd, body, token, theme, proxy, tmp);
+        std::thread([request, call, origin, token, theme, proxy, root]() {
             struct Done { WebKitURISchemeRequest* req; std::string body; };
-            auto* done = new Done{request, r.body.empty() ? community::error_json(r.error.empty() ? "Empty reply." : r.error) : r.body};
+            auto* done = new Done{request, port::run_api_call(call, origin, token, theme, proxy, root)};
             g_idle_add(+[](gpointer d) -> gboolean {
                 std::unique_ptr<Done> dn(static_cast<Done*>(d));
                 finish_scheme_with_string(dn->req, dn->body, "application/json; charset=utf-8");

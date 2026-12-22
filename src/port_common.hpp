@@ -1,0 +1,288 @@
+#pragma once
+// Browser features that are the same on every port: settings messages, market/forum requests, extension
+// actions, reader mode, update check, bookmark export, download names and native key names. No UI toolkit
+// calls here; each port adds only its native part.
+
+#include "bookmarks.hpp"
+#include "community_api.hpp"
+#include "config.hpp"
+#include "extensions_manager.hpp"
+#include "keybinds.hpp"
+#include "page_actions.hpp"
+#include "platform.hpp"
+#include "site_modes.hpp"
+#include "updater.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace horeyeus::port {
+
+// ==================== SETTINGS MESSAGES ====================
+struct SettingResult {
+    bool handled = false;
+    std::string toast;  // "" = nothing to say
+};
+
+inline std::string trimmed(const std::string& s) {
+    const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+
+// Shortcuts, site modes and service addresses. Saves what it changes; the caller redraws Settings.
+inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keybinds::Keymap& keys, site_modes::Rules& rules,
+                                   const std::string& data_root) {
+    SettingResult r;
+    auto is = [&](const char* p) { return msg.rfind(p, 0) == 0; };
+    r.handled = true;
+    if (is("kb_del:")) {
+        const std::string v = msg.substr(7);
+        const size_t bar = v.find('|');
+        if (bar != std::string::npos && keys.remove(v.substr(0, bar), v.substr(bar + 1))) keys.save(data_root);
+    } else if (is("kb_reset:")) {
+        keys.reset(msg.substr(9));
+        keys.save(data_root);
+    } else if (msg == "kb_reset_all") {
+        keys.reset_all();
+        keys.save(data_root);
+    } else if (is("site_mode_set:")) {
+        const std::string v = msg.substr(14);
+        const size_t eq = v.find('=');
+        if (eq != std::string::npos && rules.set(v.substr(0, eq), v.substr(eq + 1))) rules.save(data_root);
+    } else if (is("site_mode_del:")) {
+        if (rules.remove(msg.substr(14))) rules.save(data_root);
+    } else if (is("site_ask:")) {
+        rules.ask = msg.substr(9) != "0";
+        rules.save(data_root);
+    } else if (is("cfg_store_url:") || is("cfg_forum_url:")) {
+        const std::string u = trimmed(msg.substr(14));
+        if (u.empty() || u.find_first_of("\r\n") != std::string::npos) return r;
+        (is("cfg_store_url:") ? cfg.extensions_store_url : cfg.forum_url) = u;
+        cfg.save();
+        r.toast = (is("cfg_store_url:") ? "Extensions store address saved: " : "Forum address saved: ") + u;
+    } else {
+        r.handled = false;
+    }
+    return r;
+}
+
+// Saves a recorded shortcut and returns the text to show.
+inline std::string save_recorded_shortcut(const std::string& action, const std::string& combo, keybinds::Keymap& keys,
+                                          const std::string& data_root) {
+    const keybinds::Action* a = keybinds::find_action(action);
+    if (!a) return "";
+    const std::string canon = keybinds::canonical(combo);
+    if (!keybinds::is_safe(canon))
+        return "Not saved: " + keybinds::display(canon.empty() ? combo : canon) +
+               " would get in the way of typing. Add Ctrl, Alt or Super, or use an F-key.";
+    const std::string previous = keys.action_for(canon);
+    if (!keys.add(action, canon)) return "Not saved: that key can't be used as a shortcut.";
+    keys.save(data_root);
+    std::string note = "Shortcut saved: " + keybinds::display(canon) + " -> " + a->label;
+    const keybinds::Action* p = previous != action ? keybinds::find_action(previous) : nullptr;
+    if (p) note += std::string(" (removed from \"") + p->label + "\")";
+    return note;
+}
+
+// ==================== MARKET AND FORUM REQUESTS ====================
+// The pages call /__api/<endpoint>?t=<bridge token>&...; the browser makes the request natively.
+struct ApiCall {
+    bool ok = false;
+    std::string endpoint, query, body;
+};
+
+inline ApiCall parse_api_call(const std::string& uri, const std::string& bridge_token) {
+    ApiCall c;
+    const size_t at = uri.find("/__api/");
+    if (at == std::string::npos || bridge_token.empty()) return c;
+    const size_t start = at + 7, end = uri.find_first_of("?#", start);
+    c.endpoint = uri.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    const auto q = page_actions::parse_query(uri);
+    if (page_actions::first(q, "t") != bridge_token || !community::allowed_endpoint(c.endpoint)) return c;
+    if (page_actions::first(q, "post") == "1") c.body = page_actions::first(q, "body");
+    static const char* kHex = "0123456789ABCDEF";
+    for (const auto& [k, v] : q) {
+        if (k == "t" || k == "post" || k == "body" || k.empty()) continue;
+        if (!std::all_of(k.begin(), k.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; })) continue;
+        std::string enc;
+        for (unsigned char ch : v) {
+            if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.' || ch == '~') enc.push_back(static_cast<char>(ch));
+            else { enc.push_back('%'); enc.push_back(kHex[ch >> 4]); enc.push_back(kHex[ch & 15]); }
+        }
+        c.query += (c.query.empty() ? "" : "&") + k + "=" + enc;
+    }
+    c.ok = true;
+    return c;
+}
+
+// Blocking: run it on a worker thread. Always returns JSON for the page.
+inline std::string run_api_call(const ApiCall& c, const std::string& origin, const std::string& token, const std::string& theme,
+                                const std::string& proxy, const std::string& data_root) {
+    if (!c.ok) return community::error_json("Not allowed.");
+    const community::Response r = community::request(origin.empty() ? "https://horeyeus.com" : origin, c.endpoint, c.query, c.body, token,
+                                                     theme, proxy, (std::filesystem::path(data_root) / "tmp").string());
+    return r.body.empty() ? community::error_json(r.error.empty() ? "Empty reply." : r.error) : r.body;
+}
+
+// ==================== EXTENSION ACTIONS AND READER MODE ====================
+struct ExtAction {
+    const HoreyeusExtension* ext = nullptr;  // null = refuse and show `error` (may be empty)
+    std::string label, script, error;
+};
+
+// "<extension id>:<action id>" from a start page card.
+inline ExtAction find_ext_action(const std::string& payload, const std::vector<HoreyeusExtension>& exts) {
+    ExtAction out;
+    const size_t colon = payload.find(':');
+    if (colon == std::string::npos) return out;
+    const std::string ext_id = payload.substr(0, colon), action = payload.substr(colon + 1);
+    auto valid = [](const std::string& v, size_t max_len) {
+        return !v.empty() && v.size() <= max_len && std::all_of(v.begin(), v.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        });
+    };
+    if (!valid(ext_id, 64) || !valid(action, 24)) return out;
+    for (const auto& e : exts) if (e.id == ext_id && e.enabled) out.ext = &e;
+    if (!out.ext) { out.error = "Extension is not installed or is turned off: " + ext_id; return out; }
+    out.label = action;
+    for (const auto& a : out.ext->dock_actions) if (a.first == action) { out.label = a.second; break; }
+    out.script = "(function(){try{window.dispatchEvent(new CustomEvent('horeyeus-ext-action',{detail:{id:" +
+                 ExtensionsManager::js_string_literal(ext_id) + ",action:" + ExtensionsManager::js_string_literal(action) +
+                 "}}));}catch(_){}})();";
+    return out;
+}
+
+inline std::string reader_mode_script(const ThemePalette& pal, bool on) {
+    if (!on) return "(function(){try{var st=document.getElementById('__horeyeus_reader_css');if(st)st.remove();}catch(_){}})();";
+    const std::string css =
+        "html,body{background:" + pal.bg + " !important;color:" + pal.fg + " !important;}"
+        "body{max-width:74ch !important;margin:32px auto !important;padding:0 24px !important;font-family:Georgia,'Times New Roman',serif !important;font-size:19px !important;line-height:1.72 !important;}"
+        "nav,aside,footer,header,[role='banner'],[role='navigation'],.sidebar,.ads,[id*='cookie']{display:none !important;}"
+        "a{color:" + pal.accent + " !important;} img,video{max-width:100% !important;height:auto !important;}";
+    return "(function(){try{var id='__horeyeus_reader_css';var st=document.getElementById(id)||document.createElement('style');st.id=id;st.textContent=" +
+           ExtensionsManager::js_string_literal(css) + ";(document.head||document.documentElement).appendChild(st);}catch(_){}})();";
+}
+
+// ==================== UPDATE CHECK, BOOKMARK EXPORT, DOWNLOAD NAMES ====================
+// Runs the launcher next to the browser with --update-only. Blocking: run it on a worker thread.
+inline std::string run_update_check(const std::string& manifest_url) {
+    const std::filesystem::path launcher = platform::executable_dir() /
+#if defined(_WIN32)
+        "horeyeus-launcher.exe";
+#else
+        "horeyeus-launcher";
+#endif
+    std::error_code ec;
+    if (!std::filesystem::exists(launcher, ec)) return "Check for updates on https://horeyeus.com (the launcher is not next to the browser).";
+    std::string out;
+    int code = -1;
+    updater::detail::run_argv({launcher.string(), "--update-only", "--manifest-url", manifest_url}, &out, &code);
+    for (char& c : out) if (static_cast<unsigned char>(c) < 0x20) c = ' ';
+    out = trimmed(out);
+    if (out.size() > 1024) out.resize(1024);
+    if (!out.empty()) return out;
+    return code == 0 ? "Prowseir is up to date." : "The update check failed.";
+}
+
+inline std::string export_bookmarks_file(const BookmarkManager& bm) {
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::path(bm.storage_dir()) / "exports";
+    std::filesystem::create_directories(dir, ec);
+    const std::filesystem::path out_path = dir / ("bookmarks-" + std::to_string(static_cast<long long>(std::time(nullptr))) + ".txt");
+    std::ofstream out(out_path);
+    out << bm.export_all_text();
+    out.close();
+    return out ? out_path.string() : std::string();
+}
+
+// Free file name in `dir` for a server-suggested name: name.zip, name-1.zip, name-2.zip ...
+inline std::filesystem::path unique_download_path(const std::filesystem::path& dir, const std::string& suggested) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::filesystem::path base = platform::sanitize_filename(suggested.empty() ? "horeyeus-download.bin" : suggested, "horeyeus-download.bin");
+    const std::string stem = base.stem().string(), ext = base.extension().string();
+    std::filesystem::path dest = dir / base;
+    for (int n = 1; n < 1000 && std::filesystem::exists(dest, ec); ++n) dest = dir / (stem + "-" + std::to_string(n) + ext);
+    return dest;
+}
+
+// ==================== NATIVE KEY NAMES ====================
+// Both return the key names keybinds.hpp uses, "" for keys that cannot be part of a shortcut.
+inline std::string key_name_from_windows_vk(unsigned vk) {
+    if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk - 'A' + 'a'));
+    if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
+    if (vk >= 0x60 && vk <= 0x69) return std::string(1, static_cast<char>('0' + vk - 0x60));  // number pad
+    if (vk >= 0x70 && vk <= 0x7B) return "f" + std::to_string(vk - 0x70 + 1);
+    switch (vk) {
+        case 0x08: return "backspace";
+        case 0x09: return "tab";
+        case 0x0D: return "return";
+        case 0x1B: return "escape";
+        case 0x20: return "space";
+        case 0x21: return "page_up";
+        case 0x22: return "page_down";
+        case 0x23: return "end";
+        case 0x24: return "home";
+        case 0x25: return "left";
+        case 0x26: return "up";
+        case 0x27: return "right";
+        case 0x28: return "down";
+        case 0x2D: return "insert";
+        case 0x2E: return "delete";
+        case 0x6B: return "plus";
+        case 0x6D: case 0xBD: return "minus";
+        case 0xBA: return "semicolon";
+        case 0xBB: return "equal";
+        case 0xBC: return "comma";
+        case 0xBE: return "period";
+        case 0xBF: return "slash";
+        case 0xC0: return "grave";
+        case 0xDB: return "bracketleft";
+        case 0xDC: return "backslash";
+        case 0xDD: return "bracketright";
+        case 0xDE: return "apostrophe";
+        default: return "";
+    }
+}
+
+// `chars` = the event's characters without modifiers.
+inline std::string key_name_from_mac(unsigned short key_code, const std::string& chars) {
+    switch (key_code) {
+        case 36: case 76: return "return";
+        case 48: return "tab";
+        case 49: return "space";
+        case 51: return "backspace";
+        case 53: return "escape";
+        case 115: return "home";
+        case 116: return "page_up";
+        case 117: return "delete";
+        case 119: return "end";
+        case 121: return "page_down";
+        case 123: return "left";
+        case 124: return "right";
+        case 125: return "down";
+        case 126: return "up";
+        case 122: return "f1";
+        case 120: return "f2";
+        case 99: return "f3";
+        case 118: return "f4";
+        case 96: return "f5";
+        case 97: return "f6";
+        case 98: return "f7";
+        case 100: return "f8";
+        case 101: return "f9";
+        case 109: return "f10";
+        case 103: return "f11";
+        case 111: return "f12";
+        default: break;
+    }
+    if (chars.size() != 1 || static_cast<unsigned char>(chars[0]) <= 0x20 || static_cast<unsigned char>(chars[0]) >= 0x7F) return "";
+    return keybinds::key_from_display(std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(chars[0])))));
+}
+
+} // namespace horeyeus::port
