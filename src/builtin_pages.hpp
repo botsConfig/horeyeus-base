@@ -553,9 +553,6 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
     if (first_run) o << "<button type=\"button\" class=\"btn\" id=\"keep\">Keep the original</button>";
     else o << "<a class=\"btn\" href=\"horeyeus://settings/?tab=reskins\">Back to settings</a>";
     o << "<span id=\"status\" role=\"status\" aria-live=\"polite\"></span></div></form>"
-#if defined(__APPLE__) || defined(_WIN32)
-      << "<p class=\"note\">Tab and toolbar arrangements are Linux-only for now; colours, start page and extension looks apply everywhere.</p>"
-#endif
       << "</main><script>"
       << "const IDS=" << beta::preset_ids_js() << ";const FIRST=" << (first_run ? "true" : "false") << ";"
       << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -605,7 +602,17 @@ if(location.hash==='#vote')openVote();else{try{history.scrollRestoration='manual
 
 // ==================== TOR BLOCKED PAGE AND START PAGE SCRIPT ====================
 inline std::string build_tor_blocked_page_html(const UserConfig& cfg) {
-    return "<!doctype html><title>Tor Blocked (Fail-Closed)</title><style>body{background:#10141c;color:white;font:18px system-ui;max-width:680px;margin:12vh auto}button{padding:14px;margin:12px}</style><h1>Tor Blocked (Fail-Closed)</h1><p>The requested address has not been opened. Restore Tor and retry, or explicitly choose a clearnet connection.</p><button onclick=\"post('tor_retry')\">Retry Tor</button><button onclick=\"post('tor_direct')\">Open Directly (Clearnet)</button><script>function post(m){window.webkit.messageHandlers.horeyeus.postMessage(" + ExtensionsManager::js_string_literal("@internal:" + cfg.bridge_token + ":") + "+m)}</script>";
+    std::ostringstream o;
+    o << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+      << "<title>Tor blocked // Prowseir</title><style>" << page_base_css(cfg.palette()) << "</style></head><body>"
+      << "<main class=\"page\"><header class=\"page-head\"><div><h1>Tor blocked</h1><p>Fail-closed: nothing was sent.</p></div></header>"
+      << "<div class=\"card\"><p>The requested address has not been opened because Tor is not available. "
+      << "Restore Tor and retry, or choose to open it over a normal (clearnet) connection.</p>"
+      << "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"post('tor_retry')\">Retry Tor</button>"
+      << "<button type=\"button\" class=\"btn\" onclick=\"post('tor_direct')\">Open directly (clearnet)</button></div></div></main>"
+      << "<script>function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage("
+      << ExtensionsManager::js_string_literal("@internal:" + cfg.bridge_token + ":") << "+m)}catch(_){}}</script></body></html>";
+    return o.str();
 }
 
 inline const char* home_page_script_body() {
@@ -1250,9 +1257,6 @@ inline std::string build_reskins_settings_pane_html(const UserConfig& cfg) {
     std::ostringstream o;
     o << "<div class=\"card\" id=\"reskins\" data-keywords=\"reskins skins layout tabs toolbar start page original\"><h2>Reskins</h2>"
       << "<p class=\"muted bt-intro\">Each reskin is a complete look: colours, tab style and placement, toolbar and start page.</p>"
-#if defined(__APPLE__) || defined(_WIN32)
-      << "<p class=\"muted bt-intro\">Tab and toolbar arrangements are Linux-only for now; colours, start page and extension looks apply everywhere.</p>"
-#endif
       << "<div class=\"skin-grid\" role=\"group\" aria-label=\"Installed reskins\">";
     for (const auto& p : beta::presets()) {
         const std::string id = p.id;

@@ -1252,6 +1252,8 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
             else if (u.find("horeyeus://notes") == 0) html = build_notes_page_html(config);
+            else if (u.find("horeyeus://passwords") == 0) html = build_unavailable_page_html(config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here.");
+            else if (u.find("horeyeus://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
             else if (u.find("horeyeus://reskins") == 0) html = build_reskins_page_html(config, !config.beta.prompted);
             else if (u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0) {
                 std::string tab = "general";
@@ -1764,7 +1766,7 @@ struct BrowserApp::Impl {
                 return S_OK;
             }).Get(), &token);
         downloads_changed();
-        set_toast("Downloading to your Downloads folder...");
+        set_toast(config.download_dir.empty() ? "Downloading to your Downloads folder..." : "Downloading to " + config.download_dir + "...");
     }
 
     void cancel_download(const std::string& id) {
