@@ -294,6 +294,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#new-tab-btn { min-width: " << px(36) << "px; min-height: " << px(36) << "px; padding: 0px; margin: 0px; }\n"
         << ".icon { min-width: " << px(20) << "px; min-height: " << px(20) << "px; }\n"
         << ".icon-sm { min-width: " << px(18) << "px; min-height: " << px(18) << "px; }\n"
+        << ".tab-btn .tab-icon { min-width: " << px(16) << "px; min-height: " << px(16) << "px; }\n"
         // Small count pill (privacy shield, downloads).
         << ".badge { background-color: " << border << "; color: " << fg << "; border-radius: 999px; font-size: " << px(12) << "px; font-weight: 600; padding: 0px "
         << px(6) << "px; min-height: " << px(16) << "px; min-width: " << px(16) << "px; margin: 0px 0px 0px " << px(2) << "px; }\n"
@@ -629,6 +630,7 @@ void BrowserApp::apply_theme_css() {
         gtk_style_context_add_provider_for_screen(
             screen, reinterpret_cast<GtkStyleProvider*>(css_provider_), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
+    for (const auto& t : tabs_) update_tab_icon(t.get());  // the interface size may have changed
 }
 
 // ==================== BETA LAYOUT AND TOOLBAR ARRANGEMENT ====================
@@ -751,6 +753,10 @@ void BrowserApp::fit_tabs_to_window() {
         const bool active = t.get() == current_tab_;
         if (active || !only_active) gtk_widget_show(t->close_btn);
         else gtk_widget_hide(t->close_btn);
+        // Too narrow for even a few letters: only the website icon stays, centred.
+        const bool show_title = vertical || (active ? fit.active : fit.tab) >= px(56);
+        if (show_title) gtk_widget_show(t->tab_label); else gtk_widget_hide(t->tab_label);
+        gtk_widget_set_halign(t->tab_title_box, show_title ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER);
         int want = -1;
         if (!vertical) {
             GtkStyleContext* ctx = gtk_widget_get_style_context(t->tab_box);
@@ -2536,6 +2542,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         nullptr);
     apply_tor_proxy_to_wdm(wdm_, false, active_tor_proxy_uri_);
     web_ctx_ = webkit_web_context_new_with_website_data_manager(wdm_);
+    webkit_web_context_set_favicon_database_directory(web_ctx_, privacy_.favicon_dir().c_str());
     webkit_web_context_set_cache_model(web_ctx_, WEBKIT_CACHE_MODEL_WEB_BROWSER);
     webkit_web_context_register_uri_scheme(web_ctx_, "horeyeus", on_horeyeus_scheme, this, nullptr);
     webkit_security_manager_register_uri_scheme_as_secure(webkit_web_context_get_security_manager(web_ctx_), "goudp");
@@ -3188,6 +3195,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
             apply_tor_proxy_to_wdm(tab->own_wdm, false, active_tor_proxy_uri_);
         }
         tab->own_ctx = webkit_web_context_new_with_website_data_manager(tab->own_wdm);
+        webkit_web_context_set_favicon_database_directory(tab->own_ctx, privacy_.private_favicon_dir().c_str());
         webkit_web_context_set_cache_model(tab->own_ctx, WEBKIT_CACHE_MODEL_WEB_BROWSER);
         webkit_web_context_register_uri_scheme(tab->own_ctx, "horeyeus", on_horeyeus_scheme, this, nullptr);
         webkit_security_manager_register_uri_scheme_as_secure(webkit_web_context_get_security_manager(tab->own_ctx), "goudp");
@@ -3254,6 +3262,14 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     }), this);
     if (tab->muted) webkit_web_view_set_is_muted(tab->web_view, 1);  // a rebuilt view starts unmuted
     update_tab_audio(tab);
+    horeyeus_signal_connect(tab->web_view, "notify::favicon", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        for (const auto& t : app->tabs_) {
+            if (reinterpret_cast<GObject*>(t->web_view) == obj) { app->update_tab_icon(t.get()); break; }
+        }
+    }), this);
+    update_tab_icon(tab, true);  // a new view: nothing of the old page (or old container) stays
     // Same-document moves (pushState, #hash links) fire no load-changed, so Back stayed greyed out on them.
     horeyeus_signal_connect(tab->web_view, "notify::uri", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
         auto* app = static_cast<BrowserApp*>(d);
@@ -3322,7 +3338,18 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     size_tab_label(tab.get());
     const bool vertical_tabs = config_.beta.get(beta::kTabPosition) == "left";
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(tab->tab_label), 0.0f);
-    gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_label);
+    // Icon and title are both inside the button, so click, drag and right-click work on the icon too.
+    tab->tab_title_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    tab->tab_icon = gtk_image_new();
+    tab->tab_icon_fallback = gtk_icons::make("globe", false, 16);
+    for (GtkWidget* icon : {tab->tab_icon, tab->tab_icon_fallback}) {
+        gtk_style_context_add_class(gtk_widget_get_style_context(icon), "tab-icon");
+        gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
+        gtk_widget_set_no_show_all(icon, 1);  // update_tab_icon() shows one of the two
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_title_box), icon, 0, 0, 0);
+    }
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_title_box), tab->tab_label, 1, 1, 0);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_title_box);
 
     tab->mute_btn = gtk_button_new();
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->mute_btn), "tab-mute");
@@ -3563,6 +3590,40 @@ void BrowserApp::update_tab_audio(BrowserTab* tab) {
     if (playing || tab->muted) gtk_widget_show(tab->mute_btn);
     else gtk_widget_hide(tab->mute_btn);
     fit_tabs_to_window();  // the button changes how much room the tab needs
+}
+
+// Shows the page's icon in the tab, or the globe when it has none. While a site loads its next page the old icon
+// stays, so it does not flicker; `reset` drops it at once.
+void BrowserApp::update_tab_icon(BrowserTab* tab, bool reset) {
+    if (!tab || !tab->tab_icon || !tab->tab_icon_fallback) return;
+    const std::string host = PrivacyManager::extract_site_host(tab->uri);
+    auto* image = reinterpret_cast<GtkImage*>(tab->tab_icon);
+    // The surface belongs to WebKit: never destroy it.
+    cairo_surface_t* src = !reset && tab->web_view ? webkit_web_view_get_favicon(tab->web_view) : nullptr;
+    const int w = src ? cairo_image_surface_get_width(src) : 0, h = src ? cairo_image_surface_get_height(src) : 0;
+    if (w > 0 && h > 0) {
+        const int factor = std::max(1, static_cast<int>(gtk_widget_get_scale_factor(tab->tab_icon)));
+        const int side = static_cast<int>(std::lround(16 * std::clamp(config_.ui_scale, 0.75, 2.0))) * factor;
+        const double k = static_cast<double>(side) / std::max(w, h);
+        cairo_surface_t* out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, side, side);
+        cairo_t* cr = cairo_create(out);
+        cairo_translate(cr, (side - w * k) / 2.0, (side - h * k) / 2.0);
+        cairo_scale(cr, k, k);
+        cairo_set_source_surface(cr, src, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+        cairo_paint(cr);
+        cairo_destroy(cr);
+        cairo_surface_set_device_scale(out, factor, factor);
+        gtk_image_set_from_surface(image, out);  // keeps its own reference
+        cairo_surface_destroy(out);
+        tab->icon_host = host;
+    } else if (reset || tab->icon_host.empty() || tab->icon_host != host) {
+        gtk_image_clear(image);
+        tab->icon_host.clear();
+    }
+    const bool has_icon = !tab->icon_host.empty();
+    gtk_widget_set_visible(tab->tab_icon, has_icon);
+    gtk_widget_set_visible(tab->tab_icon_fallback, !has_icon);
 }
 
 void BrowserApp::select_tab(BrowserTab* tab) {
@@ -6409,6 +6470,8 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
         if (tab == app->current_tab_ && is_web_uri(tab->uri)) app->last_web_tab_ = tab;
         app->apply_js_policy_for_tab(tab);
         if (ev == WEBKIT_LOAD_COMMITTED) {
+            // WebKit still reports the previous page's icon here: drop it when the site changed.
+            if (PrivacyManager::extract_site_host(tab->uri) != tab->icon_host) app->update_tab_icon(tab, true);
             if (!app->config_.tor_whole_browser && !tab->isolated && !tab->tor_enabled) {
                 app->privacy_.record_history(tab->uri);
                 engagement_note_page(app->config_, tab->uri);
@@ -6421,6 +6484,8 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
             }
             app->sync_account_to_project_origins(view);
         }
+        // Two sites that share one icon address give no notify::favicon, so look again at the end.
+        if (ev == WEBKIT_LOAD_FINISHED) app->update_tab_icon(tab);
     }
     if (tab == app->current_tab_) {
         if (ev == WEBKIT_LOAD_STARTED) {
