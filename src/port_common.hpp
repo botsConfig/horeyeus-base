@@ -179,6 +179,13 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         }
         cfg.save();
         r.pages_changed = true;
+    } else if (is("cfg_brand_logo:")) {
+        // Logo on the built-in pages only (not the window icon, tab icons or toolbar); unknown ids are refused.
+        const std::string v = msg.substr(15);
+        if (!UserConfig::valid_brand_logo(v)) return r;
+        cfg.brand_logo = v;
+        cfg.save();
+        r.pages_changed = true;
     } else if (is("cfg_page_font:")) {
         const std::string v = msg.substr(14);
         cfg.page_font = (v == "system" || v == "serif" || v == "mono" || v == "rounded") ? v : "default";

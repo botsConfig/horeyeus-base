@@ -192,6 +192,9 @@ struct UserConfig {
     std::string home_background;        // "" = theme colour, or #RRGGBB (an image is a file, see home_background_path)
     bool home_background_image = false; // use the picture saved with Settings -> Start page
     std::string home_art;  // "" or a scene name (page_art "scene/<name>"), drawn for the current light or dark theme
+    // Brand mark on the built-in pages (Settings -> Appearance -> Logo): classic | eye | pirate | pirate_deluxe.
+    // Only the mark on those pages follows it; the window icon, tab icons and toolbar stay as they are.
+    std::string brand_logo = "classic";
     // Text and motion of the built-in pages
     std::string page_font = "default";  // default | system | serif | mono | rounded
     int page_text_size = 100;           // percent, 80 to 150
@@ -665,6 +668,16 @@ struct UserConfig {
     static bool valid_home_art(const std::string& v) {
         return v == "orbit" || v == "daydream" || v == "tidal" || v == "eclipse" || v == "sunrise";
     }
+    // The logos offered in Settings -> Appearance -> Logo, in tile order: id and name.
+    static const std::vector<std::pair<std::string, std::string>>& brand_logos() {
+        static const std::vector<std::pair<std::string, std::string>> list = {
+            {"classic", "Classic"}, {"eye", "Eye and key"}, {"pirate", "Pirate"}, {"pirate_deluxe", "Pirate, detailed"}};
+        return list;
+    }
+    static bool valid_brand_logo(const std::string& v) {
+        for (const auto& [id, name] : brand_logos()) if (id == v) return true;
+        return false;
+    }
     // Longest saved picture, as data: address text (about 600 KB of picture). It must fit one page message
     // (page_actions::kMaxMessageChars) and, inside the start page, WebView2's NavigateToString limit of 2 MB UTF-16.
     static constexpr std::size_t kMaxBackgroundText = 800000;
@@ -750,6 +763,8 @@ struct UserConfig {
                 home_background_image = (v == "1" || v == "true" || v == "on");
             } else if (k == "home_art") {
                 home_art = valid_home_art(v) ? v : "";
+            } else if (k == "brand_logo") {
+                brand_logo = valid_brand_logo(v) ? v : "classic";
             } else if (k == "page_font") {
                 page_font = (v == "system" || v == "serif" || v == "mono" || v == "rounded") ? v : "default";
             } else if (k == "page_text_size") {
@@ -852,6 +867,7 @@ struct UserConfig {
             << "home_background=" << home_background << "\n"
             << "home_background_image=" << (home_background_image ? "1" : "0") << "\n"
             << "home_art=" << home_art << "\n"
+            << "brand_logo=" << brand_logo << "\n"
             << "page_font=" << page_font << "\n"
             << "page_text_size=" << page_text_size << "\n"
             << "page_animations=" << (page_animations ? "1" : "0") << "\n"
@@ -932,6 +948,7 @@ struct UserConfig {
             << "home_background=" << home_background << "\n"
             << "home_background_image=" << (home_background_image ? "1" : "0") << "\n"
             << "home_art=" << home_art << "\n"
+            << "brand_logo=" << brand_logo << "\n"
             << "page_font=" << page_font << "\n"
             << "page_text_size=" << page_text_size << "\n"
             << "page_animations=" << (page_animations ? "1" : "0") << "\n"

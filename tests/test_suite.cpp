@@ -535,6 +535,68 @@ int main(int argc, char** argv) {
                       rt.custom_search_url == c.custom_search_url && rt.download_dir == root && rt.home_background.empty() &&
                       rt.beta.preset == "custom" && rt.beta.get(beta::kTabPosition) == "left",
                   "New settings survive export and import");
+            // Logo on the built-in pages: four choices, classic by default, unknown ids refused and never stored.
+            CHECK(d.brand_logo == "classic" && horeyeus::UserConfig::brand_logos().size() == 4, "The logo defaults to the classic mark");
+            r = run("cfg_brand_logo:pirate");
+            CHECK(r.handled && r.pages_changed && c.brand_logo == "pirate", "Choosing a logo stores it and redraws the built-in pages");
+            for (const char* bad : {"cfg_brand_logo:", "cfg_brand_logo:Pirate", "cfg_brand_logo:../x", "cfg_brand_logo:eye\"><script>", "cfg_brand_logo:none"}) {
+                CHECK(!run(bad).pages_changed && c.brand_logo == "pirate", std::string("A logo that is not on the list is refused: ") + bad);
+            }
+            run("cfg_brand_logo:pirate_deluxe");
+            CHECK(c.brand_logo == "pirate_deluxe", "The detailed pirate logo can be chosen");
+            {
+                const std::string ini = (fs::path(root) / "brand-logo-config.ini").string();
+                c.save(ini);
+                horeyeus::UserConfig back_cfg;
+                back_cfg.load(ini);
+                CHECK(back_cfg.brand_logo == "pirate_deluxe", "The logo survives save and load");
+                horeyeus::UserConfig imp;
+                imp.import_config_text(c.export_config_text());
+                CHECK(imp.brand_logo == "pirate_deluxe", "The logo survives export and import");
+                imp.import_config_text("brand_logo=skull\n");
+                CHECK(imp.brand_logo == "classic", "An unknown logo in a config file falls back to classic");
+                imp.import_config_text("brand_logo=eye\n");
+                CHECK(imp.brand_logo == "eye", "A known logo in a config file is read");
+                fs::remove(ini, ec);
+            }
+            {
+                const std::string classic = horeyeus::build_horeyeus_mark_svg(64);
+                const std::string eye = horeyeus::build_horeyeus_mark_svg(64, "eye");
+                const std::string pirate = horeyeus::build_horeyeus_mark_svg(64, "pirate");
+                const std::string deluxe = horeyeus::build_horeyeus_mark_svg(64, "pirate_deluxe");
+                CHECK(classic == horeyeus::build_horeyeus_mark_svg(64, "classic") && classic == horeyeus::build_horeyeus_mark_svg(64, "nonsense") &&
+                          classic.find("id=\"hym-bg\"") != std::string::npos && classic.find("id=\"hym-acc\"") != std::string::npos &&
+                          classic.find("<image") == std::string::npos,
+                      "Classic (and any unknown id) is the purple square with the yellow eye");
+                CHECK(eye.find("fill=\"#ffffff\"") != std::string::npos && eye.find("<image") != std::string::npos &&
+                          eye.find("clip-path=\"url(#hym-eye-clip)\"") != std::string::npos && eye.find("hym-bg") == std::string::npos,
+                      "The eye logo is the picture on a white rounded square");
+                for (const std::string* m : {&pirate, &deluxe})
+                    CHECK(m->find("<image") != std::string::npos && m->find("data:image/png;base64,iVBOR") != std::string::npos &&
+                              m->find("<rect") == std::string::npos && m->find("hym-bg") == std::string::npos,
+                          "The pirate logos are a plain transparent picture without a backing square");
+                CHECK(pirate != deluxe && pirate != eye && eye != classic, "Each logo draws something different");
+                for (const std::string* m : {&classic, &eye, &pirate, &deluxe})
+                    CHECK(m->find("aria-label=\"Prowseir eye mark\"") != std::string::npos && m->find("width=\"64\" height=\"64\"") != std::string::npos &&
+                              m->find("viewBox=\"0 0 128 128\"") != std::string::npos && m->find("class=\"hyu-mark\"") != std::string::npos,
+                          "Every logo keeps the label, size and class that pages and tests rely on");
+                run("cfg_brand_logo:eye");
+                const std::string st = horeyeus::build_settings_page_html(c, horeyeus::ExtensionsManager(), "appearance");
+                for (const char* want : {"id=\"logo\"", "post('cfg_brand_logo:classic')", "post('cfg_brand_logo:eye')", "post('cfg_brand_logo:pirate')",
+                                         "post('cfg_brand_logo:pirate_deluxe')", ">Classic</span>", ">Eye and key</span>", ">Pirate</span>", ">Pirate, detailed</span>",
+                                         "data-keywords=\"logo icon brand mark\""})
+                    CHECK(st.find(want) != std::string::npos, std::string("Settings has a logo tile: ") + want);
+                CHECK(st.find("logo-pick on\" onclick=\"post('cfg_brand_logo:eye')") != std::string::npos &&
+                          st.find("logo-pick\" onclick=\"post('cfg_brand_logo:classic')") != std::string::npos &&
+                          st.find("logo-pick on\" onclick=\"post('cfg_brand_logo:pirate')") == std::string::npos,
+                      "Only the chosen logo's tile is marked");
+                CHECK(st.find("<div class=\"side-head\">" + horeyeus::build_horeyeus_mark_svg(32, "eye")) != std::string::npos,
+                      "The Settings header shows the chosen logo");
+                const std::string home = horeyeus::build_home_page_html(horeyeus::BookmarkManager(), c);
+                CHECK(home.find(horeyeus::build_horeyeus_mark_svg(32, "eye")) != std::string::npos &&
+                          home.find("aria-label=\"Prowseir home\">" + horeyeus::build_horeyeus_mark_svg(32, "eye")) != std::string::npos,
+                      "The start page header shows the chosen logo");
+            }
             // Reopen last tabs: off by default, never Tor-wide, only safe addresses.
             port::save_open_tabs(c, {"https://example.org/"}, root);
             CHECK(!fs::exists(port::open_tabs_path(root)) && port::load_open_tabs(c, root).empty(), "Nothing is kept while the setting is off");

@@ -4,6 +4,7 @@
 
 #include "config.hpp"
 #include "horeyeus_logo_data.hpp"
+#include "horeyeus_mark_data.hpp"
 #include "page_art.hpp"
 #include "extensions_manager.hpp"
 #include "navigation.hpp"
@@ -42,8 +43,28 @@ inline std::string extra_html_escape(const std::string& s) {
     return out;
 }
 
-inline std::string build_horeyeus_mark_svg(int size_px = 72) {
+// Brand mark drawn on built-in pages (start page header, Settings side header, Settings logo tiles). `logo` is one of
+// UserConfig::brand_logos(): "classic" (purple square, yellow eye; also the answer for anything unknown), "eye" (black and
+// gold eye and key on a white rounded square), "pirate" and "pirate_deluxe" (pirate octopus drawn on its own, no square).
+// Only these in-page marks follow the setting: the window icon, tab icons and toolbar are not touched. Callers that pass only
+// the size (macOS and Windows) keep getting the classic mark. All four share the class, the label and the 128 box.
+inline std::string build_horeyeus_mark_svg(int size_px = 72, const std::string& logo = "classic") {
+    const bool eye = logo == "eye";
+    const char* art = logo == "pirate" ? kHoreyeusPirateMarkPngBase64 : logo == "pirate_deluxe" ? kHoreyeusPirateDeluxeMarkPngBase64 : nullptr;
     std::ostringstream s;
+    if (eye || art) {
+        s << "<svg class=\"hyu-mark\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" "
+          << "width=\"" << size_px << "\" height=\"" << size_px << "\" role=\"img\" aria-label=\"Prowseir eye mark\">";
+        if (eye) {
+            s << "<defs><clipPath id=\"hym-eye-clip\"><rect width=\"128\" height=\"128\" rx=\"28\"/></clipPath></defs>"
+              << "<rect width=\"128\" height=\"128\" rx=\"28\" fill=\"#ffffff\"/>"
+              << "<image width=\"128\" height=\"128\" clip-path=\"url(#hym-eye-clip)\" href=\"data:image/png;base64," << kHoreyeusEyeMarkPngBase64 << "\"/>";
+        } else {
+            s << "<image width=\"128\" height=\"128\" href=\"data:image/png;base64," << art << "\"/>";
+        }
+        s << "</svg>";
+        return s.str();
+    }
     s << "<svg class=\"hyu-mark\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" "
       << "width=\"" << size_px << "\" height=\"" << size_px << "\" "
       << "role=\"img\" aria-label=\"Prowseir eye mark\">"

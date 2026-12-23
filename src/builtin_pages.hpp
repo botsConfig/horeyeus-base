@@ -1137,7 +1137,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
 </script></head>)HOME"
         << (layout.empty() ? std::string("<body>") : "<body class=\"hl layout-" + layout + "\">")
         << R"HOME(<div class="home"><header class="home-top"><a class="home-brand" href="horeyeus://home/" aria-label="Prowseir home">)HOME"
-        << build_horeyeus_mark_svg(32)
+        << build_horeyeus_mark_svg(32, cfg.brand_logo)
         << R"HOME(<span>Prowseir</span></a><nav class="home-nav" aria-label="Workspace"><a class="btn btn-ghost btn-sm" href="horeyeus://bookmarks/">)HOME"
         << page_icon("bookmark") << "Bookmarks"
         << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://history/">)HOME" << page_icon("clock") << "History"
@@ -1468,6 +1468,7 @@ inline const char* settings_page_css() {
 .kb-chip{display:inline-flex;gap:4px;align-items:center}.kb-chip .btn{min-height:24px;padding:0 8px;font-size:12px}
 .file-btn input{display:none}
 .art-row{flex-wrap:wrap}.art-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:12px;flex:1 1 100%}.art-pick{display:flex;flex-direction:column;gap:4px;padding:4px 4px 8px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--fg);font:500 13px var(--font);cursor:pointer}.art-pick:hover{border-color:var(--accent)}.art-pick.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}.art-pick img{width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:8px}
+.logo-grid{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}.logo-pick{align-items:center;padding:12px 4px 8px;text-align:center}
 .config-note{align-self:center}
 @media(max-width:900px){.settings{grid-template-columns:1fr;gap:16px;padding:16px}.side{position:static}.side nav{flex-direction:row;flex-wrap:wrap}}
 )CSS";
@@ -1504,6 +1505,21 @@ inline std::string artwork_row_html(bool light, const std::string& current) {
         : "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"post('cfg_home_art:');setTimeout(()=>location.reload(),150)\">Remove artwork</button>";
     return "<div class=\"row art-row\" data-keywords=\"artwork background picture start page\"><div><span class=\"row-title\">Artwork</span>"
            "<span class=\"row-desc\">Changes with your light or dark theme</span>" + unset + "</div><div class=\"art-grid\">" + grid + "</div></div>";
+}
+
+// Logo picker (Appearance): the brand mark on the built-in pages. Same tile look as the artwork picker; the window and tab icons stay.
+inline std::string logo_card_html(const UserConfig& cfg) {
+    std::string grid;
+    for (const auto& [id, label] : UserConfig::brand_logos()) {
+        const bool on = cfg.brand_logo == id;
+        grid += "<button type=\"button\" class=\"art-pick logo-pick" + std::string(on ? " on" : "") + "\" onclick=\"post('cfg_brand_logo:" + id +
+                "');setTimeout(()=>location.reload(),150)\" aria-pressed=\"" + (on ? "true" : "false") + "\" aria-label=\"Use the " + html_escape(label) +
+                " logo\">" + build_horeyeus_mark_svg(56, id) + "<span>" + html_escape(label) + "</span></button>";
+    }
+    return "<div class=\"card\" id=\"logo\" data-keywords=\"logo icon brand mark pirate eye octopus\">" + card_title("eye", "Logo") +
+           "<div class=\"row art-row\" data-keywords=\"logo icon brand mark\"><div><span class=\"row-title\">Choose a logo</span>"
+           "<span class=\"row-desc\">The mark in the corner of the start page and Settings. The window and tab icons stay the same.</span></div>"
+           "<div class=\"art-grid logo-grid\">" + grid + "</div></div></div>";
 }
 
 inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
@@ -1702,7 +1718,7 @@ document.addEventListener('DOMContentLoaded',()=>{
 });
 )JS"
         << "</script></head><body><div class=\"settings\"><aside class=\"side\" aria-label=\"Settings sections\">"
-        << "<div class=\"side-head\">" << build_horeyeus_mark_svg(32) << "<span>Settings</span></div>"
+        << "<div class=\"side-head\">" << build_horeyeus_mark_svg(32, cfg.brand_logo) << "<span>Settings</span></div>"
         << "<div><label class=\"sr-only\" for=\"s-q\">Search settings</label><input id=\"s-q\" class=\"input\" type=\"search\" autocomplete=\"off\" placeholder=\"Search settings\"></div>"
         << "<nav aria-label=\"Sections\">";
     for (const auto& n : nav) {
@@ -1794,6 +1810,7 @@ document.addEventListener('DOMContentLoaded',()=>{
     if (cfg.has_custom_theme) theme_tile("custom", cfg.custom_theme_label, with_derived_colors(cfg.custom_palette), cfg.theme_name() == "custom", cfg.export_custom_theme_share_code());
     out << "</div></div>"
         << build_reskins_settings_pane_html(cfg)
+        << logo_card_html(cfg)
         << "<div class=\"card\" id=\"corners\" data-keywords=\"corners square round angled shape\">" << card_title("focus", "Corners") << ""
         << "<p class=\"muted\">Shape of every corner in the browser: tabs, buttons, the address bar, menus and these pages.</p>"
         << "<div class=\"segmented\" role=\"group\" aria-label=\"Corner style\">";
