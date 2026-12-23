@@ -375,6 +375,8 @@ void gtk_widget_grab_focus(GtkWidget* widget);
 gboolean gtk_widget_has_focus(GtkWidget* widget);
 gboolean gtk_widget_is_visible(GtkWidget* widget);
 void gtk_widget_set_size_request(GtkWidget* widget, gint width, gint height);
+void gtk_widget_get_size_request(GtkWidget* widget, gint* width, gint* height);
+void gtk_widget_get_preferred_width(GtkWidget* widget, gint* minimum_width, gint* natural_width);
 void gtk_widget_set_tooltip_text(GtkWidget* widget, const gchar* text);
 void gtk_widget_set_hexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_vexpand(GtkWidget* widget, gboolean expand);
@@ -405,6 +407,8 @@ typedef gboolean (*GtkTickCallback)(GtkWidget* widget, GdkFrameClock* frame_cloc
 void gtk_style_context_add_provider(GtkStyleContext* context, GtkStyleProvider* provider, guint priority);
 void gtk_style_context_remove_provider(GtkStyleContext* context, GtkStyleProvider* provider);
 void gtk_style_context_get_margin(GtkStyleContext* context, guint state, GtkBorder* margin);
+void gtk_style_context_get_border(GtkStyleContext* context, guint state, GtkBorder* border);
+void gtk_style_context_get_padding(GtkStyleContext* context, guint state, GtkBorder* padding);
 guint gtk_widget_add_tick_callback(GtkWidget* widget, GtkTickCallback callback, gpointer user_data, GDestroyNotify notify);
 void gtk_widget_remove_tick_callback(GtkWidget* widget, guint id);
 gint64 gdk_frame_clock_get_frame_time(GdkFrameClock* frame_clock);
@@ -592,6 +596,10 @@ void webkit_website_data_unref(WebKitWebsiteData* data);
 WebKitWebContext* webkit_web_context_new_with_website_data_manager(WebKitWebsiteDataManager* manager);
 void webkit_web_context_set_cache_model(WebKitWebContext* context, WebKitCacheModel cache_model);
 void webkit_web_context_clear_cache(WebKitWebContext* context);
+struct WebKitFaviconDatabase;
+void webkit_web_context_set_favicon_database_directory(WebKitWebContext* context, const gchar* path);
+WebKitFaviconDatabase* webkit_web_context_get_favicon_database(WebKitWebContext* context);
+void webkit_favicon_database_clear(WebKitFaviconDatabase* database);
 WebKitCookieManager* webkit_web_context_get_cookie_manager(WebKitWebContext* context);
 void webkit_web_context_register_uri_scheme(WebKitWebContext* context,
                                             const gchar* scheme,
@@ -789,6 +797,13 @@ GtkWidget* gtk_offscreen_window_new(void);
 gint cairo_image_surface_get_width(cairo_surface_t* surface);
 gint cairo_image_surface_get_height(cairo_surface_t* surface);
 void cairo_surface_destroy(cairo_surface_t* surface);
+void cairo_surface_set_device_scale(cairo_surface_t* surface, double x_scale, double y_scale);
+cairo_surface_t* webkit_web_view_get_favicon(WebKitWebView* web_view);  // borrowed: do not destroy
+struct GtkImage;
+void gtk_image_set_from_surface(GtkImage* image, cairo_surface_t* surface);
+void gtk_image_clear(GtkImage* image);
+gint gtk_widget_get_scale_factor(GtkWidget* widget);
+void gtk_widget_set_visible(GtkWidget* widget, gboolean visible);
 constexpr gint GDK_INTERP_BILINEAR = 2;
 constexpr gint WEBKIT_SNAPSHOT_REGION_VISIBLE = 0;
 constexpr gint WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT = 1;
@@ -876,6 +891,15 @@ void gtk_widget_get_pointer(GtkWidget* widget, gint* x, gint* y);
 gboolean gtk_widget_get_realized(GtkWidget* widget);
 GtkOrientation gtk_orientable_get_orientation(GtkOrientable* orientable);
 void gtk_window_move(GtkWindow* window, gint x, gint y);
+struct GtkAdjustment;
+GtkAdjustment* gtk_scrolled_window_get_hadjustment(GtkScrolledWindow* sw);
+GtkAdjustment* gtk_scrolled_window_get_vadjustment(GtkScrolledWindow* sw);
+double gtk_adjustment_get_value(GtkAdjustment* adjustment);
+void gtk_adjustment_set_value(GtkAdjustment* adjustment, double value);
+double gtk_adjustment_get_lower(GtkAdjustment* adjustment);
+double gtk_adjustment_get_upper(GtkAdjustment* adjustment);
+double gtk_adjustment_get_page_size(GtkAdjustment* adjustment);
+void gtk_container_propagate_draw(GtkContainer* container, GtkWidget* child, cairo_t* cr);
 const gchar* gtk_label_get_text(GtkLabel* label);
 
 // ==================== TAB DRAG BETWEEN WINDOWS (GTK DRAG-AND-DROP) ====================
@@ -902,6 +926,8 @@ void gtk_drag_dest_set(GtkWidget* widget, guint flags, const GtkTargetEntry* tar
 void gtk_drag_get_data(GtkWidget* widget, GdkDragContext* context, GdkAtom target, guint time);
 void gtk_drag_finish(GdkDragContext* context, gboolean success, gboolean del, guint time);
 GtkWidget* gtk_drag_get_source_widget(GdkDragContext* context);
+GList* gdk_drag_context_list_targets(GdkDragContext* context);
+void gdk_drag_status(GdkDragContext* context, guint action, guint time);
 void gtk_selection_data_set(GtkSelectionData* selection_data, GdkAtom type, gint format, const unsigned char* data, gint length);
 GdkAtom gtk_selection_data_get_target(const GtkSelectionData* selection_data);
 const unsigned char* gtk_selection_data_get_data(const GtkSelectionData* selection_data);
