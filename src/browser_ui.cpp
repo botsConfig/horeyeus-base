@@ -126,8 +126,8 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
           << ".tab-item.tab-tor { border-color: " << tor << "; }\n"
           << ".tab-item.tab-split { border-color: " << ok << "; }\n"
           << ".tab-item.tab-active { background-color: " << accent << "; border-color: " << accent << "; }\n"
-          << ".tab-item.tab-active .tab-btn, .tab-item.tab-active .tab-close { color: " << accent_fg << "; }\n"
-          << ".tab-close { border-radius: 999px; }\n";
+          << ".tab-item.tab-active .tab-btn, .tab-item.tab-active .tab-close, .tab-item.tab-active .tab-mute { color: " << accent_fg << "; }\n"
+          << ".tab-close, .tab-mute { border-radius: 999px; }\n";
     } else if (style == "bracket") {
         c << all_states << " { border-radius: 0px; background-color: transparent; border: 1px solid transparent; margin-right: "
           << px(4) << "px; }\n"
@@ -173,6 +173,7 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
         c << "#tab-bar { padding-top: " << px(1) << "px; }\n"
           << ".tab-btn { padding: " << px(3) << "px " << px(6) << "px; min-height: " << px(17) << "px; }\n"
           << ".tab-close { padding: " << px(1) << "px " << px(4) << "px; min-width: " << px(14) << "px; min-height: " << px(14) << "px; }\n"
+          << ".tab-mute { padding: " << px(1) << "px " << px(2) << "px; min-width: " << px(14) << "px; min-height: " << px(14) << "px; }\n"
           << "#home-bar { padding: " << px(3) << "px " << px(4) << "px; }\n"
           << ".plain-btn, .icon-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(3) << "px " << px(6) << "px; min-height: " << px(18)
           << "px; }\n"
@@ -181,6 +182,7 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
     } else if (density == "comfortable") {
         c << ".tab-btn { padding: " << px(7) << "px " << px(11) << "px; min-height: " << px(31) << "px; }\n"
           << ".tab-close { padding: " << px(3) << "px " << px(8) << "px; min-width: " << px(26) << "px; min-height: " << px(26) << "px; }\n"
+          << ".tab-mute { padding: " << px(3) << "px " << px(4) << "px; min-width: " << px(26) << "px; min-height: " << px(26) << "px; }\n"
           << "#home-bar { padding: " << px(7) << "px " << px(8) << "px; }\n"
           << ".plain-btn, .icon-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(6) << "px " << px(11) << "px; min-height: "
           << px(34) << "px; min-width: " << px(34) << "px; }\n"
@@ -262,6 +264,11 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "px; padding: 0px; min-width: " << px(44) << "px; min-height: " << px(34) << "px; opacity: 0; }\n"
         << ".tab-item:hover .tab-close, .tab-item.tab-active .tab-close { opacity: 1; }\n"
         << ".tab-close:hover { background-color: " << border << "; color: " << fg << "; }\n"
+        // Mute button: only present while the tab plays audio or is muted, and then always visible.
+        << ".tab-mute { background-color: transparent; background-image: none; color: " << muted << "; border: none; border-radius: " << px(8)
+        << "px; padding: 0px; min-width: " << px(24) << "px; min-height: " << px(34) << "px; }\n"
+        << ".tab-item.tab-active .tab-mute { color: " << fg << "; }\n"
+        << ".tab-mute:hover { background-color: " << border << "; color: " << fg << "; }\n"
         << "#home-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
@@ -354,7 +361,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#win-btns .traffic:backdrop { background-color: " << border << "; border-color: " << border << "; }\n";
     // Motion: 120ms ease-out on controls, 160ms on popovers; none at all when the user reduces motion.
     if (animations_enabled()) {
-        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
+        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .tab-mute, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
             << " border-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }\n"
             // New tab: the opacity fade runs with the 180ms revealer slide (open_tab).
             << ".tab-item { transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out,"
@@ -369,7 +376,7 @@ std::string build_theme_css(const UserConfig& cfg) {
             css << "popover.suggest-popover, .suggest-row { transition: none; }\n";
         }
     } else {
-        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover,"
+        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .tab-mute, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover,"
             << " #win-btns .traffic, #win-btns .traffic label, .suggest-row { transition: none; }\n";
     }
     if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
@@ -1392,11 +1399,16 @@ void BrowserApp::toggle_save_current_site() {
 }
 
 void BrowserApp::toggle_mute_current_tab() {
-    if (!current_tab_ || !current_tab_->web_view) return;
-    current_tab_->muted = !current_tab_->muted;
-    webkit_web_view_set_is_muted(current_tab_->web_view, current_tab_->muted ? 1 : 0);
-    update_tab_label(current_tab_);
-    show_status_toast(current_tab_->muted ? "TAB MUTED (Ctrl+M to unmute)" : "TAB UNMUTED", 3000);
+    toggle_mute_tab(current_tab_);
+}
+
+void BrowserApp::toggle_mute_tab(BrowserTab* tab) {
+    if (!tab_alive(tab) || !tab->web_view) return;
+    tab->muted = !tab->muted;
+    webkit_web_view_set_is_muted(tab->web_view, tab->muted ? 1 : 0);
+    update_tab_audio(tab);
+    // The shortcut acts on the current tab, so only that one gets the hint.
+    show_status_toast(!tab->muted ? "TAB UNMUTED" : tab == current_tab_ ? "TAB MUTED (Ctrl+M to unmute)" : "TAB MUTED", 3000);
 }
 
 void BrowserApp::duplicate_current_tab() {
@@ -3120,6 +3132,14 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     horeyeus_signal_connect(tab->web_view, "load-changed", reinterpret_cast<GCallback>(on_load_changed), this);
     horeyeus_signal_connect(tab->web_view, "load-failed", reinterpret_cast<GCallback>(on_load_failed), this);
     horeyeus_signal_connect(tab->web_view, "notify::title", reinterpret_cast<GCallback>(on_title_notify), this);
+    horeyeus_signal_connect(tab->web_view, "notify::is-playing-audio", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        for (const auto& t : app->tabs_)
+            if (reinterpret_cast<GObject*>(t->web_view) == obj) { app->update_tab_audio(t.get()); return; }
+    }), this);
+    if (tab->muted) webkit_web_view_set_is_muted(tab->web_view, 1);  // a rebuilt view starts unmuted
+    update_tab_audio(tab);
     // Same-document moves (pushState, #hash links) fire no load-changed, so Back stayed greyed out on them.
     horeyeus_signal_connect(tab->web_view, "notify::uri", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
         auto* app = static_cast<BrowserApp*>(d);
@@ -3192,6 +3212,14 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(tab->tab_label), 0.0f);
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_label);
 
+    tab->mute_btn = gtk_button_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab->mute_btn), "tab-mute");
+    tab->mute_icon = gtk_icons::make("volume-2", false, 18);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab->mute_icon), "icon-sm");
+    gtk_container_add(reinterpret_cast<GtkContainer*>(tab->mute_btn), tab->mute_icon);
+    gtk_widget_show(tab->mute_icon);
+    gtk_widget_set_no_show_all(tab->mute_btn, 1);  // update_tab_audio() shows it
+
     tab->close_btn = gtk_button_new();
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->close_btn), "tab-close");
     {
@@ -3202,6 +3230,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_widget_set_tooltip_text(tab->close_btn, "Close tab");
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->tab_btn, 1, 1, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->mute_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->close_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, 0, 0, 0);
     // New tabs open in one motion: the revealer grows from zero to the final width (fixed above) over 180ms
@@ -3301,6 +3330,12 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
                               td->app->select_tab(td->tab);
                           }),
                           sel, +[](gpointer d, void*) { delete static_cast<TabCbData*>(d); }, 0);
+    g_signal_connect_data(raw->mute_btn, "clicked",
+                          reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+                              auto* td = static_cast<TabCbData*>(d);
+                              td->app->toggle_mute_tab(td->tab);
+                          }),
+                          new TabCbData{this, raw}, +[](gpointer d, void*) { delete static_cast<TabCbData*>(d); }, 0);
     auto* cls = new TabCbData{this, raw};
     g_signal_connect_data(raw->close_btn, "clicked",
                           reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
@@ -3391,12 +3426,21 @@ void BrowserApp::reopen_closed_tab() {
 void BrowserApp::update_tab_label(BrowserTab* tab) {
     if (!tab || !tab->tab_label) return;
     std::string prefix;
-    if (tab->muted) prefix += "[MUTE] ";
     if (tab->tor_enabled || config_.tor_whole_browser) prefix += "[TOR] ";
     else if (tab->isolated) prefix += "[ISO] ";
     std::string base = !tab->custom_title.empty() ? tab->custom_title : (tab->title.empty() ? "New Tab" : tab->title);
     if (config_.beta.get(beta::kTabStyle) == "bracket") base = ascii_upper(base);
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(tab->tab_label), (prefix + base).c_str());
+}
+
+// Speaker button: shown while the tab plays audio, and on a muted tab so it can be unmuted there.
+void BrowserApp::update_tab_audio(BrowserTab* tab) {
+    if (!tab || !tab->mute_btn) return;
+    const bool playing = tab->web_view && webkit_web_view_is_playing_audio(tab->web_view);
+    gtk_icons::set(tab->mute_icon, tab->muted ? "volume-x" : "volume-2");
+    gtk_widget_set_tooltip_text(tab->mute_btn, tab->muted ? "Unmute tab" : "Mute tab");
+    if (playing || tab->muted) gtk_widget_show(tab->mute_btn);
+    else gtk_widget_hide(tab->mute_btn);
 }
 
 void BrowserApp::select_tab(BrowserTab* tab) {
