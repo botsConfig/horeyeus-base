@@ -579,16 +579,25 @@ struct UserConfig {
         for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
         return true;
     }
+    // Paths as UTF-8 text. On Windows a path built from a plain std::string is read in the system code page, which
+    // damages names such as "Stažené"; settings pages, config.ini and WebView2 all use UTF-8.
+    static std::filesystem::path path_from_utf8(const std::string& s) {
+        return std::filesystem::path(std::u8string(s.begin(), s.end()));
+    }
+    static std::string path_to_utf8(const std::filesystem::path& p) {
+        const std::u8string u = p.u8string();
+        return std::string(u.begin(), u.end());
+    }
     // A download folder: an absolute path to a folder that exists.
     static bool valid_download_dir(const std::string& d) {
         if (d.empty() || d.size() > 1024 || d.find_first_of("\r\n") != std::string::npos) return false;
         std::error_code ec;
-        const std::filesystem::path p(d);
+        const std::filesystem::path p = path_from_utf8(d);
         return p.is_absolute() && std::filesystem::is_directory(p, ec);
     }
     // Folder new downloads go to: the chosen one while it still exists, else the system Downloads folder.
     std::filesystem::path download_folder(const std::filesystem::path& system_default) const {
-        return valid_download_dir(download_dir) ? std::filesystem::path(download_dir) : system_default;
+        return valid_download_dir(download_dir) ? path_from_utf8(download_dir) : system_default;
     }
     // Address a new tab opens.
     std::string new_tab_url() const {
