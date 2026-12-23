@@ -43,6 +43,7 @@ inline const std::vector<Action>& actions() {
         {"downloads", "Downloads", {"ctrl+j"}},
         {"history", "History", {"ctrl+h"}},
         {"mute", "Mute tab", {"ctrl+m"}},
+        {"pin_tab", "Pin or unpin tab", {"ctrl+shift+p"}},
         {"print", "Print / save PDF", {"ctrl+p"}},
         {"settings", "Settings", {"ctrl+comma"}},
         {"menu", "Open menu", {"alt+m"}},

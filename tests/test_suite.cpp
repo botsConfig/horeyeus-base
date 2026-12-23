@@ -513,6 +513,22 @@ int main(int argc, char** argv) {
             port::save_open_tabs(c, {"https://example.org/a", "javascript:alert(1)", "file:///etc/passwd", "horeyeus://act/?t=x", "horeyeus://notes/"}, root);
             const auto back = port::load_open_tabs(c, root);
             CHECK(back.size() == 2 && back[0] == "https://example.org/a" && back[1] == "horeyeus://notes/", "Only websites and built-in pages reopen");
+            // Pinned tabs: written as "pin <address>", loaded first; a file without any pin line (older builds) loads unchanged.
+            const std::vector<port::SavedTab> to_save = {{"https://a.example/", false}, {"https://b.example/", true},
+                                                         {"https://c.example/", false}, {"https://d.example/", true}};
+            port::save_open_session(c, to_save, root);
+            const auto sess = port::load_open_session(c, root);
+            CHECK(sess.size() == 4 && sess[0].url == "https://b.example/" && sess[0].pinned && sess[1].url == "https://d.example/" &&
+                      sess[1].pinned && sess[2].url == "https://a.example/" && !sess[2].pinned && !sess[3].pinned,
+                  "Pinned tabs are saved with a flag and come back first");
+            CHECK(port::load_open_tabs(c, root).size() == 4, "The plain address list still lists every tab");
+            {
+                std::ofstream old_file(port::open_tabs_path(root), std::ios::binary | std::ios::trunc);
+                old_file << "https://old.example/1\nhttps://old.example/2\n";
+            }
+            const auto legacy = port::load_open_session(c, root);
+            CHECK(legacy.size() == 2 && !legacy[0].pinned && !legacy[1].pinned && legacy[1].url == "https://old.example/2",
+                  "A session file from before pinned tabs loads with no pinned tab");
             c.tor_whole_browser = true;
             CHECK(port::load_open_tabs(c, root).empty(), "Nothing reopens while Tor covers the whole browser");
             CHECK(port::opens_page({"https://a.example/", "horeyeus://ai/"}, "horeyeus://ai") &&
@@ -599,6 +615,37 @@ int main(int argc, char** argv) {
             CHECK(full.tab == 36 && full.active == 96, "Tabs stop at the smallest size");
             CHECK(ch::tab_fit(0, 1000, 2, 36, 220, 96).tab == 220 && ch::tab_fit(1, 10, 2, 36, 220, 96).active == 96,
                   "No tabs and a tiny strip are safe");
+            // Pinned tabs: group order, drop slots, width share, close rules.
+            const std::vector<bool> pf{true, true, false, false, false};  // two pinned, three others
+            CHECK(ch::pinned_count(pf) == 2 && ch::pin_slot(pf, 3) == 2 && ch::pin_slot(pf, 1) == 1 && ch::pin_slot(pf, 0) == 1,
+                  "Pinning goes to the end of the pinned group, unpinning to the start of the others");
+            const auto g_pinned = ch::group_range(pf, 0), g_other = ch::group_range(pf, 3);
+            CHECK(g_pinned.first == 0 && g_pinned.second == 1 && g_other.first == 2 && g_other.second == 4,
+                  "Each tab may move only inside its own group");
+            CHECK(ch::clamp_drop_slot(pf, 4, 0) == 2 && ch::clamp_drop_slot(pf, 2, 1) == 2 && ch::clamp_drop_slot(pf, 3, 99) == 4,
+                  "An unpinned tab dropped among the pinned ones lands right behind them");
+            const std::vector<bool> none2, unpinned2{false, false};
+            CHECK(ch::clamp_drop_slot(pf, 0, 4) == 1 && ch::clamp_drop_slot(pf, 1, 0) == 0 && ch::clamp_drop_slot(none2, 0, 7) == 7 &&
+                      ch::clamp_drop_slot(unpinned2, 1, 0) == 0,
+                  "A pinned tab cannot leave the pinned group; with no pinned tabs nothing changes");
+            CHECK(ch::new_tab_slot(pf, 0) == 2 && ch::new_tab_slot(pf, 5) == 5 && ch::new_tab_slot(none2, 0) == 0,
+                  "New tabs open after the pinned group");
+            const ch::TabFit plain = ch::tab_fit(6, 1000 - 2 * (40 + 2), 2, 36, 220, 96);  // the two pinned tabs and their gaps come off first
+            const ch::TabFit shared = ch::tab_fit_pinned(8, 2, 1000, 2, 40, 36, 220, 96);
+            CHECK(shared.tab == plain.tab && shared.active == plain.active,
+                  "Two pinned tabs are taken out of the share: the other six get what is left");
+            CHECK(ch::tab_fit_pinned(3, 3, 1000, 2, 40, 36, 220, 96).tab == 220 && ch::tab_fit_pinned(4, 9, 1000, 2, 40, 36, 220, 96).tab == 220 &&
+                      ch::tab_fit_pinned(5, 0, 700, 2, 40, 36, 220, 96).tab == ch::tab_fit(5, 700, 2, 36, 220, 96).tab,
+                  "All-pinned and no-pinned strips are safe");
+            const std::vector<bool> all_pinned{true, true}, none;
+            CHECK(ch::next_unpinned(pf, 0) == 2 && ch::next_unpinned(pf, 4) == 2 && ch::next_unpinned(pf, 2) == 3 &&
+                      !ch::next_unpinned(all_pinned, 0) && !ch::next_unpinned(none, 0),
+                  "Ctrl+W on a pinned tab goes to the next unpinned one, or nowhere");
+            const std::vector<bool> mixed{false, true, false, true, false};
+            const std::vector<std::size_t> o04{0, 4}, r24{2, 4}, o024{0, 2, 4};
+            CHECK(ch::close_others_slots(mixed, 2) == o04 && ch::close_right_slots(mixed, 0) == r24 &&
+                      ch::close_right_slots(mixed, 4).empty() && ch::close_others_slots(mixed, 1) == o024,
+                  "Close other tabs / to the right never include pinned tabs");
             CHECK(ch::tab_min_width("tiny", m) < ch::tab_min_width("small", m) &&
                       ch::tab_min_width("small", m) < ch::tab_min_width("readable", m) && ch::tab_min_width("readable", m) == m.tab_min,
                   "Smallest tab size: three steps");
@@ -845,6 +892,9 @@ int main(int argc, char** argv) {
             kb::Keymap km2; km2.parse(km.serialize());
             CHECK(km2.combos("new_tab") == km.combos("new_tab") && km2.match(true, false, false, false, "t") == "find",
                   "Keymap round-trips through keybinds.ini");
+            CHECK(kb::find_action("pin_tab") && kb::Keymap().combos("pin_tab").size() == 1 && kb::Keymap().combos("pin_tab")[0] == "ctrl+shift+p" &&
+                      kb::Keymap().match(true, false, true, false, "p") == "pin_tab",
+                  "Pin or unpin tab is bound to Ctrl+Shift+P");
             km2.reset_all();
             CHECK(km2.match(true, false, false, false, "t") == "new_tab", "reset_all restores defaults");
         }
@@ -2191,7 +2241,7 @@ int main(int argc, char** argv) {
         }
         CHECK(all_ok, "every embedded toolbar icon path parses inside the 24x24 grid");
         CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && horeyeus::gtk_icons::find("puzzle") &&
-              horeyeus::gtk_icons::find("volume-2") && horeyeus::gtk_icons::find("volume-x") && !horeyeus::gtk_icons::find("nope"),
+              horeyeus::gtk_icons::find("volume-2") && horeyeus::gtk_icons::find("pin") && horeyeus::gtk_icons::find("volume-x") && !horeyeus::gtk_icons::find("nope"),
               "icon table lookup by name");
     }
 
