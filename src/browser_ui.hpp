@@ -43,6 +43,8 @@ struct BrowserTab {
     GtkWidget* tab_box = nullptr;
     GtkWidget* tab_btn = nullptr;
     GtkWidget* tab_label = nullptr;
+    GtkWidget* mute_btn = nullptr;   // speaker icon; shown while the tab plays audio or is muted
+    GtkWidget* mute_icon = nullptr;
     GtkWidget* close_btn = nullptr;
 
     WebKitUserContentManager* content_manager = nullptr;
@@ -109,6 +111,7 @@ public:
     void share_current_url();
     void toggle_save_current_site();
     void toggle_mute_current_tab();
+    void toggle_mute_tab(BrowserTab* tab);
     void duplicate_current_tab();
     void toggle_reader_mode();
     void print_current_page();
@@ -202,6 +205,7 @@ private:
     void build_window();
     void update_tab_styles();
     void update_tab_label(BrowserTab* tab);
+    void update_tab_audio(BrowserTab* tab);
     void update_nav_buttons();
     void update_security_badge();
     void render_privacy_panel();
