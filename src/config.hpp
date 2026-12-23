@@ -194,6 +194,20 @@ struct UserConfig {
     std::string page_font = "default";  // default | system | serif | mono | rounded
     int page_text_size = 100;           // percent, 80 to 150
     bool page_animations = true;
+    // Tabs on Linux: they shrink with the window
+    std::string tab_min_size = "tiny";       // tiny | small | readable: how far tabs shrink before the strip scrolls
+    std::string tab_close_button = "hover";  // hover | always | active: which tabs show the close button
+    bool set_tab_min_size(const std::string& v) {
+        if (v != "tiny" && v != "small" && v != "readable") return false;
+        tab_min_size = v;
+        return true;
+    }
+    bool set_tab_close_button(const std::string& v) {
+        if (v != "hover" && v != "always" && v != "active") return false;
+        tab_close_button = v;
+        return true;
+    }
+
     // Startup and tabs
     bool restore_tabs = false;          // reopen last session's tabs (never Tor or isolated tabs)
     std::string new_tab_page = "home";  // home | blank | homepage
@@ -770,6 +784,10 @@ struct UserConfig {
                 web_suggestions_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "linux_window_buttons") {
                 linux_window_buttons = (v == "1" || v == "true" || v == "on");
+            } else if (k == "tab_min_size") {
+                set_tab_min_size(v);
+            } else if (k == "tab_close_button") {
+                set_tab_close_button(v);
             } else if (k == "auto_update_enabled") {
                 auto_update_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "update_manifest_url" && !v.empty()) {
@@ -839,6 +857,8 @@ struct UserConfig {
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
+            << "tab_min_size=" << tab_min_size << "\n"
+            << "tab_close_button=" << tab_close_button << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
@@ -914,6 +934,8 @@ struct UserConfig {
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
+            << "tab_min_size=" << tab_min_size << "\n"
+            << "tab_close_button=" << tab_close_button << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
