@@ -223,5 +223,16 @@ symbols =
         ("BrowserApp::on_leave_fullscreen", "Page left fullscreen: restores the browser chrome."),
         ("BrowserApp::on_load_failed", "Handles failed loads: go:// retry, Tor blocked page, or a themed 'Page failed to load' error page."),
         ("BrowserApp::on_horeyeus_scheme", "Serves horeyeus:// pages (home, settings, market, history, act, passwords, __api, logo) to WebKit.")
+      , ("HiddenJob", "State of one invisible page load for the AI companion: lock, result or error, offscreen view.")
+      , ("hidden_find", "Looks up a running hidden-page job by the id stored on its view; null when it already ended.")
+      , ("hidden_finish", "Ends a hidden-page job once: stores the result, frees the view and wakes the waiting agent thread.")
+      , ("hidden_start", "Starts a private offscreen WebKit view on the page, then reads its text or a screenshot.")
+      , ("BrowserApp::on_ai_btn_clicked", "Toolbar AI button handler: opens or focuses the AI companion page.")
+      , ("BrowserApp::open_ai_page", "Remembers the current web page, then focuses the horeyeus://ai tab or opens one.")
+      , ("BrowserApp::apply_ai_settings", "Tells the AI bridge to reload its settings after they change.")
+      , ("BrowserApp::push_ai_status", "Runs the AI bridge's status script inside a tab so the AI page shows the current state.")
+      , ("BrowserApp::handle_ai_message", "Hands a checked AI page message to the AI bridge and runs the script it returns in that tab.")
+      , ("BrowserApp::on_window_bar_press", "Press on the undecorated window: edge resize, title-row move, or maximize on double-click.")
+      , ("BrowserApp::suggest_animated", "True when both the suggestion-animation setting and the general animation setting are on.")
       ])
     ]

@@ -64,6 +64,7 @@ symbols =
       , ("home_background_css", "Start page background: the chosen colour or the saved picture.")
       , ("home_extensions_card_html", "Extensions card of the reskin start pages: switch and buttons per extension, escaped.")
       , ("home_extensions_script", "Script for the Extensions card: toggle an extension or run one of its actions.")
+      , ("home_web_suggest_reply_js", "Script that gives the start page the web suggestions for the text it asked about.")
       ])
   , ("src/builtin_extra_pages.hpp",
       [ ("extra_html_escape", "Escapes & < > \" ' for HTML; local copy used by the extra pages.")
@@ -76,6 +77,7 @@ symbols =
       , ("build_passkeys_page_html", "The horeyeus://passkeys/ page listing passkeys with delete via the privileged bridge.")
       , ("build_passwords_page_html", "The horeyeus://passwords/ vault page; passwords are never written into the page.")
       , ("build_unavailable_page_html", "Page saying a feature (passwords, passkeys) is not available on this system yet, with links back.")
+      , ("build_ai_page_html", "The horeyeus://ai/ page: AI chat, onboarding and settings, all state pushed from native code.")
       ])
   , ("src/page_style.hpp",
       [ ("page_font_stack", "CSS font-family list: Inter with Cantarell, Noto Sans, DejaVu Sans and system fallbacks.")
