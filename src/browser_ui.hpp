@@ -250,6 +250,33 @@ private:
     void switcher_move(int delta);
     void switcher_refresh_card(BrowserTab* tab);
     GtkWidget* switcher_win_ = nullptr;
+    // Quick find palette (Ctrl+K, command_palette.hpp): a centred popover over the page area with one entry and
+    // one result list for tabs, actions, bookmarks, history pages and a web search.
+    enum class PaletteKind { Tab, Action, Bookmark, History, Web };
+    struct PaletteRow {
+        PaletteKind kind = PaletteKind::Action;
+        std::string label;    // title shown
+        std::string detail;   // address shown muted (tabs, bookmarks, history), also what gets opened
+        std::string shortcut; // current shortcut of an action, "" = none
+        std::string icon;     // gtk_icons name
+        std::string action;   // keybinds action id ("" = use fn)
+        BrowserTab* tab = nullptr;
+        std::function<void()> fn;
+    };
+    void toggle_palette();
+    bool palette_open() const;
+    void close_palette(bool instant = false);
+    void palette_refill();
+    void palette_select(int index);
+    void palette_run(size_t index, bool new_tab);
+    bool palette_key(guint keyval, guint state);
+    GtkWidget* palette_pop_ = nullptr;
+    GtkWidget* palette_entry_ = nullptr;
+    GtkWidget* palette_hint_ = nullptr;
+    GtkWidget* palette_scroll_ = nullptr;
+    GtkWidget* palette_list_ = nullptr;
+    std::vector<PaletteRow> palette_rows_;
+    int palette_sel_ = 0;
     std::vector<std::pair<BrowserTab*, GtkWidget*>> switcher_cards_;  // tab -> card button
     std::vector<GtkWidget*> switcher_images_;
     size_t switcher_index_ = 0;

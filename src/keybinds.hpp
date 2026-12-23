@@ -39,6 +39,7 @@ inline const std::vector<Action>& actions() {
         {"back", "Back", {"alt+left"}},
         {"forward", "Forward", {"alt+right"}},
         {"find", "Find in page", {"ctrl+f"}},
+        {"palette", "Quick find (tabs, actions, bookmarks, history)", {"ctrl+k", "ctrl+shift+a"}},
         {"bookmark", "Bookmark page", {"ctrl+d"}},
         {"downloads", "Downloads", {"ctrl+j"}},
         {"history", "History", {"ctrl+h"}},

@@ -2,6 +2,7 @@
 // Holds tabs, toolbar, menus, tab drag, privacy panel, the page message bridge and the horeyeus:// built-in pages.
 #include <csignal>
 #include "go_native_linux.hpp"
+#include "command_palette.hpp"
 #include "history_suggest.hpp"
 #include "web_suggest.hpp"
 #include "navigation.hpp"
@@ -44,9 +45,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/wait.h>
@@ -316,6 +319,13 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".suggest-row .icon-sm { color: " << muted << "; }\n"
         << ".suggest-row.suggest-sel { background-color: " << card << "; }\n"
         << ".suggest-row.suggest-sel .icon-sm { color: " << accent << "; }\n"
+        // Quick find palette (Ctrl+K): the same popover and rows, plus its own entry and the hint line under it.
+        << "popover.palette-popover { padding: " << px(10) << "px; }\n"
+        << ".palette-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent
+        << "; border: 1px solid " << border << "; border-radius: " << px(10) << "px; padding: " << px(8) << "px " << px(12)
+        << "px; min-height: " << px(30) << "px; font-size: " << px(15) << "px; }\n"
+        << ".palette-entry:focus { border-color: " << accent << "; box-shadow: inset 0px 0px 0px 1px " << accent << "; }\n"
+        << ".palette-hint { color: " << muted << "; font-size: " << px(12) << "px; padding: " << px(2) << "px " << px(4) << "px; }\n"
         << ".menu-row switch { min-height: " << px(20) << "px; min-width: " << px(36) << "px; border-radius: 999px; background-color: " << border << "; border: 1px solid " << border << "; }\n"
         << ".menu-row switch:checked { background-color: " << fg << "; border-color: " << fg << "; }\n"
         << ".menu-row switch slider { background-color: " << bg << "; border-radius: 999px; min-width: " << px(16) << "px; min-height: " << px(16) << "px; margin: 1px; border: none; }\n"
@@ -1848,6 +1858,16 @@ void BrowserApp::open_extensions_popover() {
 
 namespace {
 
+// Runs `fn` on the next idle turn of the main loop, unless the app is gone by then. Used where a popover must be
+// closed before the action it started (so focus and grabs have settled).
+void defer_ui(std::function<void()> fn) {
+    g_idle_add(+[](gpointer d) -> gboolean {
+        std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(d));
+        if (app_alive_flag() && app_alive_flag()->load()) (*f)();
+        return 0;
+    }, new std::function<void()>(std::move(fn)));
+}
+
 // Menu entry fields travel inside MenuEntry::label (the header is shared and stays untouched):
 // "label \x1f shortcut-or-value \x1f icon \x1f kind", kind = "" plain row, "s" on/off switch, "c" check mark.
 std::string menu_entry(const std::string& label, const std::string& key = "", const char* icon = "", const char* kind = "") {
@@ -1921,6 +1941,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     const bool is_reader = current_tab_ && current_tab_->reader_mode;
     add(menu_entry("Reader mode", "", "book-open", "s"), is_reader, [this]() { toggle_reader_mode(); });
     add(menu_entry("Find in page", key("find"), "search"), false, [this]() { open_find_bar(); });
+    add(menu_entry("Quick find", key("palette"), "search"), false, [this]() { defer_ui([this]() { toggle_palette(); }); });
     add(menu_entry("Full screen", "F11"), false, [this]() { toggle_browser_fullscreen(); });
     add(menu_entry("Zoom in", key("zoom_in"), "zoom-in"), false, [this]() { adjust_zoom(0.1, false); });
     add(menu_entry("Zoom out", key("zoom_out")), false, [this]() { adjust_zoom(-0.1, false); });
@@ -5262,6 +5283,13 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
         return 1;
     }
 
+    // Quick find open: it owns the keyboard. Its own keys are handled, everything else goes to its entry and no
+    // browser shortcut fires underneath.
+    if (app->palette_open()) {
+        app->tap_pending_.clear();
+        return app->palette_key(keyval, state) ? 1 : 0;
+    }
+
     if (app->switcher_win_) {
         if (keyval == GDK_KEY_Escape) { app->close_tab_switcher(false); return 1; }
         if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) { app->close_tab_switcher(true); return 1; }
@@ -5320,6 +5348,7 @@ gboolean BrowserApp::on_window_key_release(GtkWidget*, GdkEvent* event, gpointer
     gdk_event_get_keyval(event, &keyval);
     const gchar* raw_name = gdk_keyval_name(keyval);
     const std::string key_name = keybinds::key_from_display(raw_name ? raw_name : "");
+    if (app->palette_open()) { app->tap_pending_.clear(); return 0; }
     if (app->tap_pending_.empty() || key_name != app->tap_pending_) { app->tap_pending_.clear(); return 0; }
     const guint held_ms = gdk_event_get_time(event) - app->tap_time_;
     app->tap_pending_.clear();
@@ -5349,6 +5378,7 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "back") { if (wv) { go_step_view_ = wv; webkit_web_view_go_back(wv); } }
     else if (id == "forward") { if (wv) { go_step_view_ = wv; webkit_web_view_go_forward(wv); } }
     else if (id == "find") open_find_bar();
+    else if (id == "palette") toggle_palette();
     else if (id == "bookmark") toggle_bookmark_current_page();
     else if (id == "downloads") open_downloads_page();
     else if (id == "history") open_history_page();
@@ -6025,6 +6055,420 @@ gboolean BrowserApp::on_url_key_press(GtkWidget*, GdkEvent* event, gpointer data
 gboolean BrowserApp::on_url_focus_out(GtkWidget*, GdkEvent*, gpointer data) {
     static_cast<BrowserApp*>(data)->url_suggest_hide();
     return 0;
+}
+
+// ==================== QUICK FIND PALETTE (Ctrl+K) ====================
+// One entry, one list: open tabs, browser actions, bookmarks, visited pages and a web search. The matching and
+// ranking is command_palette.hpp (no GTK, unit-tested); this part builds the rows and the popover. The popover is
+// modal, so a click outside closes it and the keyboard stays in the entry (on_window_key_press hands every key to
+// palette_key first and starts no browser shortcut while it is open).
+
+namespace {
+
+// Icon of a browser action in the palette; unknown ids get the generic "terminal" glyph.
+const char* palette_action_icon(const std::string& id) {
+    static const std::map<std::string, const char*> icons = {
+        {"tab_switcher", "layout-grid"}, {"new_tab", "plus"}, {"new_iso_tab", "shield"}, {"new_tor_tab", "globe"},
+        {"reopen_tab", "rotate-cw"}, {"close_tab", "x"}, {"next_tab", "arrow-right"}, {"prev_tab", "arrow-left"},
+        {"focus_url", "search"}, {"reload", "rotate-cw"}, {"back", "arrow-left"}, {"forward", "arrow-right"},
+        {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"history", "clock"},
+        {"mute", "volume-x"}, {"print", "printer"}, {"settings", "sliders"}, {"menu", "ellipsis-vertical"},
+        {"split", "layout-grid"}, {"zoom_in", "zoom-in"}, {"zoom_out", "zoom-in"}, {"zoom_reset", "zoom-in"},
+        {"fullscreen", "layout-grid"}, {"devtools", "terminal"}};
+    auto it = icons.find(id);
+    return it == icons.end() ? "terminal" : it->second;
+}
+
+// The website icon of a tab at 18px, or nullptr when the tab has none (the caller then uses the globe).
+GtkWidget* palette_favicon(const BrowserTab* tab, GtkWidget* scale_ref) {
+    if (!tab || !tab->web_view || tab->icon_host.empty()) return nullptr;
+    cairo_surface_t* src = webkit_web_view_get_favicon(tab->web_view);  // WebKit's: never destroyed here
+    const int w = src ? cairo_image_surface_get_width(src) : 0, h = src ? cairo_image_surface_get_height(src) : 0;
+    if (w <= 0 || h <= 0) return nullptr;
+    const int factor = std::max(1, static_cast<int>(gtk_widget_get_scale_factor(scale_ref)));
+    const int side = 18 * factor;
+    const double k = static_cast<double>(side) / std::max(w, h);
+    cairo_surface_t* out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, side, side);
+    cairo_t* cr = cairo_create(out);
+    cairo_translate(cr, (side - w * k) / 2.0, (side - h * k) / 2.0);
+    cairo_scale(cr, k, k);
+    cairo_set_source_surface(cr, src, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_set_device_scale(out, factor, factor);
+    GtkWidget* image = gtk_image_new();
+    gtk_image_set_from_surface(reinterpret_cast<GtkImage*>(image), out);
+    cairo_surface_destroy(out);
+    return image;
+}
+
+// Address as shown in the list: no scheme, no "www.", no trailing slash (same as the address-bar suggestions).
+std::string palette_pretty_url(const std::string& url) {
+    if (!is_history_web_url(url)) return url;
+    std::string t = suggest_url_key(url);
+    if (!t.empty() && t.back() == '/') t.pop_back();
+    return t.empty() ? url : t;
+}
+
+}  // namespace
+
+bool BrowserApp::palette_open() const { return palette_pop_ && gtk_widget_is_visible(palette_pop_); }
+
+void BrowserApp::toggle_palette() {
+    if (palette_open()) { close_palette(); return; }
+    if (!content_row_ || !window_) return;
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    if (!palette_pop_) {
+        palette_pop_ = gtk_popover_new(content_row_);
+        auto* pop = reinterpret_cast<GtkPopover*>(palette_pop_);
+        GtkStyleContext* pctx = gtk_widget_get_style_context(palette_pop_);
+        gtk_style_context_add_class(pctx, "menu-popover");
+        gtk_style_context_add_class(pctx, "palette-popover");
+        gtk_popover_set_position(pop, GTK_POS_BOTTOM);  // modal on purpose: a click outside closes it
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(palette_pop_), box);
+        palette_entry_ = gtk_entry_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(palette_entry_), "palette-entry");
+        gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(palette_entry_), "Find tabs, actions, bookmarks and history");
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), palette_entry_, 0, 0, 0);
+        palette_hint_ = gtk_label_new("Prefix:  > actions    @ tabs    * bookmarks    # history");
+        gtk_style_context_add_class(gtk_widget_get_style_context(palette_hint_), "palette-hint");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(palette_hint_), 0.0f);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), palette_hint_, 0, 0, 0);
+        palette_scroll_ = gtk_scrolled_window_new(nullptr, nullptr);
+        gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_propagate_natural_height(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_), 1);
+        palette_list_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(palette_scroll_), palette_list_);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), palette_scroll_, 1, 1, 0);
+        horeyeus_signal_connect(palette_entry_, "changed", reinterpret_cast<GCallback>(+[](GtkEditable*, gpointer d) {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            static_cast<BrowserApp*>(d)->palette_refill();
+        }), this);
+        horeyeus_signal_connect(palette_entry_, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+            guint keyval = 0, state = 0;
+            gdk_event_get_keyval(ev, &keyval);
+            gdk_event_get_state(ev, &state);
+            return static_cast<BrowserApp*>(d)->palette_key(keyval, state) ? 1 : 0;
+        }), this);
+        gtk_widget_show_all(box);
+        gtk_widget_set_no_show_all(palette_hint_, 1);
+    }
+    // Size: about 640px (times the interface scale), never wider than the window minus 32px.
+    GtkAllocation area{};
+    gtk_widget_get_allocation(content_row_, &area);
+    const gint width = std::max<gint>(240, std::min<gint>(static_cast<gint>(std::lround(640 * sc)), area.width - 32));
+    gtk_widget_set_size_request(palette_entry_, width, -1);
+    gtk_scrolled_window_set_min_content_width(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_), width);
+    gtk_scrolled_window_set_max_content_width(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_), width);
+    // Nine rows are visible, more scroll (row = 36px minimum height plus the 2px gap).
+    gtk_scrolled_window_set_max_content_height(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_),
+                                               9 * (static_cast<gint>(std::lround(36 * sc)) + 2));
+    gtk_widget_set_size_request(palette_list_, width, -1);
+    const GtkAllocation at{std::max(0, area.width / 2), static_cast<int>(std::lround(14 * sc)), 1, 1};
+    gtk_popover_set_pointing_to(reinterpret_cast<GtkPopover*>(palette_pop_), &at);
+    gtk_entry_set_text(reinterpret_cast<GtkEntry*>(palette_entry_), "");
+    palette_refill();
+    if (animations_enabled()) gtk_popover_popup(reinterpret_cast<GtkPopover*>(palette_pop_));
+    else gtk_widget_show(palette_pop_);
+    gtk_widget_grab_focus(palette_entry_);
+}
+
+void BrowserApp::close_palette(bool instant) {
+    if (!palette_open()) return;
+    if (animations_enabled() && !instant) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(palette_pop_));
+    else gtk_widget_hide(palette_pop_);
+}
+
+void BrowserApp::palette_refill() {
+    if (!palette_list_ || !palette_entry_) return;
+    const gchar* raw = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(palette_entry_));
+    const palette::Query q = palette::parse_query(raw ? raw : "");
+    using palette::Filter;
+    const bool all = q.filter == Filter::All;
+
+    std::vector<PaletteRow> cand;
+    std::vector<palette::Item> items;
+    auto add = [&](PaletteRow r, int floor = 0) {
+        items.push_back({r.label, r.detail, floor});
+        cand.push_back(std::move(r));
+    };
+
+    // 1. Open tabs (source order = tab order).
+    if (all || q.filter == Filter::Tabs) {
+        for (const auto& t : tabs_) {
+            PaletteRow r;
+            r.kind = PaletteKind::Tab;
+            r.tab = t.get();
+            r.label = !t->custom_title.empty() ? t->custom_title : !t->title.empty() ? t->title : t->uri;
+            r.detail = t->uri;
+            r.icon = "globe";
+            add(std::move(r));
+        }
+    }
+
+    // 2. Actions: the rebindable ones from keybinds.hpp (through run_action, the keybind dispatcher) and menu
+    // entries without a shortcut. Most useful first, so an empty query shows those after the tabs.
+    if (all || q.filter == Filter::Actions) {
+        auto key_of = [&](const std::string& id) {
+            const auto list = keymap_.combos(id);
+            return list.empty() ? std::string() : keybinds::display(list.front());
+        };
+        auto bound = [&](const std::string& id) {
+            const keybinds::Action* a = keybinds::find_action(id);
+            if (!a) return;
+            PaletteRow r;
+            r.kind = PaletteKind::Action;
+            r.label = a->label;
+            r.shortcut = key_of(id);
+            r.icon = palette_action_icon(id);
+            r.action = id;
+            add(std::move(r));
+        };
+        auto extra = [&](const std::string& label, const char* icon, std::function<void()> fn) {
+            PaletteRow r;
+            r.kind = PaletteKind::Action;
+            r.label = label;
+            r.icon = icon;
+            r.fn = std::move(fn);
+            add(std::move(r));
+        };
+        static const char* kFirst[] = {"new_tab", "new_iso_tab", "reopen_tab", "bookmark", "history", "downloads", "settings",
+                                       "find", "focus_url", "tab_switcher"};
+        for (const char* id : kFirst) bound(id);
+        extra("Bookmarks page", "bookmark", [this]() { open_tab("horeyeus://bookmarks/", true); });
+        extra("Notes", "file-text", [this]() { open_tab("horeyeus://notes/", true); });
+        extra("Reader mode", "book-open", [this]() { toggle_reader_mode(); });
+        extra("Extensions", "layout-grid", [this]() { open_tab("horeyeus://extensions/", true); });
+        if (config_.password_manager_enabled) extra("Passwords", "lock", [this]() { open_tab("horeyeus://passwords/", true); });
+        extra("Clear browsing data", "trash", [this]() { open_settings("privacy"); });
+        for (const auto& a : keybinds::actions()) {
+            const std::string id = a.id;
+            if (id == "palette") continue;  // this very window
+            if (std::find(std::begin(kFirst), std::end(kFirst), id) != std::end(kFirst)) continue;
+            bound(id);
+        }
+        extra("Duplicate tab", "copy", [this]() { duplicate_current_tab(); });
+        extra("Share page", "share", [this]() { share_current_url(); });
+        extra("Prowseir AI", "sparkles", [this]() { open_ai_page(); });
+        extra("Passkeys", "key", [this]() { open_tab("horeyeus://passkeys/", true); });
+        extra("Open PDF", "file-text", [this]() { open_pdf_dialog(); });
+        extra("Check for updates", "rotate-cw", [this]() { check_for_updates_now(); });
+    }
+
+    // 3. Bookmarks and visited pages: the same sources and ranking the address bar uses (suggest_combined over
+    // privacy_.history() and the bookmarks), so the existing privacy rules apply unchanged.
+    const bool want_marks = all || q.filter == Filter::Bookmarks;
+    const bool want_pages = all || q.filter == Filter::History;
+    if (want_marks || want_pages) {
+        if (q.text.empty()) {
+            // Only reachable with a prefix: show the newest entries.
+            std::unordered_set<std::string> seen;
+            if (want_marks && !all) {
+                const auto& marks = bookmarks_.page_bookmarks();
+                for (size_t i = marks.size(); i-- > 0 && cand.size() < palette::kMaxResults;) {
+                    if (!is_history_web_url(marks[i].url) || !seen.insert(marks[i].url).second) continue;
+                    PaletteRow r;
+                    r.kind = PaletteKind::Bookmark;
+                    r.label = marks[i].title.empty() ? palette_pretty_url(marks[i].url) : marks[i].title;
+                    r.detail = marks[i].url;
+                    r.icon = "star";
+                    add(std::move(r));
+                }
+            }
+            if (want_pages && !all) {
+                const auto& hist = privacy_.history();
+                for (size_t i = hist.size(); i-- > 0 && cand.size() < palette::kMaxResults;) {
+                    if (!is_history_web_url(hist[i]) || !search_query_from_url(hist[i]).empty() || !seen.insert(hist[i]).second) continue;
+                    PaletteRow r;
+                    r.kind = PaletteKind::History;
+                    r.label = palette_pretty_url(hist[i]);
+                    r.detail = hist[i];
+                    r.icon = "clock";
+                    add(std::move(r));
+                }
+            }
+        } else {
+            std::vector<SuggestBookmark> marks;
+            for (const auto& b : bookmarks_.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
+            for (const Suggestion& s : suggest_combined(privacy_.history(), marks, q.text, all ? 16 : 40)) {
+                PaletteRow r;
+                if (s.kind == SuggestKind::Bookmark && want_marks) {
+                    r.kind = PaletteKind::Bookmark;
+                    r.label = is_history_web_url(s.label) ? palette_pretty_url(s.label) : s.label;
+                    r.icon = "star";
+                } else if (s.kind == SuggestKind::Page && want_pages) {
+                    r.kind = PaletteKind::History;
+                    r.label = palette_pretty_url(s.value);
+                    r.icon = "clock";
+                } else {
+                    continue;  // past searches and recommended searches are not pages
+                }
+                r.detail = s.value;
+                add(std::move(r), 300);  // already ranked by the address-bar rules: keep it listed
+            }
+        }
+    }
+
+    std::vector<PaletteRow> rows;
+    for (size_t i : palette::rank(items, q.text)) rows.push_back(cand[i]);
+    // 4. The last row always searches the web with what was typed (same path as the address bar).
+    if (all && !q.text.empty()) {
+        PaletteRow r;
+        r.kind = PaletteKind::Web;
+        r.label = "Search the web for \"" + q.text + "\"";
+        r.detail = q.text;
+        r.icon = "search";
+        rows.push_back(std::move(r));
+    }
+
+    // Rebuild the list widgets.
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(palette_list_));
+    for (GList* l = kids; l; l = l->next) gtk_widget_destroy(static_cast<GtkWidget*>(l->data));
+    g_list_free(kids);
+    palette_rows_ = std::move(rows);
+    palette_sel_ = 0;
+    gtk_widget_set_visible(palette_hint_, !raw || !*raw);  // the prefix hint only while nothing is typed
+
+    struct Pick { BrowserApp* app; size_t index; };
+    for (size_t i = 0; i < palette_rows_.size(); ++i) {
+        const PaletteRow& r = palette_rows_[i];
+        GtkWidget* b = gtk_button_new();
+        gtk_widget_set_can_focus(b, 0);  // a click must not pull the keyboard out of the entry
+        gtk_widget_set_focus_on_click(b, 0);
+        GtkStyleContext* bctx = gtk_widget_get_style_context(b);
+        gtk_style_context_add_class(bctx, "menu-row");
+        gtk_style_context_add_class(bctx, "suggest-row");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget* ic = r.kind == PaletteKind::Tab ? palette_favicon(r.tab, window_) : nullptr;
+        if (ic) gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+        else {
+            ic = gtk_icons::make(r.icon.c_str(), false, 18);
+            gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+        }
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), ic, 0, 0, 0);
+        GtkWidget* lbl = gtk_label_new(r.label.c_str());
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);  // end
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 10);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+        const char* kind = r.kind == PaletteKind::Tab ? "Tab" : r.kind == PaletteKind::Action ? "Action"
+                           : r.kind == PaletteKind::Bookmark ? "Bookmark" : r.kind == PaletteKind::History ? "History" : "Web";
+        GtkWidget* kl = gtk_label_new(kind);
+        gtk_style_context_add_class(gtk_widget_get_style_context(kl), "menu-key");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(kl), 1.0f);
+        gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), kl, 0, 0, 0);
+        if (!r.shortcut.empty()) {
+            GtkWidget* sl = gtk_label_new(r.shortcut.c_str());
+            gtk_style_context_add_class(gtk_widget_get_style_context(sl), "menu-key");
+            gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), sl, 0, 0, 8);
+        } else if (r.kind == PaletteKind::Tab || r.kind == PaletteKind::Bookmark) {
+            // The address, muted, between the title and the kind.
+            GtkWidget* ul = gtk_label_new(palette_pretty_url(r.detail).c_str());
+            gtk_style_context_add_class(gtk_widget_get_style_context(ul), "menu-key");
+            gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(ul), 3);
+            gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(ul), 28);
+            gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), ul, 0, 0, 8);
+        }
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            auto* p = static_cast<Pick*>(d);
+            p->app->palette_run(p->index, false);
+        }), new Pick{this, i}, +[](gpointer d, void*) { delete static_cast<Pick*>(d); }, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(palette_list_), b, 0, 1, 0);
+    }
+    if (palette_rows_.empty()) {
+        GtkWidget* none = gtk_label_new("No matches");
+        gtk_style_context_add_class(gtk_widget_get_style_context(none), "palette-hint");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(none), 0.0f);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(palette_list_), none, 0, 0, 0);
+    }
+    gtk_widget_show_all(palette_list_);
+    palette_select(0);
+}
+
+// Highlights row `index` and scrolls it into view.
+void BrowserApp::palette_select(int index) {
+    if (!palette_list_) return;
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(palette_list_));
+    int i = 0;
+    GtkWidget* sel = nullptr;
+    for (GList* l = kids; l; l = l->next, ++i) {
+        GtkWidget* w = static_cast<GtkWidget*>(l->data);
+        GtkStyleContext* ctx = gtk_widget_get_style_context(w);
+        if (i == index && !palette_rows_.empty()) { gtk_style_context_add_class(ctx, "suggest-sel"); sel = w; }
+        else gtk_style_context_remove_class(ctx, "suggest-sel");
+    }
+    g_list_free(kids);
+    palette_sel_ = index;
+    if (!sel || !palette_scroll_) return;
+    GtkAllocation a{};
+    gtk_widget_get_allocation(sel, &a);
+    GtkAdjustment* adj = gtk_scrolled_window_get_vadjustment(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_));
+    if (!adj || a.height <= 1) return;  // not laid out yet: the first row is on top anyway
+    const double top = gtk_adjustment_get_value(adj), page = gtk_adjustment_get_page_size(adj);
+    if (a.y < top) gtk_adjustment_set_value(adj, a.y);
+    else if (a.y + a.height > top + page) gtk_adjustment_set_value(adj, a.y + a.height - page);
+}
+
+// Runs a row: the popover closes first, then the action starts on the next idle turn so focus is settled.
+void BrowserApp::palette_run(size_t index, bool new_tab) {
+    if (index >= palette_rows_.size()) return;
+    const PaletteRow r = palette_rows_[index];  // copy: the list is rebuilt when the popover is reused
+    close_palette(true);
+    defer_ui([this, r, new_tab]() {
+        switch (r.kind) {
+            case PaletteKind::Tab:
+                if (tab_alive(r.tab)) select_tab(r.tab);
+                break;
+            case PaletteKind::Action:
+                if (!r.action.empty()) run_action(r.action);
+                else if (r.fn) r.fn();
+                break;
+            case PaletteKind::Bookmark:
+            case PaletteKind::History:
+                if (new_tab) open_tab(r.detail, true);
+                else navigate_typed(r.detail);
+                break;
+            case PaletteKind::Web:
+                if (new_tab) open_tab(normalize_user_input(r.detail, config_), true);
+                else navigate_typed(r.detail);
+                break;
+        }
+    });
+}
+
+// Keys of the open palette. true = handled here. Everything else (typing, Ctrl+A, ...) reaches the entry.
+bool BrowserApp::palette_key(guint keyval, guint state) {
+    const bool ctrl = (state & GDK_CONTROL_MASK) != 0, alt = (state & GDK_MOD1_MASK) != 0;
+    const bool shift = (state & GDK_SHIFT_MASK) != 0, super = (state & GDK_SUPER_MASK) != 0;
+    const int n = static_cast<int>(palette_rows_.size());
+    auto step = [&](int delta) {
+        if (n == 0) return;
+        palette_select(((palette_sel_ + delta) % n + n) % n);  // wraps at both ends
+    };
+    if (keyval == GDK_KEY_Escape) { close_palette(); return true; }
+    if (keyval == GDK_KEY_Down) { step(1); return true; }
+    if (keyval == GDK_KEY_Up) { step(-1); return true; }
+    if (keyval == GDK_KEY_Tab && !ctrl) { step(1); return true; }
+    if (keyval == GDK_KEY_ISO_Left_Tab) { step(-1); return true; }
+    if (keyval == GDK_KEY_Page_Down) { if (n) palette_select(std::min(n - 1, palette_sel_ + 9)); return true; }
+    if (keyval == GDK_KEY_Page_Up) { if (n) palette_select(std::max(0, palette_sel_ - 9)); return true; }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        if (n > 0) palette_run(static_cast<size_t>(palette_sel_), ctrl);
+        return true;
+    }
+    // The shortcut that opens the palette closes it again.
+    const gchar* raw_name = gdk_keyval_name(keyval);
+    const std::string key_name = keybinds::key_from_display(raw_name ? raw_name : "");
+    if (!keybinds::is_modifier_key(key_name) && keymap_.match(ctrl, alt, shift, super, key_name) == "palette") {
+        close_palette();
+        return true;
+    }
+    return false;
 }
 
 void BrowserApp::on_cmd_activate(GtkEntry* entry, gpointer data) {
