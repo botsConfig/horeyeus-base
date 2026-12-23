@@ -755,7 +755,8 @@ void BrowserApp::fit_tabs_to_window() {
         else gtk_widget_hide(t->close_btn);
         // Too narrow for a few letters next to the speaker and close button: only the website icon stays, centred.
         const int buttons = (t->mute_btn && gtk_widget_get_visible(t->mute_btn) ? px(24) : 0) + (active || !only_active ? px(44) : 0);
-        const bool show_title = vertical || (active ? fit.active : fit.tab) - buttons >= px(active ? 72 : 84);
+        // 68 is what an inactive tab has left when its close button first appears (112 - 44), so the title stays then.
+        const bool show_title = vertical || (active ? fit.active : fit.tab) - buttons >= px(active ? 72 : 68);
         if (show_title) gtk_widget_show(t->tab_label); else gtk_widget_hide(t->tab_label);
         gtk_widget_set_halign(t->tab_title_box, show_title ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER);
         int want = -1;
