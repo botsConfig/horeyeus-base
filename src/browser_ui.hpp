@@ -45,6 +45,7 @@ struct BrowserTab {
     GtkWidget* tab_label = nullptr;
     GtkWidget* mute_btn = nullptr;   // speaker icon; shown while the tab plays audio or is muted
     GtkWidget* mute_icon = nullptr;
+    GtkWidget* tab_row = nullptr;   // dot, title and close button; its width request is the tab width
     GtkWidget* close_btn = nullptr;
 
     WebKitUserContentManager* content_manager = nullptr;
@@ -187,6 +188,9 @@ public:
     // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
     void fit_homebar_to_window();
     std::vector<GtkWidget*> homebar_fit_hidden() const;
+    // Tabs share the strip width: they shrink with the window and with the number of tabs.
+    void fit_tabs_to_window();
+    int inline_strip_w_ = -1;  // width the in-toolbar tab strip asks for (-1 = not in the toolbar)
     int homebar_fit_tier_ = 0;
     GtkWidget* home_bar_scroll_ = nullptr;  // lets the window get narrower than the bar's minimum width
     bool homebar_fit_pending_ = false;
@@ -202,6 +206,7 @@ private:
     void reload_beta_pages(bool theme_changed);
     void reload_reskin_pages(const BrowserTab* skip = nullptr);  // skip: the page that asked (it redraws itself)
     int tab_label_chars() const;
+    void size_tab_label(BrowserTab* tab);
     void build_window();
     void update_tab_styles();
     void update_tab_label(BrowserTab* tab);

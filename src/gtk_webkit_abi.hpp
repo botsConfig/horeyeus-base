@@ -375,6 +375,8 @@ void gtk_widget_grab_focus(GtkWidget* widget);
 gboolean gtk_widget_has_focus(GtkWidget* widget);
 gboolean gtk_widget_is_visible(GtkWidget* widget);
 void gtk_widget_set_size_request(GtkWidget* widget, gint width, gint height);
+void gtk_widget_get_size_request(GtkWidget* widget, gint* width, gint* height);
+void gtk_widget_get_preferred_width(GtkWidget* widget, gint* minimum_width, gint* natural_width);
 void gtk_widget_set_tooltip_text(GtkWidget* widget, const gchar* text);
 void gtk_widget_set_hexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_vexpand(GtkWidget* widget, gboolean expand);
@@ -405,6 +407,8 @@ typedef gboolean (*GtkTickCallback)(GtkWidget* widget, GdkFrameClock* frame_cloc
 void gtk_style_context_add_provider(GtkStyleContext* context, GtkStyleProvider* provider, guint priority);
 void gtk_style_context_remove_provider(GtkStyleContext* context, GtkStyleProvider* provider);
 void gtk_style_context_get_margin(GtkStyleContext* context, guint state, GtkBorder* margin);
+void gtk_style_context_get_border(GtkStyleContext* context, guint state, GtkBorder* border);
+void gtk_style_context_get_padding(GtkStyleContext* context, guint state, GtkBorder* padding);
 guint gtk_widget_add_tick_callback(GtkWidget* widget, GtkTickCallback callback, gpointer user_data, GDestroyNotify notify);
 void gtk_widget_remove_tick_callback(GtkWidget* widget, guint id);
 gint64 gdk_frame_clock_get_frame_time(GdkFrameClock* frame_clock);
