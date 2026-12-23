@@ -194,7 +194,7 @@ struct UserConfig {
     std::string page_font = "default";  // default | system | serif | mono | rounded
     int page_text_size = 100;           // percent, 80 to 150
     bool page_animations = true;
-    // Tabs on Linux: they shrink with the window
+    // Tabs on Linux and Windows: they shrink with the window
     std::string tab_min_size = "tiny";       // tiny | small | readable: how far tabs shrink before the strip scrolls
     std::string tab_close_button = "hover";  // hover | always | active: which tabs show the close button
     std::string tab_drag_mode = "animated";  // animated | instant | off: dragging a tab along the strip rearranges the tabs
