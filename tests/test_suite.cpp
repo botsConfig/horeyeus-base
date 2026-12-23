@@ -16,8 +16,13 @@
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
 #include "../src/corner_style.hpp"
+#include "../src/chrome_layout.hpp"
+#include "../src/page_finish.hpp"
 #include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
+#include "../src/page_messages.hpp"
+#include "../src/port_common.hpp"
+#include "../src/community_pages.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
 #include "../src/tab_drag.hpp"
@@ -30,6 +35,8 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <regex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -150,25 +157,25 @@ int main(int argc, char** argv) {
         }
 
         beta::Layout l;
-        CHECK(l.apply_preset("abyss").empty() && l.preset == "classic" && !l.active(),
+        CHECK(l.apply_preset("lagoon").empty() && l.preset == "classic" && !l.active(),
               "Uninstalled reskin must be refused without HOREYEUS_DEV");
-        l.set_installed({"classic", "abyss"});
-        const std::string code = l.apply_preset("abyss");
+        l.set_installed({"classic", "lagoon"});
+        const std::string code = l.apply_preset("lagoon");
         CHECK(code.rfind("PTHEME1:", 0) == 0, "Applying an installed reskin returns its theme share code");
-        CHECK(l.preset == "abyss" && l.stored(beta::kTabPosition) == "left" && l.stored(beta::kTabStyle) == "indicator",
+        CHECK(l.preset == "lagoon" && l.stored(beta::kTabPosition) == "left" && l.stored(beta::kTabStyle) == "pill",
               "Preset stores all of its option values");
-        CHECK(l.get(beta::kTabPosition) == "left" && l.get(beta::kToolbar) == "split" && l.active(),
+        CHECK(l.get(beta::kTabPosition) == "left" && l.get(beta::kToolbar) == "classic" && l.get(beta::kHome) == "rail" && l.active(),
               "Installed reskin exposes its layout values without HOREYEUS_DEV");
 
         beta::Layout fallback_l;
-        fallback_l.set_installed({"classic", "abyss"});
-        fallback_l.apply_preset("abyss");
+        fallback_l.set_installed({"classic", "lagoon"});
+        fallback_l.apply_preset("lagoon");
         fallback_l.set_installed({"classic"});
         CHECK(fallback_l.preset == "classic" && !fallback_l.active(),
               "Removing an active reskin from installed set falls back to classic");
 
         beta::Layout dev_only;
-        dev_only.preset = "abyss";
+        dev_only.preset = "lagoon";
         dev_only.values.emplace_back(beta::kTabPosition, "left");
         dev_only.values.emplace_back(beta::kToolbar, "split");
         CHECK(dev_only.get(beta::kTabPosition) == "top" && !dev_only.active(),
@@ -181,9 +188,9 @@ int main(int argc, char** argv) {
         CHECK(!beta::dev_enabled() && dev_only.get(beta::kTabPosition) == "top", "HOREYEUS_DEV must be exactly 1");
         set_dev("1");
 
-        CHECK(l.apply_preset("no-such-preset").empty() && l.preset == "abyss" && l.stored(beta::kTabPosition) == "left",
+        CHECK(l.apply_preset("no-such-preset").empty() && l.preset == "lagoon" && l.stored(beta::kTabPosition) == "left",
               "Unknown preset is rejected and leaves the layout unchanged");
-        CHECK(!l.set(beta::kTabPosition, "diagonal") && l.stored(beta::kTabPosition) == "left" && l.preset == "abyss",
+        CHECK(!l.set(beta::kTabPosition, "diagonal") && l.stored(beta::kTabPosition) == "left" && l.preset == "lagoon",
               "Invalid option value is rejected");
         CHECK(!l.set("no_such_key", "classic"), "Unknown option key is rejected");
         CHECK(l.set(beta::kDensity, "compact") && l.preset == "custom" && l.get(beta::kDensity) == "compact",
@@ -194,24 +201,24 @@ int main(int argc, char** argv) {
         const std::string beta_cfg = (tmp_root / "horeyeus-base-test-beta.ini").string();
         fs::remove(beta_cfg, ec);
         horeyeus::UserConfig bc;
-        bc.beta.set_installed({"classic", "sage"});
-        bc.beta.apply_preset("sage");
+        bc.beta.set_installed({"classic", "walnut"});
+        bc.beta.apply_preset("walnut");
         bc.beta.set(beta::kNewTabButton, "toolbar");
         bc.save(beta_cfg);
         horeyeus::UserConfig bc2;
         bc2.load(beta_cfg);
-        CHECK(bc2.beta.preset == "custom" && bc2.beta.is_installed("sage") &&
-                  bc2.beta.stored(beta::kTabPosition) == "bottom" && bc2.beta.stored(beta::kTabStyle) == "pill" &&
+        CHECK(bc2.beta.preset == "custom" && bc2.beta.is_installed("walnut") &&
+                  bc2.beta.stored(beta::kTabPosition) == "bottom" && bc2.beta.stored(beta::kTabStyle) == "folder" &&
                   bc2.beta.stored(beta::kNewTabButton) == "toolbar",
               "Beta layout should survive a config.ini save/load round-trip");
         fs::remove(beta_cfg, ec);
 
         horeyeus::UserConfig bc3;
         bc3.import_config_text(bc.export_config_text());
-        CHECK(bc3.beta.stored(beta::kHome) == "cards" && bc3.beta.stored(beta::kDensity) == "comfortable",
+        CHECK(bc3.beta.stored(beta::kHome) == "shelf" && bc3.beta.stored(beta::kDensity) == "comfortable",
               "Beta layout should survive config export/import text");
         bc3.import_config_text("beta_tab_style=wobbly\nbeta_preset=not-a-preset\nbeta_bogus_key=1\n");
-        CHECK(bc3.beta.stored(beta::kTabStyle) == "pill" && bc3.beta.preset == "custom",
+        CHECK(bc3.beta.stored(beta::kTabStyle) == "folder" && bc3.beta.preset == "custom",
               "Invalid beta values in config.ini are ignored");
 
         // ==================== HOME ENGAGEMENT STATS ====================
@@ -299,17 +306,259 @@ int main(int argc, char** argv) {
                 CHECK(horeyeus::engagement_badge_new("streak3", nb, 20261220), "A badge earned today is marked New");
             }
         }
-        bc3.import_config_text("beta_preset=avionics\n");
-        CHECK(bc3.beta.preset == "avionics", "Known preset ids load from config.ini");
+        bc3.import_config_text("beta_preset=switchyard\n");
+        CHECK(bc3.beta.preset == "switchyard", "Known preset ids load from config.ini");
+
+        // ==================== MOVE FROM THE REPLACED RESKINS ====================
+        // People on a 2.2.5 reskin get its replacement: layout, colours, installed list, installer file.
+        {
+            set_dev("0");
+            for (const auto& r : beta::replaced_reskins()) {
+                const beta::Preset* to = beta::find_preset(r.id);
+                CHECK(to && !beta::find_preset(r.old_id) && beta::current_id(r.old_id) == r.id,
+                      std::string("Old reskin id has a replacement: ") + r.old_id);
+                horeyeus::UserConfig mc;
+                mc.import_config_text(std::string("theme=custom\ncustom_theme_code=PTHEME1:Old|101010|202020|303030|404040|F0F0F0|A0A0A0|505050|606060|FFFFFF|000000|80FF80|8080FF|FF8080|0\n") +
+                    "beta_preset=" + r.old_id + "\nbeta_reskins_installed=classic," + r.old_id + "\nbeta_tab_style=classic\nbeta_home=" + r.old_home +
+                    "\nbeta_voted=" + r.old_id + "|" + r.old_id + ",classic\n");
+                CHECK(mc.beta.preset == r.id && mc.beta.active() && mc.beta.is_installed(r.id) &&
+                          mc.beta.get(beta::kHome) == to->value(beta::kHome) && mc.beta.get(beta::kTabStyle) == to->value(beta::kTabStyle),
+                      std::string("Saved reskin moves to its replacement with the new layout: ") + r.old_id);
+                CHECK(mc.custom_theme_label == "Old", "Colours the user picked stay when the reskin is replaced");
+                CHECK(mc.beta.voted.empty(), "A vote for a removed reskin is not counted for its replacement");
+                horeyeus::UserConfig tc;
+                std::string enc = r.old_name;
+                while (enc.find(' ') != std::string::npos) enc.replace(enc.find(' '), 1, "%20");
+                tc.import_shared_theme("PTHEME1:" + enc + "|101010|202020|303030|404040|F0F0F0|A0A0A0|505050|606060|FFFFFF|000000|80FF80|8080FF|FF8080|0", true);
+                CHECK(horeyeus::reskin::theme_is_reskin_theme(tc), std::string("Colours of an old reskin are still known as reskin colours: ") + r.old_name);
+                tc.import_config_text(std::string("beta_preset=") + r.old_id + "\nbeta_reskins_installed=classic," + r.old_id + "\n");
+                CHECK(tc.custom_theme_label == to->name && tc.theme == horeyeus::ThemeMode::CustomShared,
+                      std::string("The old reskin's own colours become the new reskin's: ") + r.old_id);
+                horeyeus::UserConfig again;
+                again.import_config_text(tc.export_config_text());
+                CHECK(again.beta.preset == r.id && again.beta.get(beta::kHome) == to->value(beta::kHome) && again.beta.replaced_theme.empty(),
+                      "The moved reskin saves and loads as a normal one");
+                beta::Layout seed;
+                seed.consume_seed_text(std::string("installed=classic,") + r.old_id + "\nactive=" + r.old_id + "\nvote=0\n");
+                CHECK(seed.preset == r.id && seed.is_installed(r.id), std::string("Installer file with an old id picks the replacement: ") + r.old_id);
+            }
+            horeyeus::UserConfig mix;
+            mix.import_config_text("beta_preset=custom\nbeta_home=hud\nbeta_tab_style=pill\n");
+            CHECK(mix.beta.stored(beta::kHome) == "board" && mix.beta.stored(beta::kTabStyle) == "pill",
+                  "A hand-made mix keeps its options and gets today's start page");
+            set_dev("1");
+        }
+
+        // ==================== RESKIN PAGES ====================
+        // Every reskin draws the same start page blocks on the shared page design, in its own arrangement.
+        for (const auto& p : beta::presets()) {
+            horeyeus::UserConfig rc;
+            rc.beta.set_installed({p.id});
+            rc.beta.apply_preset(p.id);
+            horeyeus::BookmarkManager rbm;
+            horeyeus::HoreyeusExtension ext;
+            ext.id = "demo"; ext.name = "Demo <b>"; ext.enabled = true;
+            const std::vector<horeyeus::HoreyeusExtension> exts = {ext};
+            const std::string page = horeyeus::build_home_page_html(rbm, rc, nullptr, horeyeus::AccountSession(), &exts);
+            const bool original = std::string(p.id) == "classic";
+            CHECK(page.find(original ? "<body>" : "<body class=\"hl layout-" + p.value(beta::kHome) + "\">") != std::string::npos &&
+                      page.find("id=\"q\"") != std::string::npos && page.find("Workspace tools") != std::string::npos,
+                  std::string("Start page uses the shared page design: ") + p.id);
+            CHECK((page.find("data-ext-id=\"demo\"") != std::string::npos) == !original && page.find("Demo <b>") == std::string::npos,
+                  std::string("Extensions card on the reskin start pages, names escaped: ") + p.id);
+            const std::string done = horeyeus::finish_builtin_page(page, rc, false);
+            CHECK((done.find("horeyeus-reskin-corners") != std::string::npos) == !original, std::string("Reskin corner sizes reach the page: ") + p.id);
+            rc.corner_style = "square";
+            CHECK(horeyeus::finish_builtin_page(page, rc, false).find("horeyeus-reskin-corners") == std::string::npos &&
+                      horeyeus::reskin_control_radius(rc) == -1,
+                  "Square corners win over the reskin's corners");
+            rc.home_show_greeting = rc.home_show_sites = rc.home_show_tools = rc.home_show_driftline = false;
+            const std::string bare = horeyeus::build_home_page_html(rbm, rc);
+            CHECK(bare.find("id=\"greet\"") == std::string::npos && bare.find("Workspace tools") == std::string::npos &&
+                      bare.find("<summary>Driftline") == std::string::npos && bare.find("id=\"q\"") != std::string::npos,
+                  std::string("Start page blocks can be hidden, search stays: ") + p.id);
+        }
+        CHECK(horeyeus::corners::gtk_css("round", 1.0, 2, true).find(".tab-item") == std::string::npos &&
+                  horeyeus::corners::gtk_css("square", 1.0, -1, true).find(".tab-item") != std::string::npos,
+              "Round corners leave a tab look's own shape alone; square corners apply to it");
+        CHECK(horeyeus::corners::native_radius("round", 32, 4) == 4 && horeyeus::corners::native_radius("round", 32) == 16 &&
+                  horeyeus::corners::native_radius("square", 32, 4) == 0,
+              "Native controls follow the reskin's corners unless square or angled is chosen");
+        CHECK(horeyeus::corners::page_css("angle-l").find(".searchpill,.home-cards") != std::string::npos,
+              "Angled corners do not clip the search box and its suggestions");
+
+        // ==================== MORE CUSTOMIZATION SETTINGS ====================
+        // Layout mix for everyone, start page, text and motion, startup and tabs (config.hpp, port_common.hpp).
+        {
+            set_dev("0");
+            horeyeus::UserConfig d;
+            CHECK(!d.restore_tabs && d.new_tab_page == "home" && d.page_animations && d.page_text_size == 100 && d.page_font == "default" &&
+                      d.home_show_greeting && d.home_show_sites && d.home_background.empty() && d.download_dir.empty() &&
+                      d.new_tab_url() == "horeyeus://home/",
+                  "New settings keep today's behaviour by default");
+            CHECK(!d.hardware_acceleration && !d.vim_mode_enabled && !d.strip_tracking_params && !d.auto_fullscreen_videos,
+                  "Protected defaults stay off");
+            horeyeus::keybinds::Keymap km;
+            horeyeus::site_modes::Rules sr;
+            const std::string root = (tmp_root / "horeyeus-settings-test").string();
+            fs::remove_all(root, ec);
+            fs::create_directories(root, ec);
+            namespace port = horeyeus::port;
+            horeyeus::UserConfig c;
+            auto run = [&](const std::string& m) { return port::apply_setting(m, c, km, sr, root); };
+            port::SettingResult r = run("cfg_beta:tab_position=left");
+            CHECK(r.handled && r.layout_changed && c.beta.preset == "custom" && c.beta.active() && c.beta.get(beta::kTabPosition) == "left",
+                  "Anyone can mix a layout; the window lays itself out again");
+            CHECK(!run("cfg_beta:tab_position=diagonal").layout_changed && c.beta.get(beta::kTabPosition) == "left", "Bad layout values are refused");
+            CHECK(run("cfg_home_show:sites:0").pages_changed && !c.home_show_sites && run("cfg_home_show:sites:1").handled && c.home_show_sites,
+                  "Start page blocks switch on and off");
+            run("cfg_home_bg:#123abc");
+            CHECK(c.home_background == "#123ABC", "Start page colour saved as #RRGGBB");
+            run("cfg_home_bg:red;}body{x");
+            CHECK(c.home_background.empty(), "A colour that is not #RRGGBB is not stored");
+            CHECK(!run("cfg_home_bg_image:data:image/svg+xml;base64,PHN2Zz4=").pages_changed && !c.home_background_image,
+                  "SVG and other non-picture data are refused as background");
+            CHECK(!horeyeus::UserConfig::valid_background_image("data:image/png;base64,AA\"),url(x)") &&
+                      horeyeus::UserConfig::valid_background_image("data:image/png;base64,iVBORw0KGgo="),
+                  "Background picture must be plain base64");
+            {
+                // The largest picture must fit both ways it travels: one page message (route_script drops longer ones) and,
+                // on Windows, the whole start page in NavigateToString (2 MB of UTF-16, so 1,048,576 characters).
+                const std::string head = "data:image/jpeg;base64,";
+                const std::string biggest = head + std::string(horeyeus::UserConfig::kMaxBackgroundText - head.size(), 'A');
+                CHECK(horeyeus::UserConfig::valid_background_image(biggest) && !horeyeus::UserConfig::valid_background_image(biggest + "A"),
+                      "Background pictures are limited to kMaxBackgroundText characters");
+                CHECK(horeyeus::page_actions::route_script("t").find("m.length>" + std::to_string(horeyeus::page_actions::kMaxMessageChars) + ")") !=
+                              std::string::npos &&
+                          std::string("cfg_home_bg_image:").size() + biggest.size() <= horeyeus::page_actions::kMaxMessageChars,
+                      "The largest background picture fits one page message");
+                run("cfg_home_bg_image:" + biggest);
+                CHECK(c.home_background_image, "The largest background picture is saved");
+                for (const auto& p : beta::presets()) {
+                    horeyeus::UserConfig look = c;
+                    look.beta.set_installed({p.id});
+                    look.beta.apply_preset(p.id);
+                    const std::string home = horeyeus::finish_builtin_page(
+                        horeyeus::build_home_page_html(horeyeus::BookmarkManager(), look, nullptr, horeyeus::AccountSession{}), look, false);
+                    CHECK(home.find(biggest) != std::string::npos && home.size() + 128 * 1024 <= 1024 * 1024,
+                          std::string("The start page with the largest picture stays under the WebView2 limit: ") + p.id);
+                }
+                run("cfg_home_bg_image:");
+                CHECK(!c.home_background_image, "The background picture can be removed");
+            }
+            run("cfg_page_font:serif"); run("cfg_text_size:125"); run("cfg_motion:0");
+            const std::string css = horeyeus::page_text_css(c);
+            CHECK(css.find("Georgia") != std::string::npos && css.find("zoom:125%") != std::string::npos && css.find("animation:none") != std::string::npos,
+                  "Font, text size and motion reach the built-in pages");
+            run("cfg_text_size:999");
+            CHECK(c.page_text_size == 150 && horeyeus::page_text_css(horeyeus::UserConfig()).empty(), "Text size is clamped; defaults add no style");
+            run("cfg_newtab:blank");
+            CHECK(c.new_tab_url() == "about:blank", "New tabs can open a blank page");
+            for (const std::string& bad : {"http://example.com/?q=%s", "https://example.com/search", "https://%s.example.com/",
+                                           "https://example.com/?q=%s&r=%s", "https://example.com/?q=%s\"><script>", "javascript:%s"})
+                CHECK(!horeyeus::UserConfig::valid_custom_search_url(bad), "Unsafe custom search refused: " + bad);
+            r = run("cfg_search_custom:https://search.example.org/find?q=%s");
+            CHECK(c.search_engine == "custom" && c.search_url_for("a%20b") == "https://search.example.org/find?q=a%20b",
+                  "Custom search address is used for searches");
+            CHECK(!run("cfg_download_dir:/no/such/folder/xyz").toast.empty() && c.download_dir.empty(), "Missing download folder is refused");
+            run("cfg_download_dir:" + root);
+            CHECK(c.download_dir == root && c.download_folder("/fallback") == fs::path(root), "Download folder is used while it exists");
+            horeyeus::UserConfig rt;
+            rt.import_config_text(c.export_config_text());
+            CHECK(rt.page_font == "serif" && rt.page_text_size == 150 && !rt.page_animations && rt.new_tab_page == "blank" &&
+                      rt.custom_search_url == c.custom_search_url && rt.download_dir == root && rt.home_background.empty() &&
+                      rt.beta.preset == "custom" && rt.beta.get(beta::kTabPosition) == "left",
+                  "New settings survive export and import");
+            // Reopen last tabs: off by default, never Tor-wide, only safe addresses.
+            port::save_open_tabs(c, {"https://example.org/"}, root);
+            CHECK(!fs::exists(port::open_tabs_path(root)) && port::load_open_tabs(c, root).empty(), "Nothing is kept while the setting is off");
+            run("cfg_restore_tabs:1");
+            port::save_open_tabs(c, {"https://example.org/a", "javascript:alert(1)", "file:///etc/passwd", "horeyeus://act/?t=x", "horeyeus://notes/"}, root);
+            const auto back = port::load_open_tabs(c, root);
+            CHECK(back.size() == 2 && back[0] == "https://example.org/a" && back[1] == "horeyeus://notes/", "Only websites and built-in pages reopen");
+            c.tor_whole_browser = true;
+            CHECK(port::load_open_tabs(c, root).empty(), "Nothing reopens while Tor covers the whole browser");
+            c.tor_whole_browser = false;
+            run("cfg_restore_tabs:0");
+            CHECK(!fs::exists(port::open_tabs_path(root)), "Switching it off forgets the saved tabs");
+            const std::string settings = horeyeus::build_settings_page_html(c, horeyeus::ExtensionsManager(), "appearance");
+            for (const char* want : {"id=\"layout\"", "id=\"start-page\"", "id=\"text-motion\"", "data-post=\"cfg_newtab\"",
+                                     "cfg_restore_tabs", "cfg_search_custom:", "cfg_download_dir:", "cfg_home_bg_image:", "function choose(", "function shrinkPicture("})
+                CHECK(settings.find(want) != std::string::npos, std::string("Settings page has the control: ") + want);
+            fs::remove_all(root, ec);
+            set_dev("1");
+        }
+
+        // ==================== PAGES FOR MISSING FEATURES ====================
+        {
+            horeyeus::UserConfig uc;
+            uc.bridge_token = "tok123";
+            const std::string un = horeyeus::build_unavailable_page_html(uc, "Pass<words>", "Why & how");
+            CHECK(un.find("Not available on this system yet") != std::string::npos && un.find("Pass<words>") == std::string::npos &&
+                      un.find("Why &amp; how") != std::string::npos && un.find("--accent") != std::string::npos,
+                  "Missing features get a page on the shared design, text escaped");
+            const std::string tb = horeyeus::build_tor_blocked_page_html(uc);
+            CHECK(tb.find("post('tor_retry')") != std::string::npos && tb.find("post('tor_direct')") != std::string::npos &&
+                      tb.find("@internal:tok123:") != std::string::npos && tb.find("--accent") != std::string::npos,
+                  "Tor-blocked page uses the shared design and keeps both buttons");
+        }
+
+        // ==================== WINDOW LAYOUT RULES ====================
+        // Toolbar order, tab look and strip geometry every port follows (chrome_layout.hpp).
+        {
+            namespace ch = horeyeus::chrome;
+            auto names = [](const ch::ToolbarPlan& p) { std::string o; for (const auto& s : p.order) o += std::to_string(static_cast<int>(s.item)) + ","; return o; };
+            const ch::ToolbarPlan classic = ch::toolbar_plan("classic", "top", "end");
+            CHECK(classic.order.front().item == ch::Item::Back && classic.order.back().item == ch::Item::Menu &&
+                      !classic.has(ch::Item::NewTab) && !classic.has(ch::Item::InlineTabs) && classic.hidden.empty(),
+                  "Classic toolbar: navigation left, menu last, nothing hidden");
+            const ch::ToolbarPlan cen = ch::toolbar_plan("centered", "inline", "toolbar");
+            CHECK(cen.centered && cen.inline_tabs && cen.has(ch::Item::SpacerLeft) && cen.has(ch::Item::SpacerRight) &&
+                      cen.has(ch::Item::NewTab) && cen.has(ch::Item::InlineTabs),
+                  "Centered toolbar holds spacers, inline tabs and the toolbar + button");
+            for (const auto& s : cen.order) if (s.item == ch::Item::Address) CHECK(!s.expand, "Centered address keeps its width");
+            const ch::ToolbarPlan split = ch::toolbar_plan("split", "top", "end");
+            CHECK(split.order.front().item == ch::Item::Settings && split.order.back().item == ch::Item::Home,
+                  "Split toolbar: actions left, navigation right");
+            const ch::ToolbarPlan minimal = ch::toolbar_plan("minimal", "top", "end");
+            CHECK(minimal.is_hidden(ch::Item::Forward) && minimal.is_hidden(ch::Item::Settings) && !minimal.is_hidden(ch::Item::Menu) &&
+                      minimal.has(ch::Item::Reload),
+                  "Minimal toolbar hides secondary buttons but keeps the menu");
+            CHECK(ch::toolbar_plan("cockpit", "top", "end").order.front().item == ch::Item::Privacy, "Cockpit toolbar starts with status");
+            CHECK(names(ch::toolbar_plan("nonsense", "top", "end")) == names(classic), "Unknown toolbar values fall back to classic");
+            CHECK(ch::tab_look("pill").mark == ch::Mark::Fill && ch::tab_look("pill").radius == -1 &&
+                      ch::tab_look("bracket").mono_caps && ch::tab_look("indicator").mark == ch::Mark::SideBar &&
+                      ch::tab_look("classic").mark == ch::Mark::ShortLine && ch::tab_look("folder").mark == ch::Mark::Folder &&
+                      ch::tab_look("underline").mark == ch::Mark::Underline,
+                  "Every tab style has a native look");
+            const ch::Metrics m = ch::metrics("regular", ch::Place::Top);
+            CHECK(ch::metrics("compact", ch::Place::Top).toolbar_h < m.toolbar_h && ch::metrics("comfortable", ch::Place::Top).toolbar_h > m.toolbar_h,
+                  "Density changes toolbar height");
+            const ch::StripGeom h = ch::strip_geom(3, 1000, 44, false, ch::PlusAt::End, m, 44);
+            CHECK(h.tabs.size() == 3 && h.tabs[1].x > h.tabs[0].x && h.plus.x > h.tabs[2].x && h.tabs[0].w == m.tab_max &&
+                      h.closes[0].x + h.closes[0].w == h.tabs[0].x + h.tabs[0].w,
+                  "Horizontal strip: tabs in a row, + after them");
+            const ch::StripGeom st = ch::strip_geom(3, 1000, 44, false, ch::PlusAt::Start, m, 44);
+            CHECK(st.plus.x < st.tabs[0].x && ch::strip_geom(3, 1000, 44, false, ch::PlusAt::Toolbar, m, 44).plus.empty(),
+                  "+ before the tabs, or none in the strip when it lives in the toolbar");
+            const ch::StripGeom v = ch::strip_geom(3, 220, 800, true, ch::PlusAt::End, m, 44);
+            CHECK(v.vertical && v.tabs[1].y > v.tabs[0].y && v.tabs[0].x == v.tabs[1].x && v.plus.y > v.tabs[2].y &&
+                      ch::along(v.tabs[1], true) == v.tabs[1].y && ch::length(v.tabs[1], true) == m.strip_h,
+                  "Side strip: tabs stacked, drag runs along y");
+            const ch::StripGeom many = ch::strip_geom(40, 800, 44, false, ch::PlusAt::End, m, 44);
+            CHECK(many.tabs[0].w == m.tab_min, "Many tabs shrink to the minimum width");
+            CHECK(v.tabs[0].contains(v.tabs[0].x + 1, v.tabs[0].y + 1) && !v.tabs[0].contains(v.tabs[1].x + 1, v.tabs[1].y + 1),
+                  "Hit test of a tab box");
+        }
 
         // ==================== PAGE ACTIONS ====================
         // Page actions routed around the bridge (page_actions.hpp): token required, batched, back stays internal.
         {
             namespace pa = horeyeus::page_actions;
             const std::string tok = "abc123";
-            auto a = pa::parse_act("horeyeus://act/?t=abc123&m=reskins_install%3Aclassic%2Cabyss&m=reskin_switch%3Aabyss&n=x1&back=horeyeus%3A%2F%2Freskins%2F", tok);
-            CHECK(a.ok && a.messages.size() == 2 && a.messages[0] == "reskins_install:classic,abyss" &&
-                      a.messages[1] == "reskin_switch:abyss" && a.back == "horeyeus://reskins/" && a.nonce == "x1",
+            auto a = pa::parse_act("horeyeus://act/?t=abc123&m=reskins_install%3Aclassic%2Clagoon&m=reskin_switch%3Alagoon&n=x1&back=horeyeus%3A%2F%2Freskins%2F", tok);
+            CHECK(a.ok && a.messages.size() == 2 && a.messages[0] == "reskins_install:classic,lagoon" &&
+                      a.messages[1] == "reskin_switch:lagoon" && a.back == "horeyeus://reskins/" && a.nonce == "x1",
                   "parse_act decodes batched messages, nonce and back page");
             CHECK(!pa::parse_act("horeyeus://act/?t=wrong&m=priv_js_toggle", tok).ok, "Wrong token must be rejected");
             CHECK(!pa::parse_act("horeyeus://act/?m=priv_js_toggle", tok).ok, "Missing token must be rejected");
@@ -323,7 +572,7 @@ int main(int argc, char** argv) {
             CHECK(rc.theme_follows_reskin, "Reskins bring their colours by default");
             rc.import_config_text("theme_follows_reskin=0\n");
             CHECK(!rc.theme_follows_reskin, "theme_follows_reskin=0 loads from config");
-            CHECK(!horeyeus::beta::preset_theme_code("abyss").empty() && horeyeus::beta::preset_theme_code("classic").empty(),
+            CHECK(!horeyeus::beta::preset_theme_code("lagoon").empty() && horeyeus::beta::preset_theme_code("classic").empty(),
                   "preset_theme_code returns reskin colours, none for Original");
             CHECK(horeyeus::corners::gtk_css("round", 1.0).find("#url-entry") != std::string::npos &&
                       horeyeus::corners::gtk_css("round", 1.0).find("999px") != std::string::npos &&
@@ -331,7 +580,190 @@ int main(int argc, char** argv) {
                   "Toolbar controls become pills when round and rectangles when square");
         }
 
-        // ==================== REBINDABLE SHORTCUTS ====================
+        // ==================== PAGE MESSAGES ====================
+    {
+        // Every button must post a name that is on the shared list, and every port must handle its names.
+        namespace pmsg = horeyeus::page_messages;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_page_messages";
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        horeyeus::UserConfig cfg;
+        horeyeus::BookmarkManager bm;
+        bm.init((dir / "bookmarks.txt").string());
+        bm.add_or_update_page("https://example.com/", "Example");
+        horeyeus::ExtensionsManager em;
+        em.init((dir / "extensions").string());
+        horeyeus::HoreyeusExtension ext;
+        ext.id = "one"; ext.name = "One"; ext.enabled = true; ext.dock_icon = "star"; ext.dock_actions = {{"go", "Go"}};
+        em.install_or_update(ext);
+        horeyeus::PrivacyManager pm;
+        pm.init_directories((dir / "privacy").string());
+        pm.save_site_data("saved.example", "{}");
+        horeyeus::AccountSession in;
+        in.username = "user"; in.token = "tok";
+        const horeyeus::AccountSession anon;
+        const std::vector<horeyeus::DownloadItemInfo> dls = {{1, "a.zip", "https://example.org/a.zip", "a.zip", "downloading", 0.5, 10}};
+        const std::vector<horeyeus::VaultEntry> vault = {horeyeus::VaultEntry{}};
+        const std::vector<horeyeus::passkeys::PasskeyEntry> keys = {horeyeus::passkeys::PasskeyEntry{}};
+        std::vector<std::string> pages = {
+            horeyeus::build_home_page_html(bm, cfg, &pm, in, &em.all()), horeyeus::build_bookmarks_page_html(bm, cfg),
+            horeyeus::build_downloads_page_html(dls, cfg), horeyeus::build_history_page_html({"https://example.com/"}, cfg),
+            horeyeus::build_account_page_html(in, cfg), horeyeus::build_account_page_html(anon, cfg),
+            horeyeus::build_settings_page_html(cfg, em, "general", &pm, in, true), horeyeus::build_settings_page_html(cfg, em),
+            horeyeus::build_reskins_page_html(cfg, false), horeyeus::build_reskins_page_html(cfg, true),
+            horeyeus::build_notes_page_html(cfg), horeyeus::build_tor_blocked_page_html(cfg),
+            horeyeus::build_passkeys_page_html(keys, cfg, ""),
+            horeyeus::build_passwords_page_html(false, false, {}, cfg, ""), horeyeus::build_passwords_page_html(true, false, {}, cfg, ""),
+            horeyeus::build_passwords_page_html(true, true, vault, cfg, ""),
+            horeyeus::build_market_page_html(cfg), horeyeus::build_forum_page_html(cfg, in)};
+        size_t seen = 0;
+        for (const auto& pg : pages)
+            for (const auto& name : pmsg::posted_by(pg)) {
+                ++seen;
+                CHECK(pmsg::find(name), "A built-in page posts '" + name + "', which no port handles");
+            }
+        CHECK(seen > 60, "The page message scan finds the buttons (" + std::to_string(seen) + ")");
+        CHECK(pmsg::data_command("clear_cookies") == "rc" && pmsg::data_command("cfg_theme:x").empty(),
+              "Delete-browsing-data buttons map to browser commands");
+        const fs::path src = fs::path(__FILE__).parent_path().parent_path() / "src";
+        const std::pair<const char*, unsigned> ports[] = {{"browser_ui.cpp", pmsg::kLinux}, {"browser_ui_macos.mm", pmsg::kMac},
+                                                          {"browser_ui_windows.cpp", pmsg::kWindows}};
+        for (const auto& [file, bit] : ports) {
+            std::ifstream in_file(src / file);
+            if (!in_file) continue;  // built outside the checkout
+            std::stringstream text;
+            text << in_file.rdbuf();
+            std::string code = text.str();
+            if (code.find("port::apply_setting(") != std::string::npos) {  // messages handled by the shared code
+                std::ifstream shared(src / "port_common.hpp");
+                code.append(std::istreambuf_iterator<char>(shared), std::istreambuf_iterator<char>());
+            }
+            for (const auto& m : pmsg::all()) {
+                if (!(m.ports & bit)) continue;
+                const bool by_command = !pmsg::data_command(m.name).empty() && code.find("page_messages::data_command(") != std::string::npos;
+                const bool vault_msg = std::string(m.name).rfind("vault_", 0) == 0 && code.find("\"vault_\"") != std::string::npos;
+                CHECK(by_command || vault_msg || code.find("\"" + std::string(m.name) + "\"") != std::string::npos,
+                      std::string(file) + " does not handle the page message '" + m.name + "'");
+            }
+        }
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== SHARED PORT CODE ====================
+    {
+        namespace port = horeyeus::port;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_port_common";
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        horeyeus::UserConfig cfg;
+        horeyeus::keybinds::Keymap keys;
+        horeyeus::site_modes::Rules rules;
+        const std::string root = dir.string();
+        CHECK(port::apply_setting("kb_del:new_tab|ctrl+t", cfg, keys, rules, root).handled && keys.combos("new_tab").empty(),
+              "kb_del removes a shortcut");
+        CHECK(port::apply_setting("kb_reset_all", cfg, keys, rules, root).handled && keys.action_for("ctrl+t") == "new_tab",
+              "kb_reset_all restores the defaults");
+        CHECK(port::apply_setting("site_mode_set:example.com=iso", cfg, keys, rules, root).handled &&
+                  rules.mode_for("www.example.com") == "iso", "site_mode_set stores a rule");
+        horeyeus::site_modes::Rules reread;
+        reread.load(root);
+        CHECK(reread.mode_for("example.com") == "iso", "Site rules set from the page are saved");
+        port::apply_setting("site_ask:0", cfg, keys, rules, root);
+        CHECK(!rules.ask && !port::apply_setting("cfg_engine:ddg", cfg, keys, rules, root).handled, "Unknown messages are left to the port");
+        CHECK(port::save_recorded_shortcut("reload", "ctrl+t", keys, root).find("removed from \"New tab\"") != std::string::npos &&
+                  keys.action_for("ctrl+t") == "reload", "A recorded shortcut moves to the new action");
+        CHECK(port::save_recorded_shortcut("reload", "k", keys, root).rfind("Not saved", 0) == 0, "A bare letter is refused as a shortcut");
+        CHECK(port::is_altgr(true, true) && !port::is_altgr(true, false) && !port::is_altgr(false, true),
+              "AltGr (Ctrl with the right Alt key) types a character and is no shortcut");
+        {
+            // Two browser processes share one WebView2 data folder: their isolated tabs must never share a profile name.
+            const std::string a = port::new_private_profile_prefix(), b = port::new_private_profile_prefix();
+            CHECK(a != b && a.rfind("iso", 0) == 0 && a.size() >= 35 && a.size() <= 50 &&
+                      std::all_of(a.begin(), a.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '-'; }),
+                  "Isolated tabs use profile names no other browser process has");
+        }
+        CHECK(port::tor_after_site_mode(true, "iso") && port::tor_after_site_mode(true, "tor") && port::tor_after_site_mode(false, "tor") &&
+                  !port::tor_after_site_mode(false, "iso"), "A Tor tab stays on Tor when an isolated site mode is applied");
+        {
+            // Download folders with non-ASCII letters: UTF-8 text in, the same folder and UTF-8 text out.
+            const std::string name = "Sta\xC5\xBE" "en\xC3\xA9 Ji\xC5\x99\xC3\xAD";
+            const fs::path folder = dir / horeyeus::UserConfig::path_from_utf8(name);
+            fs::create_directories(folder, ec);
+            const std::string text = horeyeus::UserConfig::path_to_utf8(folder);
+            horeyeus::UserConfig dc;
+            dc.download_dir = text;
+            CHECK(text.find(name) != std::string::npos && horeyeus::UserConfig::valid_download_dir(text) &&
+                      fs::equivalent(dc.download_folder(dir), folder, ec), "A download folder with non-ASCII letters is accepted");
+            const fs::path file = port::unique_download_path(folder, "p\xC5\x99\xC3\xADloha.pdf");
+            // sanitize_filename keeps ASCII letters only; the folder keeps its own name.
+            CHECK(horeyeus::UserConfig::path_to_utf8(file.filename()) == "ploha.pdf" && file.parent_path() == folder &&
+                      horeyeus::UserConfig::path_to_utf8(file).find(name) != std::string::npos,
+                  "A download lands in the folder with non-ASCII letters");
+        }
+        // asked, isolate-new-tabs setting, linked pop-up, its opener is isolated
+        CHECK(!port::opens_isolated(false, true, true, false) && port::opens_isolated(false, false, true, true),
+              "A linked pop-up is isolated exactly when its opener is");
+        CHECK(port::opens_isolated(false, true, false, false) && port::opens_isolated(true, false, false, false) &&
+                  !port::opens_isolated(false, false, false, false), "Other tabs follow the request and the isolate-new-tabs setting");
+        {
+            // Split screen: a page's message is answered in the half that sent it, never in the active tab.
+            const fs::path src = fs::path(__FILE__).parent_path().parent_path() / "src";
+            auto part = [&](const char* file, const char* from, const char* to) {
+                std::ifstream in_file(src / file);
+                const std::string code((std::istreambuf_iterator<char>(in_file)), std::istreambuf_iterator<char>());
+                const size_t a = code.find(from), b = a == std::string::npos ? a : code.find(to, a);
+                return b == std::string::npos ? std::string() : code.substr(a, b - a);
+            };
+            const std::string win = part("browser_ui_windows.cpp", "void handle_message(WinTab* tab", "// ==================== ADDRESS BAR AND ENGINE ERROR");
+            const std::string mac = part("browser_ui_macos.mm", "// ==================== CONTROLLER: PAGE-TO-BROWSER MESSAGES", "// ==================== CONTROLLER: SHORTCUTS");
+            if (fs::exists(src / "browser_ui_windows.cpp")) {
+                CHECK(!win.empty() && !std::regex_search(win, std::regex("[^_a-z]navigate\\(")), "Windows answers page messages in the sending tab");
+                CHECK(!mac.empty() && mac.find("impl->navigate(") == std::string::npos, "macOS answers page messages in the sending view");
+                const std::string strip = part("browser_ui_macos.mm", "- (void)rebuildTabStrip {", "\n}\n");
+                CHECK(strip.find("strip_inline_w") != std::string::npos, "macOS widens the inline tab strip when tabs open or close");
+            }
+        }
+
+        const port::ApiCall call = port::parse_api_call("horeyeus://market/__api/extensions?t=tok&q=a%20b&bad-key=1&post=1&body=%7B%7D", "tok");
+        CHECK(call.ok && call.endpoint == "extensions" && call.query == "q=a%20b" && call.body == "{}", "API calls are parsed and re-encoded");
+        CHECK(!port::parse_api_call("horeyeus://market/__api/extensions?t=no", "tok").ok &&
+                  !port::parse_api_call("horeyeus://market/__api/admin?t=tok", "tok").ok &&
+                  !port::parse_api_call("horeyeus://market/__api/forum?t=", "").ok, "API calls need the token and a known endpoint");
+
+        horeyeus::HoreyeusExtension on, off;
+        on.id = "one"; on.name = "One"; on.enabled = true; on.dock_actions = {{"go", "Go now"}};
+        off.id = "two"; off.name = "Two"; off.enabled = false;
+        const std::vector<horeyeus::HoreyeusExtension> exts = {on, off};
+        CHECK(port::find_ext_action("one:go", exts).ext == &exts[0] && port::find_ext_action("one:go", exts).label == "Go now" &&
+                  !port::find_ext_action("two:go", exts).ext && !port::find_ext_action("one:');x('", exts).ext,
+              "Only valid actions of enabled extensions run");
+
+        CHECK(port::parse_resource_hosts("resources:a.com,,b-c.net,<x>,evil host").size() == 2 &&
+                  port::parse_resource_hosts("resources:" + std::string(5000, 'a')).empty(), "Reported hosts are checked");
+        CHECK(port::host_in_history("a.com", {"https://a.com/x"}) && !port::host_in_history("b.com", {"https://a.com/x"}), "Visited hosts are found");
+        std::vector<horeyeus::DownloadItemInfo> dls(2);
+        dls[1].status = "completed";
+        port::drop_finished_downloads(dls);
+        CHECK(dls.size() == 1 && dls[0].status == "downloading", "Clearing finished downloads keeps the running ones");
+        port::TabTrail trail;
+        trail.visit("a"); trail.visit("b"); trail.visit("b"); trail.visit("c");
+        CHECK(trail.move(1).empty() && trail.move(-1) == "b" && trail.move(-1) == "a" && trail.move(-1).empty(), "Back walks the visited pages");
+        trail.visit("d");
+        CHECK(trail.peek(1).empty() && trail.peek(-1) == "a", "A new page drops the forward list");
+        CHECK(port::mac_key_is_reserved(true, false, false, "q") && port::mac_key_is_reserved(false, false, true, "left") &&
+                  port::mac_key_is_reserved(false, true, false, "a") && !port::mac_key_is_reserved(true, false, false, "t") &&
+                  !port::mac_key_is_reserved(false, true, false, "tab"), "macOS keeps its own shortcuts");
+        std::ofstream(dir / "a.zip") << "x";
+        CHECK(port::unique_download_path(dir, "a.zip").filename() == "a-1.zip" && port::unique_download_path(dir, "../../b.txt").parent_path() == dir,
+              "Downloads never overwrite a file or leave the folder");
+        CHECK(port::key_name_from_windows_vk('T') == "t" && port::key_name_from_windows_vk(0xDC) == "backslash" &&
+                  port::key_name_from_windows_vk(0x7A) == "f11" && port::key_name_from_windows_vk(0x11).empty(), "Windows key codes");
+        CHECK(port::key_name_from_mac(17, "T") == "t" && port::key_name_from_mac(43, ",") == "comma" && port::key_name_from_mac(48, "\t") == "tab" &&
+                  port::key_name_from_mac(103, "").compare("f11") == 0, "macOS key codes");
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== REBINDABLE SHORTCUTS ====================
         // Rebindable shortcuts (keybinds.hpp): canonical form, display, several per action, conflicts, taps.
         {
             namespace kb = horeyeus::keybinds;
@@ -515,34 +947,34 @@ int main(int argc, char** argv) {
             fs::create_directories(seed_dir, ec);
             {
                 std::ofstream sf(reskin::seed_path(seed_dir.string()), std::ios::binary);
-                sf << "installed=classic,terracotta,abyss\nactive=abyss\nvote=1\n";
+                sf << "installed=classic,atrium,lagoon\nactive=lagoon\nvote=1\n";
             }
             horeyeus::UserConfig scfg;
             CHECK(reskin::consume_seed_file(scfg, seed_dir.string()),
                   "consume_seed_file should read and consume reskins.seed");
             CHECK(!fs::exists(reskin::seed_path(seed_dir.string())),
                   "reskins.seed must be deleted after consumption");
-            CHECK(scfg.beta.is_installed("terracotta") && scfg.beta.is_installed("abyss") &&
-                      scfg.beta.preset == "abyss" && scfg.beta.prompted && scfg.beta.vote_consent &&
-                      scfg.has_custom_theme && scfg.custom_theme_label == "Bioluminescent Abyss",
+            CHECK(scfg.beta.is_installed("atrium") && scfg.beta.is_installed("lagoon") &&
+                      scfg.beta.preset == "lagoon" && scfg.beta.prompted && scfg.beta.vote_consent &&
+                      scfg.has_custom_theme && scfg.custom_theme_label == "Sandbar Lagoon",
                   "Seed file should install picks, activate target preset/theme, and mark prompted");
             fs::remove_all(seed_dir, ec);
 
-            CHECK(!reskin::parse_vote_payload("abyss:classic,abyss").ok,
+            CHECK(!reskin::parse_vote_payload("lagoon:classic,lagoon").ok,
                   "Vote without trailing :1 consent must fail");
             CHECK(!reskin::parse_vote_payload("bogus:classic:1").ok,
                   "Vote with unknown favourite id must fail");
-            const reskin::VoteRequest vr = reskin::parse_vote_payload("abyss:classic,sage:1");
-            CHECK(vr.ok && vr.favourite == "abyss" && vr.picks.size() == 3 && vr.picks[0] == "abyss",
+            const reskin::VoteRequest vr = reskin::parse_vote_payload("lagoon:classic,walnut:1");
+            CHECK(vr.ok && vr.favourite == "lagoon" && vr.picks.size() == 3 && vr.picks[0] == "lagoon",
                   "Valid vote payload should succeed and include favourite in picks");
 
-            CHECK(reskin::build_vote_json("short", "abyss", {"abyss"}, "2.0.0").empty(),
+            CHECK(reskin::build_vote_json("short", "lagoon", {"lagoon"}, "2.0.0").empty(),
                   "Invalid vote_id must return empty JSON");
             const std::string vj = reskin::build_vote_json(
-                "0123456789abcdef0123456789abcdef", "abyss", {"abyss", "sage"}, "2.0.0");
+                "0123456789abcdef0123456789abcdef", "lagoon", {"lagoon", "walnut"}, "2.0.0");
             CHECK(vj.find("\"vote_id\":\"0123456789abcdef0123456789abcdef\"") != std::string::npos &&
-                      vj.find("\"favourite\":\"abyss\"") != std::string::npos &&
-                      vj.find("\"picks\":[\"abyss\",\"sage\"]") != std::string::npos &&
+                      vj.find("\"favourite\":\"lagoon\"") != std::string::npos &&
+                      vj.find("\"picks\":[\"lagoon\",\"walnut\"]") != std::string::npos &&
                       vj.find("\"version\":\"2.0.0\"") != std::string::npos,
                   "Vote JSON builder should produce valid JSON payload");
         }
@@ -844,7 +1276,7 @@ int main(int argc, char** argv) {
         spm.init_directories((tmp_root / "horeyeus-base-test-suggest").string());
         spm.record_history("https://duckduckgo.com/?q=rust+async+book");
         spm.record_history("https://example.org/<script>alert(1)</script>");
-        for (const char* layout : {"classic", "dock", "centered", "cards", "hud", "panels"}) {
+        for (const char* layout : {"classic", "desk", "stage", "shelf", "board", "rail"}) {
             sc.beta.set(horeyeus::beta::kHome, layout);
             const std::string html = horeyeus::build_home_page_html(sbm, sc, &spm);
             CHECK(html.find("role=\"listbox\"") != std::string::npos && html.find("id=\"q-sugg\"") != std::string::npos &&
@@ -864,7 +1296,7 @@ int main(int argc, char** argv) {
     {
         horeyeus::UserConfig hc;
         horeyeus::BookmarkManager hbm;
-        for (const char* layout : {"classic", "dock", "centered", "cards", "hud", "panels"}) {
+        for (const char* layout : {"classic", "desk", "stage", "shelf", "board", "rail"}) {
             hc.beta.set(horeyeus::beta::kHome, layout);
             const std::string html = horeyeus::build_home_page_html(hbm, hc);
             CHECK(html.find("Driftline chat") != std::string::npos && html.find("id=\"driftline\"") != std::string::npos &&

@@ -72,7 +72,8 @@ Filename: "{app}\{#AppExe}"; Parameters: "--no-update"; Flags: nowait runasorigi
 [Code]
 // ---- Reskin choice (hand-off file <data dir>\reskins.seed, read once by the browser) ----
 // Silent installs: /RESKINS=<csv> /RESKINACTIVE=<id> [/RESKINVOTE]. No params + silent = nothing written;
-// the browser's first-run chooser asks instead. Ids: classic terracotta ultraviolet sage avionics abyss.
+// the browser's first-run chooser asks instead. Ids: classic atrium darkroom walnut switchyard lagoon
+// (the ids of 2.2.5 and older are still accepted and pick the replacement).
 // ---- Interface language (first choice; hand-off file <data dir>\language.seed, read once by the browser) ----
 // Silent installs: /LANG=en|fr|de|ru|es|zh. English (US) is the default. Changeable later in Settings.
 var
@@ -86,6 +87,20 @@ function ReskinId(I: Integer): String;
 begin
   case I of
     0: Result := 'classic';
+    1: Result := 'atrium';
+    2: Result := 'darkroom';
+    3: Result := 'walnut';
+    4: Result := 'switchyard';
+    5: Result := 'lagoon';
+  else
+    Result := '';
+  end;
+end;
+
+// Ids used up to 2.2.5; each one picks the reskin that replaced it.
+function OldReskinId(I: Integer): String;
+begin
+  case I of
     1: Result := 'terracotta';
     2: Result := 'ultraviolet';
     3: Result := 'sage';
@@ -128,11 +143,11 @@ function ReskinBlurb(I: Integer): String;
 begin
   case I of
     0: Result := 'Original - the current shipping layout (always installed)';
-    1: Result := 'Terracotta Architect - sunlit clay daylight, folder tabs, docked start-page cards';
-    2: Result := 'Velvet Ultraviolet - matte plum, tabs inside the toolbar row, underline tabs';
-    3: Result := 'Sage and Brass - pine slate with brass, pill tabs along the bottom';
-    4: Result := 'Orbital Avionics - cockpit slate and amber, bracket HUD tabs';
-    5: Result := 'Bioluminescent Abyss - midnight navy, vertical tab sidebar';
+    1: Result := 'Green Atrium - pale paper and bottle green, underlined tabs, tile start page';
+    2: Result := 'Silver Darkroom - black and silver, tabs inside the toolbar row';
+    3: Result := 'Walnut and Moss - warm wood and moss, folder tabs along the bottom';
+    4: Result := 'Switchyard - steel and signal orange, compact bracket tabs';
+    5: Result := 'Sandbar Lagoon - petrol and sand, vertical tab sidebar';
   else
     Result := '';
   end;
@@ -257,8 +272,12 @@ begin
   if CmdReskinGiven then
   begin
     for I := 1 to 5 do
-      if ReskinListed(CmdReskins, ReskinId(I)) then
+    begin
+      if ReskinListed(CmdReskins, ReskinId(I)) or ReskinListed(CmdReskins, OldReskinId(I)) then
         Installed := Installed + ',' + ReskinId(I);
+      if CmdReskinActive = OldReskinId(I) then
+        CmdReskinActive := ReskinId(I);
+    end;
     if ReskinListed(Installed, CmdReskinActive) then
       Active := CmdReskinActive;
     Vote := CmdReskinVote;

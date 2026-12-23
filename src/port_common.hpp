@@ -1,0 +1,489 @@
+#pragma once
+// Browser features that are the same on every port: settings messages, market/forum requests, extension
+// actions, reader mode, update check, bookmark export, download names and native key names. No UI toolkit
+// calls here; each port adds only its native part.
+
+#include "bookmarks.hpp"
+#include "community_api.hpp"
+#include "config.hpp"
+#include "extensions_manager.hpp"
+#include "keybinds.hpp"
+#include "page_actions.hpp"
+#include "platform.hpp"
+#include "site_modes.hpp"
+#include "updater.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace horeyeus::port {
+
+// ==================== SETTINGS MESSAGES ====================
+struct SettingResult {
+    bool handled = false;
+    std::string toast;           // "" = nothing to say
+    bool layout_changed = false; // tab placement, toolbar or tab look changed: lay the window out again
+    bool pages_changed = false;  // built-in pages look different now: reload the open ones
+};
+
+// ==================== REOPEN LAST TABS ====================
+// Addresses worth reopening: websites and built-in pages, nothing that runs code or holds secrets in the address.
+inline bool reopenable_url(const std::string& u) {
+    if (u.size() > 4096 || u.find_first_of("\r\n") != std::string::npos) return false;
+    if (u.rfind("horeyeus://act/", 0) == 0) return false;
+    return u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("horeyeus://", 0) == 0;
+}
+inline std::string open_tabs_path(const std::string& data_root) {
+    return (std::filesystem::path(data_root) / "open-tabs.txt").string();
+}
+// Saves the addresses (callers leave out Tor and isolated tabs). Off, or nothing to keep: the file goes away.
+inline void save_open_tabs(const UserConfig& cfg, const std::vector<std::string>& urls, const std::string& data_root) {
+    std::error_code ec;
+    const std::string path = open_tabs_path(data_root);
+    std::vector<std::string> keep;
+    if (cfg.restore_tabs && !cfg.tor_whole_browser)
+        for (const auto& u : urls) if (reopenable_url(u) && keep.size() < 100) keep.push_back(u);
+    if (keep.empty()) { std::filesystem::remove(path, ec); return; }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    for (const auto& u : keep) out << u << "\n";
+}
+// Addresses to open at startup ("" list = start normally). Read once: the file is kept until the next save.
+inline std::vector<std::string> load_open_tabs(const UserConfig& cfg, const std::string& data_root) {
+    std::vector<std::string> out;
+    if (!cfg.restore_tabs || cfg.tor_whole_browser) return out;
+    std::ifstream in(open_tabs_path(data_root), std::ios::binary);
+    std::string line;
+    while (std::getline(in, line) && out.size() < 100) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (reopenable_url(line)) out.push_back(line);
+    }
+    return out;
+}
+
+inline std::string trimmed(const std::string& s) {
+    const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+
+// Shortcuts, site modes and service addresses. Saves what it changes; the caller redraws Settings.
+inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keybinds::Keymap& keys, site_modes::Rules& rules,
+                                   const std::string& data_root) {
+    SettingResult r;
+    auto is = [&](const char* p) { return msg.rfind(p, 0) == 0; };
+    r.handled = true;
+    if (is("kb_del:")) {
+        const std::string v = msg.substr(7);
+        const size_t bar = v.find('|');
+        if (bar != std::string::npos && keys.remove(v.substr(0, bar), v.substr(bar + 1))) keys.save(data_root);
+    } else if (is("kb_reset:")) {
+        keys.reset(msg.substr(9));
+        keys.save(data_root);
+    } else if (msg == "kb_reset_all") {
+        keys.reset_all();
+        keys.save(data_root);
+    } else if (is("site_mode_set:")) {
+        const std::string v = msg.substr(14);
+        const size_t eq = v.find('=');
+        if (eq != std::string::npos && rules.set(v.substr(0, eq), v.substr(eq + 1))) rules.save(data_root);
+    } else if (is("site_mode_del:")) {
+        if (rules.remove(msg.substr(14))) rules.save(data_root);
+    } else if (is("site_ask:")) {
+        rules.ask = msg.substr(9) != "0";
+        rules.save(data_root);
+    } else if (is("cfg_beta:")) {
+        // Layout controls (Settings -> Appearance -> Layout): any mix, for everyone.
+        const std::string kv = msg.substr(9);
+        const size_t eq = kv.find('=');
+        if (eq == std::string::npos || !cfg.beta.set(kv.substr(0, eq), kv.substr(eq + 1))) { r.toast = "Unknown layout option."; return r; }
+        cfg.save();
+        r.layout_changed = r.pages_changed = true;
+        r.toast = "Layout changed";
+    } else if (is("cfg_home_show:")) {
+        const std::string kv = msg.substr(14);  // "greeting:1" (switch) or "greeting=1"
+        const bool on = kv.size() > 2 && kv.back() == '1';
+        const std::string what = kv.substr(0, kv.find_first_of("=:"));
+        bool* f = what == "greeting" ? &cfg.home_show_greeting : what == "sites" ? &cfg.home_show_sites
+                : what == "tools" ? &cfg.home_show_tools : what == "driftline" ? &cfg.home_show_driftline : nullptr;
+        if (!f) return r;
+        *f = on;
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_bg:")) {
+        const std::string v = msg.substr(12);
+        cfg.home_background = v.empty() ? "" : UserConfig::sanitize_hex_color(v, "");
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_bg_image:")) {
+        const std::string v = msg.substr(18);
+        std::error_code ec;
+        if (v.empty()) {
+            std::filesystem::remove(UserConfig::home_background_path(), ec);
+            cfg.home_background_image = false;
+            r.toast = "Start page picture removed";
+        } else if (UserConfig::valid_background_image(v)) {
+            std::ofstream out(UserConfig::home_background_path(), std::ios::binary | std::ios::trunc);
+            out << v;
+            cfg.home_background_image = static_cast<bool>(out);
+            r.toast = cfg.home_background_image ? "Start page picture saved" : "Could not save the picture";
+        } else {
+            r.toast = "Not saved: the picture is too large or not a PNG, JPEG, WebP or GIF";
+            return r;
+        }
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_page_font:")) {
+        const std::string v = msg.substr(14);
+        cfg.page_font = (v == "system" || v == "serif" || v == "mono" || v == "rounded") ? v : "default";
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_text_size:")) {
+        try { cfg.page_text_size = std::clamp(std::stoi(msg.substr(14)), 80, 150); } catch (...) { return r; }
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_motion:")) {
+        cfg.page_animations = msg.substr(11) == "1";
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_restore_tabs:")) {
+        cfg.restore_tabs = msg.substr(17) == "1";
+        cfg.save();
+        if (!cfg.restore_tabs) save_open_tabs(cfg, {}, data_root);  // forget the saved list
+        r.toast = cfg.restore_tabs ? "Tabs will reopen next time (never Tor or isolated tabs)" : "Tabs will not reopen";
+    } else if (is("cfg_newtab:")) {
+        const std::string v = msg.substr(11);
+        cfg.new_tab_page = (v == "blank" || v == "homepage") ? v : "home";
+        cfg.save();
+    } else if (is("cfg_search_custom:")) {
+        const std::string u = trimmed(msg.substr(18));
+        if (!UserConfig::valid_custom_search_url(u)) {
+            r.toast = "Not saved: the address must start with https:// and hold %s once, where the words go";
+            return r;
+        }
+        cfg.custom_search_url = u;
+        cfg.search_engine = "custom";
+        cfg.save();
+        r.toast = "Custom search saved and selected";
+        r.pages_changed = true;
+    } else if (is("cfg_download_dir:")) {
+        const std::string d = trimmed(msg.substr(17));
+        if (!d.empty() && !UserConfig::valid_download_dir(d)) { r.toast = "Not saved: that folder does not exist"; return r; }
+        cfg.download_dir = d;
+        cfg.save();
+        r.toast = d.empty() ? "Downloads go to the Downloads folder" : "Downloads go to " + d;
+    } else if (is("cfg_store_url:") || is("cfg_forum_url:")) {
+        const std::string u = trimmed(msg.substr(14));
+        if (u.empty() || u.find_first_of("\r\n") != std::string::npos) return r;
+        (is("cfg_store_url:") ? cfg.extensions_store_url : cfg.forum_url) = u;
+        cfg.save();
+        r.toast = (is("cfg_store_url:") ? "Extensions store address saved: " : "Forum address saved: ") + u;
+    } else {
+        r.handled = false;
+    }
+    return r;
+}
+
+// Saves a recorded shortcut and returns the text to show.
+inline std::string save_recorded_shortcut(const std::string& action, const std::string& combo, keybinds::Keymap& keys,
+                                          const std::string& data_root) {
+    const keybinds::Action* a = keybinds::find_action(action);
+    if (!a) return "";
+    const std::string canon = keybinds::canonical(combo);
+    if (!keybinds::is_safe(canon))
+        return "Not saved: " + keybinds::display(canon.empty() ? combo : canon) +
+               " would get in the way of typing. Add Ctrl, Alt or Super, or use an F-key.";
+    const std::string previous = keys.action_for(canon);
+    if (!keys.add(action, canon)) return "Not saved: that key can't be used as a shortcut.";
+    keys.save(data_root);
+    std::string note = "Shortcut saved: " + keybinds::display(canon) + " -> " + a->label;
+    const keybinds::Action* p = previous != action ? keybinds::find_action(previous) : nullptr;
+    if (p) note += std::string(" (removed from \"") + p->label + "\")";
+    return note;
+}
+
+// ==================== MARKET AND FORUM REQUESTS ====================
+// The pages call /__api/<endpoint>?t=<bridge token>&...; the browser makes the request natively.
+struct ApiCall {
+    bool ok = false;
+    std::string endpoint, query, body;
+};
+
+inline ApiCall parse_api_call(const std::string& uri, const std::string& bridge_token) {
+    ApiCall c;
+    const size_t at = uri.find("/__api/");
+    if (at == std::string::npos || bridge_token.empty()) return c;
+    const size_t start = at + 7, end = uri.find_first_of("?#", start);
+    c.endpoint = uri.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    const auto q = page_actions::parse_query(uri);
+    if (page_actions::first(q, "t") != bridge_token || !community::allowed_endpoint(c.endpoint)) return c;
+    if (page_actions::first(q, "post") == "1") c.body = page_actions::first(q, "body");
+    static const char* kHex = "0123456789ABCDEF";
+    for (const auto& [k, v] : q) {
+        if (k == "t" || k == "post" || k == "body" || k.empty()) continue;
+        if (!std::all_of(k.begin(), k.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '_'; })) continue;
+        std::string enc;
+        for (unsigned char ch : v) {
+            if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.' || ch == '~') enc.push_back(static_cast<char>(ch));
+            else { enc.push_back('%'); enc.push_back(kHex[ch >> 4]); enc.push_back(kHex[ch & 15]); }
+        }
+        c.query += (c.query.empty() ? "" : "&") + k + "=" + enc;
+    }
+    c.ok = true;
+    return c;
+}
+
+// Blocking: run it on a worker thread. Always returns JSON for the page.
+inline std::string run_api_call(const ApiCall& c, const std::string& origin, const std::string& token, const std::string& theme,
+                                const std::string& proxy, const std::string& data_root) {
+    if (!c.ok) return community::error_json("Not allowed.");
+    const community::Response r = community::request(origin.empty() ? "https://horeyeus.com" : origin, c.endpoint, c.query, c.body, token,
+                                                     theme, proxy, (std::filesystem::path(data_root) / "tmp").string());
+    return r.body.empty() ? community::error_json(r.error.empty() ? "Empty reply." : r.error) : r.body;
+}
+
+// ==================== EXTENSION ACTIONS AND READER MODE ====================
+struct ExtAction {
+    const HoreyeusExtension* ext = nullptr;  // null = refuse and show `error` (may be empty)
+    std::string label, script, error;
+};
+
+// "<extension id>:<action id>" from a start page card.
+inline ExtAction find_ext_action(const std::string& payload, const std::vector<HoreyeusExtension>& exts) {
+    ExtAction out;
+    const size_t colon = payload.find(':');
+    if (colon == std::string::npos) return out;
+    const std::string ext_id = payload.substr(0, colon), action = payload.substr(colon + 1);
+    auto valid = [](const std::string& v, size_t max_len) {
+        return !v.empty() && v.size() <= max_len && std::all_of(v.begin(), v.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        });
+    };
+    if (!valid(ext_id, 64) || !valid(action, 24)) return out;
+    for (const auto& e : exts) if (e.id == ext_id && e.enabled) out.ext = &e;
+    if (!out.ext) { out.error = "Extension is not installed or is turned off: " + ext_id; return out; }
+    out.label = action;
+    for (const auto& a : out.ext->dock_actions) if (a.first == action) { out.label = a.second; break; }
+    out.script = "(function(){try{window.dispatchEvent(new CustomEvent('horeyeus-ext-action',{detail:{id:" +
+                 ExtensionsManager::js_string_literal(ext_id) + ",action:" + ExtensionsManager::js_string_literal(action) +
+                 "}}));}catch(_){}})();";
+    return out;
+}
+
+inline std::string reader_mode_script(const ThemePalette& pal, bool on) {
+    if (!on) return "(function(){try{var st=document.getElementById('__horeyeus_reader_css');if(st)st.remove();}catch(_){}})();";
+    const std::string css =
+        "html,body{background:" + pal.bg + " !important;color:" + pal.fg + " !important;}"
+        "body{max-width:74ch !important;margin:32px auto !important;padding:0 24px !important;font-family:Georgia,'Times New Roman',serif !important;font-size:19px !important;line-height:1.72 !important;}"
+        "nav,aside,footer,header,[role='banner'],[role='navigation'],.sidebar,.ads,[id*='cookie']{display:none !important;}"
+        "a{color:" + pal.accent + " !important;} img,video{max-width:100% !important;height:auto !important;}";
+    return "(function(){try{var id='__horeyeus_reader_css';var st=document.getElementById(id)||document.createElement('style');st.id=id;st.textContent=" +
+           ExtensionsManager::js_string_literal(css) + ";(document.head||document.documentElement).appendChild(st);}catch(_){}})();";
+}
+
+// ==================== UPDATE CHECK, BOOKMARK EXPORT, DOWNLOAD NAMES ====================
+// Runs the launcher next to the browser with --update-only. Blocking: run it on a worker thread.
+inline std::string run_update_check(const std::string& manifest_url) {
+    const std::filesystem::path launcher = platform::executable_dir() /
+#if defined(_WIN32)
+        "horeyeus-launcher.exe";
+#else
+        "horeyeus-launcher";
+#endif
+    std::error_code ec;
+    if (!std::filesystem::exists(launcher, ec)) return "Check for updates on https://horeyeus.com (the launcher is not next to the browser).";
+    std::string out;
+    int code = -1;
+    updater::detail::run_argv({launcher.string(), "--update-only", "--manifest-url", manifest_url}, &out, &code);
+    for (char& c : out) if (static_cast<unsigned char>(c) < 0x20) c = ' ';
+    out = trimmed(out);
+    if (out.size() > 1024) out.resize(1024);
+    if (!out.empty()) return out;
+    return code == 0 ? "Prowseir is up to date." : "The update check failed.";
+}
+
+inline std::string export_bookmarks_file(const BookmarkManager& bm) {
+    std::error_code ec;
+    const std::filesystem::path dir = std::filesystem::path(bm.storage_dir()) / "exports";
+    std::filesystem::create_directories(dir, ec);
+    const std::filesystem::path out_path = dir / ("bookmarks-" + std::to_string(static_cast<long long>(std::time(nullptr))) + ".txt");
+    std::ofstream out(out_path);
+    out << bm.export_all_text();
+    out.close();
+    return out ? out_path.string() : std::string();
+}
+
+// Free file name in `dir` for a server-suggested name: name.zip, name-1.zip, name-2.zip ...
+inline std::filesystem::path unique_download_path(const std::filesystem::path& dir, const std::string& suggested) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    // Names are UTF-8 text; built as such so non-ASCII names survive on Windows.
+    const std::string name = platform::sanitize_filename(suggested.empty() ? "horeyeus-download.bin" : suggested, "horeyeus-download.bin");
+    const size_t dot = name.find_last_of('.');
+    const bool has_ext = dot != std::string::npos && dot > 0;
+    const std::string stem = has_ext ? name.substr(0, dot) : name, ext = has_ext ? name.substr(dot) : "";
+    std::filesystem::path dest = dir / UserConfig::path_from_utf8(name);
+    for (int n = 1; n < 1000 && std::filesystem::exists(dest, ec); ++n) dest = dir / UserConfig::path_from_utf8(stem + "-" + std::to_string(n) + ext);
+    return dest;
+}
+
+// "Clear finished": running downloads stay in the list.
+inline void drop_finished_downloads(std::vector<DownloadItemInfo>& list) {
+    list.erase(std::remove_if(list.begin(), list.end(), [](const DownloadItemInfo& d) { return d.status != "downloading"; }), list.end());
+}
+
+// ==================== BACK AND FORWARD LIST ====================
+// For ports whose engine does not keep the built-in pages in its own history (Windows). Addresses of one tab in order.
+class TabTrail {
+public:
+    void visit(const std::string& url) {
+        if (url.empty() || (at_ < list_.size() && list_[at_] == url)) return;
+        if (at_ < list_.size()) list_.resize(at_ + 1);
+        list_.push_back(url);
+        if (list_.size() > 100) list_.erase(list_.begin());
+        at_ = list_.size() - 1;
+    }
+    // The page changed its address while a back / forward step of the engine was running.
+    void correct(const std::string& url) {
+        if (at_ < list_.size() && !url.empty()) list_[at_] = url;
+    }
+    std::string peek(int step) const {
+        const long long i = static_cast<long long>(at_) + step;
+        return i >= 0 && i < static_cast<long long>(list_.size()) ? list_[static_cast<size_t>(i)] : std::string();
+    }
+    std::string move(int step) {
+        const std::string url = peek(step);
+        if (!url.empty()) at_ = static_cast<size_t>(static_cast<long long>(at_) + step);
+        return url;
+    }
+
+private:
+    std::vector<std::string> list_;
+    size_t at_ = 0;
+};
+
+// ==================== PAGE REPORTS AND HISTORY LOOKUPS ====================
+// "resources:<host>,<host>": third-party hosts a web page loaded. Untrusted input, so it is checked and capped.
+inline std::vector<std::string> parse_resource_hosts(const std::string& msg) {
+    std::vector<std::string> hosts;
+    if (msg.rfind("resources:", 0) != 0 || msg.size() > 4106) return hosts;
+    size_t start = 10;
+    while (start < msg.size() && hosts.size() < 64) {
+        size_t end = msg.find(',', start);
+        if (end == std::string::npos) end = msg.size();
+        const std::string h = msg.substr(start, end - start);
+        if (!h.empty() && h.size() <= 253 && std::all_of(h.begin(), h.end(), [](unsigned char c) { return (c < 0x80 && std::isalnum(c)) || c == '.' || c == '-'; }))
+            hosts.push_back(h);
+        start = end + 1;
+    }
+    return hosts;
+}
+
+inline bool host_in_history(const std::string& host, const std::vector<std::string>& history) {
+    return std::any_of(history.begin(), history.end(), [&](const std::string& u) { return site_modes::host_of_url(u) == host; });
+}
+
+// ==================== ISOLATED TABS ====================
+// Windows: start of the profile names of this process's isolated tabs. All windows share one WebView2 data folder, so
+// a plain counter would put the first isolated tabs of two windows into the same profile, with shared cookies.
+inline std::string new_private_profile_prefix() { return "iso-" + UserConfig::new_bridge_token() + "-"; }
+
+// Tor flag of a tab after a site mode is applied to it: a Tor tab stays a Tor tab, also for an "isolated" site.
+// Dropping the flag would load the site over the normal connection.
+inline bool tor_after_site_mode(bool tab_has_tor, const std::string& mode) { return tab_has_tor || mode == "tor"; }
+
+// Whether a new tab is isolated. A pop-up linked to its opener must use the opener's profile, so only that counts.
+inline bool opens_isolated(bool asked, bool isolate_new_tabs, bool linked_popup, bool opener_isolated) {
+    return linked_popup ? opener_isolated : asked || isolate_new_tabs;
+}
+
+// ==================== NATIVE KEY NAMES ====================
+// Windows reports AltGr as Ctrl + right Alt. It types characters on many keyboards ("ó"), so it is never a shortcut.
+inline bool is_altgr(bool ctrl, bool right_alt) { return ctrl && right_alt; }
+
+// Both return the key names keybinds.hpp uses, "" for keys that cannot be part of a shortcut.
+inline std::string key_name_from_windows_vk(unsigned vk) {
+    if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk - 'A' + 'a'));
+    if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
+    if (vk >= 0x60 && vk <= 0x69) return std::string(1, static_cast<char>('0' + vk - 0x60));  // number pad
+    if (vk >= 0x70 && vk <= 0x7B) return "f" + std::to_string(vk - 0x70 + 1);
+    switch (vk) {
+        case 0x08: return "backspace";
+        case 0x09: return "tab";
+        case 0x0D: return "return";
+        case 0x1B: return "escape";
+        case 0x20: return "space";
+        case 0x21: return "page_up";
+        case 0x22: return "page_down";
+        case 0x23: return "end";
+        case 0x24: return "home";
+        case 0x25: return "left";
+        case 0x26: return "up";
+        case 0x27: return "right";
+        case 0x28: return "down";
+        case 0x2D: return "insert";
+        case 0x2E: return "delete";
+        case 0x6B: return "plus";
+        case 0x6D: case 0xBD: return "minus";
+        case 0xBA: return "semicolon";
+        case 0xBB: return "equal";
+        case 0xBC: return "comma";
+        case 0xBE: return "period";
+        case 0xBF: return "slash";
+        case 0xC0: return "grave";
+        case 0xDB: return "bracketleft";
+        case 0xDC: return "backslash";
+        case 0xDD: return "bracketright";
+        case 0xDE: return "apostrophe";
+        default: return "";
+    }
+}
+
+// `chars` = the event's characters without modifiers.
+inline std::string key_name_from_mac(unsigned short key_code, const std::string& chars) {
+    switch (key_code) {
+        case 36: case 76: return "return";
+        case 48: return "tab";
+        case 49: return "space";
+        case 51: return "backspace";
+        case 53: return "escape";
+        case 115: return "home";
+        case 116: return "page_up";
+        case 117: return "delete";
+        case 119: return "end";
+        case 121: return "page_down";
+        case 123: return "left";
+        case 124: return "right";
+        case 125: return "down";
+        case 126: return "up";
+        case 122: return "f1";
+        case 120: return "f2";
+        case 99: return "f3";
+        case 118: return "f4";
+        case 96: return "f5";
+        case 97: return "f6";
+        case 98: return "f7";
+        case 100: return "f8";
+        case 101: return "f9";
+        case 109: return "f10";
+        case 103: return "f11";
+        case 111: return "f12";
+        default: break;
+    }
+    if (chars.size() != 1 || static_cast<unsigned char>(chars[0]) <= 0x20 || static_cast<unsigned char>(chars[0]) >= 0x7F) return "";
+    return keybinds::key_from_display(std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(chars[0])))));
+}
+
+// Shortcuts written for Ctrl run with Cmd on macOS. These combinations keep their system meaning there: hide, minimise,
+// quit, app switching, word-wise cursor movement (Option) and the Emacs-style text keys (Control + letter).
+inline bool mac_key_is_reserved(bool cmd, bool control, bool option, const std::string& key) {
+    if (cmd && !control && (key == "h" || key == "m" || key == "q" || key == "tab" || key == "space")) return true;
+    if (option && !cmd && !control)
+        return key == "left" || key == "right" || key == "up" || key == "down" || key == "backspace" || key == "delete";
+    return control && !cmd && !option && key.size() == 1 && std::isalpha(static_cast<unsigned char>(key[0]));
+}
+
+} // namespace horeyeus::port

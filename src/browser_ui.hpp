@@ -179,7 +179,7 @@ public:
     int homebar_fit_tier_ = 0;
     GtkWidget* home_bar_scroll_ = nullptr;  // lets the window get narrower than the bar's minimum width
     bool homebar_fit_pending_ = false;
-    void run_extension_action(const std::string& ext_id, const std::string& action_id);
+    void run_extension_action(const std::string& payload);  // "<extension id>:<action id>"
 
     // Reskins (beta_layouts.hpp / reskin_runtime.hpp): user-installed whole looks.
     void switch_reskin(const std::string& id);   // activate an installed reskin live ("classic" = Original)
@@ -189,7 +189,7 @@ public:
 private:
     void arrange_toolbar(const std::string& toolbar, const std::string& tab_position, const std::string& newtab_button);
     void reload_beta_pages(bool theme_changed);
-    void reload_reskin_pages();
+    void reload_reskin_pages(const BrowserTab* skip = nullptr);  // skip: the page that asked (it redraws itself)
     int tab_label_chars() const;
     void build_window();
     void update_tab_styles();
