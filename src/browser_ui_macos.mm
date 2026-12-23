@@ -3343,7 +3343,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         addItem(title, symbol, @selector(onAction:), state).representedObject = action;
     };
     header(@"New");
-    addItem(@"New tab    \xE2\x8C\x98T", @"plus", @selector(onNewTab:), -1);
+    addItem(@"New tab", @"plus", @selector(onNewTab:), -1);
     addItem(@"New isolated tab", @"shield", @selector(onNewIsoTab:), -1);
     addItem(@"New Tor tab", @"globe", @selector(onNewTorTab:), -1);
     addAction(@"Reopen closed tab", @"arrow.uturn.backward", @"reopen_tab", -1);
@@ -4334,14 +4334,6 @@ void BrowserApp::init_ui(const std::string& initial_url) {
             [urlBox.widthAnchor constraintGreaterThanOrEqualToConstant:120].active = YES;
         }
         impl_->apply_corner_style();
-        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent*(NSEvent* e) {
-            const NSEventModifierFlags mods = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
-            if (mods == NSEventModifierFlagCommand && [e.charactersIgnoringModifiers caseInsensitiveCompare:@"t"] == NSOrderedSame) {
-                [NSApp sendAction:@selector(onNewTab:) to:ctrl from:nil];
-                return nil;
-            }
-            return e;
-        }];
 
         NSTabView* tv = [[NSTabView alloc] initWithFrame:NSZeroRect];
         tv.translatesAutoresizingMaskIntoConstraints = NO;

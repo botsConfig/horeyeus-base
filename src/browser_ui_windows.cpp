@@ -2954,7 +2954,7 @@ struct BrowserApp::Impl {
             tab_slots(starts, sizes);
             const int idx = tab_index(nt);
             if (idx >= 0 && static_cast<size_t>(idx) < starts.size())
-                move_tab(static_cast<size_t>(idx), tabdrag::target_index(starts, sizes, static_cast<size_t>(idx), cp.x));
+                move_tab(static_cast<size_t>(idx), tabdrag::target_index(starts, sizes, static_cast<size_t>(idx), strip_vertical() ? cp.y : cp.x));
         }
         SetForegroundWindow(hwnd);
         return true;
