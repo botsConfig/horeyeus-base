@@ -104,6 +104,7 @@ symbols =
         ("BrowserApp::close_tab", "Closes a tab and frees its view and widgets; remembers it for reopen, then picks the next tab."),
         ("BrowserApp::reopen_closed_tab", "Reopens the most recently closed non-private tab from the history stack."),
         ("BrowserApp::update_tab_label", "Sets the tab title text with [MUTE], [TOR] or [ISO] prefixes and the bracket-style caps."),
+        ("BrowserApp::update_tab_icon", "Shows the website icon in a tab, scaled for the interface size and screen, or the globe."),
         ("BrowserApp::select_tab", "Makes a tab current: shows its page, updates address bar, title, buttons and the privacy panel."),
         ("BrowserApp::tab_drag_pointer", "Reads the pointer position relative to the tab strip, the tab and the window for the drag code."),
         ("BrowserApp::tab_drag_press", "Mouse press on a tab: records the start point and grab offset for a possible drag."),
