@@ -188,6 +188,26 @@ inline StripGeom strip_geom(std::size_t n, int width, int height, bool vertical,
     return g;
 }
 
+// Tab widths that share a horizontal strip of `avail` pixels (the + button already taken off). Tabs shrink from
+// tab_max to tab_min; the active one keeps at least active_min so its title and close button stay usable.
+struct TabFit { int tab = 0; int active = 0; };
+inline TabFit tab_fit(std::size_t n, int avail, int gap, int tab_min, int tab_max, int active_min) {
+    if (n == 0) return TabFit{tab_max, tab_max};
+    const int count = static_cast<int>(n);
+    const int room = avail - (count - 1) * gap;
+    auto fit = [&](int w) { return std::min(tab_max, std::max(tab_min, w)); };
+    active_min = std::min(tab_max, std::max(tab_min, active_min));
+    const int even = fit(room / count);
+    if (even >= active_min) return TabFit{even, even};
+    if (count == 1) return TabFit{active_min, active_min};
+    return TabFit{fit((room - active_min) / (count - 1)), active_min};
+}
+
+// Smallest tab width for the "Smallest tab size" setting (tiny | small | readable).
+inline int tab_min_width(const std::string& size, const Metrics& m) {
+    return size == "readable" ? m.tab_min : size == "small" ? 64 : 36;
+}
+
 // Width an inline strip wants for n tabs (the toolbar gives it at most this much).
 inline int inline_strip_width(std::size_t n, PlusAt plus, const Metrics& m) {
     const int plus_w = plus == PlusAt::Toolbar ? 0 : m.strip_h + m.gap;

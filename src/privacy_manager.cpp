@@ -805,6 +805,10 @@ void PrivacyManager::purge_cache_now() {
 #if defined(__linux__)
     if (web_ctx_) {
         webkit_web_context_clear_cache(web_ctx_);
+        // The icon database is open: empty it through WebKit. On exit its folder is deleted instead.
+        if (!cleaned_up_) {
+            if (auto* icons = webkit_web_context_get_favicon_database(web_ctx_)) webkit_favicon_database_clear(icons);
+        }
     }
     if (wdm_) {
         webkit_website_data_manager_clear(wdm_, WEBKIT_WEBSITE_DATA_ALL_CACHES, 0, nullptr, nullptr, nullptr);
@@ -813,6 +817,7 @@ void PrivacyManager::purge_cache_now() {
     std::error_code ec;
     if (!cache_dir_.empty() && fs::exists(cache_dir_, ec)) {
         for (const auto& entry : fs::directory_iterator(cache_dir_, ec)) {
+            if (entry.path() == fs::path(favicon_dir())) continue;  // deleting an open database would stop new icons
             fs::remove_all(entry.path(), ec);
         }
     }

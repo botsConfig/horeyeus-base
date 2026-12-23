@@ -166,6 +166,8 @@ symbols =
       , ("PrivacyManager::has_saved_session", "True when saved browsing data was restored at start or saved with :s, until trackers are removed.")
       , ("PrivacyManager::session_dir", "Runtime session directory (deleted on exit).")
       , ("PrivacyManager::cache_dir", "Cache directory inside the session (always deleted on exit).")
+      , ("PrivacyManager::favicon_dir", "Website icon database of normal tabs, inside the session cache.")
+      , ("PrivacyManager::private_favicon_dir", "Path for isolated and Tor tabs that is never created, so their icons stay in memory.")
       , ("PrivacyManager::data_dir", "Website data directory inside the session, used by WebKit (deleted on exit).")
       , ("PrivacyManager::cookie_db_path", "Path of the cookie database file.")
       , ("PrivacyManager::saved_dir", "Folder where saved browsing data survives restarts.")

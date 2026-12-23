@@ -22,6 +22,7 @@
 #include "ui_i18n.hpp"
 #include "gtk_icons.hpp"
 #include "corner_style.hpp"
+#include "tab_colors.hpp"
 #include "chrome_layout.hpp"
 #include "page_finish.hpp"
 #include "page_actions.hpp"
@@ -68,14 +69,12 @@ bool is_web_uri(const std::string& uri) {
 // for an active installed reskin (or HOREYEUS_DEV=1) and only for non-classic values, so the
 // Original look's CSS stays byte-identical.
 template <typename Px>
-std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px) {
+std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, const tabcolors::TabColors& tc, Px px) {
     const std::string style = cfg.beta.get(beta::kTabStyle);
     const std::string pos = cfg.beta.get(beta::kTabPosition);
     const std::string density = cfg.beta.get(beta::kDensity);
-    const std::string& bg = pal.bg;
     const std::string& bar = pal.bar;
     const std::string& panel = pal.panel;
-    const std::string& card = pal.card;
     const std::string& fg = pal.fg;
     const std::string& border = pal.border;
     const std::string& accent = pal.accent;
@@ -102,50 +101,51 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
                                         : (std::to_string(px(10)) + "px " + std::to_string(px(10)) + "px 0px 0px");
         const char* open_side = flip ? "border-top" : "border-bottom";
         const char* edge_side = flip ? "border-bottom" : "border-top";
-        c << all_states << " { border-radius: " << radius << "; background-color: " << bg << "; border: 1px solid " << border
-          << "; " << open_side << ": none; margin-right: 2px; }\n"
-          << ".tab-item.tab-active { background-color: " << bar << "; }\n"
+        const bool closed = (pos == "left" || pos == "inline");  // no toolbar edge to merge into: outline all sides
+        c << all_states << " { border-radius: " << (closed ? std::to_string(px(8)) + "px" : radius) << "; background-color: " << tc.fill
+          << "; border: 1px solid " << tc.line << "; margin-right: " << px(2) << "px; }\n";
+        if (!closed) c << all_states << " { " << open_side << ": none; }\n";
+        c << ".tab-item.tab-active { background-color: " << (closed ? tc.active : bar) << "; border-color: " << accent << "; "
+          << edge_side << ": 2px solid " << accent << "; }\n"
           << ".tab-item.tab-iso { " << edge_side << ": 2px solid " << info << "; }\n"
           << ".tab-item.tab-tor { " << edge_side << ": 2px solid " << tor << "; }\n"
           << ".tab-item.tab-split { " << edge_side << ": 2px solid " << ok << "; }\n";
         if (pos == "top") c << "#tab-bar { border-bottom: none; padding-top: " << px(5) << "px; }\n";
-        if (pos == "left" || pos == "inline")
-            c << all_states << " { border-radius: " << px(8) << "px; border: 1px solid " << border << "; }\n";
     } else if (style == "underline") {
-        c << all_states << " { background-color: transparent; border: none; border-bottom: 2px solid transparent; margin-right: "
+        c << all_states << " { background-color: " << tc.fill << "; border: none; border-bottom: 2px solid " << tc.line << "; margin-right: "
           << px(6) << "px; }\n"
-          << ".tab-item.tab-iso { border-bottom-color: " << info << "; }\n"
-          << ".tab-item.tab-tor { border-bottom-color: " << tor << "; }\n"
-          << ".tab-item.tab-split { border-bottom-color: " << ok << "; }\n"
-          << ".tab-item.tab-active { border-bottom: 2px solid " << accent << "; }\n"
+          << ".tab-item.tab-iso { border-bottom-color: " << info << "; box-shadow: inset 0px -2px 0px 0px " << info << "; }\n"
+          << ".tab-item.tab-tor { border-bottom-color: " << tor << "; box-shadow: inset 0px -2px 0px 0px " << tor << "; }\n"
+          << ".tab-item.tab-split { border-bottom-color: " << ok << "; box-shadow: inset 0px -2px 0px 0px " << ok << "; }\n"
+          << ".tab-item.tab-active { background-color: " << tc.active << "; border-bottom: 2px solid " << accent << "; }\n"
           << ".tab-item.tab-active .tab-btn { color: " << fg << "; }\n";
     } else if (style == "pill") {
-        c << all_states << " { border-radius: 999px; background-color: " << bar << "; border: 1px solid " << border
+        c << all_states << " { border-radius: 999px; background-color: " << tc.fill << "; border: 1px solid " << tc.line
           << "; margin: " << px(3) << "px " << px(4) << "px " << px(3) << "px 0px; padding: 0px " << px(4) << "px; }\n"
-          << ".tab-item.tab-iso { border-color: " << info << "; }\n"
-          << ".tab-item.tab-tor { border-color: " << tor << "; }\n"
-          << ".tab-item.tab-split { border-color: " << ok << "; }\n"
+          << ".tab-item.tab-iso { border-color: " << info << "; box-shadow: inset 0px 0px 0px 1px " << info << "; }\n"
+          << ".tab-item.tab-tor { border-color: " << tor << "; box-shadow: inset 0px 0px 0px 1px " << tor << "; }\n"
+          << ".tab-item.tab-split { border-color: " << ok << "; box-shadow: inset 0px 0px 0px 1px " << ok << "; }\n"
           << ".tab-item.tab-active { background-color: " << accent << "; border-color: " << accent << "; }\n"
-          << ".tab-item.tab-active .tab-btn, .tab-item.tab-active .tab-close { color: " << accent_fg << "; }\n"
-          << ".tab-close { border-radius: 999px; }\n";
+          << ".tab-item.tab-active .tab-btn, .tab-item.tab-active .tab-close, .tab-item.tab-active .tab-mute { color: " << accent_fg << "; }\n"
+          << ".tab-close, .tab-mute { border-radius: 999px; }\n";
     } else if (style == "bracket") {
-        c << all_states << " { border-radius: 0px; background-color: transparent; border: 1px solid transparent; margin-right: "
+        c << all_states << " { border-radius: 0px; background-color: " << tc.fill << "; border: 1px solid " << tc.line << "; margin-right: "
           << px(4) << "px; }\n"
           << ".tab-btn, .tab-btn label { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: " << px(11)
           << "px; letter-spacing: 1px; }\n"
-          << ".tab-item.tab-iso { border-bottom: 1px solid " << info << "; }\n"
-          << ".tab-item.tab-tor { border-bottom: 1px solid " << tor << "; }\n"
-          << ".tab-item.tab-split { border-bottom: 1px solid " << ok << "; }\n"
-          << ".tab-item.tab-active { background-color: " << bar << "; border-left: 1px solid " << accent
-          << "; border-right: 1px solid " << accent << "; box-shadow: inset 0px 1px 0px 0px " << accent << "; }\n"
-          << ".tab-item.tab-active .tab-btn { color: " << accent << "; }\n";
+          << ".tab-item.tab-iso { border-bottom: 1px solid " << info << "; box-shadow: inset 0px -2px 0px 0px " << info << "; }\n"
+          << ".tab-item.tab-tor { border-bottom: 1px solid " << tor << "; box-shadow: inset 0px -2px 0px 0px " << tor << "; }\n"
+          << ".tab-item.tab-split { border-bottom: 1px solid " << ok << "; box-shadow: inset 0px -2px 0px 0px " << ok << "; }\n"
+          << ".tab-item.tab-active { background-color: " << tc.active << "; border-left: 1px solid " << accent
+          << "; border-right: 1px solid " << accent << "; border-top: 1px solid " << accent << "; }\n"
+          << ".tab-item.tab-active .tab-btn { color: " << tc.accent_text << "; }\n";
     } else if (style == "indicator") {
-        c << all_states << " { border-radius: 0px; background-color: transparent; border: none; border-left: 3px solid transparent; margin: 0px "
-          << px(2) << "px " << px(1) << "px 0px; }\n"
-          << ".tab-item.tab-iso { border-left-color: " << info << "; }\n"
-          << ".tab-item.tab-tor { border-left-color: " << tor << "; }\n"
-          << ".tab-item.tab-split { border-left-color: " << ok << "; }\n"
-          << ".tab-item.tab-active { background-color: " << card << "; border-left: 3px solid " << accent << "; }\n"
+        c << all_states << " { border-radius: 0px; background-color: " << tc.fill << "; border: 1px solid " << tc.line << "; border-left: 3px solid "
+          << tc.line << "; margin: 0px " << px(2) << "px " << px(1) << "px 0px; }\n"
+          << ".tab-item.tab-iso { border-left-color: " << info << "; box-shadow: inset 2px 0px 0px 0px " << info << "; }\n"
+          << ".tab-item.tab-tor { border-left-color: " << tor << "; box-shadow: inset 2px 0px 0px 0px " << tor << "; }\n"
+          << ".tab-item.tab-split { border-left-color: " << ok << "; box-shadow: inset 2px 0px 0px 0px " << ok << "; }\n"
+          << ".tab-item.tab-active { background-color: " << tc.active << "; border-color: " << accent << "; }\n"
           << ".tab-item.tab-active .tab-btn { color: " << fg << "; }\n";
     }
 
@@ -160,10 +160,10 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
         c << "#tab-bar.tabs-left { background-color: " << panel << "; border-bottom: none; border-right: 1px solid " << border
           << "; padding: " << px(6) << "px " << px(4) << "px; }\n"
           << "#tab-bar.tabs-left .tab-btn { padding-top: " << px(6) << "px; padding-bottom: " << px(6) << "px; }\n";
-        if (style == "classic") {
-            c << "#tab-bar.tabs-left .tab-item { margin: 0px 0px " << px(3) << "px 0px; }\n"
-              << "#tab-bar.tabs-left .tab-item.tab-active { box-shadow: inset 2px 0px 0px 0px " << accent << "; }\n";
-        }
+        // Pill brings its own vertical margins; every other look needs a gap between stacked tabs.
+        if (style != "pill") c << "#tab-bar.tabs-left .tab-item { margin: 0px 0px " << px(2) << "px 0px; }\n";
+        if (style == "classic")
+            c << "#tab-bar.tabs-left .tab-item.tab-active { box-shadow: inset 2px 0px 0px 0px " << accent << "; }\n";
     } else if (pos == "inline") {
         c << "#tab-bar.tabs-inline { background-color: transparent; border: none; padding: 0px; }\n"
           << "#tab-bar.tabs-inline .tab-btn { padding-top: " << px(3) << "px; padding-bottom: " << px(3) << "px; }\n";
@@ -173,6 +173,7 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
         c << "#tab-bar { padding-top: " << px(1) << "px; }\n"
           << ".tab-btn { padding: " << px(3) << "px " << px(6) << "px; min-height: " << px(17) << "px; }\n"
           << ".tab-close { padding: " << px(1) << "px " << px(4) << "px; min-width: " << px(14) << "px; min-height: " << px(14) << "px; }\n"
+          << ".tab-mute { padding: " << px(1) << "px " << px(2) << "px; min-width: " << px(14) << "px; min-height: " << px(14) << "px; }\n"
           << "#home-bar { padding: " << px(3) << "px " << px(4) << "px; }\n"
           << ".plain-btn, .icon-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(3) << "px " << px(6) << "px; min-height: " << px(18)
           << "px; }\n"
@@ -181,6 +182,7 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
     } else if (density == "comfortable") {
         c << ".tab-btn { padding: " << px(7) << "px " << px(11) << "px; min-height: " << px(31) << "px; }\n"
           << ".tab-close { padding: " << px(3) << "px " << px(8) << "px; min-width: " << px(26) << "px; min-height: " << px(26) << "px; }\n"
+          << ".tab-mute { padding: " << px(3) << "px " << px(4) << "px; min-width: " << px(26) << "px; min-height: " << px(26) << "px; }\n"
           << "#home-bar { padding: " << px(7) << "px " << px(8) << "px; }\n"
           << ".plain-btn, .icon-btn, #downloads-btn, #share-btn, #menu-btn { padding: " << px(6) << "px " << px(11) << "px; min-height: "
           << px(34) << "px; min-width: " << px(34) << "px; }\n"
@@ -224,6 +226,10 @@ std::string build_theme_css(const UserConfig& cfg) {
     const std::string& on_danger = pal.on_danger;
     const std::string on_info = is_hex_light(info) ? "#0E0E14" : "#FFFFFF";
     const std::string on_tor = is_hex_light(tor) ? "#0E0E14" : "#FFFFFF";
+    const bool layout_on = beta::dev_enabled() || cfg.beta.active();
+    // The left placement paints the strip in the panel colour; inline tabs sit on the toolbar (bar colour).
+    const std::string& tab_strip = (layout_on && cfg.beta.get(beta::kTabPosition) == "left") ? panel : bar;
+    const tabcolors::TabColors tc = tabcolors::tab_colors(pal, tab_strip);
 
     std::ostringstream css;
     css << "* { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(13)
@@ -234,34 +240,46 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "window, #horeyeus-window { background-color: " << bg << "; color: " << fg << "; }\n"
         << "#horeyeus-window.horeyeus-fullscreen { background-color: #000000; }\n"
         << "#tab-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
-        // Default tab look: a 32px pill row; the active tab gets the card colour and a 2px accent indicator.
-        << ".tab-item { background-color: transparent; background-image: none; border: 1px solid transparent; border-radius: " << px(8)
+        // Default tab look: inactive tabs get a fill and a 3:1 outline (tab_colors.hpp); the active tab gets an
+        // accent outline and a 2px accent indicator.
+        << ".tab-item { background-color: " << tc.fill << "; background-image: none; border: 1px solid " << tc.line << "; border-radius: " << px(8)
         << "px; margin: 0px " << px(2) << "px 0px 0px; min-height: " << px(36) << "px; }\n"
-        << ".tab-item:hover { background-color: " << card << "; }\n"
-        << ".tab-item.tab-active { background-color: " << card << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
+        << ".tab-item:hover { background-color: " << tc.hover << "; }\n"
+        << ".tab-item.tab-active { background-color: " << tc.active << "; border-color: " << accent << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
         // Status dot instead of a coloured border: isolated (info), Tor, split screen (ok).
         << ".tab-dot { min-width: " << px(6) << "px; min-height: " << px(6) << "px; border-radius: 999px; margin: 0px 0px 0px " << px(10)
         << "px; padding: 0px; background-color: transparent; }\n"
-        << ".tab-item.tab-iso .tab-dot { background-color: " << info << "; }\n"
-        << ".tab-item.tab-tor .tab-dot { background-color: " << tor << "; }\n"
-        << ".tab-item.tab-split .tab-dot { background-color: " << ok << "; }\n"
+        << ".tab-item.tab-iso .tab-dot { background-color: " << tc.dot_iso << "; }\n"
+        << ".tab-item.tab-tor .tab-dot { background-color: " << tc.dot_tor << "; }\n"
+        << ".tab-item.tab-split .tab-dot { background-color: " << tc.dot_split << "; }\n"
         // Tab drag: the real tab follows the pointer, lifted: card colour, accent outline, slightly see-through.
-        << ".tab-item.tab-dragging { opacity: 0.85; background-color: " << card << "; border-color: " << accent << "; }\n"
+        << ".tab-item.tab-dragging { opacity: 0.85; background-color: " << tc.active << "; border-color: " << accent << "; }\n"
         << "#tab-ghost { background-color: " << card << "; color: " << fg << "; border: 1px solid " << accent << "; border-radius: " << px(8)
         << "px; padding: 0px " << px(14) << "px; font-weight: 600; }\n"
         << "#split-bar { background-color: " << bar << "; border-bottom: 1px solid " << ok << "; border-left: 2px solid " << accent << "; padding: 3px 6px; }\n"
         << "#split-title { color: " << ok << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "#split-container { border-left: 2px solid " << accent << "; background-color: " << bg << "; }\n"
         << "#ext-dialog { background-color: " << panel << "; color: " << fg << "; padding: 14px; border: 1px solid " << border << "; }\n"
-        << ".tab-btn { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: 0px " << px(8)
+        << ".tab-btn { background-color: transparent; background-image: none; color: " << tc.text << "; border: none; padding: 0px " << px(8)
         << "px; min-height: " << px(34) << "px; font-weight: 500; }\n"
+        << ".tab-item:hover .tab-btn { color: " << fg << "; }\n"
         << ".tab-item.tab-active .tab-btn { color: " << fg << "; font-weight: 600; }\n"
         << ".tab-btn:hover { color: " << fg << "; }\n"
         // Close button: always laid out (44px wide target), visible on hover and on the active tab.
-        << ".tab-close { background-color: transparent; background-image: none; color: " << muted << "; border: none; border-radius: " << px(8)
+        << ".tab-close { background-color: transparent; background-image: none; color: " << tc.text << "; border: none; border-radius: " << px(8)
         << "px; padding: 0px; min-width: " << px(44) << "px; min-height: " << px(34) << "px; opacity: 0; }\n"
         << ".tab-item:hover .tab-close, .tab-item.tab-active .tab-close { opacity: 1; }\n"
-        << ".tab-close:hover { background-color: " << border << "; color: " << fg << "; }\n"
+        // Set by fit_tabs_to_window(): close button on every tab, and less padding on very small tabs.
+        << "#tab-bar.tabs-close-always .tab-close { opacity: 1; }\n"
+        << "#tab-bar.tabs-tight .tab-item .tab-btn { padding-left: " << px(2) << "px; padding-right: " << px(2) << "px; min-width: 0px; }\n"
+        << "#tab-bar.tabs-tight .tab-item .tab-mute { min-width: " << px(20) << "px; padding: 0px; }\n"
+        << "#tab-bar.tabs-tight .tab-item .tab-dot { margin: 0px 0px 0px " << px(2) << "px; }\n"
+        << ".tab-close:hover { background-color: " << tc.line << "; color: " << fg << "; }\n"
+        // Mute button: only present while the tab plays audio or is muted, and then always visible.
+        << ".tab-mute { background-color: transparent; background-image: none; color: " << tc.text << "; border: none; border-radius: " << px(8)
+        << "px; padding: 0px; min-width: " << px(24) << "px; min-height: " << px(34) << "px; }\n"
+        << ".tab-item.tab-active .tab-mute { color: " << fg << "; }\n"
+        << ".tab-mute:hover { background-color: " << tc.line << "; color: " << fg << "; }\n"
         << "#home-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
@@ -276,6 +294,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#new-tab-btn { min-width: " << px(36) << "px; min-height: " << px(36) << "px; padding: 0px; margin: 0px; }\n"
         << ".icon { min-width: " << px(20) << "px; min-height: " << px(20) << "px; }\n"
         << ".icon-sm { min-width: " << px(18) << "px; min-height: " << px(18) << "px; }\n"
+        << ".tab-btn .tab-icon { min-width: " << px(16) << "px; min-height: " << px(16) << "px; }\n"
         // Small count pill (privacy shield, downloads).
         << ".badge { background-color: " << border << "; color: " << fg << "; border-radius: 999px; font-size: " << px(12) << "px; font-weight: 600; padding: 0px "
         << px(6) << "px; min-height: " << px(16) << "px; min-width: " << px(16) << "px; margin: 0px 0px 0px " << px(2) << "px; }\n"
@@ -354,7 +373,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#win-btns .traffic:backdrop { background-color: " << border << "; border-color: " << border << "; }\n";
     // Motion: 120ms ease-out on controls, 160ms on popovers; none at all when the user reduces motion.
     if (animations_enabled()) {
-        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
+        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .tab-mute, .menu-row, #url-entry, #sec-badge { transition: background-color 120ms ease-out, color 120ms ease-out,"
             << " border-color 120ms ease-out, box-shadow 120ms ease-out, opacity 120ms ease-out; }\n"
             // New tab: the opacity fade runs with the 180ms revealer slide (open_tab).
             << ".tab-item { transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out,"
@@ -369,10 +388,10 @@ std::string build_theme_css(const UserConfig& cfg) {
             css << "popover.suggest-popover, .suggest-row { transition: none; }\n";
         }
     } else {
-        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover,"
+        css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .tab-mute, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover,"
             << " #win-btns .traffic, #win-btns .traffic label, .suggest-row { transition: none; }\n";
     }
-    if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
+    if (layout_on) css << build_beta_css(cfg, pal, tc, px);
     css << corners::gtk_css(cfg.corner_style, cfg.ui_scale, reskin_control_radius(cfg), cfg.beta.get(beta::kTabStyle) != "classic");
     return css.str();
 }
@@ -611,6 +630,7 @@ void BrowserApp::apply_theme_css() {
         gtk_style_context_add_provider_for_screen(
             screen, reinterpret_cast<GtkStyleProvider*>(css_provider_), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
+    for (const auto& t : tabs_) update_tab_icon(t.get());  // the interface size may have changed
 }
 
 // ==================== BETA LAYOUT AND TOOLBAR ARRANGEMENT ====================
@@ -646,11 +666,120 @@ int BrowserApp::tab_label_chars() const {
     return chrome::title_chars(chrome::place_of(config_.beta.get(beta::kTabPosition)));
 }
 
+// Horizontal strips: the title asks for almost nothing and fills the width fit_tabs_to_window() gives the tab,
+// so a tab does not grow or shrink with its title. Vertical tabs take the column width instead.
+void BrowserApp::size_tab_label(BrowserTab* tab) {
+    if (!tab || !tab->tab_label) return;
+    const bool vertical = config_.beta.get(beta::kTabPosition) == "left";
+    auto* label = reinterpret_cast<GtkLabel*>(tab->tab_label);
+    gtk_label_set_max_width_chars(label, vertical ? tab_label_chars() : 1);
+    gtk_label_set_width_chars(label, vertical ? -1 : 1);
+}
+
+void BrowserApp::fit_tabs_to_window() {
+    if (!window_ || !tab_bar_ || !tab_scroll_ || !tab_row_ || !new_tab_btn_ || tabs_.empty()) return;
+    if (tab_drag_.active) return;  // a drag works with the sizes it measured; tab_drag_end() refits
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    auto px = [sc](int base) { return static_cast<int>(std::lround(base * sc)); };
+    const chrome::Place place = chrome::place_of(config_.beta.get(beta::kTabPosition));
+    const bool vertical = place == chrome::Place::Left;
+    const std::string& close = config_.tab_close_button;
+
+    GtkStyleContext* bar = gtk_widget_get_style_context(tab_bar_);
+    auto set_class = [bar](const char* cls, bool on) {
+        if (on) gtk_style_context_add_class(bar, cls); else gtk_style_context_remove_class(bar, cls);
+    };
+    set_class("tabs-close-always", close == "always");
+
+    chrome::TabFit fit;
+    int speakers = 0, speaker_extra = 0;
+    if (!vertical) {
+        int avail = gtk_widget_get_allocated_width(tab_scroll_);
+        if (place == chrome::Place::Inline) {
+            // The strip here is as wide as its tabs, so its own width cannot be the measure: take a share of the window.
+            // What the toolbar has left once every other control has its smallest width.
+            GtkWidget* bar_w = home_bar_scroll_ ? home_bar_scroll_ : window_;
+            int room = gtk_widget_get_allocated_width(bar_w) - px(24);
+            if (home_bar_ && gtk_widget_get_parent(tab_bar_) == home_bar_) {
+                GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(home_bar_));
+                for (GList* k = kids; k; k = k->next) {
+                    auto* w = static_cast<GtkWidget*>(k->data);
+                    if (w == tab_bar_ || !gtk_widget_get_visible(w)) continue;
+                    gint min_w = 0, nat_w = 0;
+                    gtk_widget_get_preferred_width(w, &min_w, &nat_w);
+                    room -= min_w + 5 + 4;  // box spacing and the child's own packing
+                }
+                g_list_free(kids);
+            } else {
+                room = room * 28 / 100;
+            }
+            avail = gtk_widget_get_allocated_width(bar_w) > 1 ? std::clamp(room, px(140), px(560)) : 0;
+        }
+        if (avail <= 1) return;  // not laid out yet; the first size-allocate comes back here
+        const int strip_w = avail;
+        if (gtk_widget_get_parent(new_tab_btn_) == tab_row_)  // the + button, its padding and the box spacing
+            avail -= std::max(px(36), static_cast<int>(gtk_widget_get_allocated_width(new_tab_btn_))) + 6;
+        const chrome::Metrics m = chrome::metrics(config_.beta.get(beta::kDensity), place);
+        const int smallest = px(chrome::tab_min_width(config_.tab_min_size, m));
+        fit = chrome::tab_fit(tabs_.size(), avail, 2, smallest, px(m.tab_max), px(120));
+        // A speaker button does not fit on a very small tab: such a tab gets extra room, taken evenly from the others.
+        for (const auto& t : tabs_)
+            if (t.get() != current_tab_ && t->mute_btn && gtk_widget_get_visible(t->mute_btn)) ++speakers;
+        if (speakers > 0 && fit.tab < px(72)) {
+            speaker_extra = px(22);
+            fit = chrome::tab_fit(tabs_.size(), avail - speakers * speaker_extra, 2, smallest, px(m.tab_max), px(120));
+            if (fit.tab >= px(72)) speaker_extra = 0;
+        }
+        // In the toolbar the strip asks for exactly the room its tabs need (at most its share), so the address bar
+        // cannot squeeze it into scrolling while the tabs could still be seen.
+        auto* sw = reinterpret_cast<GtkScrolledWindow*>(tab_scroll_);
+        int need = -1;
+        if (place == chrome::Place::Inline) {
+            const int count = static_cast<int>(tabs_.size());
+            need = std::min(strip_w, (strip_w - avail) + fit.active + (count - 1) * (fit.tab + 2) + speakers * speaker_extra);
+        }
+        if (need != inline_strip_w_) {
+            inline_strip_w_ = need;
+            gtk_scrolled_window_set_min_content_width(sw, -1);
+            if (need > 0) gtk_scrolled_window_set_max_content_width(sw, strip_w);
+            gtk_scrolled_window_set_min_content_width(sw, need);
+        }
+    }
+    set_class("tabs-tight", !vertical && fit.tab < px(72));
+
+    const bool only_active = close == "active" || (!vertical && fit.tab < px(112));
+    for (const auto& t : tabs_) {
+        if (!t->tab_box || !t->tab_row || !t->close_btn) continue;
+        const bool active = t.get() == current_tab_;
+        if (active || !only_active) gtk_widget_show(t->close_btn);
+        else gtk_widget_hide(t->close_btn);
+        // Too narrow for even a few letters: only the website icon stays, centred.
+        const bool show_title = vertical || (active ? fit.active : fit.tab) >= px(56);
+        if (show_title) gtk_widget_show(t->tab_label); else gtk_widget_hide(t->tab_label);
+        gtk_widget_set_halign(t->tab_title_box, show_title ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER);
+        int want = -1;
+        if (!vertical) {
+            GtkStyleContext* ctx = gtk_widget_get_style_context(t->tab_box);
+            const guint state = gtk_style_context_get_state(ctx);
+            GtkBorder margin{0, 0, 0, 0}, border{0, 0, 0, 0}, padding{0, 0, 0, 0};
+            gtk_style_context_get_margin(ctx, state, &margin);
+            gtk_style_context_get_border(ctx, state, &border);
+            gtk_style_context_get_padding(ctx, state, &padding);
+            const bool speaker = !active && t->mute_btn && gtk_widget_get_visible(t->mute_btn);
+            want = std::max(1, (active ? fit.active : fit.tab) + (speaker ? speaker_extra : 0) - margin.left - margin.right - border.left - border.right -
+                                   padding.left - padding.right);
+        }
+        gint cur_w = -1, cur_h = -1;
+        gtk_widget_get_size_request(t->tab_row, &cur_w, &cur_h);
+        if (cur_w != want) gtk_widget_set_size_request(t->tab_row, want, -1);
+    }
+}
+
 void BrowserApp::apply_beta_layout() {
     if (!window_ || !root_box_ || !tab_bar_ || !home_bar_ || !content_row_ || !tab_scroll_ || !tab_row_) return;
     // The Original widget tree from build_window() is never touched until a reskin (or
     // HOREYEUS_DEV=1) is used; after that the engine also restores the Original arrangement.
-    if (!beta::dev_enabled() && !config_.beta.active() && !beta_layout_touched_) return;
+    if (!beta::dev_enabled() && !config_.beta.active() && !beta_layout_touched_) { fit_tabs_to_window(); return; }
     beta_layout_touched_ = true;
 
     const std::string pos = config_.beta.get(beta::kTabPosition);
@@ -702,14 +831,11 @@ void BrowserApp::apply_beta_layout() {
 
     // ==================== TAB LABELS ====================
     // Width and bracket caps.
-    const int chars = tab_label_chars();
     for (const auto& t : tabs_) {
-        if (t->tab_label) {
-            gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), chars);
-            gtk_label_set_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), vertical ? -1 : chars);  // as in open_tab
-        }
+        size_tab_label(t.get());
         update_tab_label(t.get());
     }
+    fit_tabs_to_window();
 }
 
 // Buttons the current window width has no room for, least used first. Settings, ⋮, back, reload and
@@ -1392,11 +1518,16 @@ void BrowserApp::toggle_save_current_site() {
 }
 
 void BrowserApp::toggle_mute_current_tab() {
-    if (!current_tab_ || !current_tab_->web_view) return;
-    current_tab_->muted = !current_tab_->muted;
-    webkit_web_view_set_is_muted(current_tab_->web_view, current_tab_->muted ? 1 : 0);
-    update_tab_label(current_tab_);
-    show_status_toast(current_tab_->muted ? "TAB MUTED (Ctrl+M to unmute)" : "TAB UNMUTED", 3000);
+    toggle_mute_tab(current_tab_);
+}
+
+void BrowserApp::toggle_mute_tab(BrowserTab* tab) {
+    if (!tab_alive(tab) || !tab->web_view) return;
+    tab->muted = !tab->muted;
+    webkit_web_view_set_is_muted(tab->web_view, tab->muted ? 1 : 0);
+    update_tab_audio(tab);
+    // The shortcut acts on the current tab, so only that one gets the hint.
+    show_status_toast(!tab->muted ? "TAB UNMUTED" : tab == current_tab_ ? "TAB MUTED (Ctrl+M to unmute)" : "TAB MUTED", 3000);
 }
 
 void BrowserApp::duplicate_current_tab() {
@@ -2411,6 +2542,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         nullptr);
     apply_tor_proxy_to_wdm(wdm_, false, active_tor_proxy_uri_);
     web_ctx_ = webkit_web_context_new_with_website_data_manager(wdm_);
+    webkit_web_context_set_favicon_database_directory(web_ctx_, privacy_.favicon_dir().c_str());
     webkit_web_context_set_cache_model(web_ctx_, WEBKIT_CACHE_MODEL_WEB_BROWSER);
     webkit_web_context_register_uri_scheme(web_ctx_, "horeyeus", on_horeyeus_scheme, this, nullptr);
     webkit_security_manager_register_uri_scheme_as_secure(webkit_web_context_get_security_manager(web_ctx_), "goudp");
@@ -2544,7 +2676,7 @@ void BrowserApp::build_window() {
     gtk_widget_set_name(window_, "horeyeus-window");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "Prowseir");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window_), 1360, 860);
-    // Refit the homebar after every resize (deferred: changing visibility inside size-allocate is not allowed).
+    // Refit the homebar and the tabs after every resize (deferred: changing visibility inside size-allocate is not allowed).
     horeyeus_signal_connect(window_, "size-allocate", reinterpret_cast<GCallback>(+[](GtkWidget*, void*, gpointer d) {
         auto* app = static_cast<BrowserApp*>(d);
         if (app->homebar_fit_pending_) return;
@@ -2555,6 +2687,7 @@ void BrowserApp::build_window() {
             if (!f->alive || !f->alive->load()) return 0;
             f->app->homebar_fit_pending_ = false;
             f->app->fit_homebar_to_window();
+            f->app->fit_tabs_to_window();
             return 0;
         }, new Fit{app, app_alive_flag()});
     }), this);
@@ -3062,6 +3195,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
             apply_tor_proxy_to_wdm(tab->own_wdm, false, active_tor_proxy_uri_);
         }
         tab->own_ctx = webkit_web_context_new_with_website_data_manager(tab->own_wdm);
+        webkit_web_context_set_favicon_database_directory(tab->own_ctx, privacy_.private_favicon_dir().c_str());
         webkit_web_context_set_cache_model(tab->own_ctx, WEBKIT_CACHE_MODEL_WEB_BROWSER);
         webkit_web_context_register_uri_scheme(tab->own_ctx, "horeyeus", on_horeyeus_scheme, this, nullptr);
         webkit_security_manager_register_uri_scheme_as_secure(webkit_web_context_get_security_manager(tab->own_ctx), "goudp");
@@ -3120,6 +3254,22 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     horeyeus_signal_connect(tab->web_view, "load-changed", reinterpret_cast<GCallback>(on_load_changed), this);
     horeyeus_signal_connect(tab->web_view, "load-failed", reinterpret_cast<GCallback>(on_load_failed), this);
     horeyeus_signal_connect(tab->web_view, "notify::title", reinterpret_cast<GCallback>(on_title_notify), this);
+    horeyeus_signal_connect(tab->web_view, "notify::is-playing-audio", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        for (const auto& t : app->tabs_)
+            if (reinterpret_cast<GObject*>(t->web_view) == obj) { app->update_tab_audio(t.get()); return; }
+    }), this);
+    if (tab->muted) webkit_web_view_set_is_muted(tab->web_view, 1);  // a rebuilt view starts unmuted
+    update_tab_audio(tab);
+    horeyeus_signal_connect(tab->web_view, "notify::favicon", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        for (const auto& t : app->tabs_) {
+            if (reinterpret_cast<GObject*>(t->web_view) == obj) { app->update_tab_icon(t.get()); break; }
+        }
+    }), this);
+    update_tab_icon(tab, true);  // a new view: nothing of the old page (or old container) stays
     // Same-document moves (pushState, #hash links) fire no load-changed, so Back stayed greyed out on them.
     horeyeus_signal_connect(tab->web_view, "notify::uri", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
         auto* app = static_cast<BrowserApp*>(d);
@@ -3173,6 +3323,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     // tab_box (the strip child: drag, reorder, CSS) > revealer (new-tab slide-in) > row with dot, title, close.
     GtkWidget* tab_reveal = gtk_revealer_new();
     GtkWidget* tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    tab->tab_row = tab_row;
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab_reveal), tab_row);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab_reveal, 1, 1, 0);
     // Status dot (isolated / Tor / split); coloured by the tab-iso / tab-tor / tab-split classes in CSS.
@@ -3184,13 +3335,29 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_btn), "tab-btn");
     tab->tab_label = gtk_label_new("New Tab");
     gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(tab->tab_label), 3);
-    gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), tab_label_chars());
-    // Fixed title width on horizontal strips: the tab is final-size from the start and does not grow when
-    // the page title replaces "New Tab". Vertical tabs take the column width instead.
+    size_tab_label(tab.get());
     const bool vertical_tabs = config_.beta.get(beta::kTabPosition) == "left";
-    gtk_label_set_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), vertical_tabs ? -1 : tab_label_chars());
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(tab->tab_label), 0.0f);
-    gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_label);
+    // Icon and title are both inside the button, so click, drag and right-click work on the icon too.
+    tab->tab_title_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    tab->tab_icon = gtk_image_new();
+    tab->tab_icon_fallback = gtk_icons::make("globe", false, 16);
+    for (GtkWidget* icon : {tab->tab_icon, tab->tab_icon_fallback}) {
+        gtk_style_context_add_class(gtk_widget_get_style_context(icon), "tab-icon");
+        gtk_widget_set_valign(icon, GTK_ALIGN_CENTER);
+        gtk_widget_set_no_show_all(icon, 1);  // update_tab_icon() shows one of the two
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_title_box), icon, 0, 0, 0);
+    }
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_title_box), tab->tab_label, 1, 1, 0);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_title_box);
+
+    tab->mute_btn = gtk_button_new();
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab->mute_btn), "tab-mute");
+    tab->mute_icon = gtk_icons::make("volume-2", false, 18);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab->mute_icon), "icon-sm");
+    gtk_container_add(reinterpret_cast<GtkContainer*>(tab->mute_btn), tab->mute_icon);
+    gtk_widget_show(tab->mute_icon);
+    gtk_widget_set_no_show_all(tab->mute_btn, 1);  // update_tab_audio() shows it
 
     tab->close_btn = gtk_button_new();
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->close_btn), "tab-close");
@@ -3202,9 +3369,10 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_widget_set_tooltip_text(tab->close_btn, "Close tab");
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->tab_btn, 1, 1, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->mute_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->close_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, 0, 0, 0);
-    // New tabs open in one motion: the revealer grows from zero to the final width (fixed above) over 180ms
+    // New tabs open in one motion: the revealer grows from zero to the final width (fit_tabs_to_window) over 180ms
     // while .tab-new fades the opacity in over the same 180ms. Tabs restored at startup and reduced motion
     // show at once (the revealer also skips its animation when gtk-enable-animations is off).
     const bool animate_in = ui_ready_ && animations_enabled();
@@ -3256,6 +3424,15 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         gdk_event_get_button(ev, &button);
         if (!tc->app->tab_alive(tc->tab)) return 0;
         if (button == 1) { tc->app->tab_drag_press(tc->tab, ev); return 0; }  // the button still sees the press
+        if (button == 2) {  // middle click closes; deferred, because closing destroys the button handling this event
+            struct Close { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
+            g_idle_add(+[](gpointer p) -> gboolean {
+                std::unique_ptr<Close> c(static_cast<Close*>(p));
+                if (c->alive && c->alive->load() && c->app->tab_alive(c->tab)) c->app->close_tab(c->tab);
+                return 0;
+            }, new Close{tc->app, tc->tab, app_alive_flag()});
+            return 1;
+        }
         if (button != 3) return 0;
         tc->app->show_tab_menu(tc->tab, ev);
         return 1;
@@ -3301,6 +3478,12 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
                               td->app->select_tab(td->tab);
                           }),
                           sel, +[](gpointer d, void*) { delete static_cast<TabCbData*>(d); }, 0);
+    g_signal_connect_data(raw->mute_btn, "clicked",
+                          reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+                              auto* td = static_cast<TabCbData*>(d);
+                              td->app->toggle_mute_tab(td->tab);
+                          }),
+                          new TabCbData{this, raw}, +[](gpointer d, void*) { delete static_cast<TabCbData*>(d); }, 0);
     auto* cls = new TabCbData{this, raw};
     g_signal_connect_data(raw->close_btn, "clicked",
                           reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
@@ -3391,12 +3574,56 @@ void BrowserApp::reopen_closed_tab() {
 void BrowserApp::update_tab_label(BrowserTab* tab) {
     if (!tab || !tab->tab_label) return;
     std::string prefix;
-    if (tab->muted) prefix += "[MUTE] ";
     if (tab->tor_enabled || config_.tor_whole_browser) prefix += "[TOR] ";
     else if (tab->isolated) prefix += "[ISO] ";
     std::string base = !tab->custom_title.empty() ? tab->custom_title : (tab->title.empty() ? "New Tab" : tab->title);
     if (config_.beta.get(beta::kTabStyle) == "bracket") base = ascii_upper(base);
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(tab->tab_label), (prefix + base).c_str());
+}
+
+// Speaker button: shown while the tab plays audio, and on a muted tab so it can be unmuted there.
+void BrowserApp::update_tab_audio(BrowserTab* tab) {
+    if (!tab || !tab->mute_btn) return;
+    const bool playing = tab->web_view && webkit_web_view_is_playing_audio(tab->web_view);
+    gtk_icons::set(tab->mute_icon, tab->muted ? "volume-x" : "volume-2");
+    gtk_widget_set_tooltip_text(tab->mute_btn, tab->muted ? "Unmute tab" : "Mute tab");
+    if (playing || tab->muted) gtk_widget_show(tab->mute_btn);
+    else gtk_widget_hide(tab->mute_btn);
+    fit_tabs_to_window();  // the button changes how much room the tab needs
+}
+
+// Shows the page's icon in the tab, or the globe when it has none. While a site loads its next page the old icon
+// stays, so it does not flicker; `reset` drops it at once.
+void BrowserApp::update_tab_icon(BrowserTab* tab, bool reset) {
+    if (!tab || !tab->tab_icon || !tab->tab_icon_fallback) return;
+    const std::string host = PrivacyManager::extract_site_host(tab->uri);
+    auto* image = reinterpret_cast<GtkImage*>(tab->tab_icon);
+    // The surface belongs to WebKit: never destroy it.
+    cairo_surface_t* src = !reset && tab->web_view ? webkit_web_view_get_favicon(tab->web_view) : nullptr;
+    const int w = src ? cairo_image_surface_get_width(src) : 0, h = src ? cairo_image_surface_get_height(src) : 0;
+    if (w > 0 && h > 0) {
+        const int factor = std::max(1, static_cast<int>(gtk_widget_get_scale_factor(tab->tab_icon)));
+        const int side = static_cast<int>(std::lround(16 * std::clamp(config_.ui_scale, 0.75, 2.0))) * factor;
+        const double k = static_cast<double>(side) / std::max(w, h);
+        cairo_surface_t* out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, side, side);
+        cairo_t* cr = cairo_create(out);
+        cairo_translate(cr, (side - w * k) / 2.0, (side - h * k) / 2.0);
+        cairo_scale(cr, k, k);
+        cairo_set_source_surface(cr, src, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+        cairo_paint(cr);
+        cairo_destroy(cr);
+        cairo_surface_set_device_scale(out, factor, factor);
+        gtk_image_set_from_surface(image, out);  // keeps its own reference
+        cairo_surface_destroy(out);
+        tab->icon_host = host;
+    } else if (reset || tab->icon_host.empty() || tab->icon_host != host) {
+        gtk_image_clear(image);
+        tab->icon_host.clear();
+    }
+    const bool has_icon = !tab->icon_host.empty();
+    gtk_widget_set_visible(tab->tab_icon, has_icon);
+    gtk_widget_set_visible(tab->tab_icon_fallback, !has_icon);
 }
 
 void BrowserApp::select_tab(BrowserTab* tab) {
@@ -3736,6 +3963,7 @@ void BrowserApp::tab_drag_end(bool commit_pull_out) {
     } else {
         tab_slide_clear(nullptr);
     }
+    if (was_active) fit_tabs_to_window();  // skipped while the drag ran
     if (!(commit_pull_out && was_active && out && tab)) return;
     struct Out { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
     // Deferred: closing the tab destroys the button whose release event is still being handled.
@@ -4002,6 +4230,7 @@ void BrowserApp::update_tab_styles() {
             gtk_style_context_remove_class(sc, "tab-tor");
         }
     }
+    fit_tabs_to_window();
 }
 
 void BrowserApp::update_nav_buttons() {
@@ -5923,6 +6152,13 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("WINDOW BUTTONS -> ") + (app->config_.linux_window_buttons ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_tab_min:", 0) == 0 || msg.rfind("cfg_tab_close:", 0) == 0) {
+        const bool size = msg.rfind("cfg_tab_min:", 0) == 0;
+        const std::string value = msg.substr(msg.find(':') + 1);
+        if (!(size ? app->config_.set_tab_min_size(value) : app->config_.set_tab_close_button(value))) return;
+        app->config_.save();
+        app->fit_tabs_to_window();
+        app->show_status_toast(size ? "Smallest tab size changed." : "Close button on tabs changed.");
     } else if (msg.rfind("cfg_autofs:", 0) == 0) {
         app->config_.auto_fullscreen_videos = (msg.substr(11) == "1");
         app->config_.save();
@@ -6234,6 +6470,8 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
         if (tab == app->current_tab_ && is_web_uri(tab->uri)) app->last_web_tab_ = tab;
         app->apply_js_policy_for_tab(tab);
         if (ev == WEBKIT_LOAD_COMMITTED) {
+            // WebKit still reports the previous page's icon here: drop it when the site changed.
+            if (PrivacyManager::extract_site_host(tab->uri) != tab->icon_host) app->update_tab_icon(tab, true);
             if (!app->config_.tor_whole_browser && !tab->isolated && !tab->tor_enabled) {
                 app->privacy_.record_history(tab->uri);
                 engagement_note_page(app->config_, tab->uri);
@@ -6246,6 +6484,8 @@ void BrowserApp::on_load_changed(WebKitWebView* view, WebKitLoadEvent ev, gpoint
             }
             app->sync_account_to_project_origins(view);
         }
+        // Two sites that share one icon address give no notify::favicon, so look again at the end.
+        if (ev == WEBKIT_LOAD_FINISHED) app->update_tab_icon(tab);
     }
     if (tab == app->current_tab_) {
         if (ev == WEBKIT_LOAD_STARTED) {
