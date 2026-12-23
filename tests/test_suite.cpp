@@ -65,6 +65,7 @@ static int run_ai_service_tests();
 static int run_ai_page_tests();
 static int run_ai_bridge_tests();
 static int run_ai_browse_notes_tests();
+static int run_ai_notes_plan_tests();
 static int run_ai_local_setup_tests();
 static int run_passkey_tests();
 
@@ -2804,6 +2805,7 @@ int main(int argc, char** argv) {
     if (run_ai_page_tests() != 0) return 1;
     if (run_ai_bridge_tests() != 0) return 1;
     if (run_ai_browse_notes_tests() != 0) return 1;
+    if (run_ai_notes_plan_tests() != 0) return 1;
     if (run_ai_local_setup_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
@@ -4354,6 +4356,319 @@ static int run_ai_browse_notes_tests() {
     bool has_see = false;
     for (const auto& d : ai::tool_defs(false)) if (d.name == "see_page") has_see = true;
     CHECK(has_tool && has_board && has_see, "the browse, picture and board tools are offered to the model");
+    fs::remove_all(base, ec);
+    return 0;
+}
+
+// The companion builds whole boards (topics, checklists, notes, clips, lines) on the Notes page.
+static int run_ai_notes_plan_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    namespace nl = horeyeus::ai::notes_layout;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-plan-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    const fs::path store = base / "notes_boards.json";
+    auto load = [&]() { pk::Json j; pk::json_parse(horeyeus::load_notes_store_json(store), j); return j; };
+    auto find_board = [](const pk::Json& j, const std::string& name) -> const pk::Json* {
+        for (const auto& b : j.find("boards")->items) if (b.get_string("name") == name) return &b;
+        return nullptr;
+    };
+    auto parse = [](const std::string& s) { pk::Json j; pk::json_parse(s, j); return j; };
+    auto overlaps = [](const pk::Json& a, const pk::Json& b) {
+        return a.get_number("x") < b.get_number("x") + b.get_number("w") && b.get_number("x") < a.get_number("x") + a.get_number("w") &&
+               a.get_number("y") < b.get_number("y") + b.get_number("h") && b.get_number("y") < a.get_number("y") + a.get_number("h");
+    };
+    ai::notes_page_opened();
+
+    // ---- a mind map, a checklist, notes and a clip in one call ----
+    const pk::Json args = parse(R"({"board":"Trip plan","items":[
+        {"ref":"root","kind":"topic","title":"Trip to Lisbon","text":"Five days in May"},
+        {"ref":"a","kind":"topic","title":"Flights","parent":"root"},
+        {"ref":"b","kind":"topic","title":"Hotel","parent":"root"},
+        {"ref":"c","kind":"topic","title":"Food","parent":"root"},
+        {"ref":"d","kind":"topic","title":"Pasteis de nata","parent":"c"},
+        {"ref":"e","kind":"topic","title":"Seafood","parent":"c"},
+        {"ref":"pack","kind":"checklist","title":"Packing","tasks":[{"text":"Passport","done":true},{"text":"Charger"}]},
+        {"ref":"todo","kind":"checklist","title":"Before leaving","text":"- [x] Book taxi\n- Water the plants"},
+        {"ref":"n1","kind":"note","title":"Budget","text":"About 900 EUR","colour":"yellow"},
+        {"ref":"n2","kind":"note","title":"Tip","text":"Buy the tram card","colour":"#336699"},
+        {"ref":"n3","kind":"note","title":"Weather","text":"Mild"},
+        {"ref":"src","kind":"clip","title":"Guide","text":"Good overview","url":"https://example.com/lisbon"}],
+        "links":[{"from":"pack","to":"root","label":"for"},{"from":"n1","to":"a","label":"cost"},{"from":"src","to":"root"}]})");
+    const std::string made = ai::notes_create_from_args(store, args);
+    CHECK(made.rfind("Created board 'Trip plan': 1 topic tree with 6 topics, 2 checklists, 3 notes, 1 clip, 8 links", 0) == 0, "the result says what was created: " + made);
+    const pk::Json st = load();
+    const pk::Json* tb = find_board(st, "Trip plan");
+    CHECK(tb && tb->find("elements")->items.size() == 12 && tb->find("links")->items.size() == 8, "the board holds every card and line");
+    CHECK(st.get_string("activeBoardId") == tb->get_string("id") && tb->get_string("id").rfind(ai::kAiBoardPrefix, 0) == 0, "Notes opens on the new board");
+    CHECK(tb->get_string("bgPreset") == "soft-grid" && tb->find("snapGrid") && tb->get_string("defaultFont") == "sans", "board fields the page reads are present");
+    // the exact field names the page reads (serializeBoardSparse / sanitizeStore)
+    const pk::Json& root = tb->find("elements")->items[0];
+    CHECK(root.get_string("type") == "mindmap" && root.get_string("shape") == "pill" && root.get_string("title") == "Trip to Lisbon" &&
+              root.get_string("body") == "Five days in May" && root.get_string("font") == "sans" && root.find("fontSize") && root.find("z") &&
+              root.find("locked") && root.find("x") && root.find("y") && root.find("w") && root.find("h") && root.get_string("bg") == "#18243a",
+          "a topic is a 'mindmap' card with the page's fields");
+    const pk::Json& chk = tb->find("elements")->items[6];
+    CHECK(chk.get_string("type") == "checklist" && chk.find("items") && chk.find("items")->items.size() == 2 &&
+              chk.find("items")->items[0].get_string("text") == "Passport" && chk.find("items")->items[0].get_bool("done") &&
+              !chk.find("items")->items[1].get_bool("done", true) && chk.find("body") == nullptr,
+          "a checklist carries items[{text,done}]");
+    const pk::Json& chk2 = tb->find("elements")->items[7];
+    CHECK(chk2.find("items")->items.size() == 2 && chk2.find("items")->items[0].get_string("text") == "Book taxi" &&
+              chk2.find("items")->items[0].get_bool("done") && chk2.find("items")->items[1].get_string("text") == "Water the plants",
+          "tasks written as lines in text become checklist items");
+    const pk::Json& note1 = tb->find("elements")->items[8];
+    CHECK(note1.get_string("type") == "note" && note1.get_string("bg") == "#fef3c7" && note1.get_string("fg") == "#1f2937", "a colour name maps to the page's swatch");
+    const pk::Json& note2 = tb->find("elements")->items[9];
+    CHECK(note2.get_string("bg") == "#336699" && note2.get_string("fg") == "#eaf0fb", "a hex colour gets a readable text colour");
+    const pk::Json& clip = tb->find("elements")->items[11];
+    CHECK(clip.get_string("type") == "clip" && clip.get_string("url") == "https://example.com/lisbon" && clip.get_string("shape") == "banner", "a clip keeps its public link");
+    std::set<std::string> ids;
+    bool ids_ok = true;
+    for (const auto& e : tb->find("elements")->items) {
+        const std::string id = e.get_string("id");
+        ids.insert(id);
+        for (char ch : id) if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '-') ids_ok = false;
+        if (id.size() > 64 || id.rfind("ai", 0) != 0) ids_ok = false;
+    }
+    CHECK(ids.size() == 12 && ids_ok, "card ids are unique, page-safe and start with 'ai'");
+    // links resolve to real cards and use styles the page knows
+    const pk::Json& lk0 = tb->find("links")->items[0];
+    bool links_ok = true;
+    for (const auto& l : tb->find("links")->items) {
+        if (!ids.count(l.get_string("from")) || !ids.count(l.get_string("to")) || l.get_string("from") == l.get_string("to")) links_ok = false;
+        const std::string style = l.get_string("style");
+        if (style != "mindmap" && style != "arrow") links_ok = false;
+        if (!l.find("color") || !l.find("label") || !l.find("id")) links_ok = false;
+    }
+    CHECK(links_ok && lk0.get_string("from") == root.get_string("id"), "lines point at existing cards; topic parents are linked");
+    bool labelled = false;
+    for (const auto& l : tb->find("links")->items) if (l.get_string("label") == "cost") labelled = true;
+    CHECK(labelled, "a line keeps its label");
+    // nothing overlaps
+    bool clash = false;
+    const auto& els = tb->find("elements")->items;
+    for (std::size_t i = 0; i < els.size(); ++i)
+        for (std::size_t j = i + 1; j < els.size(); ++j) if (overlaps(els[i], els[j])) clash = true;
+    CHECK(!clash, "auto-layout puts no two cards on top of each other");
+
+    // ---- bad input is skipped with a message, never fatal ----
+    const std::string odd = ai::notes_create_from_args(store, parse(R"J({"board":"trip PLAN","items":[
+        {"ref":"x","kind":"hologram","title":"?"},
+        {"ref":"p","kind":"note","title":"Orphan","parent":"nobody"},
+        {"ref":"c","kind":"clip","title":"Local","url":"http://127.0.0.1:8080/"},
+        {"ref":"j","kind":"clip","title":"Script","url":"javascript:alert(1)"},
+        {"ref":"p","kind":"note","title":"Dup"},
+        {"ref":"ok","kind":"note","title":"Fine","text":"<script>alert(1)</script>"},
+        {"ref":"k","kind":"note","title":"Odd colour","colour":"url(x)"},
+        {"kind":"note","title":"","text":""}],
+        "links":[{"from":"ok","to":"ghost"},{"from":"ok","to":"ok"},{"from":"p","to":"ok","label":"fine"}]})J"));
+    CHECK(odd.rfind("Added to board 'trip PLAN'", 0) == 0 || odd.rfind("Added to board 'Trip plan'", 0) == 0 || odd.rfind("Added to board", 0) == 0,
+          "a board with the same name (any case) is extended: " + odd);
+    CHECK(odd.find("hologram") != std::string::npos && odd.find("ghost") != std::string::npos && odd.find("Skipped") != std::string::npos,
+          "skipped items and lines are explained");
+    const pk::Json st2 = load();
+    CHECK(st2.find("boards")->items.size() == 1, "extending reused the board");
+    const pk::Json* tb2 = find_board(st2, "Trip plan");
+    CHECK(tb2 && tb2->find("elements")->items.size() == 12 + 5, "valid cards were added (5 of 8), the rest skipped");
+    bool url_leak = false, text_kept = false;
+    for (std::size_t i = 12; i < tb2->find("elements")->items.size(); ++i) {
+        const auto& e = tb2->find("elements")->items[i];
+        if (e.get_string("type") == "clip" && e.find("url")) url_leak = true;
+        if (e.get_string("title") == "Fine" && e.get_string("body") == "<script>alert(1)</script>") text_kept = true;
+    }
+    CHECK(!url_leak, "private and script links are refused");
+    CHECK(text_kept, "text is stored as plain text for the page to escape");
+    // old cards are byte-for-byte what they were, new ones sit clear of them
+    for (std::size_t i = 0; i < 12; ++i) CHECK(tb2->find("elements")->items[i].dump() == els[i].dump(), "an existing card is untouched");
+    clash = false;
+    const auto& els2 = tb2->find("elements")->items;
+    for (std::size_t i = 12; i < els2.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j) if (overlaps(els2[i], els2[j])) clash = true;
+    CHECK(!clash, "new cards do not overlap the existing ones");
+    CHECK(ai::notes_create_from_args(store, parse(R"({"board":"x","items":[]})")).rfind("error:", 0) == 0, "an empty plan is an error");
+    CHECK(ai::notes_create_from_args(store, parse(R"({"board":"x"})")).rfind("error:", 0) == 0, "a plan without items is an error");
+
+    // ---- caps ----
+    {
+        std::string many = R"({"board":")" + std::string(100, 'b') + R"(","items":[)";
+        for (int i = 0; i < 45; ++i) many += std::string(i ? "," : "") + R"({"ref":"r)" + std::to_string(i) + R"(","kind":"note","title":")" + std::string(300, 't') + R"(","text":")" + std::string(5000, 'x') + R"("})";
+        many += R"(],"links":[)";
+        for (int i = 0; i < 70; ++i) many += std::string(i ? "," : "") + R"({"from":"r0","to":"r1"})";
+        many += "]}";
+        ai::BoardPlan plan;
+        std::vector<std::string> warn;
+        CHECK(ai::parse_board_plan(parse(many), plan, warn).empty(), "an over-long plan still parses");
+        CHECK(plan.items.size() == 40 && plan.links.size() == 60, "40 items and 60 links at most");
+        CHECK(plan.board.size() == 60 && plan.items[0].title.size() == 120 && plan.items[0].text.size() == 4000, "board name 60, title 120, text 4000 bytes at most");
+        ai::BoardPlan cl;
+        std::string cj = R"({"board":"c","items":[{"ref":"c","kind":"checklist","title":"t","tasks":[)";
+        for (int i = 0; i < 35; ++i) cj += std::string(i ? "," : "") + R"({"text":")" + std::string(300, 'k') + R"("})";
+        cj += "]}]}";
+        warn.clear();
+        CHECK(ai::parse_board_plan(parse(cj), cl, warn).empty() && cl.items[0].tasks.size() == 30 && cl.items[0].tasks[0].text.size() == 200, "30 tasks of 200 bytes at most");
+        // a multi-byte name is cut on a character boundary
+        std::string names = R"({"board":")";
+        for (int i = 0; i < 40; ++i) names += "\u00e9";
+        names += R"(","items":[{"ref":"a","title":"x"}]})";
+        ai::BoardPlan up;
+        warn.clear();
+        CHECK(ai::parse_board_plan(parse(names), up, warn).empty() && up.board.size() <= 60 && up.board.size() % 2 == 0 && pk::sanitize_utf8(up.board) == up.board,
+              "a long UTF-8 name is cut cleanly");
+        // items handed over as a JSON string (small models do this)
+        pk::Json sa = pk::Json::object();
+        sa.set("board", "S").set("items", R"([{"ref":"a","kind":"note","title":"hello"}])");
+        ai::BoardPlan sp;
+        warn.clear();
+        CHECK(ai::parse_board_plan(sa, sp, warn).empty() && sp.items.size() == 1, "items given as a JSON string are accepted");
+        // the board card cap
+        fs::remove(store, ec);
+        {
+            std::string big = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Big","elements":[)";
+            for (int i = 0; i < 195; ++i) big += std::string(i ? "," : "") + R"({"id":"e)" + std::to_string(i) + R"(","type":"note","x":)" + std::to_string(i * 10) + R"(,"y":0,"w":10,"h":10})";
+            big += R"(],"links":[]}]})";
+            std::ofstream o(store, std::ios::binary);
+            o << big;
+        }
+        std::string over = R"({"board":"Big","items":[)";
+        for (int i = 0; i < 10; ++i) over += std::string(i ? "," : "") + R"({"ref":"n)" + std::to_string(i) + R"(","title":"n"})";
+        over += "]}";
+        const std::string r = ai::notes_create_from_args(store, parse(over));
+        CHECK(r.find("5 notes") != std::string::npos && r.find("full") != std::string::npos && load().find("boards")->items[0].find("elements")->items.size() == 200,
+              "a board stops at 200 cards: " + r);
+        CHECK(ai::notes_create_from_args(store, parse(over)).rfind("error:", 0) == 0, "a full board refuses more");
+    }
+
+    // ---- board creation cap ----
+    {
+        fs::remove(store, ec);
+        for (int i = 0; i < 20; ++i)
+            CHECK(ai::notes_create_from_args(store, parse(R"({"board":"B)" + std::to_string(i) + R"(","items":[{"ref":"a","title":"x"}]})")).rfind("Created", 0) == 0, "boards up to the cap are created");
+        const std::string r = ai::notes_create_from_args(store, parse(R"({"board":"B20","items":[{"ref":"a","title":"x"}]})"));
+        CHECK(r.rfind("error:", 0) == 0 && load().find("boards")->items.size() == 20, "a 21st AI board is refused");
+        CHECK(ai::notes_create_from_args(store, parse(R"({"board":"b3","items":[{"ref":"a","title":"y"}]})")).rfind("Added", 0) == 0, "an existing AI board still takes cards at the cap");
+    }
+
+    // ---- the user's boards stay theirs ----
+    fs::remove(store, ec);
+    ai::notes_page_opened();
+    {
+        std::ofstream o(store, std::ios::binary);
+        o << R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","bgPreset":"corkboard","elements":[{"id":"e1","type":"note","title":"keep","x":-100,"y":-50,"w":240,"h":155}],"links":[]}]})";
+    }
+    const std::string before = pk::Json(load()).find("boards")->items[0].find("elements")->items[0].dump();
+    CHECK(ai::notes_create_from_args(store, parse(R"({"board":"Mine","items":[{"ref":"a","kind":"topic","title":"Idea"},{"ref":"b","kind":"note","title":"More"}],"links":[{"from":"a","to":"b"}]})")).rfind("Added to board 'Mine'", 0) == 0, "cards are added to the user's board");
+    pk::Json s3 = load();
+    const pk::Json& mine = s3.find("boards")->items[0];
+    CHECK(mine.get_string("bgPreset") == "corkboard" && mine.find("elements")->items.size() == 3 && mine.find("elements")->items[0].dump() == before, "the user's board and card are untouched");
+    CHECK(mine.find("elements")->items[1].get_number("y") >= -50 + 155, "new cards go below the user's cards");
+
+    // ---- a Notes page that was open while the companion wrote must not wipe it on its next save ----
+    // (the page's copy still only has e1)
+    const std::string page_old = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","bgPreset":"corkboard","elements":[{"id":"e1","type":"note","title":"edited by user","x":-100,"y":-50,"w":240,"h":155}],"links":[]}]})";
+    CHECK(ai::save_notes_store_keep_ai(page_old, store), "a page save works");
+    pk::Json s4 = load();
+    const pk::Json& m4 = s4.find("boards")->items[0];
+    CHECK(m4.find("elements")->items.size() == 3 && m4.find("elements")->items[0].get_string("title") == "edited by user" && m4.find("links")->items.size() == 1,
+          "the user's edit is saved and the companion's cards and line are put back");
+    // a board the page never knew
+    CHECK(ai::notes_create_from_args(store, parse(R"({"board":"Fresh","items":[{"ref":"a","title":"x"},{"ref":"b","title":"y"}],"links":[{"from":"a","to":"b"}]})")).rfind("Created", 0) == 0, "new board while the page is open");
+    CHECK(ai::save_notes_store_keep_ai(page_old, store), "page save without that board");
+    s4 = load();
+    const pk::Json* fresh = find_board(s4, "Fresh");
+    CHECK(fresh && fresh->find("elements")->items.size() == 2 && fresh->find("links")->items.size() == 1 && s4.find("boards")->items.size() == 2,
+          "a board made while the page was open survives its save");
+    CHECK(s4.get_string("activeBoardId") == fresh->get_string("id"), "the next page open shows the new board");
+    // the page reloads, shows everything, the user moves and deletes a card: the page then owns them
+    ai::notes_page_opened();
+    CHECK(ai::save_notes_store_keep_ai(s4.dump(), store), "page save after reload");
+    // drop the card "More" from the page's copy of "Mine" (the user deleted it)
+    pk::Json edited = load();
+    {
+        pk::Json& els_m = const_cast<pk::Json&>(*edited.find("boards")->items[0].find("elements"));
+        std::string removed_id;
+        for (auto it = els_m.items.begin(); it != els_m.items.end(); ++it)
+            if (it->get_string("title") == "More") { removed_id = it->get_string("id"); els_m.items.erase(it); break; }
+        CHECK(!removed_id.empty(), "the card to delete exists");
+    }
+    CHECK(ai::save_notes_store_keep_ai(edited.dump(), store), "page save after the user deleted a companion card");
+    pk::Json s5 = load();
+    bool back = false;
+    for (const auto& e : s5.find("boards")->items[0].find("elements")->items) if (e.get_string("title") == "More") back = true;
+    CHECK(!back, "a card the page loaded and the user deleted does not come back");
+
+    // ---- layout: pure, deterministic, no overlap ----
+    {
+        std::vector<nl::Node> nodes;
+        auto topic = [&](int parent) { nl::Node n; n.topic = true; n.parent = parent; n.w = nl::kTopicW; n.h = 86; nodes.push_back(n); };
+        topic(-1);
+        for (int i = 1; i <= 9; ++i) topic(i <= 4 ? 0 : i - 4);
+        topic(-1);          // a second tree
+        topic(12);          // parent loop: 11 -> 12 -> 11
+        topic(11);
+        for (int i = 0; i < 9; ++i) { nl::Node c; c.w = nl::kCardW; c.h = 155 + 30 * (i % 3); nodes.push_back(c); }
+        const std::vector<nl::Pos> a = nl::place(nodes, {});
+        const std::vector<nl::Pos> b = nl::place(nodes, {});
+        bool same = a.size() == b.size(), bad = false;
+        for (std::size_t i = 0; i < a.size(); ++i) same = same && a[i].x == b[i].x && a[i].y == b[i].y;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            for (std::size_t j = i + 1; j < a.size(); ++j)
+                if (a[i].x < a[j].x + nodes[j].w && a[j].x < a[i].x + nodes[i].w && a[i].y < a[j].y + nodes[j].h && a[j].y < a[i].y + nodes[i].h) bad = true;
+        CHECK(same, "layout is deterministic");
+        CHECK(!bad, "layout of trees, a parent loop and a card grid has no overlap");
+        // the root sits between its branches
+        CHECK(a[1].x > a[0].x && a[2].x < a[0].x, "branches grow to both sides of the root");
+        const std::vector<nl::Rect> there = {{-300, -200, 400, 300}, {900, 500, 300, 300}};
+        const std::vector<nl::Pos> c = nl::place(nodes, there);
+        bool low = true;
+        for (std::size_t i = 0; i < c.size(); ++i) if (c[i].y < 800 + 0) low = false;
+        CHECK(low, "with cards already on the board everything lands below them");
+        CHECK(nl::place({}, {}).empty(), "no nodes, no positions");
+    }
+
+    // ---- the tools ----
+    {
+        fs::remove(store, ec);
+        ai::Sandbox sb(base / "sb");
+        sb.ensure_layout();
+        ai::ToolEnv env;
+        env.sandbox = &sb;
+        std::string listed_for;
+        env.notes_create = [&](const pk::Json& a) { return ai::notes_create_from_args(store, a); };
+        env.notes_list = [&](const std::string& bname) { listed_for = bname; return ai::notes_list_text(store, bname); };
+        ai::ToolCall tc;
+        tc.name = "notes_create";
+        tc.args = parse(R"({"board":"Plan","items":[{"ref":"r","kind":"topic","title":"Root"},{"ref":"s","kind":"topic","title":"Sub","parent":"r"}]})");
+        const std::string out = ai::run_tool(env, tc);
+        CHECK(out.rfind("Created board 'Plan': 1 topic tree with 2 topics, 1 link", 0) == 0 && env.files_written.size() == 1, "notes_create runs through run_tool: " + out);
+        ai::ToolCall tl;
+        tl.name = "notes_list";
+        const std::string all = ai::run_tool(env, tl);
+        CHECK(all.find("- Plan (2 items)") != std::string::npos, "notes_list names the boards: " + all);
+        tl.args.set("board", "plan");
+        const std::string one = ai::run_tool(env, tl);
+        CHECK(listed_for == "plan" && one.find("- topic: Sub") != std::string::npos, "notes_list shows the cards of one board");
+        tc.args = parse(R"({"board":"Plan","items":"nope"})");
+        CHECK(ai::run_tool(env, tc).rfind("error:", 0) == 0, "bad arguments give an error text");
+        env.notes_create = nullptr;
+        CHECK(ai::run_tool(env, tc).find("not available") != std::string::npos, "without a host the tool says so");
+        for (bool small : {false, true}) {
+            bool has_create = false, has_list = false, has_links = false, has_tasks = false;
+            for (const auto& d : ai::tool_defs(small)) {
+                if (d.name == "notes_create") {
+                    has_create = d.schema.find("properties") && d.schema.find("properties")->find("items") && d.schema.find("required");
+                    has_links = d.schema.find("properties")->find("links") != nullptr;
+                    has_tasks = d.schema.find("properties")->find("items")->find("items")->find("properties")->find("tasks") != nullptr;
+                }
+                if (d.name == "notes_list") has_list = true;
+            }
+            CHECK(has_create && has_list, "both notes tools are offered");
+            CHECK(has_links == !small && has_tasks == !small, "the small-model schema is smaller");
+        }
+        const std::string prompt = ai::build_system_prompt(sb, true, "");
+        CHECK(prompt.find("notes_create") != std::string::npos, "the system prompt mentions the notes tool");
+    }
     fs::remove_all(base, ec);
     return 0;
 }
