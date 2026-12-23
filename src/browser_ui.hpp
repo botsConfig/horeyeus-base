@@ -47,6 +47,8 @@ struct BrowserTab {
     GtkWidget* tab_icon = nullptr;           // website icon; hidden while the globe shows
     GtkWidget* tab_icon_fallback = nullptr;  // globe for pages without an icon
     std::string icon_host;                   // site the shown icon belongs to ("" = globe)
+    GtkWidget* mute_btn = nullptr;   // speaker icon; shown while the tab plays audio or is muted
+    GtkWidget* mute_icon = nullptr;
     GtkWidget* tab_row = nullptr;   // dot, title and close button; its width request is the tab width
     GtkWidget* close_btn = nullptr;
 
@@ -114,6 +116,7 @@ public:
     void share_current_url();
     void toggle_save_current_site();
     void toggle_mute_current_tab();
+    void toggle_mute_tab(BrowserTab* tab);
     void duplicate_current_tab();
     void toggle_reader_mode();
     void print_current_page();
@@ -212,6 +215,7 @@ private:
     void build_window();
     void update_tab_styles();
     void update_tab_label(BrowserTab* tab);
+    void update_tab_audio(BrowserTab* tab);
     void update_nav_buttons();
     void update_security_badge();
     void render_privacy_panel();
