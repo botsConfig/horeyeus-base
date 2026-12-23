@@ -23,7 +23,7 @@ inline const std::vector<Message>& all() {
         {"cfg_home_show:", kAll}, {"cfg_home_bg:", kAll}, {"cfg_home_bg_image:", kAll}, {"cfg_page_font:", kAll},
         {"cfg_text_size:", kAll}, {"cfg_motion:", kAll}, {"cfg_restore_tabs:", kAll}, {"cfg_newtab:", kAll},
         {"cfg_search_custom:", kAll}, {"cfg_download_dir:", kAll},
-        {"cfg_suganim:", kAll}, {"cfg_websug:", kAll}, {"websug:", kAll}, {"cfg_winbtn:", kLinux},
+        {"cfg_suganim:", kAll}, {"cfg_websug:", kAll}, {"websug:", kAll}, {"cfg_winbtn:", kLinux}, {"cfg_bmbar:", kLinux},
         {"cfg_tab_min:", kLinux}, {"cfg_tab_close:", kLinux}, {"cfg_tab_drag:", kLinux},
         {"cfg_debuglogs:", kAll},  // the AI page's own ai_* messages go to ai::AiBridge (AiBridge::wants)
         {"reskins_install:", kAll}, {"reskin_switch:", kAll}, {"reskin_vote:", kAll}, {"reskins_done", kAll},

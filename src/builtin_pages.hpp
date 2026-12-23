@@ -9,6 +9,7 @@
 #include "keybinds.hpp"
 #include "site_modes.hpp"
 #include "extensions_manager.hpp"
+#include "favicon_cache.hpp"
 #include "history_suggest.hpp"
 #include "home_layouts.hpp"
 #include "notes_page.hpp"
@@ -21,6 +22,7 @@
 #include <cctype>
 #include <cmath>
 #include <iomanip>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -59,6 +61,25 @@ inline std::string favicon_letter(const std::string& text) {
     std::string out = text.substr(i, n);
     if (n == 1) out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
     return out;
+}
+
+// Cached site icon of a bookmark (favicon_cache.hpp): `icon_hosts` holds the hosts that have a PNG on disk, so a page
+// never asks for an icon that is not there. The img sits over the letter, which stays as the fallback.
+inline bool bookmark_has_icon(const std::set<std::string>* icon_hosts, const std::string& url) {
+    return icon_hosts && icon_hosts->count(favicon_cache::host_of(url)) > 0;
+}
+inline std::string bookmark_icon_img(const std::string& url) {
+    return "<img class=\"tile-ico\" src=\"horeyeus://favicon/?host=" + html_escape(favicon_cache::host_of(url)) +
+           "\" alt=\"\" loading=\"lazy\" width=\"20\" height=\"20\" onerror=\"this.parentNode.classList.remove('has-ico');this.remove()\">";
+}
+// Separate rules for the icons so they stay out of the page's own CSS: the letter hides while the icon shows.
+inline const char* bookmark_icon_css() {
+    return R"ICO(
+.tile-icon.has-ico{position:relative;color:transparent;overflow:hidden}
+.tile-ico{position:absolute;inset:0;margin:auto;width:32px;height:32px;object-fit:contain}
+.item .tile-ico{width:24px;height:24px}
+.layout-board .tile-ico{width:20px;height:20px}
+)ICO";
 }
 
 inline std::string build_creator_arch_svg(const std::string& fg_color = "#FFFFFF") {
@@ -1011,7 +1032,8 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
                                         const PrivacyManager* pm = nullptr,
                                         const AccountSession& acc = AccountSession(),
                                         const std::vector<HoreyeusExtension>* exts = nullptr,
-                                        const EngagementStats* eng = nullptr) {
+                                        const EngagementStats* eng = nullptr,
+                                        const std::set<std::string>* icon_hosts = nullptr) {
     // Start page layout of the reskin ("" for the classic page).
     const std::string layout_css = home_layout_css(cfg.beta.get(beta::kHome));
     const std::string layout = layout_css.empty() ? std::string() : cfg.beta.get(beta::kHome);
@@ -1056,7 +1078,7 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 @media(max-width:640px){.home-top,.home-main,.home-foot{padding-left:16px;padding-right:16px}.hero h1{font-size:28px}}
 @media (prefers-reduced-motion:no-preference){.eng-menu{animation:eng-in var(--ease-pop) ease-out}@keyframes eng-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}.eng-opt,.go,.eng-badge{transition:background-color var(--ease-hover) ease-out,color var(--ease-hover) ease-out,filter var(--ease-hover) ease-out}}
 )HOME"
-        << home_suggest_css() << home_progress_css() << layout_css << home_background_css(cfg) << "</style><script>"
+        << home_suggest_css() << home_progress_css() << bookmark_icon_css() << layout_css << home_background_css(cfg) << "</style><script>"
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
         << "const CUSTOM_SEARCH=" << ExtensionsManager::js_string_literal(UserConfig::valid_custom_search_url(cfg.custom_search_url) ? cfg.custom_search_url : std::string()) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -1112,18 +1134,19 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
         std::ostringstream tiles;
         size_t n = 0;
         std::vector<std::string> seen;
-        auto add_tile = [&](const std::string& url, const std::string& label) {
+        auto add_tile = [&](const std::string& url, const std::string& label, bool bookmarked = false) {
+            const bool ico = bookmarked && bookmark_has_icon(icon_hosts, url);
             // Bookmarks and history are user data: never turn executable schemes into links.
             const std::string target = normalize_browser_input(url, cfg);
-            tiles << "<a class=\"tile\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"><span class=\"tile-icon\" aria-hidden=\"true\">"
-                  << html_escape(favicon_letter(label)) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span></a>";
+            tiles << "<a class=\"tile\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"><span class=\"tile-icon" << (ico ? " has-ico" : "") << "\" aria-hidden=\"true\">"
+                  << html_escape(favicon_letter(label)) << (ico ? bookmark_icon_img(url) : std::string()) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span></a>";
             ++n;
         };
         for (const auto& page : bm.page_bookmarks()) {
             if (n >= 8) break;
             const std::string label = page.title.empty() ? page.url : page.title;
             seen.push_back(PrivacyManager::extract_site_host(page.url));
-            add_tile(page.url, label);
+            add_tile(page.url, label, true);
         }
         if (pm) {
             const auto& hist = pm->history();
@@ -1166,7 +1189,8 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
 }
 
 // ==================== BOOKMARKS PAGE ====================
-inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const UserConfig& cfg) {
+inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const UserConfig& cfg,
+                                             const std::set<std::string>* icon_hosts = nullptr) {
     const auto pal = cfg.palette();
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -1181,7 +1205,7 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
 .url{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}.meta{font-size:12px;color:var(--muted)}
 .empty{padding:32px 16px;border:1px dashed var(--border);border-radius:var(--r-card);color:var(--muted);font-size:13px;text-align:center}
 )LIBRARY"
-        << "</style><script>"
+        << bookmark_icon_css() << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << R"LIBRARY(
 function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
@@ -1192,7 +1216,8 @@ function updateLibrary(){const q=document.getElementById('library-search').value
     size_t order = 0;
     for (const auto& page : bm.page_bookmarks()) {
         const std::string shown = page.title.empty() ? page.url : page.title;
-        out << "<article class=\"card item\" data-saved-page data-order=\"" << order++ << "\"><span class=\"tile-icon\" aria-hidden=\"true\">" << html_escape(favicon_letter(shown)) << "</span><div class=\"copy\">"
+        out << "<article class=\"card item\" data-saved-page data-order=\"" << order++ << "\"><span class=\"tile-icon" << (bookmark_has_icon(icon_hosts, page.url) ? " has-ico" : "") << "\" aria-hidden=\"true\">" << html_escape(favicon_letter(shown))
+            << (bookmark_has_icon(icon_hosts, page.url) ? bookmark_icon_img(page.url) : std::string()) << "</span><div class=\"copy\">"
             << "<a class=\"link\" href=\"" << html_escape(normalize_browser_input(page.url, cfg)) << "\">"
             << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
             << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span></div>"
@@ -1817,6 +1842,9 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Rearrange tabs by dragging", "Drag a tab left or right and the other tabs make room as you go. Off keeps every tab in its place; you can still pull a tab out into its own window.",
                         "tab drag move reorder rearrange order animation slide",
                         settings_choice("cfg_tab_drag", cfg.tab_drag_mode, {{"animated", "Animated"}, {"instant", "No animation"}, {"off", "Off"}}, "Rearrange tabs by dragging"));
+    out << settings_row("Bookmarks bar", "Show your bookmarks in a row under the toolbar (Ctrl+Shift+B)",
+                        "bookmarks bar toolbar favorites row shortcut",
+                        settings_switch("cfg_bmbar", cfg.bookmarks_bar_enabled, "Bookmarks bar"));
 #endif
     out << "</div><div class=\"card\"><h2>Media</h2>"
         << settings_row("Smooth media playback", "GPU video compositing, MediaSource, WebAudio, WebGL, accelerated canvas and smooth scrolling", "media video smooth playback gpu mse webgl",

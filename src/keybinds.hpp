@@ -42,6 +42,7 @@ inline const std::vector<Action>& actions() {
         {"bookmark", "Bookmark page", {"ctrl+d"}},
         {"downloads", "Downloads", {"ctrl+j"}},
         {"history", "History", {"ctrl+h"}},
+        {"bookmarks_bar", "Show or hide the bookmarks bar", {"ctrl+shift+b"}},
         {"mute", "Mute tab", {"ctrl+m"}},
         {"print", "Print / save PDF", {"ctrl+p"}},
         {"settings", "Settings", {"ctrl+comma"}},

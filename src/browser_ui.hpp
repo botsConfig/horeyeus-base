@@ -16,6 +16,7 @@
 #include "site_modes.hpp"
 #include <deque>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -195,6 +196,30 @@ public:
     // Tabs share the strip width: they shrink with the window and with the number of tabs.
     void fit_tabs_to_window();
     void update_tab_icon(BrowserTab* tab, bool reset = false);
+
+    // ==================== BOOKMARK ICONS AND BOOKMARKS BAR ====================
+    // Icons are cached on disk only for bookmarked sites (favicon_cache.hpp) and shown on the start page, the
+    // bookmarks page, in address-bar suggestions and on the bookmarks bar (off by default, Ctrl+Shift+B).
+    std::string bookmark_icon_root() const { return bookmarks_.storage_dir(); }
+    std::set<std::string> bookmark_icon_hosts() const;  // bookmarked hosts that have a cached icon
+    void save_bookmark_icon(BrowserTab* tab);           // writes the tab's icon when its site is bookmarked
+    void forget_bookmark_icon(const std::string& url);  // after a removal: drops the icon of a host no bookmark uses
+    void bookmarks_changed();                           // refresh button and bar after an add or remove
+    void toggle_bookmarks_bar();
+    void apply_bookmarks_bar();                         // show or hide the bar (setting, fullscreen) and keep it under the toolbar
+    void rebuild_bookmarks_bar();
+    void fit_bookmarks_bar();
+    void open_bookmark(const std::string& url, bool new_tab);
+    void show_bookmark_menu(GtkWidget* anchor, const std::string& url);
+    void show_bookmark_overflow();
+    GtkWidget* bm_bar_scroll_ = nullptr;  // scroller (no scrollbars) so the window may get narrower than the bar
+    GtkWidget* bm_bar_ = nullptr;         // #bookmarks-bar
+    GtkWidget* bm_more_btn_ = nullptr;    // "»" for the bookmarks that do not fit
+    GtkWidget* bm_pop_ = nullptr;         // open context menu or overflow list
+    std::vector<GtkWidget*> bm_buttons_;  // one per bookmark shown (capped), in bookmark order
+    size_t bm_fitted_ = 0;                // buttons that fit; the bookmarks after them are in the overflow list
+    int bm_fit_width_ = -1;               // scroller width the buttons were last fitted for
+    bool bm_fit_pending_ = false;
     int inline_strip_w_ = -1;  // width the in-toolbar tab strip asks for (-1 = not in the toolbar)
     int homebar_fit_tier_ = 0;
     GtkWidget* home_bar_scroll_ = nullptr;  // lets the window get narrower than the bar's minimum width
