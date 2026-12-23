@@ -237,3 +237,5 @@ symbols =
       , ("BrowserApp::handle_ai_message", "Hands a checked AI page message to the AI bridge and runs the script it returns in that tab.")
       , ("BrowserApp::on_window_bar_press", "Press on the undecorated window: edge resize, title-row move, or maximize on double-click.")
       , ("BrowserApp::suggest_animated", "True when both the suggestion-animation setting and the general animation setting are on.")
+      ])
+    ]

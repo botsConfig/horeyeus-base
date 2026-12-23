@@ -6,6 +6,7 @@
 
 #include "config.hpp"
 #include "extensions_manager.hpp"
+#include "page_art.hpp"
 #include "page_style.hpp"
 
 #include <sstream>
@@ -41,7 +42,7 @@ inline std::string community_page_head(const UserConfig& cfg, const std::string&
       << ".meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}.acts{display:flex;gap:8px;flex-wrap:wrap}"
       << "pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-ctl);padding:8px;font-size:12px;max-height:240px;overflow:auto;margin:0}"
       << ".msg{padding:12px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--panel);margin:12px 0}.err{border-color:var(--danger);color:var(--danger)}"
-      << ".reply{border-left:3px solid var(--border);padding:4px 12px;margin:8px 0}.reply.top{border-left-color:var(--accent);display:block;margin:8px 0;border-bottom:0}"
+      << ".reply{border-left:3px solid var(--border);padding:4px 12px;margin:8px 0}.reply.top{border-left-color:var(--accent);display:block;margin:8px 0;border-bottom:0}.empty{margin:12px 0}.empty[hidden]{display:none}"
       << "</style></head><body><main class=\"wrap\">";
     return o.str();
 }
@@ -67,26 +68,32 @@ inline std::string community_api_js(const UserConfig& cfg) {
 
 // ==================== MARKET PAGE ====================
 inline std::string build_market_page_html(const UserConfig& cfg) {
+    const bool light = cfg.palette().is_light;
     std::ostringstream o;
     o << community_page_head(cfg, "Extensions &amp; Themes // Prowseir")
-      << "<header class=\"top\"><div><div class=\"eyebrow\">Prowseir // by roman a. s. arco</div><h1>Extensions &amp; Themes</h1>"
-      << "<div class=\"muted\">Built into the browser. Every extension's full source is shown before you install it.</div></div>"
+      << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/exploring", light, 112, 91)
+      << "<div><div class=\"eyebrow\">Prowseir // by roman a. s. arco</div><h1>Extensions &amp; Themes</h1>"
+      << "<div class=\"muted\">Built into the browser. Every extension's full source is shown before you install it.</div></div></div>"
       << "<div class=\"acts\"><a class=\"btn\" href=\"horeyeus://settings/?tab=extensions\">Installed extensions</a>"
       << "<a class=\"btn\" href=\"horeyeus://settings/?tab=themes\">Themes &amp; corners</a><a class=\"btn\" href=\"horeyeus://forum/\">Forum</a></div></header>"
       << "<div class=\"bar\"><div class=\"segmented\" role=\"group\" aria-label=\"Category\"><button type=\"button\" class=\"on\" aria-pressed=\"true\" data-cat=\"extension\">Extensions</button><button type=\"button\" aria-pressed=\"false\" data-cat=\"theme\">Themes</button></div>"
       << "<input id=\"q\" type=\"search\" placeholder=\"Search name, author or site\" style=\"flex:1;min-width:200px\">"
       << "<select id=\"sort\"><option value=\"downloads\">Most downloaded</option><option value=\"rating\">Top rated</option><option value=\"newest\">Newest</option></select></div>"
-      << "<div id=\"status\" class=\"msg\">Loading&hellip;</div><div id=\"list\" class=\"grid\"></div>"
+      << "<div id=\"status\" class=\"msg\">Loading&hellip;</div>"
+      << "<div id=\"none\" class=\"empty\" hidden>" << art::img("empty/extensions", light, 220, 132) << "<p class=\"empty-title\">Nothing here yet</p><p class=\"muted\">Try another search or category.</p></div>"
+      << "<div id=\"fail\" class=\"empty\" hidden>" << art::img("error/disconnected", light, 220, 132) << "<p class=\"empty-title\">The market did not load</p><p class=\"muted\" id=\"fail-why\"></p><button type=\"button\" class=\"btn\" onclick=\"load()\">Try again</button></div>"
+      << "<div id=\"list\" class=\"grid\"></div>"
       << "</main>" << community_api_js(cfg) << R"JS(<script>
 let cat='extension',timer=0;
 const $=s=>document.querySelector(s);
 function load(){
   const st=$('#status');st.hidden=false;st.className='msg';st.textContent='Loading...';
+  $('#none').hidden=true;$('#fail').hidden=true;
   const p='category='+cat+'&sort='+encodeURIComponent($('#sort').value)+'&q='+encodeURIComponent($('#q').value.trim());
   api('extensions',p).then(({status,data})=>{
     const list=$('#list');list.textContent='';
-    if(status!==200||!Array.isArray(data.extensions)){st.className='msg err';st.textContent=data.error||data.message||('Could not load the market (HTTP '+status+').');return;}
-    if(!data.extensions.length){st.textContent='Nothing here yet. Try another search or category.';return;}
+    if(status!==200||!Array.isArray(data.extensions)){st.hidden=true;$('#fail-why').textContent=data.error||data.message||('Could not load the market (HTTP '+status+').');$('#fail').hidden=false;return;}
+    if(!data.extensions.length){st.hidden=true;$('#none').hidden=false;return;}
     st.hidden=true;
     data.extensions.forEach(x=>list.appendChild(card(x)));
   });
@@ -128,15 +135,19 @@ load();
 
 // ==================== FORUM PAGE ====================
 inline std::string build_forum_page_html(const UserConfig& cfg, const AccountSession& acc) {
+    const bool light = cfg.palette().is_light;
     std::ostringstream o;
     o << community_page_head(cfg, "Forum // Prowseir")
-      << "<header class=\"top\"><div><div class=\"eyebrow\">Prowseir // by roman a. s. arco</div><h1>Forum</h1>"
-      << "<div class=\"muted\">Built into the browser. Replies from members with more karma are shown higher.</div></div>"
+      << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/chatting", light, 112, 91)
+      << "<div><div class=\"eyebrow\">Prowseir // by roman a. s. arco</div><h1>Forum</h1>"
+      << "<div class=\"muted\">Built into the browser. Replies from members with more karma are shown higher.</div></div></div>"
       << "<div class=\"acts\"><a class=\"btn\" href=\"horeyeus://market/\">Extensions &amp; Themes</a>"
       << "<a class=\"btn\" href=\"horeyeus://settings/?tab=account\">" << (acc.is_signed_in() ? ("@" + community_escape(acc.username)) : std::string("Sign in")) << "</a></div></header>";
     if (!acc.is_signed_in()) {
-        o << "<div class=\"msg\">Sign in to read and post in the forum (username and password only, no email). "
-          << "<a href=\"horeyeus://settings/?tab=account\">Open Settings &rarr; Account</a></div></main></body></html>";
+        o << "<div class=\"empty\">" << art::img("empty/messages", light, 220, 132)
+          << "<p class=\"empty-title\">Sign in to join the forum</p>"
+          << "<p class=\"muted\">Sign in to read and post in the forum (username and password only, no email).</p>"
+          << "<a class=\"btn btn-primary\" href=\"horeyeus://account/\">Sign in</a></div></main></body></html>";
         return o.str();
     }
     o << "<section id=\"listview\"><div class=\"bar\"><select id=\"cat\"><option value=\"all\">All categories</option>"
@@ -147,18 +158,22 @@ inline std::string build_forum_page_html(const UserConfig& cfg, const AccountSes
       << "<select id=\"nt-cat\"><option>General</option><option>Extensions</option><option>Themes</option><option>Help</option><option>Ideas</option><option>Bugs</option></select>"
       << "<textarea id=\"nt-body\" maxlength=\"8000\" placeholder=\"What's on your mind? (5-8000 characters)\"></textarea>"
       << "<div class=\"acts\"><button class=\"btn pri\" type=\"submit\">Post</button><button class=\"btn\" type=\"button\" id=\"nt-cancel\">Cancel</button></div></form>"
-      << "<div id=\"status\" class=\"msg\">Loading&hellip;</div><div id=\"threads\"></div></section>"
-      << "<section id=\"threadview\" hidden><button class=\"btn\" id=\"back\">&larr; All threads</button><div id=\"thread\"></div></section>"
+      << "<div id=\"status\" class=\"msg\">Loading&hellip;</div>"
+      << "<div id=\"none\" class=\"empty\" hidden>" << art::img("empty/messages", light, 220, 132) << "<p class=\"empty-title\">No threads yet</p><p class=\"muted\">Start the first one!</p></div>"
+      << "<div id=\"fail\" class=\"empty\" hidden>" << art::img("error/disconnected", light, 220, 132) << "<p class=\"empty-title\">The forum did not load</p><p class=\"muted\" id=\"fail-why\"></p><button type=\"button\" class=\"btn\" onclick=\"loadList()\">Try again</button></div>"
+      << "<div id=\"threads\"></div></section>"
+      << "<section id=\"threadview\" hidden><button class=\"btn\" id=\"back\">All threads</button><div id=\"thread\"></div></section>"
       << "</main>" << community_api_js(cfg) << R"JS(<script>
 const $=s=>document.querySelector(s);let timer=0,current=null;
 function status(text,err){const s=$('#status');s.hidden=!text;s.className='msg'+(err?' err':'');s.textContent=text||'';}
 function loadList(){
   status('Loading...');
+  $('#none').hidden=true;$('#fail').hidden=true;
   const p='category='+encodeURIComponent($('#cat').value)+'&q='+encodeURIComponent($('#q').value.trim());
   api('forum',p).then(({status:code,data})=>{
     const box=$('#threads');box.textContent='';
-    if(code!==200||!Array.isArray(data.threads)){status(data.message||data.error||('Could not load the forum (HTTP '+code+').'),true);return;}
-    if(!data.threads.length){status('No threads yet. Start the first one!');return;}
+    if(code!==200||!Array.isArray(data.threads)){status('');$('#fail-why').textContent=data.message||data.error||('Could not load the forum (HTTP '+code+').');$('#fail').hidden=false;return;}
+    if(!data.threads.length){status('');$('#none').hidden=false;return;}
     status('');
     data.threads.forEach(t=>{
       const c=el('article','card');c.style.marginBottom='10px';c.style.cursor='pointer';

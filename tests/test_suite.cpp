@@ -20,6 +20,7 @@
 #include "../src/passkeys_openssl.hpp"
 #endif
 #include "../src/privacy_manager.hpp"
+#include "../src/reading_list.hpp"
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
 #include "../src/corner_style.hpp"
@@ -28,9 +29,12 @@
 #include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
 #include "../src/page_messages.hpp"
+#include "../src/favicon_cache.hpp"
 #include "../src/port_common.hpp"
 #include "../src/community_pages.hpp"
+#include "../src/command_palette.hpp"
 #include "../src/keybinds.hpp"
+#include "../src/ai_panel.hpp"
 #include "../src/site_modes.hpp"
 #include "../src/tab_drag.hpp"
 #include "../src/tab_colors.hpp"
@@ -62,6 +66,7 @@ static int run_ai_service_tests();
 static int run_ai_page_tests();
 static int run_ai_bridge_tests();
 static int run_ai_browse_notes_tests();
+static int run_ai_notes_plan_tests();
 static int run_ai_local_setup_tests();
 static int run_passkey_tests();
 
@@ -418,6 +423,9 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::corners::gtk_css("round", 1.0, 2, true).find(".tab-item") == std::string::npos &&
                   horeyeus::corners::gtk_css("square", 1.0, -1, true).find(".tab-item") != std::string::npos,
               "Round corners leave a tab look's own shape alone; square corners apply to it");
+        CHECK(horeyeus::corners::gtk_css("square", 1.0).find("border-radius: 0px") != std::string::npos &&
+                  horeyeus::corners::gtk_css("square", 1.0).find("menu menuitem") != std::string::npos,
+              "Square corners zero the menu radius and the menu item selectors are styled");
         CHECK(horeyeus::corners::native_radius("round", 32, 4) == 4 && horeyeus::corners::native_radius("round", 32) == 16 &&
                   horeyeus::corners::native_radius("square", 32, 4) == 0,
               "Native controls follow the reskin's corners unless square or angled is chosen");
@@ -483,6 +491,32 @@ int main(int argc, char** argv) {
                 run("cfg_home_bg_image:");
                 CHECK(!c.home_background_image, "The background picture can be removed");
             }
+            // Start page artwork: a scene name from the list, drawn for the light or dark theme.
+            run("cfg_home_art:orbit");
+            CHECK(c.home_art == "orbit", "A start page scene is stored");
+            run("cfg_home_art:../x");
+            CHECK(c.home_art == "orbit", "A scene name outside the list is not stored");
+            {
+                horeyeus::UserConfig dark = c, light = c;
+                dark.set_theme_by_name("obsidian");
+                light.set_theme_by_name("light");
+                const std::string dark_css = horeyeus::home_background_css(dark);
+                const std::string light_css = horeyeus::home_background_css(light);
+                CHECK(dark_css.find("data:image/svg+xml") != std::string::npos && light_css.find("data:image/svg+xml") != std::string::npos &&
+                          dark_css != light_css,
+                      "The start page scene is drawn for the current light or dark theme");
+            }
+            run("cfg_home_art:sunrise");
+            run("cfg_home_bg_image:data:image/png;base64,iVBORw0KGgo=");
+            CHECK(c.home_art.empty(), "Saving a start page picture clears the scene artwork");
+            run("cfg_home_bg_image:");
+            run("cfg_home_art:sunrise");
+            run("cfg_home_art:");
+            CHECK(c.home_art.empty(), "An empty start page artwork value clears the scene");
+            for (const char* name : {"mascot/welcome", "mascot/listening", "badge/sun", "badge/star", "drift/chat", "drift/welcome", "deco/sparkle",
+                                     "empty/messages", "error/disconnected", "privacy/identity", "welcome/protect"})
+                CHECK(!horeyeus::art::img(name, false, 64, 64).empty(), std::string("Artwork resolves: ") + name);
+            CHECK(!horeyeus::art::icon("archive").empty() && !horeyeus::art::icon("storage").empty(), "Inline icons resolve");
             run("cfg_page_font:serif"); run("cfg_text_size:125"); run("cfg_motion:0");
             const std::string css = horeyeus::page_text_css(c);
             CHECK(css.find("Georgia") != std::string::npos && css.find("zoom:125%") != std::string::npos && css.find("animation:none") != std::string::npos,
@@ -506,6 +540,68 @@ int main(int argc, char** argv) {
                       rt.custom_search_url == c.custom_search_url && rt.download_dir == root && rt.home_background.empty() &&
                       rt.beta.preset == "custom" && rt.beta.get(beta::kTabPosition) == "left",
                   "New settings survive export and import");
+            // Logo on the built-in pages: four choices, classic by default, unknown ids refused and never stored.
+            CHECK(d.brand_logo == "classic" && horeyeus::UserConfig::brand_logos().size() == 4, "The logo defaults to the classic mark");
+            r = run("cfg_brand_logo:pirate");
+            CHECK(r.handled && r.pages_changed && c.brand_logo == "pirate", "Choosing a logo stores it and redraws the built-in pages");
+            for (const char* bad : {"cfg_brand_logo:", "cfg_brand_logo:Pirate", "cfg_brand_logo:../x", "cfg_brand_logo:eye\"><script>", "cfg_brand_logo:none"}) {
+                CHECK(!run(bad).pages_changed && c.brand_logo == "pirate", std::string("A logo that is not on the list is refused: ") + bad);
+            }
+            run("cfg_brand_logo:pirate_deluxe");
+            CHECK(c.brand_logo == "pirate_deluxe", "The detailed pirate logo can be chosen");
+            {
+                const std::string ini = (fs::path(root) / "brand-logo-config.ini").string();
+                c.save(ini);
+                horeyeus::UserConfig back_cfg;
+                back_cfg.load(ini);
+                CHECK(back_cfg.brand_logo == "pirate_deluxe", "The logo survives save and load");
+                horeyeus::UserConfig imp;
+                imp.import_config_text(c.export_config_text());
+                CHECK(imp.brand_logo == "pirate_deluxe", "The logo survives export and import");
+                imp.import_config_text("brand_logo=skull\n");
+                CHECK(imp.brand_logo == "classic", "An unknown logo in a config file falls back to classic");
+                imp.import_config_text("brand_logo=eye\n");
+                CHECK(imp.brand_logo == "eye", "A known logo in a config file is read");
+                fs::remove(ini, ec);
+            }
+            {
+                const std::string classic = horeyeus::build_horeyeus_mark_svg(64);
+                const std::string eye = horeyeus::build_horeyeus_mark_svg(64, "eye");
+                const std::string pirate = horeyeus::build_horeyeus_mark_svg(64, "pirate");
+                const std::string deluxe = horeyeus::build_horeyeus_mark_svg(64, "pirate_deluxe");
+                CHECK(classic == horeyeus::build_horeyeus_mark_svg(64, "classic") && classic == horeyeus::build_horeyeus_mark_svg(64, "nonsense") &&
+                          classic.find("id=\"hym-bg\"") != std::string::npos && classic.find("id=\"hym-acc\"") != std::string::npos &&
+                          classic.find("<image") == std::string::npos,
+                      "Classic (and any unknown id) is the purple square with the yellow eye");
+                CHECK(eye.find("fill=\"#ffffff\"") != std::string::npos && eye.find("<image") != std::string::npos &&
+                          eye.find("clip-path=\"url(#hym-eye-clip)\"") != std::string::npos && eye.find("hym-bg") == std::string::npos,
+                      "The eye logo is the picture on a white rounded square");
+                for (const std::string* m : {&pirate, &deluxe})
+                    CHECK(m->find("<image") != std::string::npos && m->find("data:image/png;base64,iVBOR") != std::string::npos &&
+                              m->find("<rect") == std::string::npos && m->find("hym-bg") == std::string::npos,
+                          "The pirate logos are a plain transparent picture without a backing square");
+                CHECK(pirate != deluxe && pirate != eye && eye != classic, "Each logo draws something different");
+                for (const std::string* m : {&classic, &eye, &pirate, &deluxe})
+                    CHECK(m->find("aria-label=\"Prowseir eye mark\"") != std::string::npos && m->find("width=\"64\" height=\"64\"") != std::string::npos &&
+                              m->find("viewBox=\"0 0 128 128\"") != std::string::npos && m->find("class=\"hyu-mark\"") != std::string::npos,
+                          "Every logo keeps the label, size and class that pages and tests rely on");
+                run("cfg_brand_logo:eye");
+                const std::string st = horeyeus::build_settings_page_html(c, horeyeus::ExtensionsManager(), "appearance");
+                for (const char* want : {"id=\"logo\"", "post('cfg_brand_logo:classic')", "post('cfg_brand_logo:eye')", "post('cfg_brand_logo:pirate')",
+                                         "post('cfg_brand_logo:pirate_deluxe')", ">Classic</span>", ">Eye and key</span>", ">Pirate</span>", ">Pirate, detailed</span>",
+                                         "data-keywords=\"logo icon brand mark\""})
+                    CHECK(st.find(want) != std::string::npos, std::string("Settings has a logo tile: ") + want);
+                CHECK(st.find("logo-pick on\" onclick=\"post('cfg_brand_logo:eye')") != std::string::npos &&
+                          st.find("logo-pick\" onclick=\"post('cfg_brand_logo:classic')") != std::string::npos &&
+                          st.find("logo-pick on\" onclick=\"post('cfg_brand_logo:pirate')") == std::string::npos,
+                      "Only the chosen logo's tile is marked");
+                CHECK(st.find("<div class=\"side-head\">" + horeyeus::build_horeyeus_mark_svg(32, "eye")) != std::string::npos,
+                      "The Settings header shows the chosen logo");
+                const std::string home = horeyeus::build_home_page_html(horeyeus::BookmarkManager(), c);
+                CHECK(home.find(horeyeus::build_horeyeus_mark_svg(32, "eye")) != std::string::npos &&
+                          home.find("aria-label=\"Prowseir home\">" + horeyeus::build_horeyeus_mark_svg(32, "eye")) != std::string::npos,
+                      "The start page header shows the chosen logo");
+            }
             // Reopen last tabs: off by default, never Tor-wide, only safe addresses.
             port::save_open_tabs(c, {"https://example.org/"}, root);
             CHECK(!fs::exists(port::open_tabs_path(root)) && port::load_open_tabs(c, root).empty(), "Nothing is kept while the setting is off");
@@ -513,6 +609,22 @@ int main(int argc, char** argv) {
             port::save_open_tabs(c, {"https://example.org/a", "javascript:alert(1)", "file:///etc/passwd", "horeyeus://act/?t=x", "horeyeus://notes/"}, root);
             const auto back = port::load_open_tabs(c, root);
             CHECK(back.size() == 2 && back[0] == "https://example.org/a" && back[1] == "horeyeus://notes/", "Only websites and built-in pages reopen");
+            // Pinned tabs: written as "pin <address>", loaded first; a file without any pin line (older builds) loads unchanged.
+            const std::vector<port::SavedTab> to_save = {{"https://a.example/", false}, {"https://b.example/", true},
+                                                         {"https://c.example/", false}, {"https://d.example/", true}};
+            port::save_open_session(c, to_save, root);
+            const auto sess = port::load_open_session(c, root);
+            CHECK(sess.size() == 4 && sess[0].url == "https://b.example/" && sess[0].pinned && sess[1].url == "https://d.example/" &&
+                      sess[1].pinned && sess[2].url == "https://a.example/" && !sess[2].pinned && !sess[3].pinned,
+                  "Pinned tabs are saved with a flag and come back first");
+            CHECK(port::load_open_tabs(c, root).size() == 4, "The plain address list still lists every tab");
+            {
+                std::ofstream old_file(port::open_tabs_path(root), std::ios::binary | std::ios::trunc);
+                old_file << "https://old.example/1\nhttps://old.example/2\n";
+            }
+            const auto legacy = port::load_open_session(c, root);
+            CHECK(legacy.size() == 2 && !legacy[0].pinned && !legacy[1].pinned && legacy[1].url == "https://old.example/2",
+                  "A session file from before pinned tabs loads with no pinned tab");
             c.tor_whole_browser = true;
             CHECK(port::load_open_tabs(c, root).empty(), "Nothing reopens while Tor covers the whole browser");
             CHECK(port::opens_page({"https://a.example/", "horeyeus://ai/"}, "horeyeus://ai") &&
@@ -537,6 +649,18 @@ int main(int argc, char** argv) {
             CHECK(un.find("Not available on this system yet") != std::string::npos && un.find("Pass<words>") == std::string::npos &&
                       un.find("Why &amp; how") != std::string::npos && un.find("--accent") != std::string::npos,
                   "Missing features get a page on the shared design, text escaped");
+            const std::string le = horeyeus::build_load_error_page_html(uc, "https://a.example/?<x>", "Error resolving host");
+            CHECK(le.find("could not be found") != std::string::npos && le.find("&lt;x&gt;") != std::string::npos &&
+                      le.find("<x>") == std::string::npos,
+                  "Load error page picks the not-found artwork and escapes the URL");
+            const std::string le_js = horeyeus::build_load_error_page_html(uc, "javascript:alert(1)", "Error resolving host");
+            CHECK(le_js.find("Try again") == std::string::npos, "Load error page has no retry link for javascript: URLs");
+            const std::string le_missing = horeyeus::build_load_error_page_html(uc, "https://a.example/missing", "no such prowseir page");
+            CHECK(le_missing.find("There is no such page") != std::string::npos && le_missing.find("Try again") == std::string::npos,
+                  "Missing Prowseir page shows its heading and no retry link");
+            const std::string le_refused = horeyeus::build_load_error_page_html(uc, "https://a.example/", "Connection refused");
+            CHECK(le_refused.find("The site refused the connection") != std::string::npos,
+                  "Connection refused reason gives the refused-connection heading");
             const std::string tb = horeyeus::build_tor_blocked_page_html(uc);
             CHECK(tb.find("post('tor_retry')") != std::string::npos && tb.find("post('tor_direct')") != std::string::npos &&
                       tb.find("@internal:tok123:") != std::string::npos && tb.find("--accent") != std::string::npos,
@@ -599,6 +723,37 @@ int main(int argc, char** argv) {
             CHECK(full.tab == 36 && full.active == 96, "Tabs stop at the smallest size");
             CHECK(ch::tab_fit(0, 1000, 2, 36, 220, 96).tab == 220 && ch::tab_fit(1, 10, 2, 36, 220, 96).active == 96,
                   "No tabs and a tiny strip are safe");
+            // Pinned tabs: group order, drop slots, width share, close rules.
+            const std::vector<bool> pf{true, true, false, false, false};  // two pinned, three others
+            CHECK(ch::pinned_count(pf) == 2 && ch::pin_slot(pf, 3) == 2 && ch::pin_slot(pf, 1) == 1 && ch::pin_slot(pf, 0) == 1,
+                  "Pinning goes to the end of the pinned group, unpinning to the start of the others");
+            const auto g_pinned = ch::group_range(pf, 0), g_other = ch::group_range(pf, 3);
+            CHECK(g_pinned.first == 0 && g_pinned.second == 1 && g_other.first == 2 && g_other.second == 4,
+                  "Each tab may move only inside its own group");
+            CHECK(ch::clamp_drop_slot(pf, 4, 0) == 2 && ch::clamp_drop_slot(pf, 2, 1) == 2 && ch::clamp_drop_slot(pf, 3, 99) == 4,
+                  "An unpinned tab dropped among the pinned ones lands right behind them");
+            const std::vector<bool> none2, unpinned2{false, false};
+            CHECK(ch::clamp_drop_slot(pf, 0, 4) == 1 && ch::clamp_drop_slot(pf, 1, 0) == 0 && ch::clamp_drop_slot(none2, 0, 7) == 7 &&
+                      ch::clamp_drop_slot(unpinned2, 1, 0) == 0,
+                  "A pinned tab cannot leave the pinned group; with no pinned tabs nothing changes");
+            CHECK(ch::new_tab_slot(pf, 0) == 2 && ch::new_tab_slot(pf, 5) == 5 && ch::new_tab_slot(none2, 0) == 0,
+                  "New tabs open after the pinned group");
+            const ch::TabFit plain = ch::tab_fit(6, 1000 - 2 * (40 + 2), 2, 36, 220, 96);  // the two pinned tabs and their gaps come off first
+            const ch::TabFit shared = ch::tab_fit_pinned(8, 2, 1000, 2, 40, 36, 220, 96);
+            CHECK(shared.tab == plain.tab && shared.active == plain.active,
+                  "Two pinned tabs are taken out of the share: the other six get what is left");
+            CHECK(ch::tab_fit_pinned(3, 3, 1000, 2, 40, 36, 220, 96).tab == 220 && ch::tab_fit_pinned(4, 9, 1000, 2, 40, 36, 220, 96).tab == 220 &&
+                      ch::tab_fit_pinned(5, 0, 700, 2, 40, 36, 220, 96).tab == ch::tab_fit(5, 700, 2, 36, 220, 96).tab,
+                  "All-pinned and no-pinned strips are safe");
+            const std::vector<bool> all_pinned{true, true}, none;
+            CHECK(ch::next_unpinned(pf, 0) == 2 && ch::next_unpinned(pf, 4) == 2 && ch::next_unpinned(pf, 2) == 3 &&
+                      !ch::next_unpinned(all_pinned, 0) && !ch::next_unpinned(none, 0),
+                  "Ctrl+W on a pinned tab goes to the next unpinned one, or nowhere");
+            const std::vector<bool> mixed{false, true, false, true, false};
+            const std::vector<std::size_t> o04{0, 4}, r24{2, 4}, o024{0, 2, 4};
+            CHECK(ch::close_others_slots(mixed, 2) == o04 && ch::close_right_slots(mixed, 0) == r24 &&
+                      ch::close_right_slots(mixed, 4).empty() && ch::close_others_slots(mixed, 1) == o024,
+                  "Close other tabs / to the right never include pinned tabs");
             CHECK(ch::tab_min_width("tiny", m) < ch::tab_min_width("small", m) &&
                       ch::tab_min_width("small", m) < ch::tab_min_width("readable", m) && ch::tab_min_width("readable", m) == m.tab_min,
                   "Smallest tab size: three steps");
@@ -701,6 +856,164 @@ int main(int argc, char** argv) {
                 CHECK(by_command || vault_msg || code.find("\"" + std::string(m.name) + "\"") != std::string::npos,
                       std::string(file) + " does not handle the page message '" + m.name + "'");
             }
+        }
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== BOOKMARK ICON CACHE ====================
+    {
+        namespace fc = horeyeus::favicon_cache;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_favicon_cache";
+        fs::remove_all(dir, ec);
+        fs::create_directories(fc::dir_of(dir), ec);
+        CHECK(fc::host_of("https://www.Example.com/a?b#c") == "example.com", "host_of lower-cases and strips www.");
+        CHECK(fc::host_of("http://user:pw@Sub.Example.org:8080/x") == "sub.example.org", "host_of drops credentials and port");
+        CHECK(fc::host_of("ftp://example.com/").empty() && fc::host_of("horeyeus://home/").empty() && fc::host_of("https://[::1]/").empty(),
+              "host_of only accepts http(s) host names");
+        CHECK(fc::valid_host("a-b.c9") && !fc::valid_host("") && !fc::valid_host("A.com") && !fc::valid_host("a/b") && !fc::valid_host("..%2f") &&
+                  !fc::valid_host(std::string(254, 'a')) && fc::valid_host(std::string(253, 'a')),
+              "valid_host allows [a-z0-9.-] up to 253 characters");
+        CHECK(fc::hash_name("example.com").size() == 16 && fc::hash_name("example.com") != fc::hash_name("example.org"), "hash_name is 16 hex digits");
+        CHECK(fc::hash_name("") == "cbf29ce484222325", "hash_name is FNV-1a 64 (offset basis for the empty text)");
+        CHECK(fc::path_for(dir, "../x").empty(), "path_for refuses a host that is not a plain name");
+        CHECK(fc::path_for(dir, "example.com") == fc::dir_of(dir) / (fc::hash_name("example.com") + ".png"), "path_for builds <root>/bookmark-icons/<hash>.png");
+        auto put = [&](const std::string& host, size_t bytes) {
+            std::ofstream out(fc::temp_path_for(dir, host), std::ios::binary);
+            out << std::string(bytes, 'x');
+        };
+        CHECK(!fc::has(dir, "example.com"), "no icon before one is stored");
+        put("example.com", 100);
+        CHECK(fc::commit(dir, "example.com") && fc::has(dir, "example.com"), "commit moves a small file into place");
+        CHECK(!fs::exists(fc::temp_path_for(dir, "example.com")), "commit leaves no temp file");
+        CHECK(fc::fresh(dir, "example.com") && !fc::fresh(dir, "example.com", 0), "fresh checks the age of the stored icon");
+        std::string bytes;
+        CHECK(fc::read(dir, "example.com", bytes) && bytes.size() == 100, "read returns the stored bytes");
+        put("big.example", fc::kMaxIconBytes + 1);
+        CHECK(!fc::commit(dir, "big.example") && !fc::has(dir, "big.example") && !fs::exists(fc::temp_path_for(dir, "big.example")),
+              "a file over 256 KB is rejected and removed");
+        put("empty.example", 0);
+        CHECK(!fc::commit(dir, "empty.example"), "an empty file is rejected");
+        put("keep.example", 10);
+        fc::commit(dir, "keep.example");
+        put("drop.example", 10);
+        fc::commit(dir, "drop.example");
+        { std::ofstream stray(fc::dir_of(dir) / "notes.txt"); stray << "mine"; }
+        const size_t gone = fc::prune(dir, {"keep.example", "example.com"});
+        CHECK(gone == 1 && fc::has(dir, "keep.example") && fc::has(dir, "example.com") && !fc::has(dir, "drop.example"), "prune removes icons of hosts that are not kept");
+        CHECK(fs::exists(fc::dir_of(dir) / "notes.txt"), "prune never touches files that are not icons");
+        CHECK(fc::remove(dir, "example.com") && !fc::has(dir, "example.com"), "remove deletes one icon");
+        // The pages ask only for icons that exist, and only for bookmarks.
+        horeyeus::UserConfig cfg;
+        horeyeus::BookmarkManager bm;
+        bm.init((dir / "bm").string());
+        bm.add_or_update_page("https://keep.example/page", "Keep");
+        bm.add_or_update_page("https://plain.example/", "Plain");
+        const std::set<std::string> icons = {"keep.example"};
+        const std::string bpage = horeyeus::build_bookmarks_page_html(bm, cfg, &icons);
+        CHECK(bpage.find("horeyeus://favicon/?host=keep.example") != std::string::npos, "bookmarks page shows the cached icon");
+        CHECK(bpage.find("host=plain.example") == std::string::npos, "bookmarks page does not ask for an icon that is not cached");
+        CHECK(horeyeus::build_bookmarks_page_html(bm, cfg).find("horeyeus://favicon/") == std::string::npos, "no icon host set, no icon requests");
+        const std::string hpage = horeyeus::build_home_page_html(bm, cfg, nullptr, horeyeus::AccountSession(), nullptr, nullptr, &icons);
+        CHECK(hpage.find("horeyeus://favicon/?host=keep.example") != std::string::npos && hpage.find("host=plain.example") == std::string::npos,
+              "start page tiles show cached bookmark icons only");
+        // ----- background icon fetch: which hosts, HTML link parsing, URL resolving, failure file -----
+        CHECK(fc::fetch_host("https://www.Example.com/a", false, "") == "example.com" && fc::fetch_host("http://sub.example.co.uk/", false, "std") == "sub.example.co.uk",
+              "fetch_host accepts public http(s) bookmarks");
+        CHECK(fc::fetch_host("https://example.com/", true, "").empty(), "no fetch in whole-browser Tor mode");
+        CHECK(fc::fetch_host("https://example.com/", false, "tor").empty() && fc::fetch_host("https://example.com/", false, "iso").empty(),
+              "no fetch for hosts with a tor or iso site rule");
+        for (const char* bad : {"horeyeus://home/", "file:///etc/passwd", "goudp://abc", "go://x.y", "ftp://example.com/", "https://localhost/", "https://intranet/",
+                                "https://127.0.0.1/", "https://10.0.0.5/x", "https://192.168.1.1/", "https://[::1]/", "https://0x7f.1/", "https://printer.local/",
+                                "https://nas.lan/", "https://wiki.corp/", "https://a.internal/", "https://-bad.example.com/", "https://a..b.com/", ""})
+            CHECK(fc::fetch_host(bad, false, "").empty(), std::string("fetch_host refuses ") + bad);
+        const std::string base = "https://example.com/dir/page.html?x=1#f";
+        CHECK(fc::resolve_url(base, "/favicon.ico") == "https://example.com/favicon.ico", "resolve: absolute path");
+        CHECK(fc::resolve_url(base, "icon.png") == "https://example.com/dir/icon.png", "resolve: relative file");
+        CHECK(fc::resolve_url(base, "../img/a.png?v=2#x") == "https://example.com/img/a.png?v=2", "resolve: parent segment, query kept, fragment dropped");
+        CHECK(fc::resolve_url(base, "./a/./b/../c.png") == "https://example.com/dir/a/c.png", "resolve: dot segments");
+        CHECK(fc::resolve_url(base, "../../../x.png") == "https://example.com/x.png", "resolve: too many .. stay at the root");
+        CHECK(fc::resolve_url(base, "//cdn.Example.net/i.png") == "https://cdn.example.net/i.png", "resolve: protocol-relative becomes https");
+        CHECK(fc::resolve_url(base, "HTTPS://Other.com/i.png") == "https://other.com/i.png", "resolve: absolute https, host lower-cased");
+        CHECK(fc::resolve_url(base, "?v=3") == "https://example.com/dir/page.html?v=3", "resolve: query only");
+        CHECK(fc::resolve_url("https://example.com", "x.png") == "https://example.com/x.png", "resolve: base without a path");
+        for (const char* bad : {"http://example.com/i.png", "data:image/png;base64,AAAA", "javascript:alert(1)", "mailto:a@b.c", "#frag", "", "   ",
+                                "https://user@example.com/i.png", "https://example.com:8443/i.png", "https://exa mple.com/i.png", "https://example.com/a'b.png",
+                                "//127.0.0.1:99999/x"})
+            CHECK(fc::resolve_url(base, bad).empty(), std::string("resolve refuses ") + bad);
+        CHECK(fc::resolve_url("http://example.com/", "x.png").empty(), "resolve needs an https base");
+        {
+            const std::string html =
+                "<!DOCTYPE html><html><head><title>t</title>"
+                "<link rel=\"stylesheet\" href=\"/s.css\">"
+                "<LINK REL='Shortcut Icon' HREF='/fav-16.png' SIZES='16x16'>"
+                "<link rel=icon href=/fav-32.png sizes=32x32 type=image/png>"
+                "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-180.png\">"
+                "<link rel=\"icon\" sizes=\"512x512\" href=\"/big-512.png\">"
+                "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/logo.svg\">"
+                "<link rel=\"mask-icon\" href=\"/mask.svg\">"
+                "<link rel=\"icon\" href=\"data:image/png;base64,AAAA\">"
+                "<link rel=\"icon\" href=\"http://example.com/plain-http.png\">"
+                "<!-- <link rel=\"icon\" href=\"/commented.png\"> -->"
+                "</head><body><link rel=\"icon\" href=\"/in-body.png\"></body></html>";
+            const auto c = fc::icon_candidates(html, "https://example.com/");
+            CHECK(c.size() == 4 && c[0] == "https://example.com/apple-180.png" && c[1] == "https://example.com/fav-32.png" &&
+                      c[2] == "https://example.com/fav-16.png" && c[3] == "https://example.com/big-512.png",
+                  "icon_candidates: largest size up to 192 first, oversize last, svg/data/http/comment/body ignored");
+            const auto q = fc::icon_candidates("<link href=\"a b.png\" rel=icon><link rel=\"icon\" href=\"x&amp;y.ico?a=1&amp;b=2\"><link rel=icon>", "https://e.com/p/");
+            CHECK(q.size() == 1 && q[0] == "https://e.com/p/x&y.ico?a=1&b=2", "icon_candidates: entities decoded, bad or empty hrefs skipped");
+            const auto order = fc::icon_candidates("<link rel=icon href=a.ico><link rel=icon href=b.png>", "https://e.com/");
+            CHECK(order.size() == 2 && order[0] == "https://e.com/a.ico", "icon_candidates: unsized icons keep page order");
+            CHECK(fc::icon_candidates("<link rel=icon href='/unterminated.png", "https://e.com/").empty() && fc::icon_candidates("", "https://e.com/").empty(),
+                  "icon_candidates: broken or empty HTML gives nothing");
+            const auto many = fc::icon_candidates("<link rel=icon href=1.png sizes='16x16 48x48'><link rel=icon href=2.png sizes=any><link rel=icon href=3.png sizes='64x64'>", "https://e.com/");
+            CHECK(many.size() == 3 && many[0] == "https://e.com/3.png" && many[1] == "https://e.com/1.png",
+                  "icon_candidates: a sizes list counts as its largest entry, sizes=any as unsized");
+        }
+        {
+            auto png = [](int w, int h) {
+                std::string b("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16);
+                for (int v : {w, h}) for (int s = 24; s >= 0; s -= 8) b += static_cast<char>((v >> s) & 0xFF);
+                return b + std::string(20, '\0');
+            };
+            int w = 0, h = 0;
+            CHECK(fc::image_dims(png(32, 48), w, h) && w == 32 && h == 48, "image_dims reads a PNG header");
+            CHECK(!fc::image_dims(png(30000, 30000), w, h) && !fc::image_dims(png(0, 5), w, h), "image_dims refuses huge or empty images");
+            std::string ico("\0\0\1\0\2\0", 6);
+            ico += std::string("\x10\x10\0\0\1\0\x20\0\x10\0\0\0\0\0\0\0", 16);
+            ico += std::string("\0\0\0\0\1\0\x20\0\x10\0\0\0\0\0\0\0", 16);  // 0 means 256
+            CHECK(fc::image_dims(ico, w, h) && w == 256 && h == 256, "image_dims takes the largest ICO entry");
+            std::string jpg("\xFF\xD8\xFF\xE0\0\x04\0\0\xFF\xC0\0\x0B\x08\0\x40\0\x80\3", 18);
+            jpg += std::string(10, '\0');
+            CHECK(fc::image_dims(jpg, w, h) && w == 128 && h == 64, "image_dims reads a JPEG start-of-frame");
+            CHECK(fc::image_dims(std::string("GIF89a\x10\0\x20\0\0\0\0\0\0\0", 16), w, h) && w == 16 && h == 32, "image_dims reads a GIF header");
+            CHECK(!fc::image_dims("<svg xmlns='http://www.w3.org/2000/svg'/>", w, h) && !fc::image_dims("", w, h) && !fc::image_dims("\x89PNG", w, h),
+                  "image_dims refuses SVG, empty and truncated data");
+        }
+        {
+            const fs::path fdir = horeyeus::platform::temp_root_dir() / "horeyeus_test_favicon_failures";
+            fs::remove_all(fdir, ec);
+            const long long t0 = 1700000000;
+            CHECK(fc::read_failures(fdir).empty() && !fc::recently_failed(fc::read_failures(fdir), "a.example", t0), "no failure file, no failures");
+            CHECK(fc::note_failure(fdir, "a.example", t0) && fc::note_failure(fdir, "b.example", t0 + 100) && !fc::note_failure(fdir, "Bad Host", t0),
+                  "note_failure writes failed.tsv and refuses invalid hosts");
+            fc::Failures f = fc::read_failures(fdir);
+            CHECK(f.size() == 2 && f["a.example"] == t0 && f["b.example"] == t0 + 100, "failed.tsv round-trips host and time");
+            CHECK(fc::recently_failed(f, "a.example", t0 + 86400 * 7 - 1) && !fc::recently_failed(f, "a.example", t0 + 86400 * 7) &&
+                      !fc::recently_failed(f, "c.example", t0) && !fc::recently_failed(f, "a.example", t0 - 5),
+                  "a failure lasts 7 days; unknown hosts and clock jumps do not count");
+            fc::note_failure(fdir, "c.example", t0 + 86400 * 8);  // a and b are older than a week by now: dropped
+            f = fc::read_failures(fdir);
+            CHECK(f.size() == 1 && f.count("c.example"), "note_failure drops expired entries");
+            fc::clear_failure(fdir, "c.example");
+            CHECK(fc::read_failures(fdir).empty(), "clear_failure removes one host");
+            { std::ofstream bad(fc::failures_path(fdir), std::ios::trunc); bad << "no-tab-here\nok.example\t123\nBAD HOST\t5\nx.example\tabc\n\n"; }
+            f = fc::read_failures(fdir);
+            CHECK(f.size() == 1 && f["ok.example"] == 123, "malformed failed.tsv lines are skipped");
+            // prune never deletes failed.tsv (nor its temp file), only real icon files
+            { std::ofstream icon(fc::path_for(fdir, "x.example")); icon << "png"; }
+            const size_t pruned = fc::prune(fdir, {});
+            CHECK(pruned == 1 && fs::exists(fc::failures_path(fdir)) && !fc::has(fdir, "x.example"), "prune keeps failed.tsv");
+            fs::remove_all(fdir, ec);
         }
         fs::remove_all(dir, ec);
     }
@@ -819,6 +1132,57 @@ int main(int argc, char** argv) {
         fs::remove_all(dir, ec);
     }
 
+    // ==================== QUICK FIND PALETTE ====================
+    {
+        namespace pal = horeyeus::palette;
+        auto q = pal::parse_query("> close tab");
+        CHECK(q.filter == pal::Filter::Actions && q.text == "close tab", "'>' selects actions and trims the rest");
+        CHECK(pal::parse_query("@git").filter == pal::Filter::Tabs && pal::parse_query("*").filter == pal::Filter::Bookmarks &&
+                  pal::parse_query("#x").filter == pal::Filter::History && pal::parse_query("  plain ").filter == pal::Filter::All &&
+                  pal::parse_query("plain").text == "plain" && pal::parse_query("@").text.empty(),
+              "prefixes @ * # pick tabs, bookmarks, history; plain text and a bare prefix parse");
+
+        // Ranking: prefix > word start > substring > fuzzy; case-insensitive.
+        const std::vector<pal::Item> items = {
+            {"Reopen closed tab", "", 0},   // 0: "tab" at a word start
+            {"Table of contents", "", 0},   // 1: prefix
+            {"Wastable", "", 0},            // 2: substring
+            {"Toggle all bars", "", 0},     // 3: fuzzy (t..a..b)
+            {"Unrelated", "", 0},           // 4: no match
+        };
+        const auto order = pal::rank(items, "TAB");
+        CHECK(order == std::vector<size_t>({1, 0, 2, 3}), "rank(): prefix, word start, substring, fuzzy, no match dropped");
+        CHECK(pal::rank(items, "tab", 2) == std::vector<size_t>({1, 0}), "rank() honours the cap");
+
+        // Ties keep source order; an empty query keeps everything in source order.
+        const std::vector<pal::Item> same = {{"alpha one", "", 0}, {"alpha two", "", 0}, {"alpha three", "", 0}};
+        CHECK(pal::rank(same, "alpha") == std::vector<size_t>({0, 1, 2}), "rank(): equal scores keep source order");
+        CHECK(pal::rank(items, "") == std::vector<size_t>({0, 1, 2, 3, 4}), "rank(): empty query lists everything in source order");
+        std::vector<pal::Item> many;
+        for (int i = 0; i < 100; ++i) many.push_back({"tab " + std::to_string(i), "", 0});
+        CHECK(pal::rank(many, "").size() == pal::kMaxResults && pal::rank(many, "tab").size() == pal::kMaxResults,
+              "rank(): results are capped at kMaxResults");
+
+        // Several words must all match; the address counts, without scheme and www.
+        const std::vector<pal::Item> pages = {
+            {"News front page", "https://www.example.org/news", 0},
+            {"Docs", "https://github.com/user/repo", 0},
+            {"Github Desktop", "https://desktop.github.com/", 0},
+        };
+        CHECK(pal::rank(pages, "git") == std::vector<size_t>({2, 1}), "rank(): title prefix beats an address word start; 'https' is ignored");
+        CHECK(pal::rank(pages, "https").empty(), "the scheme is not matchable");
+        CHECK(pal::rank(pages, "repo user") == std::vector<size_t>({1}) && pal::rank(pages, "news zzz").empty(),
+              "rank(): every word must match");
+        CHECK(pal::rank(pages, "example") == std::vector<size_t>({0}) && pal::rank(pages, "www").empty(),
+              "rank(): www. is not part of the address");
+
+        // A floor keeps a row another ranker already picked, below real matches.
+        const std::vector<pal::Item> floor = {{"zzz", "http://x.test/", 300}, {"abc", "", 0}, {"abcd", "", 0}};
+        CHECK(pal::rank(floor, "abc") == std::vector<size_t>({1, 2, 0}) , "rank(): floor_score rows stay listed but rank low");
+        CHECK(pal::score({"Reader mode", "", 0}, "rm") == pal::kScoreFuzzy && pal::score({"x", "", 0}, "q") == 0,
+              "score(): fuzzy needs letters in order; no match scores 0");
+    }
+
     // ==================== REBINDABLE SHORTCUTS ====================
         // Rebindable shortcuts (keybinds.hpp): canonical form, display, several per action, conflicts, taps.
         {
@@ -845,6 +1209,9 @@ int main(int argc, char** argv) {
             kb::Keymap km2; km2.parse(km.serialize());
             CHECK(km2.combos("new_tab") == km.combos("new_tab") && km2.match(true, false, false, false, "t") == "find",
                   "Keymap round-trips through keybinds.ini");
+            CHECK(kb::find_action("pin_tab") && kb::Keymap().combos("pin_tab").size() == 1 && kb::Keymap().combos("pin_tab")[0] == "ctrl+shift+p" &&
+                      kb::Keymap().match(true, false, true, false, "p") == "pin_tab",
+                  "Pin or unpin tab is bound to Ctrl+Shift+P");
             km2.reset_all();
             CHECK(km2.match(true, false, false, false, "t") == "new_tab", "reset_all restores defaults");
         }
@@ -1287,6 +1654,124 @@ int main(int argc, char** argv) {
         CHECK(suggest_for_address_bar(h, "r", 3).size() == 3, "address bar: limit");
     }
 
+    // ==================== SCREENSHOT FILE NAMES ====================
+    {
+        std::tm t{};
+        t.tm_year = 126; t.tm_mon = 11; t.tm_mday = 5; t.tm_hour = 9; t.tm_min = 7; t.tm_sec = 3;
+        CHECK(horeyeus::port::screenshot_file_name("https://Sub.Example.com:8443/a/b?q=1", t) == "Prowseir-sub.example.com-20261205-090703.png",
+              "screenshot name: lower-case host, no port or path, local time stamp");
+        CHECK(horeyeus::port::screenshot_file_name("horeyeus://home/", t) == "Prowseir-page-20261205-090703.png", "screenshot name: internal page falls back to \"page\"");
+        CHECK(horeyeus::port::screenshot_file_name("https://[::1]/x", t).find('[') == std::string::npos &&
+              horeyeus::port::screenshot_file_name("https://[::1]/x", t).find(':') == std::string::npos, "screenshot name: no brackets or colons");
+        const std::string odd = horeyeus::port::screenshot_file_name("https://a..b/../../x", t);
+        CHECK(odd.find('/') == std::string::npos && odd.find("..") == std::string::npos, "screenshot name: no path tricks (" + odd + ")");
+        CHECK(horeyeus::port::screenshot_file_name("https://" + std::string(300, 'a') + ".com/", t).size() < 100, "screenshot name: long hosts are cut");
+        CHECK(horeyeus::port::screenshot_blocked_for("horeyeus://passwords/") && horeyeus::port::screenshot_blocked_for("horeyeus://passkeys/") &&
+              !horeyeus::port::screenshot_blocked_for("https://example.com/"), "screenshot: password and passkey pages are blocked");
+        const auto* shot = horeyeus::keybinds::find_action("screenshot");
+        const auto* shot_full = horeyeus::keybinds::find_action("screenshot_full");
+        const auto* later = horeyeus::keybinds::find_action("read_later");
+        CHECK(shot && shot_full && later && shot->defaults[0] == "ctrl+shift+s" && shot_full->defaults[0] == "ctrl+alt+s" && later->defaults[0] == "ctrl+shift+d",
+              "screenshot and read-later actions exist with their default keys");
+    }
+
+    // ==================== READING LIST ====================
+    {
+        using horeyeus::ReadingList;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_reading_list";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().empty(), "reading list: starts empty");
+            CHECK(rl.add("https://example.com/a", "First", 1000) == ReadingList::AddResult::Added, "reading list: add");
+            CHECK(rl.add("https://example.com/a", "Again", 2000) == ReadingList::AddResult::Already && rl.items().size() == 1, "reading list: same URL is not added twice");
+            CHECK(rl.add("javascript:alert(1)", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("file:///etc/passwd", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("horeyeus://home/", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("https://a b.com/", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("https://", "x") == ReadingList::AddResult::Rejected, "reading list: only plain http and https URLs");
+            rl.add("http://example.org/b", "Second\twith\ttabs\nand newline", 3000);
+            CHECK(rl.items().size() == 2 && rl.items()[0].url == "http://example.org/b", "reading list: newest first");
+            CHECK(rl.items()[0].title == "Second with tabs and newline", "reading list: tabs and line breaks in a title become spaces");
+            CHECK(rl.unread_count() == 2 && rl.toggle_read("https://example.com/a") && rl.unread_count() == 1 && rl.items()[1].read, "reading list: toggle read");
+            CHECK(!rl.toggle_read("https://nope.example/") && !rl.remove("https://nope.example/"), "reading list: unknown URL is a no-op");
+            rl.add("https://example.net/", "", 4000);
+            CHECK(rl.items()[0].title == "https://example.net/", "reading list: empty title falls back to the URL");
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 3 && rl.items()[2].url == "https://example.com/a" && rl.items()[2].read && rl.items()[2].added == 1000,
+                  "reading list: survives a restart (order, read flag, time)");
+            CHECK(rl.remove("http://example.org/b") && rl.items().size() == 2, "reading list: remove");
+            CHECK(!fs::exists(rl.file_path().string() + ".tmp"), "reading list: no temporary file is left behind");
+        }
+        {   // a damaged file costs the bad lines only
+            std::ofstream(dir / "reading_list.tsv")
+                << "garbage line without tabs\n"
+                << "https://ok.example/one\tGood one\t1700000000\t0\n"
+                << "javascript:alert(1)\tBad scheme\t1700000000\t0\n"
+                << "https://ok.example/two\tBad time\tabc\t0\n"
+                << "https://ok.example/three\tBad flag\t1700000000\t7\n"
+                << "https://ok.example/one\tDuplicate\t1700000001\t1\n"
+                << "https://ok.example/four\tCRLF line\t1700000002\t1\r\n"
+                << "\n";
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 2 && rl.items()[0].url == "https://ok.example/one" && rl.items()[1].url == "https://ok.example/four" && rl.items()[1].read,
+                  "reading list: corrupt lines are skipped, the rest is kept");
+        }
+        {   // cap: a full list drops its oldest read item, and refuses when everything is unread
+            ReadingList rl;
+            fs::remove_all(dir, ec);
+            rl.init(dir.string());
+            for (size_t i = 0; i < ReadingList::kMaxItems; ++i) rl.add("https://cap.example/" + std::to_string(i), "t", 100 + static_cast<long long>(i));
+            CHECK(rl.items().size() == ReadingList::kMaxItems, "reading list: holds 500 items");
+            CHECK(rl.add("https://cap.example/extra", "t") == ReadingList::AddResult::Full && rl.items().size() == ReadingList::kMaxItems, "reading list: full of unread items refuses a new one");
+            rl.set_read("https://cap.example/7", true);
+            CHECK(rl.add("https://cap.example/extra", "t") == ReadingList::AddResult::Added && rl.items().size() == ReadingList::kMaxItems && !rl.contains("https://cap.example/7"),
+                  "reading list: a full list drops its oldest read item");
+        }
+        {
+            std::string long_title(1000, 'e');
+            long_title += "\xC3\xA9";
+            CHECK(ReadingList::clean_title(long_title).size() <= ReadingList::kMaxTitle, "reading list: long titles are cut");
+            const std::string cut = ReadingList::clean_title(std::string(299, 'a') + "\xC3\xA9\xC3\xA9");
+            CHECK(cut.size() == 299, "reading list: titles are cut on a character boundary");
+            CHECK(horeyeus::reading_age_text(1000, 990) == "just now" && horeyeus::reading_age_text(10000, 10000 - 60) == "1 minute ago" &&
+                  horeyeus::reading_age_text(1000000, 1000000 - 3 * 86400) == "3 days ago" && horeyeus::reading_age_text(100, 5000) == "just now",
+                  "reading list: age text");
+        }
+        {   // the page
+            horeyeus::UserConfig cfg;
+            ReadingList rl;
+            fs::remove_all(dir, ec);
+            rl.init(dir.string());
+            const std::string empty = horeyeus::build_reading_page_html(rl, cfg, 5000);
+            CHECK(empty.find("<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press Ctrl+Shift+D on any page to read it later.</p>") != std::string::npos, "reading page: empty state text");
+            rl.add("https://example.com/a?x=1&y=2", "<script>alert(1)</script> \"quoted\"", 1000);
+            rl.add("https://example.org/b", "Newer unread", 2000);
+            rl.add("https://example.net/c", "Old read", 500);
+            rl.set_read("https://example.net/c", true);
+            const std::string html = horeyeus::build_reading_page_html(rl, cfg, 2000 + 3 * 86400);
+            CHECK(html.find("<script>alert(1)</script>") == std::string::npos && html.find("&lt;script&gt;alert(1)&lt;/script&gt;") != std::string::npos,
+                  "reading page: titles are HTML-escaped");
+            CHECK(html.find("x=1&amp;y=2") != std::string::npos, "reading page: URLs are escaped in attributes");
+            const size_t unread_pos = html.find("Newer unread"), read_pos = html.find("Old read");
+            CHECK(unread_pos != std::string::npos && read_pos != std::string::npos && unread_pos < read_pos, "reading page: unread items come first");
+            CHECK(html.find("added 3 days ago") != std::string::npos && html.find("Mark unread") != std::string::npos && html.find("Mark read") != std::string::npos &&
+                  html.find("reading_toggle:") != std::string::npos && html.find("reading_remove:") != std::string::npos && html.find("reading-search") != std::string::npos,
+                  "reading page: buttons, filter and age text");
+            CHECK(html.find("Nothing saved yet") == std::string::npos, "reading page: no empty text when there are items");
+        }
+        {
+            CHECK(horeyeus::normalize_browser_input("about:reading", horeyeus::UserConfig{}) == "horeyeus://reading/", "about:reading opens the reading list");
+        }
+        fs::remove_all(dir, ec);
+    }
+
     // ==================== COMBINED SUGGESTIONS ====================
     // Combined suggestions: past searches, pages, bookmarks, recommended (one ranking rule, see history_suggest.hpp).
     {
@@ -1543,11 +2028,42 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::normalize_browser_input(base + "#dm=alice", dcfg) == base + "#dm=alice", "#dm link passes the address bar");
     }
 
+    // ==================== MASCOT OUTLINE ====================
+    {
+        CHECK(horeyeus::art::svg("outline/mascot", false).find("\" stroke-linecap") != std::string::npos,
+              "Mascot outline keeps its round line caps");
+        CHECK(horeyeus::art::svg("mascot/saved", false).find("#b83b78") == std::string::npos,
+              "Mascot artwork stays as drawn in the kit");
+        for (const auto& [tk, tlabel] : horeyeus::UserConfig::all_themes()) {
+            (void)tlabel;
+            horeyeus::UserConfig oc;
+            oc.set_theme_by_name(tk);
+            const horeyeus::ThemePalette op = oc.palette();
+            const std::string sheet = horeyeus::page_base_css(op);
+            CHECK(sheet.find("html::before") != std::string::npos && sheet.find("data:image/svg+xml") != std::string::npos,
+                  "Outline: the shared page sheet draws the mascot outline");
+            const double alpha = horeyeus::outline_alpha(op);
+            CHECK(alpha >= 0.10 - 1e-9 && alpha <= 0.28 + 1e-9, "Outline: alpha stays between 0.10 and 0.28");
+            const std::string line = horeyeus::outline_detail::mix_hex(op.accent, op.bg, alpha);
+            CHECK(horeyeus::outline_detail::contrast_ratio(op.muted, line) >= 4.5 || alpha <= 0.10 + 1e-9,
+                  "Outline: muted text keeps 4.5:1 on the line colour, or the alpha is the floor");
+        }
+        horeyeus::UserConfig oc;
+        oc.set_theme_by_name("obsidian");
+        oc.home_art = "orbit";
+        CHECK(horeyeus::build_home_page_html(horeyeus::BookmarkManager(), oc).find("html::before{content:none}") != std::string::npos,
+              "Outline: a start page scene turns the outline off");
+        oc.home_art.clear();
+        CHECK(horeyeus::build_home_page_html(horeyeus::BookmarkManager(), oc).find("html::before{content:none}") == std::string::npos,
+              "Outline: a start page without a scene keeps the outline");
+        CHECK(horeyeus::build_notes_page_html(oc).find("html::before") == std::string::npos, "Outline: the Notes page has no outline");
+    }
+
     // ==================== THEMES ====================
-    // 2. All 7 High-Contrast Themes round-trip & cycle
+    // 2. All 9 High-Contrast Themes round-trip & cycle
     {
         horeyeus::UserConfig ucfg;
-        CHECK(horeyeus::UserConfig::all_themes().size() == 7, "Should support 7 distinct high-contrast themes");
+        CHECK(horeyeus::UserConfig::all_themes().size() == 9, "Should support 9 distinct high-contrast themes");
         for (const auto& [tk, tlabel] : horeyeus::UserConfig::all_themes()) {
             (void)tlabel;
             ucfg.set_theme_by_name(tk);
@@ -1557,8 +2073,8 @@ int main(int argc, char** argv) {
                   "Theme palette should be populated for " + tk);
         }
         ucfg.set_theme_by_name("obsidian");
-        for (int i = 0; i < 7; ++i) ucfg.cycle_theme();
-        CHECK(ucfg.theme_name() == "obsidian", "Cycling 7 times should wrap back to obsidian");
+        for (int i = 0; i < 9; ++i) ucfg.cycle_theme();
+        CHECK(ucfg.theme_name() == "obsidian", "Cycling 9 times should wrap back to obsidian");
         // Inactive tabs stand out from the strip in every shipped theme and reskin, on both strip colours.
         auto check_tabs = [&](const horeyeus::ThemePalette& p, const std::string& name) -> int {  // 1 = a CHECK failed
             namespace tcol = horeyeus::tabcolors;
@@ -1591,6 +2107,34 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::tabcolors::contrast_ratio(
                   horeyeus::tabcolors::step_to_contrast("#777777", "#777777", "#777777", 3.0), "#777777") >= 3.0,
               "Tab border contrast holds for odd imported palettes");
+    }
+
+    // ==================== PIRATE THEMES ====================
+    // Pirate Night (dark) and Pirate Day (light): palette contrast limits and config round trip.
+    {
+        namespace tcol = horeyeus::tabcolors;
+        for (const std::string key : {std::string("pirate"), std::string("pirate-day")}) {
+            horeyeus::UserConfig pc;
+            pc.set_theme_by_name(key);
+            CHECK(pc.theme_name() == key, "Pirate theme setter and getter should round-trip for " + key);
+            const horeyeus::ThemePalette pal = pc.palette();
+            CHECK(pal.is_light == (key == "pirate-day"), "Pirate palette light flag matches its mode: " + key);
+            for (const std::string* field : {&pal.bg, &pal.bar, &pal.panel, &pal.card, &pal.fg, &pal.muted,
+                                             &pal.border, &pal.strong, &pal.accent, &pal.accent_fg, &pal.ok,
+                                             &pal.info, &pal.danger, &pal.tor, &pal.on_ok, &pal.on_danger})
+                CHECK(!field->empty(), "Pirate palette has every field set: " + key);
+            for (const std::string& bg : {pal.bg, pal.bar, pal.panel, pal.card}) {
+                for (const std::string& fg : {pal.fg, pal.muted, pal.accent, pal.strong, pal.ok, pal.info, pal.danger})
+                    CHECK(tcol::contrast_ratio(fg, bg) >= 4.5, "Pirate text colour reads on the surface: " + key);
+            }
+            CHECK(tcol::contrast_ratio(pal.accent_fg, pal.accent) >= 4.5, "Pirate accent text reads on accent: " + key);
+            CHECK(tcol::contrast_ratio(pal.on_ok, pal.ok) >= 4.5, "Pirate text reads on ok: " + key);
+            CHECK(tcol::contrast_ratio(pal.on_danger, pal.danger) >= 4.5, "Pirate text reads on danger: " + key);
+            CHECK(tcol::contrast_ratio(pal.tor, pal.card) >= 3.0, "Pirate Tor colour is visible on card: " + key);
+            horeyeus::UserConfig restored;
+            restored.import_config_text(pc.export_config_text());
+            CHECK(restored.theme_name() == key, "Pirate theme survives the config round trip: " + key);
+        }
     }
 
     // ==================== PRIVACY MANAGER ====================
@@ -1794,12 +2338,12 @@ int main(int argc, char** argv) {
 
             std::string notes_html = horeyeus::build_notes_page_html(c2);
             CHECK(notes_html.find("horeyeus-sparse-notes-v1") != std::string::npos &&
-                  notes_html.find("Detective Corkboard") != std::string::npos &&
-                  notes_html.find("Soft Grid (Default") != std::string::npos &&
-                  notes_html.find("Download Note Page (.html)") != std::string::npos &&
-                  notes_html.find("Elements Organizer") != std::string::npos &&
-                  notes_html.find("Connect Red String") != std::string::npos,
-                  "Notes page should include infinite sparse board, detective red strings, low-contrast grid default, left organizer menu, and HTML export");
+                  notes_html.find("Corkboard") != std::string::npos &&
+                  notes_html.find("Match the theme (default)") != std::string::npos &&
+                  notes_html.find("Save as web page (.html)") != std::string::npos &&
+                  notes_html.find("Search this board") != std::string::npos &&
+                  notes_html.find("Connect items") != std::string::npos,
+                  "Notes page should include the sparse board format, backgrounds, item search, connections and HTML export");
 
             auto tmp_dl = tmp_root / "horeyeus-base-notes-dl";
             fs::remove_all(tmp_dl, ec);
@@ -2193,7 +2737,7 @@ int main(int argc, char** argv) {
         }
         CHECK(all_ok, "every embedded toolbar icon path parses inside the 24x24 grid");
         CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && horeyeus::gtk_icons::find("puzzle") &&
-              horeyeus::gtk_icons::find("volume-2") && horeyeus::gtk_icons::find("volume-x") && !horeyeus::gtk_icons::find("nope"),
+              horeyeus::gtk_icons::find("volume-2") && horeyeus::gtk_icons::find("pin") && horeyeus::gtk_icons::find("volume-x") && !horeyeus::gtk_icons::find("nope"),
               "icon table lookup by name");
     }
 
@@ -2326,6 +2870,7 @@ int main(int argc, char** argv) {
     if (run_ai_page_tests() != 0) return 1;
     if (run_ai_bridge_tests() != 0) return 1;
     if (run_ai_browse_notes_tests() != 0) return 1;
+    if (run_ai_notes_plan_tests() != 0) return 1;
     if (run_ai_local_setup_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
@@ -3669,6 +4214,44 @@ static int run_ai_page_tests() {
     CHECK(horeyeus::kAiCompanionAvailable == (horeyeus::normalize_browser_input("about:ai", cfg) == "horeyeus://ai/"), "the ai shortcut exists only where the AI page does");
     CHECK(!horeyeus::UserConfig().debug_logs_enabled, "debug logs are off by default");
 
+    // The drop-down panel variant (?panel=1): compact CSS and the "Open in a tab" control, only there.
+    namespace panel = horeyeus::ai_panel;
+    const std::string compact = horeyeus::build_ai_page_html(cfg, true);
+    CHECK(compact.find("ai_open_tab") != std::string::npos && compact.find("Open in a tab") != std::string::npos,
+          "the panel page has the Open in a tab button");
+    CHECK(compact.find("#aichat{flex:1 1 auto") != std::string::npos && compact.find(".top .eyebrow{display:none;}") != std::string::npos,
+          "the panel page carries the compact layout CSS");
+    CHECK(compact.find("@internal:tok123:") != std::string::npos && compact.find("ai_send:") != std::string::npos,
+          "the panel page keeps the bridge token and the chat");
+    CHECK(page.find("ai_open_tab") == std::string::npos && page.find("#aichat{flex") == std::string::npos &&
+              page.find("horeyeus://home/") != std::string::npos,
+          "the full page is unchanged: no panel button or panel CSS, still has Home");
+    CHECK(compact.find("horeyeus://home/") == std::string::npos, "the panel has no Home link that would navigate it away");
+    CHECK(panel::wants_panel_layout("horeyeus://ai/?panel=1") && panel::wants_panel_layout("horeyeus://ai/?x=2&panel=1#top") &&
+              !panel::wants_panel_layout("horeyeus://ai/") && !panel::wants_panel_layout("horeyeus://ai/?panel=10") &&
+              !panel::wants_panel_layout("horeyeus://ai/#panel=1"),
+          "?panel=1 in the query selects the compact page");
+    CHECK(std::string(panel::kPanelUrl) == "horeyeus://ai/?panel=1" && panel::wants_panel_layout(panel::kPanelUrl),
+          "the panel url asks for the compact page");
+    const panel::Size big = panel::clamp_size(1.0, 1920, 1080, 60);
+    CHECK(big.w == 420 && big.h == 600, "the panel is 420 x 600 in a big window");
+    const panel::Size scaled = panel::clamp_size(1.5, 1920, 1080, 60);
+    CHECK(scaled.w == 630 && scaled.h == 900, "the panel grows with the UI scale");
+    const panel::Size small = panel::clamp_size(1.0, 400, 500, 80);
+    CHECK(small.w == 376 && small.h == 396, "the panel keeps 24 px of room to the window edges and the toolbar");
+    const panel::Size tiny = panel::clamp_size(1.0, 100, 100, 90);
+    CHECK(tiny.w >= 200 && tiny.h >= 200, "the panel never shrinks to nothing");
+    CHECK(panel::clamp_size(std::nan(""), 1280, 800, 50).w == 420 && panel::clamp_size(9.0, 5000, 5000, 0).w == 840,
+          "a bad UI scale is clamped");
+    CHECK(panel::stays_in_panel("horeyeus://ai/?panel=1") && panel::stays_in_panel("horeyeus://ai/") && panel::stays_in_panel("about:blank") &&
+              !panel::stays_in_panel("horeyeus://home/") && !panel::stays_in_panel("https://ollama.com") &&
+              !panel::stays_in_panel("horeyeus://aix/") && !panel::stays_in_panel("javascript:alert(1)"),
+          "the panel view stays on the AI page; every other address goes to a tab");
+    {
+        const auto* act = horeyeus::keybinds::find_action("ai_panel");
+        CHECK(act && !act->defaults.empty() && act->defaults[0] == "ctrl+shift+space", "the AI panel shortcut exists");
+    }
+
     horeyeus::ExtensionsManager em;
     const std::string settings = horeyeus::build_settings_page_html(cfg, em, "privacy");
     CHECK((settings.find("cfg_debuglogs") != std::string::npos) == horeyeus::kAiCompanionAvailable, "debug log switch is shown only where it works");
@@ -3876,6 +4459,319 @@ static int run_ai_browse_notes_tests() {
     bool has_see = false;
     for (const auto& d : ai::tool_defs(false)) if (d.name == "see_page") has_see = true;
     CHECK(has_tool && has_board && has_see, "the browse, picture and board tools are offered to the model");
+    fs::remove_all(base, ec);
+    return 0;
+}
+
+// The companion builds whole boards (topics, checklists, notes, clips, lines) on the Notes page.
+static int run_ai_notes_plan_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    namespace nl = horeyeus::ai::notes_layout;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-plan-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    const fs::path store = base / "notes_boards.json";
+    auto load = [&]() { pk::Json j; pk::json_parse(horeyeus::load_notes_store_json(store), j); return j; };
+    auto find_board = [](const pk::Json& j, const std::string& name) -> const pk::Json* {
+        for (const auto& b : j.find("boards")->items) if (b.get_string("name") == name) return &b;
+        return nullptr;
+    };
+    auto parse = [](const std::string& s) { pk::Json j; pk::json_parse(s, j); return j; };
+    auto overlaps = [](const pk::Json& a, const pk::Json& b) {
+        return a.get_number("x") < b.get_number("x") + b.get_number("w") && b.get_number("x") < a.get_number("x") + a.get_number("w") &&
+               a.get_number("y") < b.get_number("y") + b.get_number("h") && b.get_number("y") < a.get_number("y") + a.get_number("h");
+    };
+    ai::notes_page_opened();
+
+    // ---- a mind map, a checklist, notes and a clip in one call ----
+    const pk::Json args = parse(R"({"board":"Trip plan","items":[
+        {"ref":"root","kind":"topic","title":"Trip to Lisbon","text":"Five days in May"},
+        {"ref":"a","kind":"topic","title":"Flights","parent":"root"},
+        {"ref":"b","kind":"topic","title":"Hotel","parent":"root"},
+        {"ref":"c","kind":"topic","title":"Food","parent":"root"},
+        {"ref":"d","kind":"topic","title":"Pasteis de nata","parent":"c"},
+        {"ref":"e","kind":"topic","title":"Seafood","parent":"c"},
+        {"ref":"pack","kind":"checklist","title":"Packing","tasks":[{"text":"Passport","done":true},{"text":"Charger"}]},
+        {"ref":"todo","kind":"checklist","title":"Before leaving","text":"- [x] Book taxi\n- Water the plants"},
+        {"ref":"n1","kind":"note","title":"Budget","text":"About 900 EUR","colour":"yellow"},
+        {"ref":"n2","kind":"note","title":"Tip","text":"Buy the tram card","colour":"#336699"},
+        {"ref":"n3","kind":"note","title":"Weather","text":"Mild"},
+        {"ref":"src","kind":"clip","title":"Guide","text":"Good overview","url":"https://example.com/lisbon"}],
+        "links":[{"from":"pack","to":"root","label":"for"},{"from":"n1","to":"a","label":"cost"},{"from":"src","to":"root"}]})");
+    const std::string made = ai::notes_create_from_args(store, args);
+    CHECK(made.rfind("Created board 'Trip plan': 1 topic tree with 6 topics, 2 checklists, 3 notes, 1 clip, 8 links", 0) == 0, "the result says what was created: " + made);
+    const pk::Json st = load();
+    const pk::Json* tb = find_board(st, "Trip plan");
+    CHECK(tb && tb->find("elements")->items.size() == 12 && tb->find("links")->items.size() == 8, "the board holds every card and line");
+    CHECK(st.get_string("activeBoardId") == tb->get_string("id") && tb->get_string("id").rfind(ai::kAiBoardPrefix, 0) == 0, "Notes opens on the new board");
+    CHECK(tb->get_string("bgPreset") == "soft-grid" && tb->find("snapGrid") && tb->get_string("defaultFont") == "sans", "board fields the page reads are present");
+    // the exact field names the page reads (serializeBoardSparse / sanitizeStore)
+    const pk::Json& root = tb->find("elements")->items[0];
+    CHECK(root.get_string("type") == "mindmap" && root.get_string("shape") == "pill" && root.get_string("title") == "Trip to Lisbon" &&
+              root.get_string("body") == "Five days in May" && root.get_string("font") == "sans" && root.find("fontSize") && root.find("z") &&
+              root.find("locked") && root.find("x") && root.find("y") && root.find("w") && root.find("h") && root.get_string("bg") == "#18243a",
+          "a topic is a 'mindmap' card with the page's fields");
+    const pk::Json& chk = tb->find("elements")->items[6];
+    CHECK(chk.get_string("type") == "checklist" && chk.find("items") && chk.find("items")->items.size() == 2 &&
+              chk.find("items")->items[0].get_string("text") == "Passport" && chk.find("items")->items[0].get_bool("done") &&
+              !chk.find("items")->items[1].get_bool("done", true) && chk.find("body") == nullptr,
+          "a checklist carries items[{text,done}]");
+    const pk::Json& chk2 = tb->find("elements")->items[7];
+    CHECK(chk2.find("items")->items.size() == 2 && chk2.find("items")->items[0].get_string("text") == "Book taxi" &&
+              chk2.find("items")->items[0].get_bool("done") && chk2.find("items")->items[1].get_string("text") == "Water the plants",
+          "tasks written as lines in text become checklist items");
+    const pk::Json& note1 = tb->find("elements")->items[8];
+    CHECK(note1.get_string("type") == "note" && note1.get_string("bg") == "#fef3c7" && note1.get_string("fg") == "#1f2937", "a colour name maps to the page's swatch");
+    const pk::Json& note2 = tb->find("elements")->items[9];
+    CHECK(note2.get_string("bg") == "#336699" && note2.get_string("fg") == "#eaf0fb", "a hex colour gets a readable text colour");
+    const pk::Json& clip = tb->find("elements")->items[11];
+    CHECK(clip.get_string("type") == "clip" && clip.get_string("url") == "https://example.com/lisbon" && clip.get_string("shape") == "banner", "a clip keeps its public link");
+    std::set<std::string> ids;
+    bool ids_ok = true;
+    for (const auto& e : tb->find("elements")->items) {
+        const std::string id = e.get_string("id");
+        ids.insert(id);
+        for (char ch : id) if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '-') ids_ok = false;
+        if (id.size() > 64 || id.rfind("ai", 0) != 0) ids_ok = false;
+    }
+    CHECK(ids.size() == 12 && ids_ok, "card ids are unique, page-safe and start with 'ai'");
+    // links resolve to real cards and use styles the page knows
+    const pk::Json& lk0 = tb->find("links")->items[0];
+    bool links_ok = true;
+    for (const auto& l : tb->find("links")->items) {
+        if (!ids.count(l.get_string("from")) || !ids.count(l.get_string("to")) || l.get_string("from") == l.get_string("to")) links_ok = false;
+        const std::string style = l.get_string("style");
+        if (style != "mindmap" && style != "arrow") links_ok = false;
+        if (!l.find("color") || !l.find("label") || !l.find("id")) links_ok = false;
+    }
+    CHECK(links_ok && lk0.get_string("from") == root.get_string("id"), "lines point at existing cards; topic parents are linked");
+    bool labelled = false;
+    for (const auto& l : tb->find("links")->items) if (l.get_string("label") == "cost") labelled = true;
+    CHECK(labelled, "a line keeps its label");
+    // nothing overlaps
+    bool clash = false;
+    const auto& els = tb->find("elements")->items;
+    for (std::size_t i = 0; i < els.size(); ++i)
+        for (std::size_t j = i + 1; j < els.size(); ++j) if (overlaps(els[i], els[j])) clash = true;
+    CHECK(!clash, "auto-layout puts no two cards on top of each other");
+
+    // ---- bad input is skipped with a message, never fatal ----
+    const std::string odd = ai::notes_create_from_args(store, parse(R"J({"board":"trip PLAN","items":[
+        {"ref":"x","kind":"hologram","title":"?"},
+        {"ref":"p","kind":"note","title":"Orphan","parent":"nobody"},
+        {"ref":"c","kind":"clip","title":"Local","url":"http://127.0.0.1:8080/"},
+        {"ref":"j","kind":"clip","title":"Script","url":"javascript:alert(1)"},
+        {"ref":"p","kind":"note","title":"Dup"},
+        {"ref":"ok","kind":"note","title":"Fine","text":"<script>alert(1)</script>"},
+        {"ref":"k","kind":"note","title":"Odd colour","colour":"url(x)"},
+        {"kind":"note","title":"","text":""}],
+        "links":[{"from":"ok","to":"ghost"},{"from":"ok","to":"ok"},{"from":"p","to":"ok","label":"fine"}]})J"));
+    CHECK(odd.rfind("Added to board 'trip PLAN'", 0) == 0 || odd.rfind("Added to board 'Trip plan'", 0) == 0 || odd.rfind("Added to board", 0) == 0,
+          "a board with the same name (any case) is extended: " + odd);
+    CHECK(odd.find("hologram") != std::string::npos && odd.find("ghost") != std::string::npos && odd.find("Skipped") != std::string::npos,
+          "skipped items and lines are explained");
+    const pk::Json st2 = load();
+    CHECK(st2.find("boards")->items.size() == 1, "extending reused the board");
+    const pk::Json* tb2 = find_board(st2, "Trip plan");
+    CHECK(tb2 && tb2->find("elements")->items.size() == 12 + 5, "valid cards were added (5 of 8), the rest skipped");
+    bool url_leak = false, text_kept = false;
+    for (std::size_t i = 12; i < tb2->find("elements")->items.size(); ++i) {
+        const auto& e = tb2->find("elements")->items[i];
+        if (e.get_string("type") == "clip" && e.find("url")) url_leak = true;
+        if (e.get_string("title") == "Fine" && e.get_string("body") == "<script>alert(1)</script>") text_kept = true;
+    }
+    CHECK(!url_leak, "private and script links are refused");
+    CHECK(text_kept, "text is stored as plain text for the page to escape");
+    // old cards are byte-for-byte what they were, new ones sit clear of them
+    for (std::size_t i = 0; i < 12; ++i) CHECK(tb2->find("elements")->items[i].dump() == els[i].dump(), "an existing card is untouched");
+    clash = false;
+    const auto& els2 = tb2->find("elements")->items;
+    for (std::size_t i = 12; i < els2.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j) if (overlaps(els2[i], els2[j])) clash = true;
+    CHECK(!clash, "new cards do not overlap the existing ones");
+    CHECK(ai::notes_create_from_args(store, parse(R"({"board":"x","items":[]})")).rfind("error:", 0) == 0, "an empty plan is an error");
+    CHECK(ai::notes_create_from_args(store, parse(R"({"board":"x"})")).rfind("error:", 0) == 0, "a plan without items is an error");
+
+    // ---- caps ----
+    {
+        std::string many = R"({"board":")" + std::string(100, 'b') + R"(","items":[)";
+        for (int i = 0; i < 45; ++i) many += std::string(i ? "," : "") + R"({"ref":"r)" + std::to_string(i) + R"(","kind":"note","title":")" + std::string(300, 't') + R"(","text":")" + std::string(5000, 'x') + R"("})";
+        many += R"(],"links":[)";
+        for (int i = 0; i < 70; ++i) many += std::string(i ? "," : "") + R"({"from":"r0","to":"r1"})";
+        many += "]}";
+        ai::BoardPlan plan;
+        std::vector<std::string> warn;
+        CHECK(ai::parse_board_plan(parse(many), plan, warn).empty(), "an over-long plan still parses");
+        CHECK(plan.items.size() == 40 && plan.links.size() == 60, "40 items and 60 links at most");
+        CHECK(plan.board.size() == 60 && plan.items[0].title.size() == 120 && plan.items[0].text.size() == 4000, "board name 60, title 120, text 4000 bytes at most");
+        ai::BoardPlan cl;
+        std::string cj = R"({"board":"c","items":[{"ref":"c","kind":"checklist","title":"t","tasks":[)";
+        for (int i = 0; i < 35; ++i) cj += std::string(i ? "," : "") + R"({"text":")" + std::string(300, 'k') + R"("})";
+        cj += "]}]}";
+        warn.clear();
+        CHECK(ai::parse_board_plan(parse(cj), cl, warn).empty() && cl.items[0].tasks.size() == 30 && cl.items[0].tasks[0].text.size() == 200, "30 tasks of 200 bytes at most");
+        // a multi-byte name is cut on a character boundary
+        std::string names = R"({"board":")";
+        for (int i = 0; i < 40; ++i) names += "\u00e9";
+        names += R"(","items":[{"ref":"a","title":"x"}]})";
+        ai::BoardPlan up;
+        warn.clear();
+        CHECK(ai::parse_board_plan(parse(names), up, warn).empty() && up.board.size() <= 60 && up.board.size() % 2 == 0 && pk::sanitize_utf8(up.board) == up.board,
+              "a long UTF-8 name is cut cleanly");
+        // items handed over as a JSON string (small models do this)
+        pk::Json sa = pk::Json::object();
+        sa.set("board", "S").set("items", R"([{"ref":"a","kind":"note","title":"hello"}])");
+        ai::BoardPlan sp;
+        warn.clear();
+        CHECK(ai::parse_board_plan(sa, sp, warn).empty() && sp.items.size() == 1, "items given as a JSON string are accepted");
+        // the board card cap
+        fs::remove(store, ec);
+        {
+            std::string big = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Big","elements":[)";
+            for (int i = 0; i < 195; ++i) big += std::string(i ? "," : "") + R"({"id":"e)" + std::to_string(i) + R"(","type":"note","x":)" + std::to_string(i * 10) + R"(,"y":0,"w":10,"h":10})";
+            big += R"(],"links":[]}]})";
+            std::ofstream o(store, std::ios::binary);
+            o << big;
+        }
+        std::string over = R"({"board":"Big","items":[)";
+        for (int i = 0; i < 10; ++i) over += std::string(i ? "," : "") + R"({"ref":"n)" + std::to_string(i) + R"(","title":"n"})";
+        over += "]}";
+        const std::string r = ai::notes_create_from_args(store, parse(over));
+        CHECK(r.find("5 notes") != std::string::npos && r.find("full") != std::string::npos && load().find("boards")->items[0].find("elements")->items.size() == 200,
+              "a board stops at 200 cards: " + r);
+        CHECK(ai::notes_create_from_args(store, parse(over)).rfind("error:", 0) == 0, "a full board refuses more");
+    }
+
+    // ---- board creation cap ----
+    {
+        fs::remove(store, ec);
+        for (int i = 0; i < 20; ++i)
+            CHECK(ai::notes_create_from_args(store, parse(R"({"board":"B)" + std::to_string(i) + R"(","items":[{"ref":"a","title":"x"}]})")).rfind("Created", 0) == 0, "boards up to the cap are created");
+        const std::string r = ai::notes_create_from_args(store, parse(R"({"board":"B20","items":[{"ref":"a","title":"x"}]})"));
+        CHECK(r.rfind("error:", 0) == 0 && load().find("boards")->items.size() == 20, "a 21st AI board is refused");
+        CHECK(ai::notes_create_from_args(store, parse(R"({"board":"b3","items":[{"ref":"a","title":"y"}]})")).rfind("Added", 0) == 0, "an existing AI board still takes cards at the cap");
+    }
+
+    // ---- the user's boards stay theirs ----
+    fs::remove(store, ec);
+    ai::notes_page_opened();
+    {
+        std::ofstream o(store, std::ios::binary);
+        o << R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","bgPreset":"corkboard","elements":[{"id":"e1","type":"note","title":"keep","x":-100,"y":-50,"w":240,"h":155}],"links":[]}]})";
+    }
+    const std::string before = pk::Json(load()).find("boards")->items[0].find("elements")->items[0].dump();
+    CHECK(ai::notes_create_from_args(store, parse(R"({"board":"Mine","items":[{"ref":"a","kind":"topic","title":"Idea"},{"ref":"b","kind":"note","title":"More"}],"links":[{"from":"a","to":"b"}]})")).rfind("Added to board 'Mine'", 0) == 0, "cards are added to the user's board");
+    pk::Json s3 = load();
+    const pk::Json& mine = s3.find("boards")->items[0];
+    CHECK(mine.get_string("bgPreset") == "corkboard" && mine.find("elements")->items.size() == 3 && mine.find("elements")->items[0].dump() == before, "the user's board and card are untouched");
+    CHECK(mine.find("elements")->items[1].get_number("y") >= -50 + 155, "new cards go below the user's cards");
+
+    // ---- a Notes page that was open while the companion wrote must not wipe it on its next save ----
+    // (the page's copy still only has e1)
+    const std::string page_old = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","bgPreset":"corkboard","elements":[{"id":"e1","type":"note","title":"edited by user","x":-100,"y":-50,"w":240,"h":155}],"links":[]}]})";
+    CHECK(ai::save_notes_store_keep_ai(page_old, store), "a page save works");
+    pk::Json s4 = load();
+    const pk::Json& m4 = s4.find("boards")->items[0];
+    CHECK(m4.find("elements")->items.size() == 3 && m4.find("elements")->items[0].get_string("title") == "edited by user" && m4.find("links")->items.size() == 1,
+          "the user's edit is saved and the companion's cards and line are put back");
+    // a board the page never knew
+    CHECK(ai::notes_create_from_args(store, parse(R"({"board":"Fresh","items":[{"ref":"a","title":"x"},{"ref":"b","title":"y"}],"links":[{"from":"a","to":"b"}]})")).rfind("Created", 0) == 0, "new board while the page is open");
+    CHECK(ai::save_notes_store_keep_ai(page_old, store), "page save without that board");
+    s4 = load();
+    const pk::Json* fresh = find_board(s4, "Fresh");
+    CHECK(fresh && fresh->find("elements")->items.size() == 2 && fresh->find("links")->items.size() == 1 && s4.find("boards")->items.size() == 2,
+          "a board made while the page was open survives its save");
+    CHECK(s4.get_string("activeBoardId") == fresh->get_string("id"), "the next page open shows the new board");
+    // the page reloads, shows everything, the user moves and deletes a card: the page then owns them
+    ai::notes_page_opened();
+    CHECK(ai::save_notes_store_keep_ai(s4.dump(), store), "page save after reload");
+    // drop the card "More" from the page's copy of "Mine" (the user deleted it)
+    pk::Json edited = load();
+    {
+        pk::Json& els_m = const_cast<pk::Json&>(*edited.find("boards")->items[0].find("elements"));
+        std::string removed_id;
+        for (auto it = els_m.items.begin(); it != els_m.items.end(); ++it)
+            if (it->get_string("title") == "More") { removed_id = it->get_string("id"); els_m.items.erase(it); break; }
+        CHECK(!removed_id.empty(), "the card to delete exists");
+    }
+    CHECK(ai::save_notes_store_keep_ai(edited.dump(), store), "page save after the user deleted a companion card");
+    pk::Json s5 = load();
+    bool back = false;
+    for (const auto& e : s5.find("boards")->items[0].find("elements")->items) if (e.get_string("title") == "More") back = true;
+    CHECK(!back, "a card the page loaded and the user deleted does not come back");
+
+    // ---- layout: pure, deterministic, no overlap ----
+    {
+        std::vector<nl::Node> nodes;
+        auto topic = [&](int parent) { nl::Node n; n.topic = true; n.parent = parent; n.w = nl::kTopicW; n.h = 86; nodes.push_back(n); };
+        topic(-1);
+        for (int i = 1; i <= 9; ++i) topic(i <= 4 ? 0 : i - 4);
+        topic(-1);          // a second tree
+        topic(12);          // parent loop: 11 -> 12 -> 11
+        topic(11);
+        for (int i = 0; i < 9; ++i) { nl::Node c; c.w = nl::kCardW; c.h = 155 + 30 * (i % 3); nodes.push_back(c); }
+        const std::vector<nl::Pos> a = nl::place(nodes, {});
+        const std::vector<nl::Pos> b = nl::place(nodes, {});
+        bool same = a.size() == b.size(), bad = false;
+        for (std::size_t i = 0; i < a.size(); ++i) same = same && a[i].x == b[i].x && a[i].y == b[i].y;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            for (std::size_t j = i + 1; j < a.size(); ++j)
+                if (a[i].x < a[j].x + nodes[j].w && a[j].x < a[i].x + nodes[i].w && a[i].y < a[j].y + nodes[j].h && a[j].y < a[i].y + nodes[i].h) bad = true;
+        CHECK(same, "layout is deterministic");
+        CHECK(!bad, "layout of trees, a parent loop and a card grid has no overlap");
+        // the root sits between its branches
+        CHECK(a[1].x > a[0].x && a[2].x < a[0].x, "branches grow to both sides of the root");
+        const std::vector<nl::Rect> there = {{-300, -200, 400, 300}, {900, 500, 300, 300}};
+        const std::vector<nl::Pos> c = nl::place(nodes, there);
+        bool low = true;
+        for (std::size_t i = 0; i < c.size(); ++i) if (c[i].y < 800 + 0) low = false;
+        CHECK(low, "with cards already on the board everything lands below them");
+        CHECK(nl::place({}, {}).empty(), "no nodes, no positions");
+    }
+
+    // ---- the tools ----
+    {
+        fs::remove(store, ec);
+        ai::Sandbox sb(base / "sb");
+        sb.ensure_layout();
+        ai::ToolEnv env;
+        env.sandbox = &sb;
+        std::string listed_for;
+        env.notes_create = [&](const pk::Json& a) { return ai::notes_create_from_args(store, a); };
+        env.notes_list = [&](const std::string& bname) { listed_for = bname; return ai::notes_list_text(store, bname); };
+        ai::ToolCall tc;
+        tc.name = "notes_create";
+        tc.args = parse(R"({"board":"Plan","items":[{"ref":"r","kind":"topic","title":"Root"},{"ref":"s","kind":"topic","title":"Sub","parent":"r"}]})");
+        const std::string out = ai::run_tool(env, tc);
+        CHECK(out.rfind("Created board 'Plan': 1 topic tree with 2 topics, 1 link", 0) == 0 && env.files_written.size() == 1, "notes_create runs through run_tool: " + out);
+        ai::ToolCall tl;
+        tl.name = "notes_list";
+        const std::string all = ai::run_tool(env, tl);
+        CHECK(all.find("- Plan (2 items)") != std::string::npos, "notes_list names the boards: " + all);
+        tl.args.set("board", "plan");
+        const std::string one = ai::run_tool(env, tl);
+        CHECK(listed_for == "plan" && one.find("- topic: Sub") != std::string::npos, "notes_list shows the cards of one board");
+        tc.args = parse(R"({"board":"Plan","items":"nope"})");
+        CHECK(ai::run_tool(env, tc).rfind("error:", 0) == 0, "bad arguments give an error text");
+        env.notes_create = nullptr;
+        CHECK(ai::run_tool(env, tc).find("not available") != std::string::npos, "without a host the tool says so");
+        for (bool small : {false, true}) {
+            bool has_create = false, has_list = false, has_links = false, has_tasks = false;
+            for (const auto& d : ai::tool_defs(small)) {
+                if (d.name == "notes_create") {
+                    has_create = d.schema.find("properties") && d.schema.find("properties")->find("items") && d.schema.find("required");
+                    has_links = d.schema.find("properties")->find("links") != nullptr;
+                    has_tasks = d.schema.find("properties")->find("items")->find("items")->find("properties")->find("tasks") != nullptr;
+                }
+                if (d.name == "notes_list") has_list = true;
+            }
+            CHECK(has_create && has_list, "both notes tools are offered");
+            CHECK(has_links == !small && has_tasks == !small, "the small-model schema is smaller");
+        }
+        const std::string prompt = ai::build_system_prompt(sb, true, "");
+        CHECK(prompt.find("notes_create") != std::string::npos, "the system prompt mentions the notes tool");
+    }
     fs::remove_all(base, ec);
     return 0;
 }

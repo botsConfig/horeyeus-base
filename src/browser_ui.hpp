@@ -3,6 +3,7 @@
 // Linux (GTK/WebKitGTK) has the full class here; macOS and Windows get a small class with a hidden Impl.
 
 #include "bookmarks.hpp"
+#include "reading_list.hpp"
 #include "config.hpp"
 #include "extensions_manager.hpp"
 #include "history_suggest.hpp"
@@ -16,6 +17,7 @@
 #include "site_modes.hpp"
 #include <deque>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,6 +53,7 @@ struct BrowserTab {
     std::string icon_host;                   // site the shown icon belongs to ("" = globe)
     GtkWidget* tab_row = nullptr;   // dot, title and close button; its width request is the tab width
     GtkWidget* close_btn = nullptr;
+    GtkWidget* pin_icon = nullptr;  // small pin marker; shown on a pinned tab in the side strip, where the title stays
 
     WebKitUserContentManager* content_manager = nullptr;
     std::string pending_tor_url;
@@ -61,6 +64,7 @@ struct BrowserTab {
     bool isolated = false;
     bool tor_enabled = false;
     bool muted = false;
+    bool pinned = false;            // sits in the pinned group at the start of the strip; compact, not closed by accident
     bool reader_mode = false;
     std::string custom_title;       // set from the tab's right-click menu ("" = page title)
     GdkPixbuf* thumb = nullptr;     // last preview for the tab switcher
@@ -117,9 +121,19 @@ public:
     void toggle_save_current_site();
     void toggle_mute_current_tab();
     void toggle_mute_tab(BrowserTab* tab);
+    // Pinned tabs: a group at the start of the strip (see chrome::pin_slot and friends in chrome_layout.hpp).
+    void toggle_pin_tab(BrowserTab* tab);
+    void set_tab_pinned(BrowserTab* tab, bool pinned, bool announce);
+    size_t pin_clamped_slot(BrowserTab* tab, size_t target) const;  // keeps a slot inside the tab's own group
+    void close_current_tab_guarded();                         // Ctrl+W: a pinned tab hands over to the next unpinned one
+    void close_other_tabs(BrowserTab* keep);                  // never pinned tabs
+    void close_tabs_to_the_right(BrowserTab* from);           // never pinned tabs
+    std::vector<bool> pinned_flags() const;                   // by slot
     void duplicate_current_tab();
     void toggle_reader_mode();
     void print_current_page();
+    // Page screenshot as a PNG in the downloads folder (and on the clipboard); `full` = whole page, not the visible part.
+    void take_screenshot(bool full);
     void fill_password(const std::string& entry_id);
     void open_password_menu();
     void toggle_password_manager();
@@ -128,7 +142,14 @@ public:
     void handle_vault_message(const std::string& msg);
     // AI companion (ai_service.hpp): the horeyeus://ai page talks to these through the token-checked bridge.
     static void on_ai_btn_clicked(GtkButton* btn, gpointer data);
-    void open_ai_page();
+    void open_ai_page();   // the AI in a normal tab (onboarding, "Open in a tab")
+    // The AI as a drop-down under the toolbar's AI button (ai_panel.hpp). One long-lived web view sits in a popover; it is
+    // not a tab, so the tab strip, session restore, tab switcher and "close tabs" never see it.
+    void toggle_ai_panel();
+    void open_ai_panel();
+    void close_ai_panel();
+    void ensure_ai_panel_view();
+    void refresh_ai_panel_if_stale();
     void handle_ai_message(BrowserTab* sender, std::string msg);
     void push_ai_status(BrowserTab* tab, bool detailed);
     void apply_ai_settings();
@@ -156,7 +177,7 @@ public:
     std::string build_user_agent() const;
 
     // ==================== THEME AND APPEARANCE ====================
-    // Theme & appearance (7 high-contrast themes)
+    // Theme & appearance (9 high-contrast themes)
     void apply_theme_css();
     void set_theme(const std::string& name);
     void cycle_theme();
@@ -178,6 +199,9 @@ public:
     void toggle_bookmark_current_page();
     void update_bookmark_button();
     void export_bookmarks();
+    // Reading list (read later): saves the current page; never from Tor or isolated tabs.
+    void save_current_to_reading_list();
+    void open_reading_list();
 
     // Privacy & Theme Sidebar
     void toggle_privacy_panel();
@@ -192,9 +216,44 @@ public:
     // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
     void fit_homebar_to_window();
     std::vector<GtkWidget*> homebar_fit_hidden() const;
+    int homebar_fit_rank(GtkWidget* w) const;
+    void apply_homebar_fit();
+    std::vector<GtkWidget*> homebar_fit_took_;  // buttons the fit hid itself (only these come back)
     // Tabs share the strip width: they shrink with the window and with the number of tabs.
     void fit_tabs_to_window();
     void update_tab_icon(BrowserTab* tab, bool reset = false);
+
+    // ==================== BOOKMARK ICONS AND BOOKMARKS BAR ====================
+    // Icons are cached on disk only for bookmarked sites (favicon_cache.hpp) and shown on the start page, the
+    // bookmarks page, in address-bar suggestions and on the bookmarks bar (off by default, Ctrl+Shift+B).
+    std::string bookmark_icon_root() const { return bookmarks_.storage_dir(); }
+    std::set<std::string> bookmark_icon_hosts() const;  // bookmarked hosts that have a cached icon
+    void save_bookmark_icon(BrowserTab* tab);           // writes the tab's icon when its site is bookmarked
+    void forget_bookmark_icon(const std::string& url);  // after a removal: drops the icon of a host no bookmark uses
+    // Background icon downloads (favicon_fetch.hpp) for bookmarked hosts that have no icon yet: once after start and
+    // after every added bookmark; at most 3 at a time, each host once per run.
+    void fetch_missing_bookmark_icons();
+    void pump_icon_fetches();
+    void finish_icon_fetch(const std::string& host, int outcome, const std::string& bytes);
+    std::deque<std::string> icon_fetch_queue_;
+    std::set<std::string> icon_fetch_tried_;
+    int icon_fetch_running_ = 0;
+    void bookmarks_changed();                           // refresh button and bar after an add or remove
+    void toggle_bookmarks_bar();
+    void apply_bookmarks_bar();                         // show or hide the bar (setting, fullscreen) and keep it under the toolbar
+    void rebuild_bookmarks_bar();
+    void fit_bookmarks_bar();
+    void open_bookmark(const std::string& url, bool new_tab);
+    void show_bookmark_menu(GtkWidget* anchor, const std::string& url);
+    void show_bookmark_overflow();
+    GtkWidget* bm_bar_scroll_ = nullptr;  // scroller (no scrollbars) so the window may get narrower than the bar
+    GtkWidget* bm_bar_ = nullptr;         // #bookmarks-bar
+    GtkWidget* bm_more_btn_ = nullptr;    // "»" for the bookmarks that do not fit
+    GtkWidget* bm_pop_ = nullptr;         // open context menu or overflow list
+    std::vector<GtkWidget*> bm_buttons_;  // one per bookmark shown (capped), in bookmark order
+    size_t bm_fitted_ = 0;                // buttons that fit; the bookmarks after them are in the overflow list
+    int bm_fit_width_ = -1;               // scroller width the buttons were last fitted for
+    bool bm_fit_pending_ = false;
     int inline_strip_w_ = -1;  // width the in-toolbar tab strip asks for (-1 = not in the toolbar)
     int homebar_fit_tier_ = 0;
     GtkWidget* home_bar_scroll_ = nullptr;  // lets the window get narrower than the bar's minimum width
@@ -247,6 +306,33 @@ private:
     void switcher_move(int delta);
     void switcher_refresh_card(BrowserTab* tab);
     GtkWidget* switcher_win_ = nullptr;
+    // Quick find palette (Ctrl+K, command_palette.hpp): a centred popover over the page area with one entry and
+    // one result list for tabs, actions, bookmarks, history pages and a web search.
+    enum class PaletteKind { Tab, Action, Bookmark, History, Web };
+    struct PaletteRow {
+        PaletteKind kind = PaletteKind::Action;
+        std::string label;    // title shown
+        std::string detail;   // address shown muted (tabs, bookmarks, history), also what gets opened
+        std::string shortcut; // current shortcut of an action, "" = none
+        std::string icon;     // gtk_icons name
+        std::string action;   // keybinds action id ("" = use fn)
+        BrowserTab* tab = nullptr;
+        std::function<void()> fn;
+    };
+    void toggle_palette();
+    bool palette_open() const;
+    void close_palette(bool instant = false);
+    void palette_refill();
+    void palette_select(int index);
+    void palette_run(size_t index, bool new_tab);
+    bool palette_key(guint keyval, guint state);
+    GtkWidget* palette_pop_ = nullptr;
+    GtkWidget* palette_entry_ = nullptr;
+    GtkWidget* palette_hint_ = nullptr;
+    GtkWidget* palette_scroll_ = nullptr;
+    GtkWidget* palette_list_ = nullptr;
+    std::vector<PaletteRow> palette_rows_;
+    int palette_sel_ = 0;
     std::vector<std::pair<BrowserTab*, GtkWidget*>> switcher_cards_;  // tab -> card button
     std::vector<GtkWidget*> switcher_images_;
     size_t switcher_index_ = 0;
@@ -315,6 +401,7 @@ private:
 
     PrivacyManager& privacy_;
     BookmarkManager& bookmarks_;
+    ReadingList reading_;  // stored next to the bookmarks file
     UserConfig& config_;
     ExtensionsManager extensions_;
     TorManager tor_;
@@ -360,6 +447,10 @@ private:
     GtkWidget* share_btn_ = nullptr;
     GtkWidget* passwords_btn_ = nullptr;
     GtkWidget* ai_btn_ = nullptr;
+    std::unique_ptr<BrowserTab> ai_panel_tab_;  // holder of the panel's web view; deliberately not in tabs_
+    GtkWidget* ai_panel_pop_ = nullptr;
+    gint64 ai_panel_closed_us_ = 0;             // when the popover last closed (a click on the AI button right after it means "close")
+    size_t ai_panel_page_key_ = 0;              // what the loaded panel page was built from (theme, scale, language)
     std::string ai_last_page_;  // last web page the user was on before opening the AI tab ("Research this page")
     GtkWidget* settings_btn_ = nullptr;
     GtkWidget* extensions_btn_ = nullptr;
@@ -405,7 +496,6 @@ private:
     void tab_drag_reorder();                    // moves the dragged tab to the slot it is drawn over
     void tab_drag_autoscroll(gint64 now_us);    // tab held at an end of an overflowing strip: scroll it
     bool tab_slides_on() const;                 // Settings "Animated" and motion not reduced
-    void tab_drag_follow(const TabPointer& p);
     void open_tab_in_new_window(BrowserTab* tab);
     // Hand-over between windows: once the pointer leaves the strip, the press turns into a real GTK drag-and-drop
     // (MIME tabdrag::kTabMime, payload url + title) that the compositor can route to any window of this browser,

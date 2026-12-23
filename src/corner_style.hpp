@@ -58,7 +58,7 @@ inline std::string page_css(const std::string& style) {
         return std::string(kBoxes) + ",[class*=\"panel\"],[class*=\"box\"],section,fieldset,pre,img,"
                "[class*=\"tab-\"],.tab{border-radius:10px!important}"
                "code,kbd,[class*=\"badge\"],[class*=\"chip\"],.swatch{border-radius:6px!important}"
-               "button,.btn,[class*=\"btn\"],input[type=\"text\"],input[type=\"search\"],input[type=\"url\"]{border-radius:999px!important}";
+               "button,.btn,[class*=\"btn\"],input[type=\"text\"],input[type=\"search\"],input[type=\"url\"],select,.searchpill,.eng-badge{border-radius:999px!important}.art-pick{border-radius:10px!important}.el-card.shape-pill{border-radius:999px!important}.el-card.shape-oval{border-radius:50%!important}.art{border-radius:0!important}";
     }
     if (style == "angle-s" || style == "angle-l") {
         const char* cut = (style == "angle-s") ? "4px" : "9px";
@@ -105,7 +105,7 @@ inline std::string gtk_css(const std::string& style, double ui_scale, int reskin
     if (style == "round") r = px(8);
     else if (style == "angle-s") r = px(2);
     else if (style == "angle-l") r = px(4);
-    std::string css = std::string("button, entry, popover, popover.menu-popover, scrollbar slider, .panel-summary, .theme-pill, #sec-badge") +
+    std::string css = std::string("button, entry, popover, popover.menu-popover, menu, menu menuitem, modelbutton, scrollbar slider, .panel-summary, .theme-pill, #sec-badge") +
                       std::string(style == "round" && own_tab_shape ? "" :
                       ", .tab-item, .tab-item.tab-active, .tab-item.tab-split, .tab-item.tab-iso, .tab-item.tab-tor, .tab-close") +
                       " { border-radius: " + std::to_string(r) + "px; }\n";

@@ -4,14 +4,19 @@
 
 #include "config.hpp"
 #include "horeyeus_logo_data.hpp"
+#include "horeyeus_mark_data.hpp"
+#include "page_art.hpp"
 #include "extensions_manager.hpp"
 #include "navigation.hpp"
 #include "page_style.hpp"
 #include "passkeys.hpp"
 #include "privacy_manager.hpp"
+#include "reading_list.hpp"
+#include "site_modes.hpp"
 #include "vault.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <ctime>
 #include <iomanip>
@@ -38,8 +43,28 @@ inline std::string extra_html_escape(const std::string& s) {
     return out;
 }
 
-inline std::string build_horeyeus_mark_svg(int size_px = 72) {
+// Brand mark drawn on built-in pages (start page header, Settings side header, Settings logo tiles). `logo` is one of
+// UserConfig::brand_logos(): "classic" (purple square, yellow eye; also the answer for anything unknown), "eye" (black and
+// gold eye and key on a white rounded square), "pirate" and "pirate_deluxe" (pirate octopus drawn on its own, no square).
+// Only these in-page marks follow the setting: the window icon, tab icons and toolbar are not touched. Callers that pass only
+// the size (macOS and Windows) keep getting the classic mark. All four share the class, the label and the 128 box.
+inline std::string build_horeyeus_mark_svg(int size_px = 72, const std::string& logo = "classic") {
+    const bool eye = logo == "eye";
+    const char* art = logo == "pirate" ? kHoreyeusPirateMarkPngBase64 : logo == "pirate_deluxe" ? kHoreyeusPirateDeluxeMarkPngBase64 : nullptr;
     std::ostringstream s;
+    if (eye || art) {
+        s << "<svg class=\"hyu-mark\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" "
+          << "width=\"" << size_px << "\" height=\"" << size_px << "\" role=\"img\" aria-label=\"Prowseir eye mark\">";
+        if (eye) {
+            s << "<defs><clipPath id=\"hym-eye-clip\"><rect width=\"128\" height=\"128\" rx=\"28\"/></clipPath></defs>"
+              << "<rect width=\"128\" height=\"128\" rx=\"28\" fill=\"#ffffff\"/>"
+              << "<image width=\"128\" height=\"128\" clip-path=\"url(#hym-eye-clip)\" href=\"data:image/png;base64," << kHoreyeusEyeMarkPngBase64 << "\"/>";
+        } else {
+            s << "<image width=\"128\" height=\"128\" href=\"data:image/png;base64," << art << "\"/>";
+        }
+        s << "</svg>";
+        return s.str();
+    }
     s << "<svg class=\"hyu-mark\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" "
       << "width=\"" << size_px << "\" height=\"" << size_px << "\" "
       << "role=\"img\" aria-label=\"Prowseir eye mark\">"
@@ -80,6 +105,67 @@ inline std::string build_unavailable_page_html(const UserConfig& cfg, const std:
     return out.str();
 }
 
+// Shown in place of a page that failed to load (on_load_failed in browser_ui.cpp). The reason text picks the artwork and wording.
+inline std::string build_load_error_page_html(const UserConfig& cfg, const std::string& url, const std::string& reason) {
+    const auto pal = cfg.palette();
+    std::string low = reason;
+    for (auto& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const auto has = [&low](const char* needle) { return low.find(needle) != std::string::npos; };
+
+    std::string art_name = "error/server";
+    std::string heading = "This page did not load";
+    std::string text = "The site may be down or refusing connections.";
+    const bool no_retry = has("no such prowseir page");
+    if (no_retry) {
+        art_name = "error/not-found";
+        heading = "There is no such page";
+        text = "Check the address, or go back to the start page.";
+    } else if (has("timed out") || has("timeout")) {
+        art_name = "error/timeout";
+        heading = "The site took too long to answer";
+        text = "It may be busy or down. Try again in a moment.";
+    } else if (has("certificate") || has("tls") || has("ssl")) {
+        art_name = "error/certificate";
+        heading = "This connection is not secure";
+        text = "The site's certificate could not be checked, so the page was not opened.";
+    } else if (has("resolve") || has("resolving") || has("not known") || has("unknown host")) {
+        art_name = "error/not-found";
+        heading = "This site could not be found";
+        text = "Check the address for typing mistakes, or check your internet connection.";
+    } else if (has("unreachable") || has("no route") || has("offline")) {
+        art_name = "error/offline";
+        heading = "You appear to be offline";
+        text = "Check your internet connection, then try again.";
+    } else if (has("refused") || has("reset")) {
+        art_name = "error/disconnected";
+        heading = "The site refused the connection";
+        text = "It may be down, or it may not accept connections right now.";
+    }
+
+    // Only real navigable schemes get a retry link; javascript: and data: never do. Missing pages never get one.
+    const bool retry_ok = !no_retry && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 ||
+                          url.rfind("file://", 0) == 0 || url.rfind("horeyeus://", 0) == 0);
+    const std::string esc_url = extra_html_escape(url);
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>Page did not load // Prowseir</title><style>" << build_extra_page_css(pal)
+        << ".err{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:32px 16px;text-align:center}"
+        << ".err h1{font-size:24px;line-height:1.2}.err p{margin:0;max-width:56ch}.err .url{color:var(--muted);word-break:break-all;font-size:13px}"
+        << ".err .actions{justify-content:center}.err details{max-width:560px;font-size:13px;color:var(--muted)}.err summary{cursor:pointer}"
+        << ".err details p{margin-top:8px;word-break:break-word}"
+        << "</style></head><body>"
+        << "<main class=\"err\">" << art::img(art_name, pal.is_light, 280, 168)
+        << "<h1>" << heading << "</h1><p>" << text << "</p>"
+        << "<p class=\"url\">" << esc_url << "</p>"
+        << "<div class=\"actions\">";
+    if (retry_ok) out << "<a class=\"btn btn-primary\" href=\"" << esc_url << "\">Try again</a>";
+    out << "<a class=\"" << (no_retry ? "btn btn-primary" : "btn") << "\" href=\"horeyeus://home/\">Start page</a></div>"
+        << "<details><summary>Technical details</summary><p>" << extra_html_escape(reason) << "</p></details>"
+        << "</main></body></html>";
+    return out.str();
+}
+
 // ==================== DOWNLOADS, HISTORY AND ACCOUNT PAGES ====================
 inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>& downloads,
                                               const UserConfig& cfg) {
@@ -87,23 +173,23 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Downloads manager // Prowseir</title><style>"
+        << "<title>Downloads // Prowseir</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function copyPath(p,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(p);if(btn){const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>{btn.textContent=o;},1200);}}catch(_){}}"
         << "</script></head><body><main class=\"wrap\">"
-        << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; Transfers</span><h1>Downloads manager</h1>"
-        << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; auto-refresh or inspect paths below</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
-        << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('dl_clear_done:')\">Clear finished</button></div></header>"
+        << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/delighted", pal.is_light, 112, 91)
+        << "<div><h1>Downloads</h1>"
+        << "<div class=\"muted\">Files saved to your Downloads folder</div></div></div>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"post('dl_clear_done:')\">Clear finished</button></div></header>"
         << "<section class=\"card\"><h2>Session downloads (" << downloads.size() << ")</h2>";
 
     if (downloads.empty()) {
-        out << "<div class=\"empty\"><p class=\"empty-title\">No downloads yet</p><p class=\"muted\">Files you download while browsing show up here with live progress and their folder.</p></div>";
+        out << "<div class=\"empty\">" << art::img("empty/downloads", pal.is_light, 220, 132) << "<p class=\"empty-title\">No downloads yet</p><p class=\"muted\">Files you download while browsing show up here with live progress and their folder.</p></div>";
     } else {
         for (auto it = downloads.rbegin(); it != downloads.rend(); ++it) {
             const auto& d = *it;
@@ -132,7 +218,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         }
     }
 
-    out << "</section><footer><span>Prowseir &middot; Downloads manager</span><span>by roman a. s. arco</span></footer>"
+    out << "</section><footer><span>Prowseir &middot; Downloads</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -143,32 +229,32 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Session history // Prowseir</title><style>"
+        << "<title>History // Prowseir</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function filterHist(){const q=(document.getElementById('hist-q').value||'').toLowerCase().trim();let n=0;document.querySelectorAll('[data-hist]').forEach(el=>{const ok=!q||el.textContent.toLowerCase().includes(q);el.style.display=ok?'flex':'none';if(ok)n++;});document.getElementById('hist-cnt').textContent=n+' entries';}"
         << "</script></head><body><main class=\"wrap\">"
-        << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; History</span><h1>Browsing history</h1>"
-        << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; the cache is always deleted on close</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
+        << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/searching", pal.is_light, 112, 91)
+        << "<div><h1>History</h1>"
+        << "<div class=\"muted\">Isolated and Tor tabs are never recorded. The cache is deleted when you close the browser.</div></div></div>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved sites</a>"
         << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('history_clear:')\">Clear history</button></div></header>"
         << "<section class=\"card\"><div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
-        << "<input id=\"hist-q\" type=\"search\" placeholder=\"Filter session history URLs...\" oninput=\"filterHist()\">"
-        << "<span class=\"badge\" id=\"hist-cnt\">" << history_urls.size() << " entries</span></div>";
+        << "<input id=\"hist-q\" type=\"search\" placeholder=\"Search history\" oninput=\"filterHist()\">"
+        << "<span class=\"badge\" id=\"hist-cnt\" style=\"flex:none;white-space:nowrap\">" << history_urls.size() << " entries</span></div>";
 
     if (history_urls.empty()) {
-        out << "<div class=\"empty\"><p class=\"empty-title\">No history yet</p><p class=\"muted\">Pages you visit show up here.</p></div>";
+        out << "<div class=\"empty\">" << art::img("empty/history", pal.is_light, 220, 132) << "<p class=\"empty-title\">No history yet</p><p class=\"muted\">Pages you visit show up here.</p></div>";
     } else {
         for (auto it = history_urls.rbegin(); it != history_urls.rend(); ++it) {
             const std::string safe_u = normalize_browser_input(*it, cfg);
             out << "<div class=\"row\" data-hist>"
                 << "<a href=\"" << extra_html_escape(safe_u) << "\" style=\"color:inherit;text-decoration:none;word-break:break-all;flex:1;\">"
                 << extra_html_escape(*it) << "</a>"
-                << "<a class=\"btn btn-ok\" href=\"" << extra_html_escape(safe_u) << "\">Open</a>"
+                << "<a class=\"btn btn-sm\" href=\"" << extra_html_escape(safe_u) << "\">Open</a>"
                 << "</div>";
         }
     }
@@ -209,11 +295,11 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "setTimeout(()=>location.reload(),260);}catch(err){setStatus('Network error: '+(err&&err.message?err.message:err),false);}}"
         << "function signOutAccount(){post('account_signout:');setStatus('Signed out across browser.',true);setTimeout(()=>location.reload(),200);}"
         << "</script></head><body><main class=\"wrap\">"
-        << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(64)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; Unified account</span><h1>Forum &amp; project account</h1>"
+        << "<header class=\"top\"><div class=\"brand\">" << art::img(acc.is_signed_in() ? "mascot/connected" : "mascot/welcome", pal.is_light, 112, 91)
+        << "<div><h1>Forum &amp; project account</h1>"
         << "<div class=\"muted\">One account signs you into this browser, the website, the extensions market &amp; the community forum (no email or phone required)</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
-        << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>";
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a></div></header>";
 
     if (acc.is_signed_in()) {
         out << "<section class=\"card\"><h2>Active session</h2>"
@@ -223,8 +309,8 @@ inline std::string build_account_page_html(const AccountSession& acc,
             << "<div class=\"muted\" style=\"margin-top:8px;\">Synced automatically with " << extra_html_escape(origin)
             << " &mdash; your Forum, Extensions Store, and Browser share this session.</div></div>"
             << "<div class=\"actions\">"
-            << "<a class=\"btn btn-gold\" href=\"" << extra_html_escape(cfg.forum_url) << "\">Open forum</a>"
-            << "<a class=\"btn btn-ok\" href=\"" << extra_html_escape(cfg.extensions_store_url) << "\">Open extensions market</a>"
+            << "<a class=\"btn btn-primary\" href=\"" << extra_html_escape(cfg.forum_url) << "\">Open forum</a>"
+            << "<a class=\"btn\" href=\"" << extra_html_escape(cfg.extensions_store_url) << "\">Open extensions market</a>"
             << "<button type=\"button\" class=\"btn btn-del\" onclick=\"signOutAccount()\">Sign out</button>"
             << "</div></div>"
             << "<div id=\"acc-msg\" class=\"muted\" style=\"margin-top:8px;\"></div></section>";
@@ -235,8 +321,8 @@ inline std::string build_account_page_html(const AccountSession& acc,
             << "<div><div class=\"muted\" style=\"margin-bottom:4px;\">Username (3&ndash;24 chars: letters, numbers, _ -)</div><input id=\"acc-user\" type=\"text\" autocomplete=\"username\" placeholder=\"your_handle\"></div>"
             << "<div><div class=\"muted\" style=\"margin-bottom:4px;\">Password (6+ characters)</div><input id=\"acc-pass\" type=\"password\" autocomplete=\"current-password\" placeholder=\"********\"></div></div>"
             << "<div class=\"actions\">"
-            << "<button type=\"button\" class=\"btn btn-gold\" onclick=\"submitAccount('login')\">Sign in</button>"
-            << "<button type=\"button\" class=\"btn btn-ok\" onclick=\"submitAccount('signup')\">Create account</button></div>"
+            << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"submitAccount('login')\">Sign in</button>"
+            << "<button type=\"button\" class=\"btn\" onclick=\"submitAccount('signup')\">Create account</button></div>"
             << "<div id=\"acc-msg\" class=\"muted\" style=\"margin-top:8px;\"></div></section>";
     }
 
@@ -250,7 +336,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
 // ==================== SAVED SITES SETTINGS SECTION ====================
 inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) {
     std::ostringstream out;
-    out << "<div class=\"card\"><h2>Cookies and saved data</h2>"
+    out << "<div class=\"card\"><h2 class=\"h-ico\">" << art::icon("storage") << "<span>Cookies and saved data</span></h2>"
         << "<p class=\"muted\">The cache is always deleted when you close the browser. Keep data only for the sites where you want to stay signed in.</p>"
         << "<div class=\"row\" data-keywords=\"cookies cache delete browsing data clear trackers session\"><div><span class=\"row-title\">Delete browsing data</span>"
         << "<span class=\"row-desc\">Save or clear what this session stored on your computer.</span></div><div class=\"row-ctl\">"
@@ -277,6 +363,82 @@ inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) 
         << "<input id=\"save-host-in\" type=\"text\" placeholder=\"example.com\" style=\"width:220px\">"
         << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"const v=document.getElementById('save-host-in').value.trim();if(v)post('site_save:'+v);\">Save site</button></div></div>"
         << "</div>";
+    return out.str();
+}
+
+// ==================== READING LIST PAGE ====================
+// horeyeus://reading — pages saved with Ctrl+Shift+D. Unread first; the buttons talk to the browser through the
+// privileged bridge (reading_toggle / reading_remove / reading_open). Looks like the bookmarks page in every theme.
+inline std::string build_reading_page_html(const ReadingList& list, const UserConfig& cfg,
+                                           long long now = static_cast<long long>(std::time(nullptr))) {
+    const auto pal = cfg.palette();
+    std::vector<const ReadingItem*> order;
+    for (const auto& i : list.items()) if (!i.read) order.push_back(&i);
+    const size_t unread = order.size();
+    for (const auto& i : list.items()) if (i.read) order.push_back(&i);
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>Reading list // Prowseir</title><style>" << page_base_css(pal)
+        << R"READING(
+.tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.tools input[type=search]{flex:1;min-width:200px}
+.item{display:flex;align-items:center;gap:16px;margin-bottom:8px;padding:12px 16px}.item[hidden]{display:none}
+.item.is-read .link{color:var(--muted);font-weight:400}
+.item .tile-icon{width:40px;height:40px;font-size:15px;flex:none;border-radius:var(--r-ctl)}
+.item.is-read .tile-icon{color:var(--muted)}
+.copy{min-width:0;flex:1}.link{display:block;font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);text-decoration:none}.link:hover{color:var(--accent)}
+.meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;color:var(--muted);margin-top:2px}
+.row-btns{display:flex;gap:8px;flex:none}
+@media (max-width:560px){.item{flex-wrap:wrap}.row-btns{width:100%;justify-content:flex-end}}
+)READING"
+        << "</style><script>"
+        << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
+        << R"READING(
+function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
+function rowUrl(el){return el.closest('[data-reading]').dataset.url;}
+function readingToggle(btn){post('reading_toggle:'+rowUrl(btn));}
+function readingRemove(btn){post('reading_remove:'+rowUrl(btn));}
+function readingOpened(a){post('reading_open:'+rowUrl(a));}
+function filterReading(){const q=document.getElementById('reading-search').value.trim().toLocaleLowerCase();const rows=Array.from(document.querySelectorAll('[data-reading]'));let shown=0;rows.forEach(r=>{r.hidden=!r.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);if(!r.hidden)shown++;});document.getElementById('reading-status').textContent=q?shown+' of '+rows.length+' items match':document.getElementById('reading-status').dataset.all;const e=document.getElementById('reading-nomatch');e.hidden=!(rows.length&&shown===0);}
+)READING"
+        << "</script></head><body><main class=\"page\"><header class=\"page-head\"><div class=\"brand\">" << art::img("mascot/reading", pal.is_light, 112, 91)
+        << "<div><h1>Reading list</h1>"
+        << "<p>Pages you saved to read later. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> on any page to add it.</p></div></div>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
+        << "<a class=\"btn\" href=\"horeyeus://bookmarks/\">Bookmarks</a></div></header>";
+    if (!order.empty()) {
+        const std::string summary = std::to_string(unread) + " unread, " + std::to_string(order.size() - unread) + " read";
+        out << "<section aria-label=\"Find saved pages\"><div class=\"tools\"><label class=\"sr-only\" for=\"reading-search\">Search the reading list</label>"
+            << "<input id=\"reading-search\" class=\"input\" type=\"search\" autocomplete=\"off\" placeholder=\"Search titles and addresses\" "
+            << "oninput=\"filterReading()\" onkeydown=\"if(event.key==='Escape'){this.value='';filterReading();}\"></div>"
+            << "<p class=\"muted\" id=\"reading-status\" role=\"status\" aria-live=\"polite\" data-all=\"" << extra_html_escape(summary) << "\">"
+            << extra_html_escape(summary) << "</p></section>";
+    }
+    out << "<section id=\"reading-items\" aria-label=\"Saved pages\">";
+    for (const ReadingItem* it : order) {
+        const std::string shown = it->title.empty() ? it->url : it->title;
+        const std::string host = site_modes::host_of_url(it->url);
+        std::string letter = "?";
+        for (char c : host.empty() ? shown : host)
+            if (std::isalnum(static_cast<unsigned char>(c))) { letter.assign(1, static_cast<char>(std::toupper(static_cast<unsigned char>(c)))); break; }
+        out << "<article class=\"card item" << (it->read ? " is-read" : "") << "\" data-reading data-url=\"" << extra_html_escape(it->url) << "\">"
+            << "<span class=\"tile-icon\" aria-hidden=\"true\">" << extra_html_escape(letter) << "</span><div class=\"copy\">"
+            << "<a class=\"link\" href=\"" << extra_html_escape(it->url) << "\" onclick=\"readingOpened(this)\" onauxclick=\"readingOpened(this)\">"
+            << extra_html_escape(shown) << "</a><div class=\"meta\"><span>" << extra_html_escape(host.empty() ? it->url : host)
+            << "</span><span>&middot;</span><span>added " << extra_html_escape(reading_age_text(now, it->added)) << "</span>"
+            << (it->read ? "<span class=\"badge\">Read</span>" : "<span class=\"badge badge-acc\">Unread</span>") << "</div></div>"
+            << "<div class=\"row-btns\"><button class=\"btn btn-sm\" onclick=\"readingToggle(this)\" aria-label=\""
+            << (it->read ? "Mark unread: " : "Mark read: ") << extra_html_escape(shown) << "\">" << (it->read ? "Mark unread" : "Mark read") << "</button>"
+            << "<button class=\"btn btn-del btn-sm\" onclick=\"readingRemove(this)\" aria-label=\"Remove from reading list: " << extra_html_escape(shown)
+            << "\">Remove</button></div></article>";
+    }
+    out << "</section>";
+    if (order.empty())
+        out << "<div class=\"empty\">" << art::img("empty/reading", pal.is_light, 220, 132) << "<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press Ctrl+Shift+D on any page to read it later.</p></div>";
+    else
+        out << "<div class=\"empty\" id=\"reading-nomatch\" hidden>" << art::img("empty/search", pal.is_light, 220, 132) << "<p class=\"empty-title\">No matches</p><p class=\"muted\">No saved page matches your search. Try a different title or address.</p></div>";
+    out << "<footer>" << "<span>Prowseir &middot; Reading list</span><span>by roman a. s. arco</span></footer></main></body></html>";
     return out.str();
 }
 
@@ -315,16 +477,16 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
         << "if(!/^[A-Za-z0-9_-]{1,200}$/.test(id))return;"
         << "if(confirm('Delete this passkey for '+site+'? You will not be able to sign in with it again.'))post('passkey_delete:'+id);}"
         << "</script></head><body><main class=\"wrap\">"
-        << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; Passkeys</span><h1>Prowseir Passkeys</h1>"
+        << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/wink", pal.is_light, 112, 91)
+        << "<div><h1>Prowseir Passkeys</h1>"
         << "<div class=\"muted\">" << tagline << "</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
-        << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a></div></header>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a></div></header>"
         << "<section class=\"card\"><h2>Saved passkeys (" << entries.size() << ")</h2>";
     if (!load_error.empty()) {
         out << "<p class=\"muted\">Could not read the passkey store: " << extra_html_escape(load_error) << "</p>";
     } else if (entries.empty()) {
-        out << "<div class=\"empty\"><p class=\"muted\">No passkeys yet. When a site offers &ldquo;Sign in with a passkey&rdquo;, Prowseir Passkeys creates one here " << empty_hint << ".</p></div>";
+        out << "<div class=\"empty\">" << art::img("privacy/identity", pal.is_light, 220, 132) << "<p class=\"empty-title\">No passkeys yet</p><p class=\"muted\">When a site offers &ldquo;Sign in with a passkey&rdquo;, Prowseir Passkeys creates one here " << empty_hint << ".</p></div>";
     } else {
         for (const auto& e : entries) {
             char when[32] = "unknown";
@@ -367,6 +529,7 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << build_extra_page_css(pal)
         << "form.vf{display:flex;gap:8px;flex-wrap:wrap;align-items:center;width:100%;}"
         << "form.vf input{flex:1;min-width:180px;width:auto!important;}form.vf[hidden]{display:none;}"
+        << ".art-split h2{font-size:16px;margin:0 0 12px}.art-split p{margin:0 0 12px}"
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
@@ -380,38 +543,41 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "function vEdit(b){const f=b.closest('.row').querySelector('form');f.hidden=!f.hidden;if(!f.hidden)f.user.focus();}"
         << "function vDelete(b){if(confirm('Delete the password for '+b.dataset.site+'?'))post('vault_delete:'+b.dataset.id);}"
         << "</script></head><body><main class=\"wrap\">"
-        << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; Passwords</span><h1>Prowseir Passwords</h1>"
+        << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/private", pal.is_light, 112, 91)
+        << "<div><h1>Prowseir Passwords</h1>"
         << "<div class=\"muted\">Encrypted on this computer &middot; locked by your master password</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>";
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>";
     if (unlocked && !off) out << "<button type=\"button\" class=\"btn\" onclick=\"post('vault_lock:')\">Lock</button>";
     out << "</div></header>";
     if (off) {
-        out << "<section class=\"card\"><h2>Password manager is turned off</h2><p class=\"muted\">Your saved passwords "
+        out << "<section class=\"card art-split\">" << art::img("privacy/hidden", pal.is_light, 180, 108)
+            << "<div><h2 class=\"card-title\">Password manager is turned off</h2><p class=\"muted\">Your saved passwords "
             << "are kept, encrypted, on this computer. <a href=\"horeyeus://extensions/\">Turn it on in Extensions</a> "
-            << "to use them.</p></section></main></body></html>";
+            << "to use them.</p></div></section></main></body></html>";
         return out.str();
     }
     if (!exists) {
-        out << "<section class=\"card\"><h2>Create your vault</h2>"
+        out << "<section class=\"card art-split\">" << art::img("privacy/protected", pal.is_light, 180, 108)
+            << "<div><h2 class=\"card-title\">Create your vault</h2>"
             << "<p class=\"muted\">Choose a master password of 8 or more characters. It cannot be recovered.</p>"
             << "<form class=\"vf\" onsubmit=\"return vCreate(this)\">"
             << "<input type=\"password\" name=\"master\" placeholder=\"Master password\" autocomplete=\"off\" autofocus>"
             << "<input type=\"password\" name=\"again\" placeholder=\"Repeat master password\" autocomplete=\"off\">"
-            << "<button type=\"submit\" class=\"btn btn-gold\">Create vault</button></form></section>";
+            << "<button type=\"submit\" class=\"btn btn-primary\">Create vault</button></form></div></section>";
     } else if (!unlocked) {
-        out << "<section class=\"card\"><h2>Vault locked</h2><form class=\"vf\" onsubmit=\"return vUnlock(this)\">"
+        out << "<section class=\"card art-split\">" << art::img("privacy/secure", pal.is_light, 180, 108)
+            << "<div><h2 class=\"card-title\">Vault locked</h2><form class=\"vf\" onsubmit=\"return vUnlock(this)\">"
             << "<input type=\"password\" name=\"master\" placeholder=\"Master password\" autocomplete=\"off\" autofocus>"
-            << "<button type=\"submit\" class=\"btn btn-gold\">Unlock</button></form></section>";
+            << "<button type=\"submit\" class=\"btn btn-primary\">Unlock</button></form></div></section>";
     } else {
         out << "<section class=\"card\"><h2>Add a password</h2><form class=\"vf\" onsubmit=\"return vAdd(this)\">"
             << "<input type=\"text\" name=\"host\" placeholder=\"Site, e.g. example.com\" autocomplete=\"off\" required autofocus>"
             << "<input type=\"text\" name=\"user\" placeholder=\"Username\" autocomplete=\"off\">"
             << "<input type=\"password\" name=\"pass\" placeholder=\"Password\" autocomplete=\"off\" required>"
-            << "<button type=\"submit\" class=\"btn btn-gold\">Add</button></form></section>"
+            << "<button type=\"submit\" class=\"btn btn-primary\">Add</button></form></section>"
             << "<section class=\"card\"><h2>Saved passwords (" << entries.size() << ")</h2>";
         if (!load_error.empty()) out << "<p class=\"muted\">" << extra_html_escape(load_error) << "</p>";
-        else if (entries.empty()) out << "<p class=\"muted\">Nothing saved yet.</p>";
+        else if (entries.empty()) out << "<div class=\"empty\">" << art::img("empty/passwords", pal.is_light, 220, 132) << "<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Add a site above and it is kept here, encrypted.</p></div>";
         for (const auto& e : entries) {
             const std::string id = extra_html_escape(e.id), host = extra_html_escape(e.host), user = extra_html_escape(e.username);
             out << "<div class=\"row\"><div><strong>" << host << "</strong> "
@@ -423,7 +589,7 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
                 << "<input type=\"text\" name=\"host\" value=\"" << host << "\" autocomplete=\"off\" required>"
                 << "<input type=\"text\" name=\"user\" value=\"" << user << "\" autocomplete=\"off\">"
                 << "<input type=\"password\" name=\"pass\" placeholder=\"New password (empty keeps it)\" autocomplete=\"off\">"
-                << "<button type=\"submit\" class=\"btn btn-ok\">Save</button></form></div>";
+                << "<button type=\"submit\" class=\"btn\">Save</button></form></div>";
         }
         out << "</section>";
     }
@@ -439,7 +605,8 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
 // horeyeus://ai/ : the AI companion (chat, onboarding, settings). All state arrives from native code through
 // window.__aiUpdate(status); every model or web string is shown with textContent, never as HTML. Secrets are typed
 // into one password field, posted once to native code and never come back.
-inline std::string build_ai_page_html(const UserConfig& cfg) {
+// panel=true (horeyeus://ai/?panel=1) is the compact layout of the drop-down under the toolbar's AI button (ai_panel.hpp).
+inline std::string build_ai_page_html(const UserConfig& cfg, bool panel = false) {
     const auto pal = cfg.palette();
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -453,6 +620,26 @@ inline std::string build_ai_page_html(const UserConfig& cfg) {
         << ".row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;}"
         << "#msg{flex:1;min-width:200px;}.bar{height:8px;border-radius:4px;background:rgba(127,127,127,.25);overflow:hidden;min-width:140px;flex:1;}"
         << ".bar i{display:block;height:100%;background:currentColor;opacity:.6;}[hidden]{display:none!important;}"
+        // Panel layout: the page is one column that fits the panel (about 420 px). The header is one row, the messages scroll and
+        // the composer and quick buttons stay pinned at the bottom of the chat card.
+        << (panel ? std::string(
+            "html,body{height:100%;overflow:hidden;}body{animation:none;}"
+            ".wrap{display:flex;flex-direction:column;height:100%;box-sizing:border-box;max-width:none;margin:0;padding:8px;}"
+            ".top{flex:0 0 auto;flex-wrap:nowrap;gap:8px;margin-bottom:8px;}.top h1{font-size:15px;}"
+            ".top .eyebrow{display:none;}.top .muted{margin:0;font-size:12px;}"
+            ".brand{gap:8px;min-width:0;}.brand img,.brand svg{width:auto!important;height:28px!important;flex:0 0 auto;}"
+            // No page-level background artwork behind the compact panel (the full page may have a large outline layer).
+            "html::before,body::before,body::after{content:none!important;display:none!important;}"
+            ".actions{flex:0 0 auto;flex-wrap:nowrap;}"
+            "#aichat{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;margin-bottom:0;padding:8px;}"
+            "#aichat #chat{flex:1 1 auto;max-height:none;min-height:0;}"
+            "#aichat>.row2{flex:0 0 auto;margin-top:6px;}#aichat>.row2:last-child{flex-wrap:nowrap;overflow-x:auto;}"
+            "#aichat>.row2:last-child .btn{flex:0 0 auto;white-space:nowrap;}"
+            "#msg{min-width:0;}"
+            "#onboard{flex:0 0 auto;max-height:55%;overflow:auto;margin-bottom:8px;}"
+            "#settings{flex:0 0 auto;max-height:50%;overflow:auto;margin:8px 0 0;}"
+            ".m{max-width:96%;}")
+                 : std::string())
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
@@ -496,10 +683,11 @@ inline std::string build_ai_page_html(const UserConfig& cfg) {
         << "window.addEventListener('DOMContentLoaded',()=>{$('msg').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg();}});"
         << "$('settings').addEventListener('toggle',()=>{detailed=$('settings').open;poll();});post('ai_status:d');setInterval(poll,900);});"
         << "</script></head><body><main class=\"wrap\">"
-        << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; AI</span><h1>Prowseir AI</h1>"
+        << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/listening", pal.is_light, 112, 91)
+        << "<div><h1>Prowseir AI</h1>"
         << "<div class=\"muted\"><span id=\"mode\"></span> &middot; <span id=\"state\"></span></div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a></div></header>"
+        << (panel ? "<div class=\"actions\"><button type=\"button\" class=\"btn btn-sm\" id=\"opentab\" onclick=\"post('ai_open_tab')\">Open in a tab</button></div></header>"
+                  : "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a></div></header>")
         // onboarding
         << "<section class=\"card\" id=\"onboard\" hidden><h2>Choose how the AI runs</h2>"
         << "<p class=\"muted\">It can research the web, save notes and write Markdown files, only inside its own sandbox folder. "
@@ -510,7 +698,7 @@ inline std::string build_ai_page_html(const UserConfig& cfg) {
         << "<button class=\"btn btn-ghost\" onclick=\"post('ai_onboard_done')\">Not now</button></div>"
         << "<p class=\"muted\" id=\"local-why\"></p></section>"
         // chat
-        << "<section class=\"card\"><div id=\"chat\"></div>"
+        << "<section class=\"card\" id=\"aichat\"><div id=\"chat\"></div>"
         << "<div class=\"row2\" id=\"quota\" hidden><span id=\"q5\"></span><span id=\"qw\"></span><span id=\"qm\"></span></div>"
         << "<div class=\"row2\" id=\"pull\" hidden><div class=\"bar\"><i id=\"pullbar\"></i></div><span id=\"pulltxt\" class=\"muted\"></span>"
         << "<button class=\"btn btn-sm\" onclick=\"post('ai_cancel_download')\">Cancel</button></div>"

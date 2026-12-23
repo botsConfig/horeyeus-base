@@ -4,7 +4,10 @@
 // No GUI types: each port maps the items to its own widgets, so the rules are unit-tested without a display.
 
 #include <algorithm>
+#include <cstddef>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace horeyeus::chrome {
@@ -201,6 +204,76 @@ inline TabFit tab_fit(std::size_t n, int avail, int gap, int tab_min, int tab_ma
     if (even >= active_min) return TabFit{even, even};
     if (count == 1) return TabFit{active_min, active_min};
     return TabFit{fit((room - active_min) / (count - 1)), active_min};
+}
+
+// ==================== PINNED TABS ====================
+// Pinned tabs form a group at the start of the strip: only the website icon in a horizontal strip, a fixed small
+// width. `pinned[i]` says whether the tab in slot i is pinned. The helpers keep the group contiguous.
+constexpr int kPinnedTabW = 40;  // unscaled width of a pinned tab in a horizontal strip
+
+inline std::size_t pinned_count(const std::vector<bool>& pinned) {
+    return static_cast<std::size_t>(std::count(pinned.begin(), pinned.end(), true));
+}
+
+// Slot a tab belongs in after its pin flag was just flipped: the end of the pinned group when it became pinned, the
+// start of the unpinned group when it was unpinned. Both come out as the number of OTHER pinned tabs.
+inline std::size_t pin_slot(const std::vector<bool>& pinned, std::size_t idx) {
+    std::size_t others = 0;
+    for (std::size_t i = 0; i < pinned.size(); ++i) if (i != idx && pinned[i]) ++others;
+    return others;
+}
+
+// First and last slot (inclusive) tab `idx` may sit in: pinned tabs stay in the pinned group, the others behind it.
+inline std::pair<std::size_t, std::size_t> group_range(const std::vector<bool>& pinned, std::size_t idx) {
+    const std::size_t n = pinned.size(), p = pinned_count(pinned);
+    if (n == 0) return {0, 0};
+    if (idx < n && pinned[idx]) return {0, p > 0 ? p - 1 : 0};
+    return {std::min(p, n - 1), n - 1};
+}
+
+// Drop slot for tab `idx`, kept inside its own group (a drag never moves a tab across the pinned border).
+inline std::size_t clamp_drop_slot(const std::vector<bool>& pinned, std::size_t idx, std::size_t target) {
+    if (pinned.empty()) return target;
+    const auto r = group_range(pinned, idx);
+    return std::min(r.second, std::max(r.first, target));
+}
+
+// Slot for a new tab that wants `wanted`: never inside the pinned group.
+inline std::size_t new_tab_slot(const std::vector<bool>& pinned, std::size_t wanted) {
+    return std::max(wanted, pinned_count(pinned));
+}
+
+// tab_fit for a strip that also holds `n_pinned` pinned tabs of `pinned_w` each: they are taken out of the share.
+// The result is for the unpinned tabs; with none the full width is returned.
+inline TabFit tab_fit_pinned(std::size_t n, std::size_t n_pinned, int avail, int gap, int pinned_w, int tab_min, int tab_max,
+                             int active_min) {
+    n_pinned = std::min(n_pinned, n);
+    const int fixed = static_cast<int>(n_pinned) * (pinned_w + gap);
+    return tab_fit(n - n_pinned, std::max(0, avail - fixed), gap, tab_min, tab_max, active_min);
+}
+
+// Tab to show instead of a pinned one that Ctrl+W was pressed on: the next unpinned tab after `cur` (wrapping).
+inline std::optional<std::size_t> next_unpinned(const std::vector<bool>& pinned, std::size_t cur) {
+    const std::size_t n = pinned.size();
+    for (std::size_t k = 1; k <= n; ++k) {
+        const std::size_t i = (cur + k) % n;
+        if (!pinned[i]) return i;
+    }
+    return std::nullopt;
+}
+
+// Slots "Close other tabs" closes (never pinned ones, never `cur`).
+inline std::vector<std::size_t> close_others_slots(const std::vector<bool>& pinned, std::size_t cur) {
+    std::vector<std::size_t> out;
+    for (std::size_t i = 0; i < pinned.size(); ++i) if (i != cur && !pinned[i]) out.push_back(i);
+    return out;
+}
+
+// Slots "Close tabs to the right" closes (never pinned ones).
+inline std::vector<std::size_t> close_right_slots(const std::vector<bool>& pinned, std::size_t cur) {
+    std::vector<std::size_t> out;
+    for (std::size_t i = cur + 1; i < pinned.size(); ++i) if (!pinned[i]) out.push_back(i);
+    return out;
 }
 
 // Smallest tab width for the "Smallest tab size" setting (tiny | small | readable).

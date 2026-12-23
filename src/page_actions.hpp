@@ -99,13 +99,16 @@ constexpr std::size_t kMaxMessageChars = 1000000;  // longer page messages are d
 inline std::string route_script(const std::string& token) {
     std::string tok;
     for (char c : token) if (std::isalnum(static_cast<unsigned char>(c))) tok.push_back(c);
-    return "<script>(function(){var T='" + tok + "',Q=[],timer=0;"
+    // "websug:" (start page, sent on every typed key) keeps the real bridge: a horeyeus://act/ navigation per key
+    // would reload the start page and throw away what the user is typing in its search field.
+    return "<script>(function(){var T='" + tok + "',Q=[],timer=0,direct=null;"
            "function flush(){timer=0;if(!Q.length)return;var u='horeyeus://act/?t='+T;"
            "Q.forEach(function(m){u+='&m='+encodeURIComponent(m);});Q=[];"
            "u+='&n='+Date.now().toString(36)+Math.random().toString(36).slice(2);"
            "u+='&back='+encodeURIComponent(location.href);location.replace(u);}"
-           "function routed(m){m=String(m);if(m.length>" + std::to_string(kMaxMessageChars) + ")return;Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
-           "function install(){window.post=routed;}"
+           "function routed(m){m=String(m);if(m.length>" + std::to_string(kMaxMessageChars) + ")return;"
+           "if(m.lastIndexOf('websug:',0)===0){if(direct){try{direct(m);}catch(_){}}return;}Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
+           "function install(){if(window.post!==routed){if(typeof window.post==='function')direct=window.post;window.post=routed;}}"
            "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install);else install();"
            "window.addEventListener('load',install);})();</script>";
 }

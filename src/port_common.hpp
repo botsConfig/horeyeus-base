@@ -41,27 +41,49 @@ inline bool reopenable_url(const std::string& u) {
 inline std::string open_tabs_path(const std::string& data_root) {
     return (std::filesystem::path(data_root) / "open-tabs.txt").string();
 }
-// Saves the addresses (callers leave out Tor and isolated tabs). Off, or nothing to keep: the file goes away.
-inline void save_open_tabs(const UserConfig& cfg, const std::vector<std::string>& urls, const std::string& data_root) {
+// One tab of the saved session. A pinned tab is written as "pin <address>"; a line with just an address (every file
+// written before pinned tabs existed) is an ordinary tab, so old files still load and old builds skip pinned lines.
+struct SavedTab {
+    std::string url;
+    bool pinned = false;
+};
+// Saves the tabs (callers leave out Tor and isolated tabs). Off, or nothing to keep: the file goes away.
+inline void save_open_session(const UserConfig& cfg, const std::vector<SavedTab>& tabs, const std::string& data_root) {
     std::error_code ec;
     const std::string path = open_tabs_path(data_root);
-    std::vector<std::string> keep;
+    std::vector<SavedTab> keep;
     if (cfg.restore_tabs && !cfg.tor_whole_browser)
-        for (const auto& u : urls) if (reopenable_url(u) && keep.size() < 100) keep.push_back(u);
+        for (const auto& t : tabs) if (reopenable_url(t.url) && keep.size() < 100) keep.push_back(t);
     if (keep.empty()) { std::filesystem::remove(path, ec); return; }
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    for (const auto& u : keep) out << u << "\n";
+    for (const auto& t : keep) out << (t.pinned ? "pin " : "") << t.url << "\n";
 }
-// Addresses to open at startup ("" list = start normally). Read once: the file is kept until the next save.
-inline std::vector<std::string> load_open_tabs(const UserConfig& cfg, const std::string& data_root) {
-    std::vector<std::string> out;
-    if (!cfg.restore_tabs || cfg.tor_whole_browser) return out;
+inline void save_open_tabs(const UserConfig& cfg, const std::vector<std::string>& urls, const std::string& data_root) {
+    std::vector<SavedTab> tabs;
+    for (const auto& u : urls) tabs.push_back({u, false});
+    save_open_session(cfg, tabs, data_root);
+}
+// Tabs to open at startup (empty = start normally), pinned ones first so they form the group at the strip's start.
+// Read once: the file is kept until the next save.
+inline std::vector<SavedTab> load_open_session(const UserConfig& cfg, const std::string& data_root) {
+    std::vector<SavedTab> pinned, plain;
+    if (!cfg.restore_tabs || cfg.tor_whole_browser) return pinned;
     std::ifstream in(open_tabs_path(data_root), std::ios::binary);
     std::string line;
-    while (std::getline(in, line) && out.size() < 100) {
+    while (std::getline(in, line) && pinned.size() + plain.size() < 100) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (reopenable_url(line)) out.push_back(line);
+        const bool pin = line.rfind("pin ", 0) == 0;
+        if (pin) line.erase(0, 4);
+        if (!reopenable_url(line)) continue;
+        (pin ? pinned : plain).push_back({line, pin});
     }
+    pinned.insert(pinned.end(), plain.begin(), plain.end());
+    return pinned;
+}
+// Addresses to open at startup ("" list = start normally).
+inline std::vector<std::string> load_open_tabs(const UserConfig& cfg, const std::string& data_root) {
+    std::vector<std::string> out;
+    for (const auto& t : load_open_session(cfg, data_root)) out.push_back(t.url);
     return out;
 }
 
@@ -136,11 +158,32 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
             std::ofstream out(UserConfig::home_background_path(), std::ios::binary | std::ios::trunc);
             out << v;
             cfg.home_background_image = static_cast<bool>(out);
+            if (cfg.home_background_image) cfg.home_art.clear();  // a saved picture replaces the scene artwork
             r.toast = cfg.home_background_image ? "Start page picture saved" : "Could not save the picture";
         } else {
             r.toast = "Not saved: the picture is too large or not a PNG, JPEG, WebP or GIF";
             return r;
         }
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_art:")) {
+        const std::string v = msg.substr(13);
+        if (v.empty()) {
+            cfg.home_art.clear();
+            r.toast = "Start page artwork removed";
+        } else if (UserConfig::valid_home_art(v)) {
+            cfg.home_art = v;
+            r.toast = "Start page artwork set";
+        } else {
+            return r;
+        }
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_brand_logo:")) {
+        // Logo on the built-in pages only (not the window icon, tab icons or toolbar); unknown ids are refused.
+        const std::string v = msg.substr(15);
+        if (!UserConfig::valid_brand_logo(v)) return r;
+        cfg.brand_logo = v;
         cfg.save();
         r.pages_changed = true;
     } else if (is("cfg_page_font:")) {
@@ -335,6 +378,30 @@ inline std::filesystem::path unique_download_path(const std::filesystem::path& d
     std::filesystem::path dest = dir / UserConfig::path_from_utf8(name);
     for (int n = 1; n < 1000 && std::filesystem::exists(dest, ec); ++n) dest = dir / UserConfig::path_from_utf8(stem + "-" + std::to_string(n) + ext);
     return dest;
+}
+
+// File name of a page screenshot: Prowseir-<host>-YYYYMMDD-HHMMSS.png. The host is cut down to [a-z0-9.-] so
+// nothing odd (slashes, brackets, "..") can reach the file system; pages without a web host become "page".
+inline std::string screenshot_file_name(const std::string& page_url, const std::tm& when) {
+    std::string host;
+    for (char c : site_modes::host_of_url(page_url)) {
+        const unsigned char u = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(c)));
+        if ((u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '.' || u == '-') host.push_back(static_cast<char>(u));
+    }
+    while (!host.empty() && (host.front() == '.' || host.front() == '-')) host.erase(host.begin());
+    while (!host.empty() && (host.back() == '.' || host.back() == '-')) host.pop_back();
+    while (host.find("..") != std::string::npos) host.erase(host.find(".."), 1);
+    if (host.size() > 60) host.resize(60);
+    if (host.empty()) host = "page";
+    char stamp[32] = "00000000-000000";
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &when);
+    return "Prowseir-" + host + "-" + stamp + ".png";
+}
+
+// Pages that show secrets or private data must never be written to a picture file.
+inline bool screenshot_blocked_for(const std::string& page_url) {
+    return page_url.rfind("horeyeus://passwords", 0) == 0 || page_url.rfind("horeyeus://passkeys", 0) == 0 ||
+           page_url.rfind("horeyeus://act", 0) == 0;
 }
 
 // "Clear finished": running downloads stay in the list.
