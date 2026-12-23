@@ -391,7 +391,8 @@ private:
     void tab_drag_end(bool commit_pull_out);
     struct TabPointer {
         double along = 0, across = 0;    // pointer in strip coordinates: along / across the strip's axis
-        bool outside_window = false;     // pointer is outside the window's client area
+        double view = 0;                 // pointer along the axis, from the visible start of the (scrolled) strip
+        bool outside_window = false;     // pointer left the window (tabdrag::left_window: some overshoot sideways is fine)
         bool have_root = false;          // root_x / root_y valid
         double root_x = 0, root_y = 0;   // screen position (X11)
         int box_x = 0, box_y = 0;        // pointer position inside the tab's box
@@ -400,7 +401,10 @@ private:
     bool tab_drag_pointer(BrowserTab* tab, GdkEvent* event, TabPointer& out) const;
     void tab_drag_move_to(size_t target);
     void tab_drag_begin_visual(BrowserTab* tab, const TabPointer& p);
-    void tab_drag_follow(const TabPointer& p);
+    void tab_drag_follow(double along);
+    void tab_drag_reorder();                    // moves the dragged tab to the slot it is drawn over
+    void tab_drag_autoscroll(gint64 now_us);    // tab held at an end of an overflowing strip: scroll it
+    bool tab_slides_on() const;                 // Settings "Animated" and motion not reduced
     void open_tab_in_new_window(BrowserTab* tab);
     // Hand-over between windows: once the pointer leaves the strip, the press turns into a real GTK drag-and-drop
     // (MIME tabdrag::kTabMime, payload url + title) that the compositor can route to any window of this browser,
@@ -411,6 +415,7 @@ private:
         bool dropped_here = false;     // dropped on this window's own strip: the tab was just reordered
         bool failed = false;           // drag-failed fired
         bool pull_out = false;         // failed in a way that means "open it in a new window"
+        size_t origin = 0;             // slot at the hand-over: Escape puts the tab back there
     } tab_dnd_;
     bool tab_drag_handover(BrowserTab* tab, GdkEvent* event);
     void tab_dnd_reset();                                      // drops the icon, the dimming and the state
@@ -418,6 +423,8 @@ private:
     gboolean tab_dnd_source_failed(BrowserTab* tab, gint result);
     void tab_dnd_source_end(BrowserTab* tab);
     void setup_tab_drop_target();
+    static void refuse_tab_drops(GtkWidget* web_view);
+    void tab_dnd_dest_motion(GtkWidget* via, gint x, gint y);  // own tab carried back over the strip: rearrange live
     gboolean tab_dnd_dest_drop(GtkWidget* via, GdkDragContext* ctx, guint time);
     void tab_dnd_dest_received(GtkWidget* via, GdkDragContext* ctx, gint x, gint y, GtkSelectionData* data, guint time);
     bool tab_layout(std::vector<int>& starts, std::vector<int>& sizes) const;  // slots in strip coordinates, by tabs_ order
@@ -434,6 +441,8 @@ private:
         std::vector<int> starts, sizes;
         double visual_start = 0;          // where the dragged tab is drawn (strip coordinates, clamped to the strip)
         int grab = 0;                     // pointer position inside the dragged tab along the axis at the press
+        double along = 0, view = 0;       // last pointer position: in the strip / from its visible start
+        gint64 scroll_t = 0;              // frame time of the last auto-scroll step
     } tab_drag_;
     // Visual offsets of tabs along the strip axis (CSS margin pair per tab); one frame-clock tick drives them all.
     struct TabSlide {
@@ -450,6 +459,7 @@ private:
         bool easing = false;                // offset eases to 0
     };
     std::vector<TabSlide> tab_slides_;
+    BrowserTab* tab_on_top_ = nullptr;  // dragged (or just dropped) tab, drawn over its neighbours; compared, never used
     guint tab_slide_tick_ = 0;
     TabSlide* tab_slide_get(BrowserTab* tab, bool vertical);
     void tab_slide_apply(TabSlide& s, double offset);

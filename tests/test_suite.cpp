@@ -943,6 +943,22 @@ int main(int argc, char** argv) {
                 horeyeus::UserConfig wb;
                 CHECK(wb.linux_window_buttons, "Linux window buttons are on by default");
                 CHECK(wb.tab_min_size == "tiny" && wb.tab_close_button == "hover", "Tab size and close button defaults");
+                CHECK(wb.tab_drag_mode == "animated", "Dragging tabs rearranges them live, with animation, by default");
+                for (const char* mode : {"off", "instant", "animated"}) {
+                    horeyeus::UserConfig from, to;
+                    CHECK(from.set_tab_drag_mode(mode), "Tab drag setting accepts its three choices");
+                    to.tab_drag_mode = "other";
+                    to.import_config_text(from.export_config_text());
+                    CHECK(to.tab_drag_mode == mode, "Tab drag setting survives export and import");
+                    const std::string drag_ini = (horeyeus::platform::temp_root_dir() / "horeyeus-base-test-tabdrag.ini").string();
+                    from.save(drag_ini);
+                    horeyeus::UserConfig loaded;
+                    loaded.tab_drag_mode = "other";
+                    loaded.load(drag_ini);
+                    std::remove(drag_ini.c_str());
+                    CHECK(loaded.tab_drag_mode == mode, "Tab drag setting survives save and load");
+                }
+                CHECK(!wb.set_tab_drag_mode("sideways") && wb.tab_drag_mode == "animated", "Invalid tab drag setting is ignored");
                 horeyeus::UserConfig tc;
                 tc.import_config_text("tab_min_size=small\ntab_close_button=always\n");
                 horeyeus::UserConfig tc2;
@@ -961,8 +977,9 @@ int main(int argc, char** argv) {
                       "Linux settings offer the window-buttons switch");
                 const std::string tab_page = horeyeus::build_settings_page_html(tc, horeyeus::ExtensionsManager());
                 CHECK(tab_page.find("data-post=\"cfg_tab_min\"") != std::string::npos &&
-                          tab_page.find("data-post=\"cfg_tab_close\"") != std::string::npos,
-                      "Linux settings offer the tab size and close button choices");
+                          tab_page.find("data-post=\"cfg_tab_close\"") != std::string::npos &&
+                          tab_page.find("data-post=\"cfg_tab_drag\"") != std::string::npos,
+                      "Linux settings offer the tab size, close button and tab drag choices");
 #endif
             }
             {
@@ -2201,6 +2218,18 @@ int main(int argc, char** argv) {
         CHECK(!td::outside_window(0, 0, 800, 600) && td::outside_window(-1, 10, 800, 600) && td::outside_window(800, 10, 800, 600) &&
                   td::outside_window(10, 600, 800, 600),
               "pointer outside the window client area counts as leaving the window");
+        CHECK(!td::left_window(-1, 10, 800, 600) && !td::left_window(-td::kSideOutMarginPx, 10, 800, 600) &&
+                  !td::left_window(800 + td::kSideOutMarginPx, 10, 800, 600) && td::left_window(-td::kSideOutMarginPx - 1, 10, 800, 600) &&
+                  td::left_window(801 + td::kSideOutMarginPx, 10, 800, 600),
+              "tab drag: overshooting the window along the strip keeps rearranging until the side margin is passed");
+        CHECK(td::left_window(10, -1, 800, 600) && td::left_window(10, 600, 800, 600) && !td::left_window(10, 0, 800, 600),
+              "tab drag: leaving the window across the strip counts at once");
+        CHECK(td::edge_scroll_speed(400, 800) == 0 && td::edge_scroll_speed(td::kScrollEdgePx, 800) == 0 && td::edge_scroll_speed(10, 0) == 0,
+              "tab drag: no scrolling away from the ends of the strip");
+        CHECK(td::edge_scroll_speed(5, 800) < 0 && td::edge_scroll_speed(795, 800) > 0 &&
+                  td::edge_scroll_speed(1, 800) < td::edge_scroll_speed(20, 800) &&
+                  td::edge_scroll_speed(-500, 800) == -td::kScrollMaxPxPerMs && td::edge_scroll_speed(1500, 800) == td::kScrollMaxPxPerMs,
+              "tab drag: near an end the strip scrolls that way, faster towards the edge, with a top speed");
 
         // Live preview maths: easing, slot changes, clamping, edge-based swap point, margin pair.
         CHECK(td::ease_out(-1) == 0.0 && td::ease_out(0) == 0.0 && td::ease_out(1) == 1.0 && td::ease_out(7) == 1.0,
