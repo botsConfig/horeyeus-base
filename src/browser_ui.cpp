@@ -8132,6 +8132,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         return;
     }
     if (host == "notes") {
+        ai::notes_page_opened();  // the page now holds everything the companion wrote so far
         send_html(build_notes_page_html(app->config_));
         return;
     }

@@ -426,6 +426,8 @@ private:
         env.board_note = [this](const std::string& t, const std::string& x, const std::string& u) {
             return add_note_to_board(data_dir_ / "notes_boards.json", t, x, u);
         };
+        env.notes_create = [this](const passkeys::Json& args) { return notes_create_from_args(data_dir_ / "notes_boards.json", args); };
+        env.notes_list = [this](const std::string& board) { return notes_list_text(data_dir_ / "notes_boards.json", board); };
         env.tor = s.tor;
         if (s.tor) env.proxy = "socks5h://127.0.0.1:" + std::to_string(s.tor_port);
         const std::time_t t = std::time(nullptr);
