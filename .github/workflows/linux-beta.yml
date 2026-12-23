@@ -34,7 +34,7 @@ jobs:
         run: |
           make -j$(nproc)
           make test
-          make test-package VERSION=2.6.0
+          make test-package VERSION=2.6.1
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages
