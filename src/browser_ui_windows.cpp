@@ -31,6 +31,7 @@
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
+#include "page_finish.hpp"
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
 #include "tab_drag.hpp"
@@ -738,8 +739,10 @@ struct BrowserApp::Impl {
     int menu_col_w() const { return px(320); }
     int menu_gap() const { return px(8); }
     int menu_pad() const { return px(8); }
-    int menu_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h), px(12)); }
-    int ctl_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h), px(8)); }
+    // Corner size of the active reskin's controls in screen pixels, or -1 when it has none.
+    int corner_px() const { const int r = reskin_control_radius(config); return r < 0 ? -1 : px(r); }
+    int menu_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h, corner_px()), px(12)); }
+    int ctl_radius(int h) const { return std::min(corners::native_radius(config.corner_style, h, corner_px()), px(8)); }
 
     // ==================== MENU ITEMS ====================
     void build_menu() {
@@ -930,7 +933,7 @@ struct BrowserApp::Impl {
             seen[c] = true;
             const bool clickable = it.cmd != 0;
             const bool hov = clickable && static_cast<int>(i) == menu_hover;
-            if (hov) round_box(dc, r, std::min(corners::native_radius(config.corner_style, r.bottom - r.top), px(8)), col.card, col.card, 1, col.panel);
+            if (hov) round_box(dc, r, std::min(corners::native_radius(config.corner_style, r.bottom - r.top, corner_px()), px(8)), col.card, col.card, 1, col.panel);
             if (!it.icon.empty() && icons_fluent && icon_font)
                 draw_text_rc(dc, it.icon, RECT{r.left + px(8), r.top, r.left + px(30), r.bottom}, clickable ? col.fg : col.muted, icon_font,
                              DT_CENTER | DT_VCENTER);
@@ -1183,7 +1186,7 @@ struct BrowserApp::Impl {
                 const EngagementStats eng_stats = engagement_open_home(config);
                 html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats);
             }
-            html = ui_i18n::localize(corners::apply_to_page(html, config.corner_style), config.ui_language, lang_page);
+            html = finish_builtin_page(html, config, lang_page);
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
             t->string_nav = true;
             t->webview->NavigateToString(to_wide(html).c_str());
@@ -2615,7 +2618,7 @@ struct BrowserApp::Impl {
         fill_rc(dc, RECT{0, tab_h, client.right, tab_h + home_h}, col.bar);
         fill_rc(dc, RECT{0, tab_h + home_h - 1, client.right, tab_h + home_h}, col.border);
         const bool focused = GetFocus() == url_edit;  // accent only on the address focus ring
-        round_box(dc, url_outer, corners::native_radius(config.corner_style, url_outer.bottom - url_outer.top), col.bg,
+        round_box(dc, url_outer, corners::native_radius(config.corner_style, url_outer.bottom - url_outer.top, corner_px()), col.bg,
                   focused ? col.accent : col.border, focused ? 2 : 1, col.bar);
     }
 };

@@ -153,6 +153,11 @@ struct UserConfig {
     bool password_manager_enabled = true; // built-in "Password Manager" extension
     bool engagement_badges_enabled = true; // home page streak, rings, badges (local only)
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
+    // Start page blocks (Settings -> Appearance -> Start page). Search always stays.
+    bool home_show_greeting = true;
+    bool home_show_sites = true;
+    bool home_show_tools = true;
+    bool home_show_driftline = true;
     std::string corner_style = "round"; // square | round | angle-s | angle-l (Appearance -> Corners)
     std::string ui_language = "en"; // en | fr | de | ru | es | zh (built-in pages only)
     std::string homepage = "horeyeus://home/";
@@ -572,6 +577,7 @@ struct UserConfig {
     void import_config_text(const std::string& text) {
         std::istringstream in(text);
         std::string line;
+        beta.begin_import();
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty() || line[0] == '#' || line[0] == ';') continue;
@@ -597,6 +603,14 @@ struct UserConfig {
                 allow_popups = (v == "1" || v == "true");
             } else if (k == "theme_follows_reskin") {
                 theme_follows_reskin = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_show_greeting") {
+                home_show_greeting = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_show_sites") {
+                home_show_sites = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_show_tools") {
+                home_show_tools = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_show_driftline") {
+                home_show_driftline = !(v == "0" || v == "false" || v == "off");
             } else if (k == "corner_style") {
                 corner_style = (v == "square" || v == "round" || v == "angle-s" || v == "angle-l") ? v : "round";
             } else if (k == "ui_language") {
@@ -635,6 +649,12 @@ struct UserConfig {
                 } catch (...) {}
             }
         }
+        // A replaced reskin still showing its own old colours moves to the new reskin's colours. Colours the
+        // user picked separately stay.
+        if (!beta.replaced_theme.empty() && theme_follows_reskin && theme == ThemeMode::CustomShared &&
+            has_custom_theme && custom_theme_label == beta.replaced_theme) {
+            import_shared_theme(beta::preset_theme_code(beta.preset), true);
+        }
     }
 
     std::string export_config_text() const {
@@ -648,6 +668,10 @@ struct UserConfig {
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
             << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
             << "ui_language=" << ui_language << "\n"
+            << "home_show_greeting=" << (home_show_greeting ? "1" : "0") << "\n"
+            << "home_show_sites=" << (home_show_sites ? "1" : "0") << "\n"
+            << "home_show_tools=" << (home_show_tools ? "1" : "0") << "\n"
+            << "home_show_driftline=" << (home_show_driftline ? "1" : "0") << "\n"
             << "corner_style=" << corner_style << "\n"
             << "theme_follows_reskin=" << (theme_follows_reskin ? "1" : "0") << "\n"
             << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"
@@ -702,6 +726,10 @@ struct UserConfig {
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
             << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
             << "ui_language=" << ui_language << "\n"
+            << "home_show_greeting=" << (home_show_greeting ? "1" : "0") << "\n"
+            << "home_show_sites=" << (home_show_sites ? "1" : "0") << "\n"
+            << "home_show_tools=" << (home_show_tools ? "1" : "0") << "\n"
+            << "home_show_driftline=" << (home_show_driftline ? "1" : "0") << "\n"
             << "corner_style=" << corner_style << "\n"
             << "theme_follows_reskin=" << (theme_follows_reskin ? "1" : "0") << "\n"
             << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"

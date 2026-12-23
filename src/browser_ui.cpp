@@ -16,6 +16,7 @@
 #include "ui_i18n.hpp"
 #include "gtk_icons.hpp"
 #include "corner_style.hpp"
+#include "page_finish.hpp"
 #include "page_actions.hpp"
 #include "page_messages.hpp"
 #include "port_common.hpp"
@@ -344,7 +345,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover { transition: none; }\n";
     }
     if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
-    css << corners::gtk_css(cfg.corner_style, cfg.ui_scale);
+    css << corners::gtk_css(cfg.corner_style, cfg.ui_scale, reskin_control_radius(cfg), cfg.beta.get(beta::kTabStyle) != "classic");
     return css.str();
 }
 
@@ -6005,7 +6006,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     auto html_mime = "text/html; charset=utf-8";
     auto send_html = [&](const std::string& html) {
         finish_scheme_with_string(request,
-            ui_i18n::localize(corners::apply_to_page(html, app->config_.corner_style), app->config_.ui_language, lang_picker) +
+            finish_builtin_page(html, app->config_, lang_picker) +
                 page_actions::route_script(app->config_.bridge_token),
             html_mime);
     };
