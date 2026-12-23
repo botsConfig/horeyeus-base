@@ -849,6 +849,105 @@ int main(int argc, char** argv) {
         const std::string hpage = horeyeus::build_home_page_html(bm, cfg, nullptr, horeyeus::AccountSession(), nullptr, nullptr, &icons);
         CHECK(hpage.find("horeyeus://favicon/?host=keep.example") != std::string::npos && hpage.find("host=plain.example") == std::string::npos,
               "start page tiles show cached bookmark icons only");
+        // ----- background icon fetch: which hosts, HTML link parsing, URL resolving, failure file -----
+        CHECK(fc::fetch_host("https://www.Example.com/a", false, "") == "example.com" && fc::fetch_host("http://sub.example.co.uk/", false, "std") == "sub.example.co.uk",
+              "fetch_host accepts public http(s) bookmarks");
+        CHECK(fc::fetch_host("https://example.com/", true, "").empty(), "no fetch in whole-browser Tor mode");
+        CHECK(fc::fetch_host("https://example.com/", false, "tor").empty() && fc::fetch_host("https://example.com/", false, "iso").empty(),
+              "no fetch for hosts with a tor or iso site rule");
+        for (const char* bad : {"horeyeus://home/", "file:///etc/passwd", "goudp://abc", "go://x.y", "ftp://example.com/", "https://localhost/", "https://intranet/",
+                                "https://127.0.0.1/", "https://10.0.0.5/x", "https://192.168.1.1/", "https://[::1]/", "https://0x7f.1/", "https://printer.local/",
+                                "https://nas.lan/", "https://wiki.corp/", "https://a.internal/", "https://-bad.example.com/", "https://a..b.com/", ""})
+            CHECK(fc::fetch_host(bad, false, "").empty(), std::string("fetch_host refuses ") + bad);
+        const std::string base = "https://example.com/dir/page.html?x=1#f";
+        CHECK(fc::resolve_url(base, "/favicon.ico") == "https://example.com/favicon.ico", "resolve: absolute path");
+        CHECK(fc::resolve_url(base, "icon.png") == "https://example.com/dir/icon.png", "resolve: relative file");
+        CHECK(fc::resolve_url(base, "../img/a.png?v=2#x") == "https://example.com/img/a.png?v=2", "resolve: parent segment, query kept, fragment dropped");
+        CHECK(fc::resolve_url(base, "./a/./b/../c.png") == "https://example.com/dir/a/c.png", "resolve: dot segments");
+        CHECK(fc::resolve_url(base, "../../../x.png") == "https://example.com/x.png", "resolve: too many .. stay at the root");
+        CHECK(fc::resolve_url(base, "//cdn.Example.net/i.png") == "https://cdn.example.net/i.png", "resolve: protocol-relative becomes https");
+        CHECK(fc::resolve_url(base, "HTTPS://Other.com/i.png") == "https://other.com/i.png", "resolve: absolute https, host lower-cased");
+        CHECK(fc::resolve_url(base, "?v=3") == "https://example.com/dir/page.html?v=3", "resolve: query only");
+        CHECK(fc::resolve_url("https://example.com", "x.png") == "https://example.com/x.png", "resolve: base without a path");
+        for (const char* bad : {"http://example.com/i.png", "data:image/png;base64,AAAA", "javascript:alert(1)", "mailto:a@b.c", "#frag", "", "   ",
+                                "https://user@example.com/i.png", "https://example.com:8443/i.png", "https://exa mple.com/i.png", "https://example.com/a'b.png",
+                                "//127.0.0.1:99999/x"})
+            CHECK(fc::resolve_url(base, bad).empty(), std::string("resolve refuses ") + bad);
+        CHECK(fc::resolve_url("http://example.com/", "x.png").empty(), "resolve needs an https base");
+        {
+            const std::string html =
+                "<!DOCTYPE html><html><head><title>t</title>"
+                "<link rel=\"stylesheet\" href=\"/s.css\">"
+                "<LINK REL='Shortcut Icon' HREF='/fav-16.png' SIZES='16x16'>"
+                "<link rel=icon href=/fav-32.png sizes=32x32 type=image/png>"
+                "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-180.png\">"
+                "<link rel=\"icon\" sizes=\"512x512\" href=\"/big-512.png\">"
+                "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/logo.svg\">"
+                "<link rel=\"mask-icon\" href=\"/mask.svg\">"
+                "<link rel=\"icon\" href=\"data:image/png;base64,AAAA\">"
+                "<link rel=\"icon\" href=\"http://example.com/plain-http.png\">"
+                "<!-- <link rel=\"icon\" href=\"/commented.png\"> -->"
+                "</head><body><link rel=\"icon\" href=\"/in-body.png\"></body></html>";
+            const auto c = fc::icon_candidates(html, "https://example.com/");
+            CHECK(c.size() == 4 && c[0] == "https://example.com/apple-180.png" && c[1] == "https://example.com/fav-32.png" &&
+                      c[2] == "https://example.com/fav-16.png" && c[3] == "https://example.com/big-512.png",
+                  "icon_candidates: largest size up to 192 first, oversize last, svg/data/http/comment/body ignored");
+            const auto q = fc::icon_candidates("<link href=\"a b.png\" rel=icon><link rel=\"icon\" href=\"x&amp;y.ico?a=1&amp;b=2\"><link rel=icon>", "https://e.com/p/");
+            CHECK(q.size() == 1 && q[0] == "https://e.com/p/x&y.ico?a=1&b=2", "icon_candidates: entities decoded, bad or empty hrefs skipped");
+            const auto order = fc::icon_candidates("<link rel=icon href=a.ico><link rel=icon href=b.png>", "https://e.com/");
+            CHECK(order.size() == 2 && order[0] == "https://e.com/a.ico", "icon_candidates: unsized icons keep page order");
+            CHECK(fc::icon_candidates("<link rel=icon href='/unterminated.png", "https://e.com/").empty() && fc::icon_candidates("", "https://e.com/").empty(),
+                  "icon_candidates: broken or empty HTML gives nothing");
+            const auto many = fc::icon_candidates("<link rel=icon href=1.png sizes='16x16 48x48'><link rel=icon href=2.png sizes=any><link rel=icon href=3.png sizes='64x64'>", "https://e.com/");
+            CHECK(many.size() == 3 && many[0] == "https://e.com/3.png" && many[1] == "https://e.com/1.png",
+                  "icon_candidates: a sizes list counts as its largest entry, sizes=any as unsized");
+        }
+        {
+            auto png = [](int w, int h) {
+                std::string b("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16);
+                for (int v : {w, h}) for (int s = 24; s >= 0; s -= 8) b += static_cast<char>((v >> s) & 0xFF);
+                return b + std::string(20, '\0');
+            };
+            int w = 0, h = 0;
+            CHECK(fc::image_dims(png(32, 48), w, h) && w == 32 && h == 48, "image_dims reads a PNG header");
+            CHECK(!fc::image_dims(png(30000, 30000), w, h) && !fc::image_dims(png(0, 5), w, h), "image_dims refuses huge or empty images");
+            std::string ico("\0\0\1\0\2\0", 6);
+            ico += std::string("\x10\x10\0\0\1\0\x20\0\x10\0\0\0\0\0\0\0", 16);
+            ico += std::string("\0\0\0\0\1\0\x20\0\x10\0\0\0\0\0\0\0", 16);  // 0 means 256
+            CHECK(fc::image_dims(ico, w, h) && w == 256 && h == 256, "image_dims takes the largest ICO entry");
+            std::string jpg("\xFF\xD8\xFF\xE0\0\x04\0\0\xFF\xC0\0\x0B\x08\0\x40\0\x80\3", 18);
+            jpg += std::string(10, '\0');
+            CHECK(fc::image_dims(jpg, w, h) && w == 128 && h == 64, "image_dims reads a JPEG start-of-frame");
+            CHECK(fc::image_dims(std::string("GIF89a\x10\0\x20\0\0\0\0\0\0\0", 16), w, h) && w == 16 && h == 32, "image_dims reads a GIF header");
+            CHECK(!fc::image_dims("<svg xmlns='http://www.w3.org/2000/svg'/>", w, h) && !fc::image_dims("", w, h) && !fc::image_dims("\x89PNG", w, h),
+                  "image_dims refuses SVG, empty and truncated data");
+        }
+        {
+            const fs::path fdir = horeyeus::platform::temp_root_dir() / "horeyeus_test_favicon_failures";
+            fs::remove_all(fdir, ec);
+            const long long t0 = 1700000000;
+            CHECK(fc::read_failures(fdir).empty() && !fc::recently_failed(fc::read_failures(fdir), "a.example", t0), "no failure file, no failures");
+            CHECK(fc::note_failure(fdir, "a.example", t0) && fc::note_failure(fdir, "b.example", t0 + 100) && !fc::note_failure(fdir, "Bad Host", t0),
+                  "note_failure writes failed.tsv and refuses invalid hosts");
+            fc::Failures f = fc::read_failures(fdir);
+            CHECK(f.size() == 2 && f["a.example"] == t0 && f["b.example"] == t0 + 100, "failed.tsv round-trips host and time");
+            CHECK(fc::recently_failed(f, "a.example", t0 + 86400 * 7 - 1) && !fc::recently_failed(f, "a.example", t0 + 86400 * 7) &&
+                      !fc::recently_failed(f, "c.example", t0) && !fc::recently_failed(f, "a.example", t0 - 5),
+                  "a failure lasts 7 days; unknown hosts and clock jumps do not count");
+            fc::note_failure(fdir, "c.example", t0 + 86400 * 8);  // a and b are older than a week by now: dropped
+            f = fc::read_failures(fdir);
+            CHECK(f.size() == 1 && f.count("c.example"), "note_failure drops expired entries");
+            fc::clear_failure(fdir, "c.example");
+            CHECK(fc::read_failures(fdir).empty(), "clear_failure removes one host");
+            { std::ofstream bad(fc::failures_path(fdir), std::ios::trunc); bad << "no-tab-here\nok.example\t123\nBAD HOST\t5\nx.example\tabc\n\n"; }
+            f = fc::read_failures(fdir);
+            CHECK(f.size() == 1 && f["ok.example"] == 123, "malformed failed.tsv lines are skipped");
+            // prune never deletes failed.tsv (nor its temp file), only real icon files
+            { std::ofstream icon(fc::path_for(fdir, "x.example")); icon << "png"; }
+            const size_t pruned = fc::prune(fdir, {});
+            CHECK(pruned == 1 && fs::exists(fc::failures_path(fdir)) && !fc::has(fdir, "x.example"), "prune keeps failed.tsv");
+            fs::remove_all(fdir, ec);
+        }
         fs::remove_all(dir, ec);
     }
 

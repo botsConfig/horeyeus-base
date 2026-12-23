@@ -223,6 +223,14 @@ public:
     std::set<std::string> bookmark_icon_hosts() const;  // bookmarked hosts that have a cached icon
     void save_bookmark_icon(BrowserTab* tab);           // writes the tab's icon when its site is bookmarked
     void forget_bookmark_icon(const std::string& url);  // after a removal: drops the icon of a host no bookmark uses
+    // Background icon downloads (favicon_fetch.hpp) for bookmarked hosts that have no icon yet: once after start and
+    // after every added bookmark; at most 3 at a time, each host once per run.
+    void fetch_missing_bookmark_icons();
+    void pump_icon_fetches();
+    void finish_icon_fetch(const std::string& host, int outcome, const std::string& bytes);
+    std::deque<std::string> icon_fetch_queue_;
+    std::set<std::string> icon_fetch_tried_;
+    int icon_fetch_running_ = 0;
     void bookmarks_changed();                           // refresh button and bar after an add or remove
     void toggle_bookmarks_bar();
     void apply_bookmarks_bar();                         // show or hide the bar (setting, fullscreen) and keep it under the toolbar
