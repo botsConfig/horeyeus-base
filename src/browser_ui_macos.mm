@@ -1015,7 +1015,6 @@ struct BrowserApp::Impl {
     NSButton* bookmark_btn = nil;        // star / star.fill for the active page
     NSButton* privacy_btn = nil;         // shield + tracker count
     NSStackView* tab_strip = nil;        // pill tab strip (the NSTabView only holds the pages)
-    NSLayoutConstraint* strip_h = nil;
     NSView* strip_line = nil;            // 1pt separator under the tab strip (apply_toolbar_colors)
     NSView* bar_line = nil;              // 1pt separator under the toolbar
     NSView* url_box = nil;               // 36pt pill around the address field (apply_url_box_style)
@@ -1426,7 +1425,7 @@ struct BrowserApp::Impl {
             url_box.layer.backgroundColor = hy_color(p.bg).CGColor;
             url_box.layer.borderColor = hy_color(focused ? p.accent : p.border).CGColor;
             url_box.layer.borderWidth = focused ? 2 : 1;
-            url_box.layer.cornerRadius = horeyeus::corners::native_radius(config.corner_style, 36);
+            url_box.layer.cornerRadius = horeyeus::corners::native_radius(config.corner_style, 36, horeyeus::reskin_control_radius(config));
         }
         if (url_field) url_field.textColor = hy_color(p.fg);
     }

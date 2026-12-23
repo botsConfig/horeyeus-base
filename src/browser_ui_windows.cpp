@@ -3215,7 +3215,7 @@ struct BrowserApp::Impl {
         const bool icon_btn = id == kIdBack || id == kIdFwd || id == kIdReload || id == kIdHome || id == kIdBookmark ||
                               id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu || id == kIdPrivacy || id == kIdExt ||
                               id == kIdNewTabBtn || id == kIdAiBtn;
-        round_box(dc, r, icon_btn ? corners::native_radius(config.corner_style, r.bottom - r.top) : ctl_radius(r.bottom - r.top), fill, fill, 1, col.bar);
+        round_box(dc, r, icon_btn ? corners::native_radius(config.corner_style, r.bottom - r.top, corner_px()) : ctl_radius(r.bottom - r.top), fill, fill, 1, col.bar);
         HFONT font = bold_font;
         std::wstring label = buf;
         if (icon_btn) {
