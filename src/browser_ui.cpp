@@ -22,6 +22,7 @@
 #include "ui_i18n.hpp"
 #include "gtk_icons.hpp"
 #include "corner_style.hpp"
+#include "tab_colors.hpp"
 #include "chrome_layout.hpp"
 #include "page_finish.hpp"
 #include "page_actions.hpp"
@@ -68,14 +69,12 @@ bool is_web_uri(const std::string& uri) {
 // for an active installed reskin (or HOREYEUS_DEV=1) and only for non-classic values, so the
 // Original look's CSS stays byte-identical.
 template <typename Px>
-std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px) {
+std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, const tabcolors::TabColors& tc, Px px) {
     const std::string style = cfg.beta.get(beta::kTabStyle);
     const std::string pos = cfg.beta.get(beta::kTabPosition);
     const std::string density = cfg.beta.get(beta::kDensity);
-    const std::string& bg = pal.bg;
     const std::string& bar = pal.bar;
     const std::string& panel = pal.panel;
-    const std::string& card = pal.card;
     const std::string& fg = pal.fg;
     const std::string& border = pal.border;
     const std::string& accent = pal.accent;
@@ -102,50 +101,51 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
                                         : (std::to_string(px(10)) + "px " + std::to_string(px(10)) + "px 0px 0px");
         const char* open_side = flip ? "border-top" : "border-bottom";
         const char* edge_side = flip ? "border-bottom" : "border-top";
-        c << all_states << " { border-radius: " << radius << "; background-color: " << bg << "; border: 1px solid " << border
-          << "; " << open_side << ": none; margin-right: 2px; }\n"
-          << ".tab-item.tab-active { background-color: " << bar << "; }\n"
+        const bool closed = (pos == "left" || pos == "inline");  // no toolbar edge to merge into: outline all sides
+        c << all_states << " { border-radius: " << (closed ? std::to_string(px(8)) + "px" : radius) << "; background-color: " << tc.fill
+          << "; border: 1px solid " << tc.line << "; margin-right: " << px(2) << "px; }\n";
+        if (!closed) c << all_states << " { " << open_side << ": none; }\n";
+        c << ".tab-item.tab-active { background-color: " << (closed ? tc.active : bar) << "; border-color: " << accent << "; "
+          << edge_side << ": 2px solid " << accent << "; }\n"
           << ".tab-item.tab-iso { " << edge_side << ": 2px solid " << info << "; }\n"
           << ".tab-item.tab-tor { " << edge_side << ": 2px solid " << tor << "; }\n"
           << ".tab-item.tab-split { " << edge_side << ": 2px solid " << ok << "; }\n";
         if (pos == "top") c << "#tab-bar { border-bottom: none; padding-top: " << px(5) << "px; }\n";
-        if (pos == "left" || pos == "inline")
-            c << all_states << " { border-radius: " << px(8) << "px; border: 1px solid " << border << "; }\n";
     } else if (style == "underline") {
-        c << all_states << " { background-color: transparent; border: none; border-bottom: 2px solid transparent; margin-right: "
+        c << all_states << " { background-color: " << tc.fill << "; border: none; border-bottom: 2px solid " << tc.line << "; margin-right: "
           << px(6) << "px; }\n"
-          << ".tab-item.tab-iso { border-bottom-color: " << info << "; }\n"
-          << ".tab-item.tab-tor { border-bottom-color: " << tor << "; }\n"
-          << ".tab-item.tab-split { border-bottom-color: " << ok << "; }\n"
-          << ".tab-item.tab-active { border-bottom: 2px solid " << accent << "; }\n"
+          << ".tab-item.tab-iso { border-bottom-color: " << info << "; box-shadow: inset 0px -2px 0px 0px " << info << "; }\n"
+          << ".tab-item.tab-tor { border-bottom-color: " << tor << "; box-shadow: inset 0px -2px 0px 0px " << tor << "; }\n"
+          << ".tab-item.tab-split { border-bottom-color: " << ok << "; box-shadow: inset 0px -2px 0px 0px " << ok << "; }\n"
+          << ".tab-item.tab-active { background-color: " << tc.active << "; border-bottom: 2px solid " << accent << "; }\n"
           << ".tab-item.tab-active .tab-btn { color: " << fg << "; }\n";
     } else if (style == "pill") {
-        c << all_states << " { border-radius: 999px; background-color: " << bar << "; border: 1px solid " << border
+        c << all_states << " { border-radius: 999px; background-color: " << tc.fill << "; border: 1px solid " << tc.line
           << "; margin: " << px(3) << "px " << px(4) << "px " << px(3) << "px 0px; padding: 0px " << px(4) << "px; }\n"
-          << ".tab-item.tab-iso { border-color: " << info << "; }\n"
-          << ".tab-item.tab-tor { border-color: " << tor << "; }\n"
-          << ".tab-item.tab-split { border-color: " << ok << "; }\n"
+          << ".tab-item.tab-iso { border-color: " << info << "; box-shadow: inset 0px 0px 0px 1px " << info << "; }\n"
+          << ".tab-item.tab-tor { border-color: " << tor << "; box-shadow: inset 0px 0px 0px 1px " << tor << "; }\n"
+          << ".tab-item.tab-split { border-color: " << ok << "; box-shadow: inset 0px 0px 0px 1px " << ok << "; }\n"
           << ".tab-item.tab-active { background-color: " << accent << "; border-color: " << accent << "; }\n"
           << ".tab-item.tab-active .tab-btn, .tab-item.tab-active .tab-close, .tab-item.tab-active .tab-mute { color: " << accent_fg << "; }\n"
           << ".tab-close, .tab-mute { border-radius: 999px; }\n";
     } else if (style == "bracket") {
-        c << all_states << " { border-radius: 0px; background-color: transparent; border: 1px solid transparent; margin-right: "
+        c << all_states << " { border-radius: 0px; background-color: " << tc.fill << "; border: 1px solid " << tc.line << "; margin-right: "
           << px(4) << "px; }\n"
           << ".tab-btn, .tab-btn label { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: " << px(11)
           << "px; letter-spacing: 1px; }\n"
-          << ".tab-item.tab-iso { border-bottom: 1px solid " << info << "; }\n"
-          << ".tab-item.tab-tor { border-bottom: 1px solid " << tor << "; }\n"
-          << ".tab-item.tab-split { border-bottom: 1px solid " << ok << "; }\n"
-          << ".tab-item.tab-active { background-color: " << bar << "; border-left: 1px solid " << accent
-          << "; border-right: 1px solid " << accent << "; box-shadow: inset 0px 1px 0px 0px " << accent << "; }\n"
-          << ".tab-item.tab-active .tab-btn { color: " << accent << "; }\n";
+          << ".tab-item.tab-iso { border-bottom: 1px solid " << info << "; box-shadow: inset 0px -2px 0px 0px " << info << "; }\n"
+          << ".tab-item.tab-tor { border-bottom: 1px solid " << tor << "; box-shadow: inset 0px -2px 0px 0px " << tor << "; }\n"
+          << ".tab-item.tab-split { border-bottom: 1px solid " << ok << "; box-shadow: inset 0px -2px 0px 0px " << ok << "; }\n"
+          << ".tab-item.tab-active { background-color: " << tc.active << "; border-left: 1px solid " << accent
+          << "; border-right: 1px solid " << accent << "; border-top: 1px solid " << accent << "; }\n"
+          << ".tab-item.tab-active .tab-btn { color: " << tc.accent_text << "; }\n";
     } else if (style == "indicator") {
-        c << all_states << " { border-radius: 0px; background-color: transparent; border: none; border-left: 3px solid transparent; margin: 0px "
-          << px(2) << "px " << px(1) << "px 0px; }\n"
-          << ".tab-item.tab-iso { border-left-color: " << info << "; }\n"
-          << ".tab-item.tab-tor { border-left-color: " << tor << "; }\n"
-          << ".tab-item.tab-split { border-left-color: " << ok << "; }\n"
-          << ".tab-item.tab-active { background-color: " << card << "; border-left: 3px solid " << accent << "; }\n"
+        c << all_states << " { border-radius: 0px; background-color: " << tc.fill << "; border: 1px solid " << tc.line << "; border-left: 3px solid "
+          << tc.line << "; margin: 0px " << px(2) << "px " << px(1) << "px 0px; }\n"
+          << ".tab-item.tab-iso { border-left-color: " << info << "; box-shadow: inset 2px 0px 0px 0px " << info << "; }\n"
+          << ".tab-item.tab-tor { border-left-color: " << tor << "; box-shadow: inset 2px 0px 0px 0px " << tor << "; }\n"
+          << ".tab-item.tab-split { border-left-color: " << ok << "; box-shadow: inset 2px 0px 0px 0px " << ok << "; }\n"
+          << ".tab-item.tab-active { background-color: " << tc.active << "; border-color: " << accent << "; }\n"
           << ".tab-item.tab-active .tab-btn { color: " << fg << "; }\n";
     }
 
@@ -160,10 +160,10 @@ std::string build_beta_css(const UserConfig& cfg, const ThemePalette& pal, Px px
         c << "#tab-bar.tabs-left { background-color: " << panel << "; border-bottom: none; border-right: 1px solid " << border
           << "; padding: " << px(6) << "px " << px(4) << "px; }\n"
           << "#tab-bar.tabs-left .tab-btn { padding-top: " << px(6) << "px; padding-bottom: " << px(6) << "px; }\n";
-        if (style == "classic") {
-            c << "#tab-bar.tabs-left .tab-item { margin: 0px 0px " << px(3) << "px 0px; }\n"
-              << "#tab-bar.tabs-left .tab-item.tab-active { box-shadow: inset 2px 0px 0px 0px " << accent << "; }\n";
-        }
+        // Pill brings its own vertical margins; every other look needs a gap between stacked tabs.
+        if (style != "pill") c << "#tab-bar.tabs-left .tab-item { margin: 0px 0px " << px(2) << "px 0px; }\n";
+        if (style == "classic")
+            c << "#tab-bar.tabs-left .tab-item.tab-active { box-shadow: inset 2px 0px 0px 0px " << accent << "; }\n";
     } else if (pos == "inline") {
         c << "#tab-bar.tabs-inline { background-color: transparent; border: none; padding: 0px; }\n"
           << "#tab-bar.tabs-inline .tab-btn { padding-top: " << px(3) << "px; padding-bottom: " << px(3) << "px; }\n";
@@ -226,6 +226,10 @@ std::string build_theme_css(const UserConfig& cfg) {
     const std::string& on_danger = pal.on_danger;
     const std::string on_info = is_hex_light(info) ? "#0E0E14" : "#FFFFFF";
     const std::string on_tor = is_hex_light(tor) ? "#0E0E14" : "#FFFFFF";
+    const bool layout_on = beta::dev_enabled() || cfg.beta.active();
+    // The left placement paints the strip in the panel colour; inline tabs sit on the toolbar (bar colour).
+    const std::string& tab_strip = (layout_on && cfg.beta.get(beta::kTabPosition) == "left") ? panel : bar;
+    const tabcolors::TabColors tc = tabcolors::tab_colors(pal, tab_strip);
 
     std::ostringstream css;
     css << "* { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(13)
@@ -236,31 +240,33 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "window, #horeyeus-window { background-color: " << bg << "; color: " << fg << "; }\n"
         << "#horeyeus-window.horeyeus-fullscreen { background-color: #000000; }\n"
         << "#tab-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
-        // Default tab look: a 32px pill row; the active tab gets the card colour and a 2px accent indicator.
-        << ".tab-item { background-color: transparent; background-image: none; border: 1px solid transparent; border-radius: " << px(8)
+        // Default tab look: inactive tabs get a fill and a 3:1 outline (tab_colors.hpp); the active tab gets an
+        // accent outline and a 2px accent indicator.
+        << ".tab-item { background-color: " << tc.fill << "; background-image: none; border: 1px solid " << tc.line << "; border-radius: " << px(8)
         << "px; margin: 0px " << px(2) << "px 0px 0px; min-height: " << px(36) << "px; }\n"
-        << ".tab-item:hover { background-color: " << card << "; }\n"
-        << ".tab-item.tab-active { background-color: " << card << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
+        << ".tab-item:hover { background-color: " << tc.hover << "; }\n"
+        << ".tab-item.tab-active { background-color: " << tc.active << "; border-color: " << accent << "; box-shadow: inset 0px -2px 0px 0px " << accent << "; }\n"
         // Status dot instead of a coloured border: isolated (info), Tor, split screen (ok).
         << ".tab-dot { min-width: " << px(6) << "px; min-height: " << px(6) << "px; border-radius: 999px; margin: 0px 0px 0px " << px(10)
         << "px; padding: 0px; background-color: transparent; }\n"
-        << ".tab-item.tab-iso .tab-dot { background-color: " << info << "; }\n"
-        << ".tab-item.tab-tor .tab-dot { background-color: " << tor << "; }\n"
-        << ".tab-item.tab-split .tab-dot { background-color: " << ok << "; }\n"
+        << ".tab-item.tab-iso .tab-dot { background-color: " << tc.dot_iso << "; }\n"
+        << ".tab-item.tab-tor .tab-dot { background-color: " << tc.dot_tor << "; }\n"
+        << ".tab-item.tab-split .tab-dot { background-color: " << tc.dot_split << "; }\n"
         // Tab drag: the real tab follows the pointer, lifted: card colour, accent outline, slightly see-through.
-        << ".tab-item.tab-dragging { opacity: 0.85; background-color: " << card << "; border-color: " << accent << "; }\n"
+        << ".tab-item.tab-dragging { opacity: 0.85; background-color: " << tc.active << "; border-color: " << accent << "; }\n"
         << "#tab-ghost { background-color: " << card << "; color: " << fg << "; border: 1px solid " << accent << "; border-radius: " << px(8)
         << "px; padding: 0px " << px(14) << "px; font-weight: 600; }\n"
         << "#split-bar { background-color: " << bar << "; border-bottom: 1px solid " << ok << "; border-left: 2px solid " << accent << "; padding: 3px 6px; }\n"
         << "#split-title { color: " << ok << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "#split-container { border-left: 2px solid " << accent << "; background-color: " << bg << "; }\n"
         << "#ext-dialog { background-color: " << panel << "; color: " << fg << "; padding: 14px; border: 1px solid " << border << "; }\n"
-        << ".tab-btn { background-color: transparent; background-image: none; color: " << muted << "; border: none; padding: 0px " << px(8)
+        << ".tab-btn { background-color: transparent; background-image: none; color: " << tc.text << "; border: none; padding: 0px " << px(8)
         << "px; min-height: " << px(34) << "px; font-weight: 500; }\n"
+        << ".tab-item:hover .tab-btn { color: " << fg << "; }\n"
         << ".tab-item.tab-active .tab-btn { color: " << fg << "; font-weight: 600; }\n"
         << ".tab-btn:hover { color: " << fg << "; }\n"
         // Close button: always laid out (44px wide target), visible on hover and on the active tab.
-        << ".tab-close { background-color: transparent; background-image: none; color: " << muted << "; border: none; border-radius: " << px(8)
+        << ".tab-close { background-color: transparent; background-image: none; color: " << tc.text << "; border: none; border-radius: " << px(8)
         << "px; padding: 0px; min-width: " << px(44) << "px; min-height: " << px(34) << "px; opacity: 0; }\n"
         << ".tab-item:hover .tab-close, .tab-item.tab-active .tab-close { opacity: 1; }\n"
         // Set by fit_tabs_to_window(): close button on every tab, and less padding on very small tabs.
@@ -268,12 +274,12 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#tab-bar.tabs-tight .tab-item .tab-btn { padding-left: " << px(2) << "px; padding-right: " << px(2) << "px; min-width: 0px; }\n"
         << "#tab-bar.tabs-tight .tab-item .tab-mute { min-width: " << px(20) << "px; padding: 0px; }\n"
         << "#tab-bar.tabs-tight .tab-item .tab-dot { margin: 0px 0px 0px " << px(2) << "px; }\n"
-        << ".tab-close:hover { background-color: " << border << "; color: " << fg << "; }\n"
+        << ".tab-close:hover { background-color: " << tc.line << "; color: " << fg << "; }\n"
         // Mute button: only present while the tab plays audio or is muted, and then always visible.
-        << ".tab-mute { background-color: transparent; background-image: none; color: " << muted << "; border: none; border-radius: " << px(8)
+        << ".tab-mute { background-color: transparent; background-image: none; color: " << tc.text << "; border: none; border-radius: " << px(8)
         << "px; padding: 0px; min-width: " << px(24) << "px; min-height: " << px(34) << "px; }\n"
         << ".tab-item.tab-active .tab-mute { color: " << fg << "; }\n"
-        << ".tab-mute:hover { background-color: " << border << "; color: " << fg << "; }\n"
+        << ".tab-mute:hover { background-color: " << tc.line << "; color: " << fg << "; }\n"
         << "#home-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
@@ -384,7 +390,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         css << ".icon-btn, .plain-btn, .tab-item, .tab-close, .tab-mute, .menu-row, #url-entry, #sec-badge, popover, popover.menu-popover,"
             << " #win-btns .traffic, #win-btns .traffic label, .suggest-row { transition: none; }\n";
     }
-    if (beta::dev_enabled() || cfg.beta.active()) css << build_beta_css(cfg, pal, px);
+    if (layout_on) css << build_beta_css(cfg, pal, tc, px);
     css << corners::gtk_css(cfg.corner_style, cfg.ui_scale, reskin_control_radius(cfg), cfg.beta.get(beta::kTabStyle) != "classic");
     return css.str();
 }
