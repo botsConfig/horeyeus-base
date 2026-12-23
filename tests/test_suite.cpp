@@ -3485,7 +3485,7 @@ static int run_ai_service_tests() {
         x.status = 200;
         if (r.url.find("/api/ai/token") != std::string::npos) { x.body = R"({"token":"hya)" "_0123456789abcdef0123" R"("})"; return x; }
         if (r.url.find("/api/ai/revoke") != std::string::npos) { x.body = "{}"; return x; }
-        if (r.url.find("/api/tags") != std::string::npos) { x.body = R"({"models":[{"name":"qwen2.5:1.5b"},{"name":"qwen2.5:7b"},{"name":"qwen2.5:14b"}]})"; return x; }
+        if (r.url.find("/api/tags") != std::string::npos) { x.body = R"({"models":[{"name":"qwen2.5:1.5b"},{"name":"qwen2.5:3b"},{"name":"qwen2.5:7b"},{"name":"qwen2.5:14b"}]})"; return x; }
         if (r.url.find("/api/chat") != std::string::npos) { x.body = R"({"message":{"role":"assistant","content":"local says hi"}})"; return x; }
         if (r.url.find("/api/generate") != std::string::npos) { x.body = "{}"; return x; }
         if (mode == 1) { x.status = 429; x.body = R"({"error":"cap","window":"5h","reset":1800000000})"; return x; }
