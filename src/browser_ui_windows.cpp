@@ -55,6 +55,7 @@
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
 #include "web_suggest.hpp"
+#include "tab_colors.hpp"
 #include "tab_drag.hpp"
 #include "updater.hpp"
 
@@ -165,6 +166,7 @@ constexpr UINT kMsgRunFn = WM_APP + 19;  // LPARAM: std::function<void()>* (heap
 constexpr UINT_PTR kEngineTimer = 1;
 constexpr UINT_PTR kTabAnimTimer = 2;      // on the tab bar: new-tab grow + fade (kTabAnimMs)
 constexpr UINT_PTR kSuggestAnimTimer = 3;  // on the suggestion popup: open fade (kSuggestAnimMs)
+constexpr UINT_PTR kTabSlideTimer = 4;     // on the tab bar: rearranging slides, drag edge scroll, Escape during a drag
 constexpr ULONGLONG kTabAnimMs = 180;
 constexpr ULONGLONG kSuggestAnimMs = 120;
 #ifndef SPI_GETCLIENTAREAANIMATION
@@ -180,6 +182,18 @@ static double ease_out_cubic(double t) { t = std::clamp(t, 0.0, 1.0); return 1.0
 static COLORREF mix_color(COLORREF a, COLORREF b, double t) {  // a at t=0, b at t=1
     auto ch = [t](int x, int y) { return static_cast<BYTE>(std::lround(x + (y - x) * t)); };
     return RGB(ch(GetRValue(a), GetRValue(b)), ch(GetGValue(a), GetGValue(b)), ch(GetBValue(a), GetBValue(b)));
+}
+// Website icon as a `size` px HICON from the PNG stream WebView2 hands over (user32 reads PNG icon images).
+static HICON icon_from_png(IStream* s, int size) {
+    if (!s) return nullptr;
+    LARGE_INTEGER zero{};
+    s->Seek(zero, STREAM_SEEK_SET, nullptr);
+    std::vector<BYTE> data;
+    BYTE buf[4096];
+    ULONG got = 0;
+    while (data.size() < 1024 * 1024 && SUCCEEDED(s->Read(buf, sizeof buf, &got)) && got > 0) data.insert(data.end(), buf, buf + got);
+    if (data.size() < 8) return nullptr;
+    return CreateIconFromResourceEx(data.data(), static_cast<DWORD>(data.size()), TRUE, 0x00030000, size, size, LR_DEFAULTCOLOR);
 }
 constexpr UINT kEngineTimeoutMs = 20000;
 constexpr UINT kMsgAction = WM_APP + 16;    // WPARAM: index into keybinds::actions() (runs outside the page's own handler)
@@ -227,6 +241,14 @@ struct WinTab {
     port::TabTrail trail;        // back / forward list including the built-in pages
     ComPtr<ICoreWebView2NewWindowRequestedEventArgs> opener_args;  // pop-up: the page that asked for it is waiting
     ComPtr<ICoreWebView2Deferral> opener_deferral;
+    HICON favicon = nullptr;     // website icon (ICoreWebView2_15); not drawn on built-in pages
+    bool audible = false;        // the page is playing sound: the tab shows a speaker button
+    double slide_from = 0;       // rearranging: offset along the strip that eases back to 0 (tab_drag.hpp)
+    ULONGLONG slide_start = 0;
+    WinTab() = default;
+    WinTab(const WinTab&) = delete;
+    WinTab& operator=(const WinTab&) = delete;
+    ~WinTab() { if (favicon) DestroyIcon(favicon); }
     // True when the opener took `view` as its new window, so WebView2 loads the address into it itself.
     bool finish_opener(ICoreWebView2* view) {
         const bool linked = view && opener_args && SUCCEEDED(opener_args->put_NewWindow(view));
@@ -484,7 +506,10 @@ struct BrowserApp::Impl {
     int hover_btn = 0;
     int hover_tab = -1;
     bool hover_close = false;
+    bool hover_speaker = false;
     bool hover_plus = false;
+    int strip_scroll = 0;          // horizontal strip: how far the tabs are scrolled (tab_geom clamps it)
+    ULONGLONG slide_tick = 0;      // last kTabSlideTimer step
     bool tab_tracking = false;
     bool engine_ok = false;  // the first tab controller exists
     int sec_kind = 0;  // 0 LOCAL, 1 HTTPS, 2 HTTP
@@ -1977,12 +2002,35 @@ struct BrowserApp::Impl {
         return t && t->webview && SUCCEEDED(t->webview.As(&w8)) && w8 && SUCCEEDED(w8->get_IsMuted(&on)) && on;
     }
 
-    void toggle_mute() {
+    void toggle_mute() { toggle_mute_tab(cur); }
+    void toggle_mute_tab(WinTab* t) {
         ComPtr<ICoreWebView2_8> w8;
-        if (!cur || !cur->webview || FAILED(cur->webview.As(&w8)) || !w8) return;
-        const bool on = !is_muted(cur);
+        if (!t || !t->webview || FAILED(t->webview.As(&w8)) || !w8) return;
+        const bool on = !is_muted(t);
         w8->put_IsMuted(on ? TRUE : FALSE);
         set_toast(on ? "Tab muted" : "Tab sound on");
+        invalidate_tabbar();
+    }
+
+    void set_favicon(WinTab* t, HICON icon) {
+        if (t->favicon) DestroyIcon(t->favicon);
+        t->favicon = icon;
+        invalidate_tabbar();
+    }
+    void fetch_favicon(WinTab* t) {
+        ComPtr<ICoreWebView2_15> w15;
+        if (!t || !t->webview || FAILED(t->webview.As(&w15)) || !w15) return;
+        LPWSTR uri = nullptr;
+        const bool has = SUCCEEDED(w15->get_FaviconUri(&uri)) && uri && *uri;
+        CoTaskMemFree(uri);
+        if (!has) { set_favicon(t, nullptr); return; }
+        std::shared_ptr<bool> ta = t->alive;
+        w15->GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, Callback<ICoreWebView2GetFaviconCompletedHandler>(
+            [this, t, ta](HRESULT hr, IStream* stream) -> HRESULT {
+                if (!*ta) return S_OK;
+                set_favicon(t, SUCCEEDED(hr) ? icon_from_png(stream, px(16)) : nullptr);
+                return S_OK;
+            }).Get());
     }
 
     void toggle_split() {
@@ -2424,6 +2472,9 @@ struct BrowserApp::Impl {
         else if(msg.rfind("cfg_engage:",0)==0)config.engagement_badges_enabled=msg.substr(11)=="1";
         else if(msg.rfind("cfg_suganim:",0)==0)config.suggestion_animation_enabled=msg.substr(12)=="1";
         else if(msg.rfind("cfg_websug:",0)==0)config.web_suggestions_enabled=msg.substr(11)=="1";
+        else if(msg.rfind("cfg_tab_min:",0)==0) {if(!config.set_tab_min_size(msg.substr(12)))return;layout();invalidate_tabbar();set_toast("Smallest tab size changed.");}
+        else if(msg.rfind("cfg_tab_close:",0)==0) {if(!config.set_tab_close_button(msg.substr(14)))return;invalidate_tabbar();set_toast("Close button on tabs changed.");}
+        else if(msg.rfind("cfg_tab_drag:",0)==0) {if(!config.set_tab_drag_mode(msg.substr(13)))return;set_toast(config.tab_drag_mode=="off"?"Tabs now stay in place when dragged.":"Rearranging tabs by dragging changed.");}
         else if(msg.rfind("websug:",0)==0) {if(trusted)start_home_web_suggest(tab,msg.substr(7));return;}  // nothing to save or redraw
         else if(msg.rfind("cfg_engine:",0)==0)config.search_engine=msg.substr(11);
         else if(msg.rfind("cfg_theme:",0)==0) {
@@ -2523,6 +2574,7 @@ struct BrowserApp::Impl {
         if (t == split) split = nullptr;  // showing the right half's own tab ends split screen
         SetWindowTextW(url_edit, to_wide(t->url).c_str());
         layout();
+        reveal_tab(t);
         if (t->controller) t->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         update_badges();
         invalidate_tabbar();
@@ -2739,6 +2791,26 @@ struct BrowserApp::Impl {
                 invalidate_tabbar();
                 return S_OK;
             }).Get(),&token);
+        ComPtr<ICoreWebView2_8> w8;
+        if (SUCCEEDED(t->webview.As(&w8)) && w8) {
+            w8->add_IsDocumentPlayingAudioChanged(Callback<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
+                [this, t, ta](ICoreWebView2*, IUnknown*) -> HRESULT {
+                    if (!*ta) return S_OK;
+                    ComPtr<ICoreWebView2_8> v;
+                    BOOL on = FALSE;
+                    if (t->webview && SUCCEEDED(t->webview.As(&v)) && v) v->get_IsDocumentPlayingAudio(&on);
+                    t->audible = on != FALSE;
+                    invalidate_tabbar();
+                    return S_OK;
+                }).Get(),&token);
+            w8->add_IsMutedChanged(Callback<ICoreWebView2IsMutedChangedEventHandler>(
+                [this, ta](ICoreWebView2*, IUnknown*) -> HRESULT { if (*ta) invalidate_tabbar(); return S_OK; }).Get(),&token);
+        }
+        ComPtr<ICoreWebView2_15> w15;
+        if (SUCCEEDED(t->webview.As(&w15)) && w15) {
+            w15->add_FaviconChanged(Callback<ICoreWebView2FaviconChangedEventHandler>(
+                [this, t, ta](ICoreWebView2*, IUnknown*) -> HRESULT { if (*ta) fetch_favicon(t); return S_OK; }).Get(),&token);
+        }
         wvp->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
             [this, t, ta](ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
                 if (!*ta || t->pending_internal_doc || t->internal_doc) return S_OK;
@@ -2837,10 +2909,115 @@ struct BrowserApp::Impl {
         POINT press{0, 0};      // tab bar coordinates of the press
         int grab = 0;           // pointer position inside the tab at the press
         double visual = 0;      // where the dragged pill is drawn (left edge, tab bar coordinates)
+        int orig_index = -1;    // slot at the press: Escape puts the tab back there
+        POINT last{0, 0};       // latest pointer (tab bar coordinates), for edge scrolling without motion
     } tab_drag;
+
+    // Settings -> tab_drag_mode: "instant" skips the slides, "off" leaves only the pull-out.
+    bool tab_rearrange_on() const { return config.tab_drag_mode != "off"; }
+    bool tab_slides_on() const { return config.tab_drag_mode == "animated" && config.page_animations && client_animations_on(); }
 
     void tab_drag_reset() {
         tab_drag = TabDragState{};
+        invalidate_tabbar();
+    }
+
+    double tab_slide_offset(const WinTab* t) const {
+        if (!t || t->slide_start == 0) return 0.0;
+        return tabdrag::slide_offset(t->slide_from, static_cast<double>(GetTickCount64() - t->slide_start));
+    }
+    // `t` jumped by `delta` px along the strip: it is drawn where it was and eases into its new slot.
+    void start_slide(WinTab* t, double delta) {
+        if (!t || !tab_slides_on() || delta == 0) return;
+        t->slide_from = tab_slide_offset(t) - delta;
+        t->slide_start = GetTickCount64();
+        ensure_slide_timer();
+    }
+    void ensure_slide_timer() {
+        if (!tabbar) return;
+        slide_tick = GetTickCount64();
+        SetTimer(tabbar, kTabSlideTimer, 15, nullptr);
+    }
+
+    // kTabSlideTimer: slides, Escape and edge scrolling during a drag. Stops itself when nothing moves.
+    void tab_slide_step() {
+        const ULONGLONG now = GetTickCount64();
+        const double dt = static_cast<double>(now - slide_tick);
+        slide_tick = now;
+        bool busy = false;
+        for (const auto& t : tabs) {
+            if (t->slide_start == 0) continue;
+            if (static_cast<double>(now - t->slide_start) >= tabdrag::kSlideMs) { t->slide_start = 0; t->slide_from = 0; }
+            else busy = true;
+        }
+        if (tab_drag.active) {
+            if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) { tab_drag_cancel(); return; }
+            busy = true;
+            RECT rc{};
+            GetClientRect(tabbar, &rc);
+            const TabGeom g = tab_geom(rc.right, rc.bottom);
+            if (!g.vertical && g.scroll_max > 0 && !tab_drag.out && tab_rearrange_on()) {
+                const double v = tabdrag::edge_scroll_speed(tab_drag.last.x - g.lo, g.hi - g.lo);
+                const int step = static_cast<int>(std::lround(v * std::min(dt, 50.0)));
+                const int before = strip_scroll;
+                strip_scroll = std::clamp(strip_scroll + step, 0, g.scroll_max);
+                if (strip_scroll != before) tab_drag_motion(tab_drag.last.x, tab_drag.last.y);  // slots moved under the held tab
+            }
+        }
+        if (!busy) KillTimer(tabbar, kTabSlideTimer);
+        invalidate_tabbar();
+    }
+
+    // Escape during a drag: the tab goes back to its slot and nothing opens.
+    void tab_drag_cancel() {
+        WinTab* t = find_tab_id(tab_drag.tab_id);
+        const int from = t ? tab_index(t) : -1;
+        const int to = tab_drag.orig_index;
+        const double visual = tab_drag.visual;
+        tab_drag_reset();
+        if (GetCapture() == tabbar) ReleaseCapture();
+        if (!t || from < 0) return;
+        if (to >= 0 && to != from) move_tab_animated(static_cast<size_t>(from), static_cast<size_t>(to));
+        settle_dragged(t, visual);
+    }
+
+    // The dragged tab is let go at `visual`: it eases from there into its slot.
+    void settle_dragged(WinTab* t, double visual) {
+        std::vector<int> starts, sizes;
+        tab_slots(starts, sizes);
+        const int i = tab_index(t);
+        if (i < 0 || static_cast<size_t>(i) >= starts.size()) return;
+        t->slide_start = 0;
+        start_slide(t, starts[static_cast<size_t>(i)] - visual);
+    }
+
+    // Reorder during a drag: the tabs between the two slots slide into their new places.
+    void move_tab_animated(size_t from, size_t to) {
+        if (from >= tabs.size() || to >= tabs.size() || from == to) return;
+        std::vector<int> starts, sizes;
+        tab_slots(starts, sizes);
+        const WinTab* dragged = tabs[from].get();
+        if (starts.size() == tabs.size()) {
+            const tabdrag::Reordered r = tabdrag::reorder_layout(starts, sizes, from, to);
+            for (size_t k = 0; k < tabs.size(); ++k)
+                if (tabs[k].get() != dragged && r.deltas[k] != 0) start_slide(tabs[k].get(), r.deltas[k]);
+        }
+        move_tab(from, to);
+    }
+
+    // Scrolls the horizontal strip so `t` is fully in view.
+    void reveal_tab(const WinTab* t) {
+        if (!tabbar || !t) return;
+        RECT rc{};
+        GetClientRect(tabbar, &rc);
+        const TabGeom g = tab_geom(rc.right, rc.bottom);
+        const int i = tab_index(t);
+        if (g.vertical || g.scroll_max <= 0 || i < 0 || static_cast<size_t>(i) >= g.tabs.size()) return;
+        const RECT& r = g.tabs[static_cast<size_t>(i)];
+        int s = strip_scroll;
+        if (r.left < g.lo) s -= g.lo - r.left;
+        else if (r.right > g.hi) s += r.right - g.hi;
+        strip_scroll = std::clamp(s, 0, g.scroll_max);
         invalidate_tabbar();
     }
 
@@ -2870,9 +3047,12 @@ struct BrowserApp::Impl {
     void tab_drag_motion(int mx, int my) {
         WinTab* t = find_tab_id(tab_drag.tab_id);
         if (!t) { tab_drag_reset(); return; }
+        tab_drag.last = POINT{mx, my};
         if (!tab_drag.active) {
             if (!tabdrag::exceeds_threshold(mx - tab_drag.press.x, my - tab_drag.press.y)) return;
             tab_drag.active = true;
+            tab_drag.orig_index = tab_index(t);
+            ensure_slide_timer();  // Escape and edge scrolling are checked on its ticks
         }
         RECT rc{};
         GetClientRect(tabbar, &rc);
@@ -2881,15 +3061,21 @@ struct BrowserApp::Impl {
         RECT mrc{};
         GetClientRect(hwnd, &mrc);
         const bool vertical = strip_vertical();
+        // Along the strip the pointer may overshoot the window a little and still rearrange (tabdrag::left_window).
         tab_drag.out = tabdrag::pulled_out(vertical ? mx : my, vertical ? rc.right : rc.bottom) ||
-                       tabdrag::outside_window(in_main.x, in_main.y, mrc.right, mrc.bottom);
+                       tabdrag::left_window(vertical ? in_main.y : in_main.x, vertical ? in_main.x : in_main.y,
+                                            vertical ? mrc.bottom : mrc.right, vertical ? mrc.right : mrc.bottom);
         std::vector<int> starts, sizes;
         tab_slots(starts, sizes);
         const int idx = tab_index(t);
         if (idx >= 0 && static_cast<size_t>(idx) < starts.size()) {
             const size_t cur_i = static_cast<size_t>(idx);
-            tab_drag.visual = tabdrag::clamp_start((vertical ? my : mx) - tab_drag.grab, starts.front(), starts.back() + sizes.back(), sizes[cur_i]);
-            if (!tab_drag.out) move_tab(cur_i, tabdrag::target_index_visual(starts, sizes, cur_i, tab_drag.visual));
+            if (!tab_rearrange_on()) tab_drag.visual = starts[cur_i];  // stays in place; only the pull-out works
+            else tab_drag.visual = tabdrag::clamp_start((vertical ? my : mx) - tab_drag.grab, starts.front(), starts.back() + sizes.back(), sizes[cur_i]);
+            if (!tab_drag.out && tab_rearrange_on()) {
+                const size_t target = tabdrag::target_index_visual(starts, sizes, cur_i, tab_drag.visual);
+                if (target != cur_i) move_tab_animated(cur_i, target);
+            }
         }
         invalidate_tabbar();
     }
@@ -2961,7 +3147,11 @@ struct BrowserApp::Impl {
     }
 
     // ==================== NATIVE DRAWING ====================
-    struct TabGeom { std::vector<RECT> tabs; std::vector<RECT> closes; RECT plus{0, 0, 0, 0}; bool vertical = false; };
+    // lo..hi: the stretch of a horizontal strip the tabs show in; scroll_max > 0 when they need more and scroll.
+    struct TabGeom {
+        std::vector<RECT> tabs; std::vector<RECT> closes; RECT plus{0, 0, 0, 0}; bool vertical = false;
+        int lo = 0, hi = 0, scroll_max = 0;
+    };
 
     // 0..1 eased progress of the tab growing in (1 when none is animating).
     double tab_anim_progress(const WinTab* t) const {
@@ -2985,6 +3175,42 @@ struct BrowserApp::Impl {
         for (const auto& b : sg.tabs) g.tabs.push_back(rc(b));
         for (const auto& b : sg.closes) g.closes.push_back(rc(b));
         g.plus = rc(sg.plus);
+        if (!vertical) {
+            // Tabs shrink with the window down to the "Smallest tab size" setting, then the strip scrolls. The active
+            // tab keeps room for its title and close button; a playing tab too small for its speaker gets a little more.
+            const bool has_plus = plus_at() != chrome::PlusAt::Toolbar;
+            const int plus_w = has_plus ? m.strip_h + m.gap : 0;
+            g.lo = m.pad + (plus_at() == chrome::PlusAt::Start ? plus_w : 0);
+            g.hi = std::max(g.lo, width - m.pad - (plus_at() == chrome::PlusAt::End ? plus_w : 0));
+            const int avail = g.hi - g.lo;
+            const int smallest = px(chrome::tab_min_width(config.tab_min_size, chrome::metrics(config.beta.get(beta::kDensity), tab_place())));
+            chrome::TabFit fit = chrome::tab_fit(tabs.size(), avail, m.gap, smallest, m.tab_max, px(120));
+            int speakers = 0, speaker_extra = 0;
+            for (const auto& t : tabs) if (t.get() != cur && (t->audible || is_muted(t.get()))) ++speakers;
+            if (speakers > 0 && fit.tab < px(72)) {
+                speaker_extra = px(22);
+                fit = chrome::tab_fit(tabs.size(), avail - speakers * speaker_extra, m.gap, smallest, m.tab_max, px(120));
+                if (fit.tab >= px(72)) speaker_extra = 0;
+            }
+            int x = g.lo;
+            for (size_t i = 0; i < tabs.size() && i < g.tabs.size(); ++i) {
+                const WinTab* t = tabs[i].get();
+                const bool speaker = t != cur && (t->audible || is_muted(t));
+                const int w = (t == cur ? fit.active : fit.tab) + (speaker ? speaker_extra : 0);
+                g.tabs[i] = RECT{x, 0, x + w, height};
+                g.closes[i] = RECT{x + w - close_w, 0, x + w, height};
+                x += w + m.gap;
+            }
+            const int content = tabs.empty() ? 0 : x - m.gap - g.lo;
+            g.scroll_max = std::max(0, content - avail);
+            const int s = std::clamp(strip_scroll, 0, g.scroll_max);
+            for (size_t i = 0; i < g.tabs.size(); ++i) { OffsetRect(&g.tabs[i], -s, 0); OffsetRect(&g.closes[i], -s, 0); }
+            if (plus_at() == chrome::PlusAt::End) {
+                // Right after the last tab while they all fit; pinned to the end once the strip scrolls.
+                const int pl = std::min(x - s, g.hi + m.gap);
+                g.plus = RECT{pl, 0, pl + m.strip_h, height};
+            }
+        }
         // A new tab grows from zero to its final size along the strip; later tabs and a + at the end shift with
         // it. Hit-testing and drag slots use this same geometry.
         for (size_t i = 0; i < tabs.size() && i < g.tabs.size(); ++i) {
@@ -3053,6 +3279,39 @@ struct BrowserApp::Impl {
         return std::min(px(lk.radius), h / 2);
     }
 
+    // Where a tab's pieces go (tab `r` already shifted to where it is drawn). Close button: always on the active tab;
+    // on the others per Settings ("hover" | "always" | "active"), and only on the active one once tabs are small.
+    // Too narrow for a few letters beside its buttons, a tab shows only its website icon, centred.
+    struct TabParts { RECT icon{}, speaker{}, close{}, text{}; bool show_close = false, show_speaker = false, show_title = true; };
+    TabParts tab_parts(const WinTab* t, const RECT& r, const RECT& close_rc, bool vertical, bool hovered) const {
+        TabParts p;
+        const bool active = t == cur;
+        const int len = vertical ? r.bottom - r.top : r.right - r.left;
+        const std::string& mode = config.tab_close_button;
+        const bool only_active = mode == "active" || (!vertical && len < px(112) && !active);
+        const bool may_close = active || !only_active;
+        p.show_close = active || (may_close && (mode == "always" || hovered));
+        p.show_speaker = t->audible || is_muted(t);
+        const int close_w = close_rc.right - close_rc.left;
+        const int buttons = (p.show_speaker ? px(24) : 0) + (may_close ? close_w : 0);
+        p.show_title = vertical || len - buttons >= px(active ? 72 : 68);
+        int right = r.right - px(4);
+        if (may_close) { p.close = close_rc; right = close_rc.left; }
+        if (!p.show_close) p.close = RECT{};
+        if (p.show_speaker) { p.speaker = RECT{right - px(24), r.top, right, r.bottom}; right -= px(24); }
+        const int is = px(16), cy = (r.top + r.bottom) / 2;
+        const bool icon = t->favicon && !t->internal_doc;
+        int left = r.left + px(12);
+        if (!p.show_title) {
+            // Centred in the room the buttons leave (the whole tab when there are none).
+            const int room_r = p.show_close || p.show_speaker ? right : r.right;
+            left = std::max<int>(r.left + px(4), (r.left + room_r - is) / 2);
+        }
+        if (icon) { p.icon = RECT{left, cy - is / 2, left + is, cy - is / 2 + is}; left += is + px(8); }
+        p.text = RECT{left, r.top, right, r.bottom};
+        return p;
+    }
+
     void paint_tabbar(HDC dc, const RECT& rc) {
         const chrome::Place place = tab_place();
         const chrome::TabLook lk = look();
@@ -3064,11 +3323,19 @@ struct BrowserApp::Impl {
         const COLORREF strip_bg = vertical ? col.panel : col.bar;
         const TabGeom g = tab_geom(rc.right - rc.left, rc.bottom - rc.top);
         const int inset = vertical ? px(2) : px(4);
-        // The dragged tab is drawn last, at the pointer; the others sit in their slots.
+        // Inactive tabs get their own fill and a contrasting border, so they stand out from the strip (tab_colors.hpp).
+        const ThemePalette pal = config.palette();
+        const tabcolors::TabColors tc = tabcolors::tab_colors(pal, vertical ? pal.panel : pal.bar);
+        const COLORREF tab_fill = hex_rgb(tc.fill, col.card), tab_hover = hex_rgb(tc.hover, col.card);
+        const COLORREF tab_line = hex_rgb(tc.line, col.border), tab_text = hex_rgb(tc.text, col.muted);
+        // The dragged tab is drawn last, at the pointer; the others sit in their slots (plus any rearranging slide).
         const int dragged = (tab_drag.active && find_tab_id(tab_drag.tab_id)) ? tab_index(find_tab_id(tab_drag.tab_id)) : -1;
+        const int saved = SaveDC(dc);
+        if (!vertical && g.hi > g.lo) IntersectClipRect(dc, g.lo, 0, g.hi, rc.bottom);  // a scrolled strip stops at the + button
         auto draw_tab = [&](size_t i, int d) {
             const bool active = tabs[i].get() == cur;
             const bool hov = hover_tab == static_cast<int>(i) && dragged < 0;
+            const COLORREF in_fill = hov ? tab_hover : tab_fill;
             RECT hit = g.tabs[i];
             OffsetRect(&hit, vertical ? 0 : d, vertical ? d : 0);
             // Growing in: colours fade from the strip colour (GDI has no alpha); text and close only once it fits.
@@ -3085,23 +3352,24 @@ struct BrowserApp::Impl {
             if (lk.mark == chrome::Mark::Folder && place == chrome::Place::Top) pill.bottom = hit.bottom;
             if (lk.mark == chrome::Mark::Folder && place == chrome::Place::Bottom) pill.top = hit.top;
             const int ph = pill.bottom - pill.top, rad = tab_radius(lk, ph);
-            COLORREF pill_bg = strip_bg, text = active ? fc.fg : fc.muted;
+            COLORREF pill_bg = strip_bg, text = active ? fc.fg : fade(tab_text);
+            auto inactive_box = [&](int radius) { pill_bg = fade(in_fill); round_box(dc, pill, radius, pill_bg, fade(tab_line), 1, strip_bg); };
             switch (lk.mark) {
                 case chrome::Mark::ShortLine:
-                    if (active || hov) { pill_bg = fc.card; round_box(dc, pill, rad, fc.card, active ? fc.border : fc.card, 1, strip_bg); }
+                    if (active) { pill_bg = fc.card; round_box(dc, pill, rad, fc.card, fc.border, 1, strip_bg); }
+                    else inactive_box(rad);
                     if (active) {
                         if (vertical) fill_rc(dc, RECT{pill.left, pill.top + px(8), pill.left + px(2), pill.bottom - px(8)}, fc.accent);
                         else fill_rc(dc, RECT{pill.left + px(12), pill.bottom - px(2), pill.right - px(12), pill.bottom}, fc.accent);
                     }
                     break;
                 case chrome::Mark::Underline:
-                    if (hov && !active) { pill_bg = fc.card; round_box(dc, pill, rad, fc.card, fc.card, 1, strip_bg); }
+                    if (!active) inactive_box(rad);
                     if (active) fill_rc(dc, RECT{pill.left, pill.bottom - px(2), pill.right, pill.bottom}, fc.accent);
                     break;
                 case chrome::Mark::Fill:
-                    pill_bg = active ? fc.accent : (hov ? fc.card : strip_bg);
-                    round_box(dc, pill, rad, pill_bg, active ? fc.accent : fc.border, 1, strip_bg);
-                    if (active) text = fc.accent_fg;
+                    if (active) { pill_bg = fc.accent; round_box(dc, pill, rad, pill_bg, fc.accent, 1, strip_bg); text = fc.accent_fg; }
+                    else inactive_box(rad);
                     break;
                 case chrome::Mark::Folder: {
                     // Rounded on the side away from the page; the active tab takes the toolbar colour and joins it.
@@ -3126,44 +3394,63 @@ struct BrowserApp::Impl {
                         fill_rc(dc, RECT{pill.right - 1, pill.top, pill.right, pill.bottom}, fc.accent);
                         fill_rc(dc, RECT{pill.left, pill.top, pill.right, pill.top + 1}, fc.accent);
                         text = fc.accent;
-                    } else if (hov) {
-                        pill_bg = fc.card;
-                        fill_rc(dc, pill, fc.card);
+                    } else {
+                        inactive_box(0);
                     }
                     break;
                 case chrome::Mark::SideBar:
-                    if (active || hov) { pill_bg = fc.card; fill_rc(dc, pill, fc.card); }
+                    if (active) { pill_bg = fc.card; fill_rc(dc, pill, fc.card); }
+                    else inactive_box(0);
                     if (active) fill_rc(dc, RECT{pill.left, pill.top, pill.left + px(3), pill.bottom}, fc.accent);
                     break;
             }
             if (!roomy) return;
-            int text_left = pill.left + px(12);
-            const bool tor_dot = config.tor_whole_browser || tabs[i]->tor;
-            if (tor_dot || tabs[i]->isolated) {  // 6px status dot, same rule as Linux: Tor first, else isolated
-                const int dd = px(6), cy = (pill.top + pill.bottom) / 2;
-                round_box(dc, RECT{text_left, cy - dd / 2, text_left + dd, cy - dd / 2 + dd}, dd / 2, tor_dot ? col.tor : col.info, tor_dot ? col.tor : col.info, 1, pill_bg);
-                text_left += dd + px(8);
-            }
             RECT c = g.closes[i];
             OffsetRect(&c, vertical ? 0 : d, vertical ? d : 0);
-            const bool hc = (hover_tab == static_cast<int>(i) && hover_close && dragged < 0);
+            const WinTab* tab = tabs[i].get();
+            TabParts parts = tab_parts(tab, pill, c, vertical, hover_tab == static_cast<int>(i));
+            int text_left = parts.text.left;
+            const bool tor_dot = config.tor_whole_browser || tab->tor;
+            if ((tor_dot || tab->isolated) && parts.show_title) {  // 6px status dot, same rule as Linux: Tor first, else isolated
+                const int dd = px(6), cy = (pill.top + pill.bottom) / 2, dl = pill.left + px(12);
+                round_box(dc, RECT{dl, cy - dd / 2, dl + dd, cy - dd / 2 + dd}, dd / 2, tor_dot ? col.tor : col.info, tor_dot ? col.tor : col.info, 1, pill_bg);
+                const int shift = dd + px(8);
+                if (parts.icon.right > parts.icon.left) OffsetRect(&parts.icon, shift, 0);
+                text_left += shift;
+            }
+            if (parts.icon.right > parts.icon.left)
+                DrawIconEx(dc, parts.icon.left, parts.icon.top, tab->favicon, parts.icon.right - parts.icon.left,
+                           parts.icon.bottom - parts.icon.top, 0, nullptr, DI_NORMAL);
             const int cd = px(24);
-            const RECT chip{(c.left + c.right - cd) / 2, (c.top + c.bottom - cd) / 2, (c.left + c.right + cd) / 2, (c.top + c.bottom + cd) / 2};
-            if (hc) round_box(dc, chip, ctl_radius(cd), col.border, col.border, 1, pill_bg);
-            draw_glyph(dc, L"\xE8BB", L"\x00D7", c, hc ? fade(col.fg) : text);
-            std::string label = tabs[i]->title.empty() ? tabs[i]->url : tabs[i]->title;
+            auto chip_of = [cd](const RECT& b) {
+                return RECT{(b.left + b.right - cd) / 2, (b.top + b.bottom - cd) / 2, (b.left + b.right + cd) / 2, (b.top + b.bottom + cd) / 2};
+            };
+            if (parts.show_speaker) {
+                const bool hs = hover_tab == static_cast<int>(i) && hover_speaker && dragged < 0;
+                if (hs) round_box(dc, chip_of(parts.speaker), ctl_radius(cd), col.border, col.border, 1, pill_bg);
+                const bool muted = is_muted(tab);
+                draw_glyph(dc, muted ? L"\xE74F" : L"\xE767", muted ? L"\x00D7" : L"\x266A", parts.speaker, hs ? fade(col.fg) : text);
+            }
+            if (parts.show_close) {
+                const bool hc = hover_tab == static_cast<int>(i) && hover_close && dragged < 0;
+                if (hc) round_box(dc, chip_of(parts.close), ctl_radius(cd), col.border, col.border, 1, pill_bg);
+                draw_glyph(dc, L"\xE8BB", L"\x00D7", parts.close, hc ? fade(col.fg) : text);
+            }
+            if (!parts.show_title) return;
+            std::string label = tab->title.empty() ? tab->url : tab->title;
             if (lk.mono_caps) for (char& ch : label) if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 32);
-            RECT tr{text_left, pill.top, c.left, pill.bottom};
+            RECT tr{text_left, pill.top, parts.text.right, pill.bottom};
             if (tr.right - tr.left > px(16))
                 draw_text_rc(dc, to_wide(label), tr, text, lk.mono_caps ? mono_font : active ? tab_font_active : tab_font,
                              DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         };
         for (size_t i = 0; i < tabs.size(); ++i)
-            if (static_cast<int>(i) != dragged) draw_tab(i, 0);
+            if (static_cast<int>(i) != dragged) draw_tab(i, static_cast<int>(std::lround(tab_slide_offset(tabs[i].get()))));
         if (dragged >= 0 && static_cast<size_t>(dragged) < g.tabs.size()) {
             const RECT& dr = g.tabs[static_cast<size_t>(dragged)];
             draw_tab(static_cast<size_t>(dragged), static_cast<int>(std::lround(tab_drag.visual)) - (vertical ? dr.top : dr.left));
         }
+        RestoreDC(dc, saved);
         if (g.plus.right > g.plus.left) {
             const bool hp = hover_plus;
             const RECT pb{g.plus.left, g.plus.top + inset, g.plus.right, g.plus.bottom - inset};
@@ -3178,7 +3465,7 @@ struct BrowserApp::Impl {
         }
     }
 
-    struct TabHit { int tab = -1; bool close = false; bool plus = false; };
+    struct TabHit { int tab = -1; bool close = false; bool speaker = false; bool plus = false; };
 
     TabHit hit_test(int mx, int my) const {
         TabHit h;
@@ -3186,14 +3473,18 @@ struct BrowserApp::Impl {
         GetClientRect(tabbar, &rc);
         const TabGeom g = tab_geom(rc.right, rc.bottom);
         POINT p{mx, my};
+        h.plus = PtInRect(&g.plus, p) != 0;
+        if (h.plus) return h;
+        if (!g.vertical && g.hi > g.lo && (mx < g.lo || mx >= g.hi)) return h;  // scrolled-away part of the strip
         for (size_t i = 0; i < g.tabs.size(); ++i) {
             if (PtInRect(&g.tabs[i], p)) {
                 h.tab = static_cast<int>(i);
-                h.close = PtInRect(&g.closes[i], p) != 0;
+                const TabParts parts = tab_parts(tabs[i].get(), g.tabs[i], g.closes[i], g.vertical, true);
+                h.close = parts.show_close && PtInRect(&parts.close, p) != 0;
+                h.speaker = parts.show_speaker && PtInRect(&parts.speaker, p) != 0;
                 return h;
             }
         }
-        h.plus = PtInRect(&g.plus, p) != 0;
         return h;
     }
 
@@ -3379,7 +3670,21 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
         case WM_ERASEBKGND: return 1;
         case WM_TIMER:
             if (wp == kTabAnimTimer) { impl->tab_anim_step(); return 0; }
+            if (wp == kTabSlideTimer) { impl->tab_slide_step(); return 0; }
             return DefWindowProcW(h, msg, wp, lp);
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL: {
+            // The wheel scrolls a horizontal strip that has more tabs than room.
+            RECT rc{};
+            GetClientRect(h, &rc);
+            const auto g = impl->tab_geom(rc.right, rc.bottom);
+            if (g.vertical || g.scroll_max <= 0) return DefWindowProcW(h, msg, wp, lp);
+            const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            const int step = impl->px(48) * delta / WHEEL_DELTA;
+            impl->strip_scroll = std::clamp(impl->strip_scroll + (msg == WM_MOUSEHWHEEL ? step : -step), 0, g.scroll_max);
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC dc = BeginPaint(h, &ps);
@@ -3409,15 +3714,15 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
                 TrackMouseEvent(&tme);
                 impl->tab_tracking = true;
             }
-            if (hit.tab != impl->hover_tab || hit.close != impl->hover_close || hit.plus != impl->hover_plus) {
-                impl->hover_tab = hit.tab; impl->hover_close = hit.close; impl->hover_plus = hit.plus;
+            if (hit.tab != impl->hover_tab || hit.close != impl->hover_close || hit.speaker != impl->hover_speaker || hit.plus != impl->hover_plus) {
+                impl->hover_tab = hit.tab; impl->hover_close = hit.close; impl->hover_speaker = hit.speaker; impl->hover_plus = hit.plus;
                 InvalidateRect(h, nullptr, FALSE);
             }
             return 0;
         }
         case WM_MOUSELEAVE:
             impl->tab_tracking = false;
-            impl->hover_tab = -1; impl->hover_close = false; impl->hover_plus = false;
+            impl->hover_tab = -1; impl->hover_close = false; impl->hover_speaker = false; impl->hover_plus = false;
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         case WM_LBUTTONDOWN: {
@@ -3425,6 +3730,7 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
             if (hit.tab >= 0) {
                 WinTab* t = impl->tabs[static_cast<size_t>(hit.tab)].get();
                 if (hit.close) { impl->close_tab(t); return 0; }
+                if (hit.speaker) { impl->toggle_mute_tab(t); return 0; }
                 impl->select_tab(t);
                 // The press may become a drag (reorder / pull out); select_tab moved the focus, capture follows the mouse.
                 RECT rc{};
@@ -3452,6 +3758,8 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
                 POINT at{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 ClientToScreen(h, &at);
                 if (WinTab* t = impl->find_tab_id(d.tab_id)) impl->tab_drop_outside(t, at);
+            } else if (d.active) {
+                if (WinTab* t = impl->find_tab_id(d.tab_id)) impl->settle_dragged(t, d.visual);  // eases into its slot
             }
             return 0;
         }
@@ -3851,7 +4159,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             port::save_open_tabs(impl->config, urls, UserConfig::data_root_dir());
         }
             *impl->alive = false;
-            if (impl->tabbar) KillTimer(impl->tabbar, kTabAnimTimer);
+            if (impl->tabbar) { KillTimer(impl->tabbar, kTabAnimTimer); KillTimer(impl->tabbar, kTabSlideTimer); }
             if (impl->suggest_wnd) KillTimer(impl->suggest_wnd, kSuggestAnimTimer);
             impl->anim_tab_id = 0; impl->suggest_anim_start = 0;
             if (impl->local_chatd) impl->local_chatd->stop(true);
