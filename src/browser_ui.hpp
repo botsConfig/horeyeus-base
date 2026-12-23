@@ -189,7 +189,7 @@ public:
 private:
     void arrange_toolbar(const std::string& toolbar, const std::string& tab_position, const std::string& newtab_button);
     void reload_beta_pages(bool theme_changed);
-    void reload_reskin_pages();
+    void reload_reskin_pages(const BrowserTab* skip = nullptr);  // skip: the page that asked (it redraws itself)
     int tab_label_chars() const;
     void build_window();
     void update_tab_styles();

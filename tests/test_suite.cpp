@@ -386,6 +386,83 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::corners::page_css("angle-l").find(".searchpill,.home-cards") != std::string::npos,
               "Angled corners do not clip the search box and its suggestions");
 
+        // ==================== MORE CUSTOMIZATION SETTINGS ====================
+        // Layout mix for everyone, start page, text and motion, startup and tabs (config.hpp, port_common.hpp).
+        {
+            set_dev("0");
+            horeyeus::UserConfig d;
+            CHECK(!d.restore_tabs && d.new_tab_page == "home" && d.page_animations && d.page_text_size == 100 && d.page_font == "default" &&
+                      d.home_show_greeting && d.home_show_sites && d.home_background.empty() && d.download_dir.empty() &&
+                      d.new_tab_url() == "horeyeus://home/",
+                  "New settings keep today's behaviour by default");
+            CHECK(!d.hardware_acceleration && !d.vim_mode_enabled && !d.strip_tracking_params && !d.auto_fullscreen_videos,
+                  "Protected defaults stay off");
+            horeyeus::keybinds::Keymap km;
+            horeyeus::site_modes::Rules sr;
+            const std::string root = (tmp_root / "horeyeus-settings-test").string();
+            fs::remove_all(root, ec);
+            fs::create_directories(root, ec);
+            namespace port = horeyeus::port;
+            horeyeus::UserConfig c;
+            auto run = [&](const std::string& m) { return port::apply_setting(m, c, km, sr, root); };
+            port::SettingResult r = run("cfg_beta:tab_position=left");
+            CHECK(r.handled && r.layout_changed && c.beta.preset == "custom" && c.beta.active() && c.beta.get(beta::kTabPosition) == "left",
+                  "Anyone can mix a layout; the window lays itself out again");
+            CHECK(!run("cfg_beta:tab_position=diagonal").layout_changed && c.beta.get(beta::kTabPosition) == "left", "Bad layout values are refused");
+            CHECK(run("cfg_home_show:sites:0").pages_changed && !c.home_show_sites && run("cfg_home_show:sites:1").handled && c.home_show_sites,
+                  "Start page blocks switch on and off");
+            run("cfg_home_bg:#123abc");
+            CHECK(c.home_background == "#123ABC", "Start page colour saved as #RRGGBB");
+            run("cfg_home_bg:red;}body{x");
+            CHECK(c.home_background.empty(), "A colour that is not #RRGGBB is not stored");
+            CHECK(!run("cfg_home_bg_image:data:image/svg+xml;base64,PHN2Zz4=").pages_changed && !c.home_background_image,
+                  "SVG and other non-picture data are refused as background");
+            CHECK(!horeyeus::UserConfig::valid_background_image("data:image/png;base64,AA\"),url(x)") &&
+                      horeyeus::UserConfig::valid_background_image("data:image/png;base64,iVBORw0KGgo="),
+                  "Background picture must be plain base64");
+            run("cfg_page_font:serif"); run("cfg_text_size:125"); run("cfg_motion:0");
+            const std::string css = horeyeus::page_text_css(c);
+            CHECK(css.find("Georgia") != std::string::npos && css.find("zoom:125%") != std::string::npos && css.find("animation:none") != std::string::npos,
+                  "Font, text size and motion reach the built-in pages");
+            run("cfg_text_size:999");
+            CHECK(c.page_text_size == 150 && horeyeus::page_text_css(horeyeus::UserConfig()).empty(), "Text size is clamped; defaults add no style");
+            run("cfg_newtab:blank");
+            CHECK(c.new_tab_url() == "about:blank", "New tabs can open a blank page");
+            for (const std::string& bad : {"http://example.com/?q=%s", "https://example.com/search", "https://%s.example.com/",
+                                           "https://example.com/?q=%s&r=%s", "https://example.com/?q=%s\"><script>", "javascript:%s"})
+                CHECK(!horeyeus::UserConfig::valid_custom_search_url(bad), "Unsafe custom search refused: " + bad);
+            r = run("cfg_search_custom:https://search.example.org/find?q=%s");
+            CHECK(c.search_engine == "custom" && c.search_url_for("a%20b") == "https://search.example.org/find?q=a%20b",
+                  "Custom search address is used for searches");
+            CHECK(!run("cfg_download_dir:/no/such/folder/xyz").toast.empty() && c.download_dir.empty(), "Missing download folder is refused");
+            run("cfg_download_dir:" + root);
+            CHECK(c.download_dir == root && c.download_folder("/fallback") == fs::path(root), "Download folder is used while it exists");
+            horeyeus::UserConfig rt;
+            rt.import_config_text(c.export_config_text());
+            CHECK(rt.page_font == "serif" && rt.page_text_size == 150 && !rt.page_animations && rt.new_tab_page == "blank" &&
+                      rt.custom_search_url == c.custom_search_url && rt.download_dir == root && rt.home_background.empty() &&
+                      rt.beta.preset == "custom" && rt.beta.get(beta::kTabPosition) == "left",
+                  "New settings survive export and import");
+            // Reopen last tabs: off by default, never Tor-wide, only safe addresses.
+            port::save_open_tabs(c, {"https://example.org/"}, root);
+            CHECK(!fs::exists(port::open_tabs_path(root)) && port::load_open_tabs(c, root).empty(), "Nothing is kept while the setting is off");
+            run("cfg_restore_tabs:1");
+            port::save_open_tabs(c, {"https://example.org/a", "javascript:alert(1)", "file:///etc/passwd", "horeyeus://act/?t=x", "horeyeus://notes/"}, root);
+            const auto back = port::load_open_tabs(c, root);
+            CHECK(back.size() == 2 && back[0] == "https://example.org/a" && back[1] == "horeyeus://notes/", "Only websites and built-in pages reopen");
+            c.tor_whole_browser = true;
+            CHECK(port::load_open_tabs(c, root).empty(), "Nothing reopens while Tor covers the whole browser");
+            c.tor_whole_browser = false;
+            run("cfg_restore_tabs:0");
+            CHECK(!fs::exists(port::open_tabs_path(root)), "Switching it off forgets the saved tabs");
+            const std::string settings = horeyeus::build_settings_page_html(c, horeyeus::ExtensionsManager(), "appearance");
+            for (const char* want : {"id=\"layout\"", "id=\"start-page\"", "id=\"text-motion\"", "data-post=\"cfg_newtab\"",
+                                     "cfg_restore_tabs", "cfg_search_custom:", "cfg_download_dir:", "cfg_home_bg_image:", "function choose("})
+                CHECK(settings.find(want) != std::string::npos, std::string("Settings page has the control: ") + want);
+            fs::remove_all(root, ec);
+            set_dev("1");
+        }
+
         // ==================== WINDOW LAYOUT RULES ====================
         // Toolbar order, tab look and strip geometry every port follows (chrome_layout.hpp).
         {

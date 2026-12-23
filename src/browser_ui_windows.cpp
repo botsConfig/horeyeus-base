@@ -1722,7 +1722,7 @@ struct BrowserApp::Impl {
         op->get_Uri(&uri);
         args->get_ResultFilePath(&path);
         const std::string suggested = path ? to_utf8(path) : "";
-        const std::filesystem::path dest = port::unique_download_path(platform::downloads_dir(), suggested.substr(suggested.find_last_of("\\/") + 1));
+        const std::filesystem::path dest = port::unique_download_path(config.download_folder(platform::downloads_dir()), suggested.substr(suggested.find_last_of("\\/") + 1));
         DownloadItemInfo item;
         item.id = next_download_id++;
         item.url = uri ? to_utf8(uri) : "";
@@ -1858,7 +1858,7 @@ struct BrowserApp::Impl {
 
     void run_action(const std::string& id) {
         if (id == "tab_switcher") show_tab_switcher();
-        else if (id == "new_tab") open_tab("horeyeus://home/", true);
+        else if (id == "new_tab") open_tab(config.new_tab_url(), true);
         else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true);
         else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
         else if (id == "reopen_tab") reopen_closed_tab();
@@ -1969,7 +1969,12 @@ struct BrowserApp::Impl {
         if(trusted && !page_messages::data_command(msg).empty()) {execute_command(page_messages::data_command(msg));return;}
         if(trusted) {
             const port::SettingResult set=port::apply_setting(msg,config,keymap,site_rules,UserConfig::data_root_dir());
-            if(set.handled) {navigate_tab(tab,tab->url);if(!set.toast.empty())set_toast(set.toast);return;}
+            if(set.handled) {
+                if(set.layout_changed) sync_theme_to_webview();  // Settings -> Layout: rebuilds chrome and lays the window out
+                navigate_tab(tab,tab->url);
+                if(!set.toast.empty())set_toast(set.toast);
+                return;
+            }
             if(msg.rfind("api_call:",0)==0) {answer_api_call(tab,msg.substr(9));return;}
             if(msg.rfind("ext_action:",0)==0) {run_extension_action(msg.substr(11));return;}
             if(msg.rfind("dl_cancel:",0)==0) {cancel_download(msg.substr(10));return;}
@@ -2417,7 +2422,10 @@ struct BrowserApp::Impl {
                     if (FAILED(hr) || !created_env) { engine_failed(FAILED(hr) ? hr : E_FAIL); return S_OK; }
                     env = created_env;
                     // First run (fresh install, or first launch after updating from a build without reskins).
+                    const std::vector<std::string> reopen = initial_url.empty() ? port::load_open_tabs(config, UserConfig::data_root_dir())
+                                                                                : std::vector<std::string>{};
                     if(!config.beta.prompted) open_tab("horeyeus://reskins/", true);
+                    else if(!reopen.empty()) { for (size_t i = 0; i < reopen.size(); ++i) open_tab(reopen[i], i == 0); }  // Reopen last tabs
                     else open_tab(initial_url.empty() ? config.homepage : initial_url, true);
                     return S_OK;
                 }).Get());
@@ -2957,7 +2965,7 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
                 impl->tab_drag.visual = g.vertical ? tr.top : tr.left;
                 SetCapture(h);
             } else if (hit.plus) {
-                impl->open_tab("horeyeus://home/", true);
+                impl->open_tab(impl->config.new_tab_url(), true);
             }
             return 0;
         }
@@ -3129,7 +3137,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdDl) impl->navigate("horeyeus://downloads/");
             else if (id == kIdShare) { copy_text_win32(hwnd, impl->cur_url()); impl->set_toast("Link copied: " + impl->cur_url()); }
             else if (id == kIdTheme) impl->navigate("horeyeus://settings/");
-            else if (id == kIdNewTabBtn) impl->open_tab("horeyeus://home/", true);
+            else if (id == kIdNewTabBtn) impl->open_tab(impl->config.new_tab_url(), true);
             else if (id == kIdMenu) {
                 if (impl->menu_wnd && IsWindowVisible(impl->menu_wnd)) impl->hide_menu();
                 else if (GetTickCount64() - impl->menu_closed_at > 250) impl->show_menu();
@@ -3221,7 +3229,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             if (m && *impl->alive) impl->go_udp_line(*m);
             return 0;
         }
-        case WM_DESTROY:
+        case WM_DESTROY: {
+            std::vector<std::string> urls;  // never Tor, isolated or goudp:// app tabs
+            for (const auto& tb : impl->tabs) if (!tb->isolated && !tb->tor && !tb->goudp_view) urls.push_back(tb->url);
+            port::save_open_tabs(impl->config, urls, UserConfig::data_root_dir());
+        }
             *impl->alive = false;
             if (impl->local_chatd) impl->local_chatd->stop(true);
             for (auto& tb : impl->tabs) {

@@ -26,8 +26,44 @@ namespace horeyeus::port {
 // ==================== SETTINGS MESSAGES ====================
 struct SettingResult {
     bool handled = false;
-    std::string toast;  // "" = nothing to say
+    std::string toast;           // "" = nothing to say
+    bool layout_changed = false; // tab placement, toolbar or tab look changed: lay the window out again
+    bool pages_changed = false;  // built-in pages look different now: reload the open ones
 };
+
+// ==================== REOPEN LAST TABS ====================
+// Addresses worth reopening: websites and built-in pages, nothing that runs code or holds secrets in the address.
+inline bool reopenable_url(const std::string& u) {
+    if (u.size() > 4096 || u.find_first_of("\r\n") != std::string::npos) return false;
+    if (u.rfind("horeyeus://act/", 0) == 0) return false;
+    return u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("horeyeus://", 0) == 0;
+}
+inline std::string open_tabs_path(const std::string& data_root) {
+    return (std::filesystem::path(data_root) / "open-tabs.txt").string();
+}
+// Saves the addresses (callers leave out Tor and isolated tabs). Off, or nothing to keep: the file goes away.
+inline void save_open_tabs(const UserConfig& cfg, const std::vector<std::string>& urls, const std::string& data_root) {
+    std::error_code ec;
+    const std::string path = open_tabs_path(data_root);
+    std::vector<std::string> keep;
+    if (cfg.restore_tabs && !cfg.tor_whole_browser)
+        for (const auto& u : urls) if (reopenable_url(u) && keep.size() < 100) keep.push_back(u);
+    if (keep.empty()) { std::filesystem::remove(path, ec); return; }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    for (const auto& u : keep) out << u << "\n";
+}
+// Addresses to open at startup ("" list = start normally). Read once: the file is kept until the next save.
+inline std::vector<std::string> load_open_tabs(const UserConfig& cfg, const std::string& data_root) {
+    std::vector<std::string> out;
+    if (!cfg.restore_tabs || cfg.tor_whole_browser) return out;
+    std::ifstream in(open_tabs_path(data_root), std::ios::binary);
+    std::string line;
+    while (std::getline(in, line) && out.size() < 100) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (reopenable_url(line)) out.push_back(line);
+    }
+    return out;
+}
 
 inline std::string trimmed(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
@@ -59,6 +95,86 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
     } else if (is("site_ask:")) {
         rules.ask = msg.substr(9) != "0";
         rules.save(data_root);
+    } else if (is("cfg_beta:")) {
+        // Layout controls (Settings -> Appearance -> Layout): any mix, for everyone.
+        const std::string kv = msg.substr(9);
+        const size_t eq = kv.find('=');
+        if (eq == std::string::npos || !cfg.beta.set(kv.substr(0, eq), kv.substr(eq + 1))) { r.toast = "Unknown layout option."; return r; }
+        cfg.save();
+        r.layout_changed = r.pages_changed = true;
+        r.toast = "Layout changed";
+    } else if (is("cfg_home_show:")) {
+        const std::string kv = msg.substr(14);  // "greeting:1" (switch) or "greeting=1"
+        const bool on = kv.size() > 2 && kv.back() == '1';
+        const std::string what = kv.substr(0, kv.find_first_of("=:"));
+        bool* f = what == "greeting" ? &cfg.home_show_greeting : what == "sites" ? &cfg.home_show_sites
+                : what == "tools" ? &cfg.home_show_tools : what == "driftline" ? &cfg.home_show_driftline : nullptr;
+        if (!f) return r;
+        *f = on;
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_bg:")) {
+        const std::string v = msg.substr(12);
+        cfg.home_background = v.empty() ? "" : UserConfig::sanitize_hex_color(v, "");
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_bg_image:")) {
+        const std::string v = msg.substr(18);
+        std::error_code ec;
+        if (v.empty()) {
+            std::filesystem::remove(UserConfig::home_background_path(), ec);
+            cfg.home_background_image = false;
+            r.toast = "Start page picture removed";
+        } else if (UserConfig::valid_background_image(v)) {
+            std::ofstream out(UserConfig::home_background_path(), std::ios::binary | std::ios::trunc);
+            out << v;
+            cfg.home_background_image = static_cast<bool>(out);
+            r.toast = cfg.home_background_image ? "Start page picture saved" : "Could not save the picture";
+        } else {
+            r.toast = "Not saved: use a PNG, JPEG, WebP or GIF picture under 2 MB";
+            return r;
+        }
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_page_font:")) {
+        const std::string v = msg.substr(14);
+        cfg.page_font = (v == "system" || v == "serif" || v == "mono" || v == "rounded") ? v : "default";
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_text_size:")) {
+        try { cfg.page_text_size = std::clamp(std::stoi(msg.substr(14)), 80, 150); } catch (...) { return r; }
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_motion:")) {
+        cfg.page_animations = msg.substr(11) == "1";
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_restore_tabs:")) {
+        cfg.restore_tabs = msg.substr(17) == "1";
+        cfg.save();
+        if (!cfg.restore_tabs) save_open_tabs(cfg, {}, data_root);  // forget the saved list
+        r.toast = cfg.restore_tabs ? "Tabs will reopen next time (never Tor or isolated tabs)" : "Tabs will not reopen";
+    } else if (is("cfg_newtab:")) {
+        const std::string v = msg.substr(11);
+        cfg.new_tab_page = (v == "blank" || v == "homepage") ? v : "home";
+        cfg.save();
+    } else if (is("cfg_search_custom:")) {
+        const std::string u = trimmed(msg.substr(18));
+        if (!UserConfig::valid_custom_search_url(u)) {
+            r.toast = "Not saved: the address must start with https:// and hold %s once, where the words go";
+            return r;
+        }
+        cfg.custom_search_url = u;
+        cfg.search_engine = "custom";
+        cfg.save();
+        r.toast = "Custom search saved and selected";
+        r.pages_changed = true;
+    } else if (is("cfg_download_dir:")) {
+        const std::string d = trimmed(msg.substr(17));
+        if (!d.empty() && !UserConfig::valid_download_dir(d)) { r.toast = "Not saved: that folder does not exist"; return r; }
+        cfg.download_dir = d;
+        cfg.save();
+        r.toast = d.empty() ? "Downloads go to the Downloads folder" : "Downloads go to " + d;
     } else if (is("cfg_store_url:") || is("cfg_forum_url:")) {
         const std::string u = trimmed(msg.substr(14));
         if (u.empty() || u.find_first_of("\r\n") != std::string::npos) return r;
