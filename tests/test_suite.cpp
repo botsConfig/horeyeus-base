@@ -20,6 +20,7 @@
 #include "../src/passkeys_openssl.hpp"
 #endif
 #include "../src/privacy_manager.hpp"
+#include "../src/reading_list.hpp"
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
 #include "../src/corner_style.hpp"
@@ -28,8 +29,10 @@
 #include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
 #include "../src/page_messages.hpp"
+#include "../src/favicon_cache.hpp"
 #include "../src/port_common.hpp"
 #include "../src/community_pages.hpp"
+#include "../src/command_palette.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/ai_panel.hpp"
 #include "../src/site_modes.hpp"
@@ -484,6 +487,32 @@ int main(int argc, char** argv) {
                 run("cfg_home_bg_image:");
                 CHECK(!c.home_background_image, "The background picture can be removed");
             }
+            // Start page artwork: a scene name from the list, drawn for the light or dark theme.
+            run("cfg_home_art:orbit");
+            CHECK(c.home_art == "orbit", "A start page scene is stored");
+            run("cfg_home_art:../x");
+            CHECK(c.home_art == "orbit", "A scene name outside the list is not stored");
+            {
+                horeyeus::UserConfig dark = c, light = c;
+                dark.set_theme_by_name("obsidian");
+                light.set_theme_by_name("light");
+                const std::string dark_css = horeyeus::home_background_css(dark);
+                const std::string light_css = horeyeus::home_background_css(light);
+                CHECK(dark_css.find("data:image/svg+xml") != std::string::npos && light_css.find("data:image/svg+xml") != std::string::npos &&
+                          dark_css != light_css,
+                      "The start page scene is drawn for the current light or dark theme");
+            }
+            run("cfg_home_art:sunrise");
+            run("cfg_home_bg_image:data:image/png;base64,iVBORw0KGgo=");
+            CHECK(c.home_art.empty(), "Saving a start page picture clears the scene artwork");
+            run("cfg_home_bg_image:");
+            run("cfg_home_art:sunrise");
+            run("cfg_home_art:");
+            CHECK(c.home_art.empty(), "An empty start page artwork value clears the scene");
+            for (const char* name : {"mascot/welcome", "mascot/listening", "badge/sun", "badge/star", "drift/chat", "drift/welcome", "deco/sparkle",
+                                     "empty/messages", "error/disconnected", "privacy/identity", "welcome/protect"})
+                CHECK(!horeyeus::art::img(name, false, 64, 64).empty(), std::string("Artwork resolves: ") + name);
+            CHECK(!horeyeus::art::icon("archive").empty() && !horeyeus::art::icon("storage").empty(), "Inline icons resolve");
             run("cfg_page_font:serif"); run("cfg_text_size:125"); run("cfg_motion:0");
             const std::string css = horeyeus::page_text_css(c);
             CHECK(css.find("Georgia") != std::string::npos && css.find("zoom:125%") != std::string::npos && css.find("animation:none") != std::string::npos,
@@ -514,6 +543,22 @@ int main(int argc, char** argv) {
             port::save_open_tabs(c, {"https://example.org/a", "javascript:alert(1)", "file:///etc/passwd", "horeyeus://act/?t=x", "horeyeus://notes/"}, root);
             const auto back = port::load_open_tabs(c, root);
             CHECK(back.size() == 2 && back[0] == "https://example.org/a" && back[1] == "horeyeus://notes/", "Only websites and built-in pages reopen");
+            // Pinned tabs: written as "pin <address>", loaded first; a file without any pin line (older builds) loads unchanged.
+            const std::vector<port::SavedTab> to_save = {{"https://a.example/", false}, {"https://b.example/", true},
+                                                         {"https://c.example/", false}, {"https://d.example/", true}};
+            port::save_open_session(c, to_save, root);
+            const auto sess = port::load_open_session(c, root);
+            CHECK(sess.size() == 4 && sess[0].url == "https://b.example/" && sess[0].pinned && sess[1].url == "https://d.example/" &&
+                      sess[1].pinned && sess[2].url == "https://a.example/" && !sess[2].pinned && !sess[3].pinned,
+                  "Pinned tabs are saved with a flag and come back first");
+            CHECK(port::load_open_tabs(c, root).size() == 4, "The plain address list still lists every tab");
+            {
+                std::ofstream old_file(port::open_tabs_path(root), std::ios::binary | std::ios::trunc);
+                old_file << "https://old.example/1\nhttps://old.example/2\n";
+            }
+            const auto legacy = port::load_open_session(c, root);
+            CHECK(legacy.size() == 2 && !legacy[0].pinned && !legacy[1].pinned && legacy[1].url == "https://old.example/2",
+                  "A session file from before pinned tabs loads with no pinned tab");
             c.tor_whole_browser = true;
             CHECK(port::load_open_tabs(c, root).empty(), "Nothing reopens while Tor covers the whole browser");
             CHECK(port::opens_page({"https://a.example/", "horeyeus://ai/"}, "horeyeus://ai") &&
@@ -538,6 +583,18 @@ int main(int argc, char** argv) {
             CHECK(un.find("Not available on this system yet") != std::string::npos && un.find("Pass<words>") == std::string::npos &&
                       un.find("Why &amp; how") != std::string::npos && un.find("--accent") != std::string::npos,
                   "Missing features get a page on the shared design, text escaped");
+            const std::string le = horeyeus::build_load_error_page_html(uc, "https://a.example/?<x>", "Error resolving host");
+            CHECK(le.find("could not be found") != std::string::npos && le.find("&lt;x&gt;") != std::string::npos &&
+                      le.find("<x>") == std::string::npos,
+                  "Load error page picks the not-found artwork and escapes the URL");
+            const std::string le_js = horeyeus::build_load_error_page_html(uc, "javascript:alert(1)", "Error resolving host");
+            CHECK(le_js.find("Try again") == std::string::npos, "Load error page has no retry link for javascript: URLs");
+            const std::string le_missing = horeyeus::build_load_error_page_html(uc, "https://a.example/missing", "no such prowseir page");
+            CHECK(le_missing.find("There is no such page") != std::string::npos && le_missing.find("Try again") == std::string::npos,
+                  "Missing Prowseir page shows its heading and no retry link");
+            const std::string le_refused = horeyeus::build_load_error_page_html(uc, "https://a.example/", "Connection refused");
+            CHECK(le_refused.find("The site refused the connection") != std::string::npos,
+                  "Connection refused reason gives the refused-connection heading");
             const std::string tb = horeyeus::build_tor_blocked_page_html(uc);
             CHECK(tb.find("post('tor_retry')") != std::string::npos && tb.find("post('tor_direct')") != std::string::npos &&
                       tb.find("@internal:tok123:") != std::string::npos && tb.find("--accent") != std::string::npos,
@@ -600,6 +657,37 @@ int main(int argc, char** argv) {
             CHECK(full.tab == 36 && full.active == 96, "Tabs stop at the smallest size");
             CHECK(ch::tab_fit(0, 1000, 2, 36, 220, 96).tab == 220 && ch::tab_fit(1, 10, 2, 36, 220, 96).active == 96,
                   "No tabs and a tiny strip are safe");
+            // Pinned tabs: group order, drop slots, width share, close rules.
+            const std::vector<bool> pf{true, true, false, false, false};  // two pinned, three others
+            CHECK(ch::pinned_count(pf) == 2 && ch::pin_slot(pf, 3) == 2 && ch::pin_slot(pf, 1) == 1 && ch::pin_slot(pf, 0) == 1,
+                  "Pinning goes to the end of the pinned group, unpinning to the start of the others");
+            const auto g_pinned = ch::group_range(pf, 0), g_other = ch::group_range(pf, 3);
+            CHECK(g_pinned.first == 0 && g_pinned.second == 1 && g_other.first == 2 && g_other.second == 4,
+                  "Each tab may move only inside its own group");
+            CHECK(ch::clamp_drop_slot(pf, 4, 0) == 2 && ch::clamp_drop_slot(pf, 2, 1) == 2 && ch::clamp_drop_slot(pf, 3, 99) == 4,
+                  "An unpinned tab dropped among the pinned ones lands right behind them");
+            const std::vector<bool> none2, unpinned2{false, false};
+            CHECK(ch::clamp_drop_slot(pf, 0, 4) == 1 && ch::clamp_drop_slot(pf, 1, 0) == 0 && ch::clamp_drop_slot(none2, 0, 7) == 7 &&
+                      ch::clamp_drop_slot(unpinned2, 1, 0) == 0,
+                  "A pinned tab cannot leave the pinned group; with no pinned tabs nothing changes");
+            CHECK(ch::new_tab_slot(pf, 0) == 2 && ch::new_tab_slot(pf, 5) == 5 && ch::new_tab_slot(none2, 0) == 0,
+                  "New tabs open after the pinned group");
+            const ch::TabFit plain = ch::tab_fit(6, 1000 - 2 * (40 + 2), 2, 36, 220, 96);  // the two pinned tabs and their gaps come off first
+            const ch::TabFit shared = ch::tab_fit_pinned(8, 2, 1000, 2, 40, 36, 220, 96);
+            CHECK(shared.tab == plain.tab && shared.active == plain.active,
+                  "Two pinned tabs are taken out of the share: the other six get what is left");
+            CHECK(ch::tab_fit_pinned(3, 3, 1000, 2, 40, 36, 220, 96).tab == 220 && ch::tab_fit_pinned(4, 9, 1000, 2, 40, 36, 220, 96).tab == 220 &&
+                      ch::tab_fit_pinned(5, 0, 700, 2, 40, 36, 220, 96).tab == ch::tab_fit(5, 700, 2, 36, 220, 96).tab,
+                  "All-pinned and no-pinned strips are safe");
+            const std::vector<bool> all_pinned{true, true}, none;
+            CHECK(ch::next_unpinned(pf, 0) == 2 && ch::next_unpinned(pf, 4) == 2 && ch::next_unpinned(pf, 2) == 3 &&
+                      !ch::next_unpinned(all_pinned, 0) && !ch::next_unpinned(none, 0),
+                  "Ctrl+W on a pinned tab goes to the next unpinned one, or nowhere");
+            const std::vector<bool> mixed{false, true, false, true, false};
+            const std::vector<std::size_t> o04{0, 4}, r24{2, 4}, o024{0, 2, 4};
+            CHECK(ch::close_others_slots(mixed, 2) == o04 && ch::close_right_slots(mixed, 0) == r24 &&
+                      ch::close_right_slots(mixed, 4).empty() && ch::close_others_slots(mixed, 1) == o024,
+                  "Close other tabs / to the right never include pinned tabs");
             CHECK(ch::tab_min_width("tiny", m) < ch::tab_min_width("small", m) &&
                       ch::tab_min_width("small", m) < ch::tab_min_width("readable", m) && ch::tab_min_width("readable", m) == m.tab_min,
                   "Smallest tab size: three steps");
@@ -703,6 +791,65 @@ int main(int argc, char** argv) {
                       std::string(file) + " does not handle the page message '" + m.name + "'");
             }
         }
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== BOOKMARK ICON CACHE ====================
+    {
+        namespace fc = horeyeus::favicon_cache;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_favicon_cache";
+        fs::remove_all(dir, ec);
+        fs::create_directories(fc::dir_of(dir), ec);
+        CHECK(fc::host_of("https://www.Example.com/a?b#c") == "example.com", "host_of lower-cases and strips www.");
+        CHECK(fc::host_of("http://user:pw@Sub.Example.org:8080/x") == "sub.example.org", "host_of drops credentials and port");
+        CHECK(fc::host_of("ftp://example.com/").empty() && fc::host_of("horeyeus://home/").empty() && fc::host_of("https://[::1]/").empty(),
+              "host_of only accepts http(s) host names");
+        CHECK(fc::valid_host("a-b.c9") && !fc::valid_host("") && !fc::valid_host("A.com") && !fc::valid_host("a/b") && !fc::valid_host("..%2f") &&
+                  !fc::valid_host(std::string(254, 'a')) && fc::valid_host(std::string(253, 'a')),
+              "valid_host allows [a-z0-9.-] up to 253 characters");
+        CHECK(fc::hash_name("example.com").size() == 16 && fc::hash_name("example.com") != fc::hash_name("example.org"), "hash_name is 16 hex digits");
+        CHECK(fc::hash_name("") == "cbf29ce484222325", "hash_name is FNV-1a 64 (offset basis for the empty text)");
+        CHECK(fc::path_for(dir, "../x").empty(), "path_for refuses a host that is not a plain name");
+        CHECK(fc::path_for(dir, "example.com") == fc::dir_of(dir) / (fc::hash_name("example.com") + ".png"), "path_for builds <root>/bookmark-icons/<hash>.png");
+        auto put = [&](const std::string& host, size_t bytes) {
+            std::ofstream out(fc::temp_path_for(dir, host), std::ios::binary);
+            out << std::string(bytes, 'x');
+        };
+        CHECK(!fc::has(dir, "example.com"), "no icon before one is stored");
+        put("example.com", 100);
+        CHECK(fc::commit(dir, "example.com") && fc::has(dir, "example.com"), "commit moves a small file into place");
+        CHECK(!fs::exists(fc::temp_path_for(dir, "example.com")), "commit leaves no temp file");
+        CHECK(fc::fresh(dir, "example.com") && !fc::fresh(dir, "example.com", 0), "fresh checks the age of the stored icon");
+        std::string bytes;
+        CHECK(fc::read(dir, "example.com", bytes) && bytes.size() == 100, "read returns the stored bytes");
+        put("big.example", fc::kMaxIconBytes + 1);
+        CHECK(!fc::commit(dir, "big.example") && !fc::has(dir, "big.example") && !fs::exists(fc::temp_path_for(dir, "big.example")),
+              "a file over 256 KB is rejected and removed");
+        put("empty.example", 0);
+        CHECK(!fc::commit(dir, "empty.example"), "an empty file is rejected");
+        put("keep.example", 10);
+        fc::commit(dir, "keep.example");
+        put("drop.example", 10);
+        fc::commit(dir, "drop.example");
+        { std::ofstream stray(fc::dir_of(dir) / "notes.txt"); stray << "mine"; }
+        const size_t gone = fc::prune(dir, {"keep.example", "example.com"});
+        CHECK(gone == 1 && fc::has(dir, "keep.example") && fc::has(dir, "example.com") && !fc::has(dir, "drop.example"), "prune removes icons of hosts that are not kept");
+        CHECK(fs::exists(fc::dir_of(dir) / "notes.txt"), "prune never touches files that are not icons");
+        CHECK(fc::remove(dir, "example.com") && !fc::has(dir, "example.com"), "remove deletes one icon");
+        // The pages ask only for icons that exist, and only for bookmarks.
+        horeyeus::UserConfig cfg;
+        horeyeus::BookmarkManager bm;
+        bm.init((dir / "bm").string());
+        bm.add_or_update_page("https://keep.example/page", "Keep");
+        bm.add_or_update_page("https://plain.example/", "Plain");
+        const std::set<std::string> icons = {"keep.example"};
+        const std::string bpage = horeyeus::build_bookmarks_page_html(bm, cfg, &icons);
+        CHECK(bpage.find("horeyeus://favicon/?host=keep.example") != std::string::npos, "bookmarks page shows the cached icon");
+        CHECK(bpage.find("host=plain.example") == std::string::npos, "bookmarks page does not ask for an icon that is not cached");
+        CHECK(horeyeus::build_bookmarks_page_html(bm, cfg).find("horeyeus://favicon/") == std::string::npos, "no icon host set, no icon requests");
+        const std::string hpage = horeyeus::build_home_page_html(bm, cfg, nullptr, horeyeus::AccountSession(), nullptr, nullptr, &icons);
+        CHECK(hpage.find("horeyeus://favicon/?host=keep.example") != std::string::npos && hpage.find("host=plain.example") == std::string::npos,
+              "start page tiles show cached bookmark icons only");
         fs::remove_all(dir, ec);
     }
 
@@ -820,6 +967,57 @@ int main(int argc, char** argv) {
         fs::remove_all(dir, ec);
     }
 
+    // ==================== QUICK FIND PALETTE ====================
+    {
+        namespace pal = horeyeus::palette;
+        auto q = pal::parse_query("> close tab");
+        CHECK(q.filter == pal::Filter::Actions && q.text == "close tab", "'>' selects actions and trims the rest");
+        CHECK(pal::parse_query("@git").filter == pal::Filter::Tabs && pal::parse_query("*").filter == pal::Filter::Bookmarks &&
+                  pal::parse_query("#x").filter == pal::Filter::History && pal::parse_query("  plain ").filter == pal::Filter::All &&
+                  pal::parse_query("plain").text == "plain" && pal::parse_query("@").text.empty(),
+              "prefixes @ * # pick tabs, bookmarks, history; plain text and a bare prefix parse");
+
+        // Ranking: prefix > word start > substring > fuzzy; case-insensitive.
+        const std::vector<pal::Item> items = {
+            {"Reopen closed tab", "", 0},   // 0: "tab" at a word start
+            {"Table of contents", "", 0},   // 1: prefix
+            {"Wastable", "", 0},            // 2: substring
+            {"Toggle all bars", "", 0},     // 3: fuzzy (t..a..b)
+            {"Unrelated", "", 0},           // 4: no match
+        };
+        const auto order = pal::rank(items, "TAB");
+        CHECK(order == std::vector<size_t>({1, 0, 2, 3}), "rank(): prefix, word start, substring, fuzzy, no match dropped");
+        CHECK(pal::rank(items, "tab", 2) == std::vector<size_t>({1, 0}), "rank() honours the cap");
+
+        // Ties keep source order; an empty query keeps everything in source order.
+        const std::vector<pal::Item> same = {{"alpha one", "", 0}, {"alpha two", "", 0}, {"alpha three", "", 0}};
+        CHECK(pal::rank(same, "alpha") == std::vector<size_t>({0, 1, 2}), "rank(): equal scores keep source order");
+        CHECK(pal::rank(items, "") == std::vector<size_t>({0, 1, 2, 3, 4}), "rank(): empty query lists everything in source order");
+        std::vector<pal::Item> many;
+        for (int i = 0; i < 100; ++i) many.push_back({"tab " + std::to_string(i), "", 0});
+        CHECK(pal::rank(many, "").size() == pal::kMaxResults && pal::rank(many, "tab").size() == pal::kMaxResults,
+              "rank(): results are capped at kMaxResults");
+
+        // Several words must all match; the address counts, without scheme and www.
+        const std::vector<pal::Item> pages = {
+            {"News front page", "https://www.example.org/news", 0},
+            {"Docs", "https://github.com/user/repo", 0},
+            {"Github Desktop", "https://desktop.github.com/", 0},
+        };
+        CHECK(pal::rank(pages, "git") == std::vector<size_t>({2, 1}), "rank(): title prefix beats an address word start; 'https' is ignored");
+        CHECK(pal::rank(pages, "https").empty(), "the scheme is not matchable");
+        CHECK(pal::rank(pages, "repo user") == std::vector<size_t>({1}) && pal::rank(pages, "news zzz").empty(),
+              "rank(): every word must match");
+        CHECK(pal::rank(pages, "example") == std::vector<size_t>({0}) && pal::rank(pages, "www").empty(),
+              "rank(): www. is not part of the address");
+
+        // A floor keeps a row another ranker already picked, below real matches.
+        const std::vector<pal::Item> floor = {{"zzz", "http://x.test/", 300}, {"abc", "", 0}, {"abcd", "", 0}};
+        CHECK(pal::rank(floor, "abc") == std::vector<size_t>({1, 2, 0}) , "rank(): floor_score rows stay listed but rank low");
+        CHECK(pal::score({"Reader mode", "", 0}, "rm") == pal::kScoreFuzzy && pal::score({"x", "", 0}, "q") == 0,
+              "score(): fuzzy needs letters in order; no match scores 0");
+    }
+
     // ==================== REBINDABLE SHORTCUTS ====================
         // Rebindable shortcuts (keybinds.hpp): canonical form, display, several per action, conflicts, taps.
         {
@@ -846,6 +1044,9 @@ int main(int argc, char** argv) {
             kb::Keymap km2; km2.parse(km.serialize());
             CHECK(km2.combos("new_tab") == km.combos("new_tab") && km2.match(true, false, false, false, "t") == "find",
                   "Keymap round-trips through keybinds.ini");
+            CHECK(kb::find_action("pin_tab") && kb::Keymap().combos("pin_tab").size() == 1 && kb::Keymap().combos("pin_tab")[0] == "ctrl+shift+p" &&
+                      kb::Keymap().match(true, false, true, false, "p") == "pin_tab",
+                  "Pin or unpin tab is bound to Ctrl+Shift+P");
             km2.reset_all();
             CHECK(km2.match(true, false, false, false, "t") == "new_tab", "reset_all restores defaults");
         }
@@ -1284,6 +1485,124 @@ int main(int argc, char** argv) {
         for (const auto& x : a) if (!x.search && !search_query_from_url(x.value).empty()) no_results_pages = false;
         CHECK(no_results_pages, "address bar: search-result pages shown as searches, not as sites");
         CHECK(suggest_for_address_bar(h, "r", 3).size() == 3, "address bar: limit");
+    }
+
+    // ==================== SCREENSHOT FILE NAMES ====================
+    {
+        std::tm t{};
+        t.tm_year = 126; t.tm_mon = 11; t.tm_mday = 5; t.tm_hour = 9; t.tm_min = 7; t.tm_sec = 3;
+        CHECK(horeyeus::port::screenshot_file_name("https://Sub.Example.com:8443/a/b?q=1", t) == "Prowseir-sub.example.com-20261205-090703.png",
+              "screenshot name: lower-case host, no port or path, local time stamp");
+        CHECK(horeyeus::port::screenshot_file_name("horeyeus://home/", t) == "Prowseir-page-20261205-090703.png", "screenshot name: internal page falls back to \"page\"");
+        CHECK(horeyeus::port::screenshot_file_name("https://[::1]/x", t).find('[') == std::string::npos &&
+              horeyeus::port::screenshot_file_name("https://[::1]/x", t).find(':') == std::string::npos, "screenshot name: no brackets or colons");
+        const std::string odd = horeyeus::port::screenshot_file_name("https://a..b/../../x", t);
+        CHECK(odd.find('/') == std::string::npos && odd.find("..") == std::string::npos, "screenshot name: no path tricks (" + odd + ")");
+        CHECK(horeyeus::port::screenshot_file_name("https://" + std::string(300, 'a') + ".com/", t).size() < 100, "screenshot name: long hosts are cut");
+        CHECK(horeyeus::port::screenshot_blocked_for("horeyeus://passwords/") && horeyeus::port::screenshot_blocked_for("horeyeus://passkeys/") &&
+              !horeyeus::port::screenshot_blocked_for("https://example.com/"), "screenshot: password and passkey pages are blocked");
+        const auto* shot = horeyeus::keybinds::find_action("screenshot");
+        const auto* shot_full = horeyeus::keybinds::find_action("screenshot_full");
+        const auto* later = horeyeus::keybinds::find_action("read_later");
+        CHECK(shot && shot_full && later && shot->defaults[0] == "ctrl+shift+s" && shot_full->defaults[0] == "ctrl+alt+s" && later->defaults[0] == "ctrl+shift+d",
+              "screenshot and read-later actions exist with their default keys");
+    }
+
+    // ==================== READING LIST ====================
+    {
+        using horeyeus::ReadingList;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_reading_list";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().empty(), "reading list: starts empty");
+            CHECK(rl.add("https://example.com/a", "First", 1000) == ReadingList::AddResult::Added, "reading list: add");
+            CHECK(rl.add("https://example.com/a", "Again", 2000) == ReadingList::AddResult::Already && rl.items().size() == 1, "reading list: same URL is not added twice");
+            CHECK(rl.add("javascript:alert(1)", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("file:///etc/passwd", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("horeyeus://home/", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("https://a b.com/", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("https://", "x") == ReadingList::AddResult::Rejected, "reading list: only plain http and https URLs");
+            rl.add("http://example.org/b", "Second\twith\ttabs\nand newline", 3000);
+            CHECK(rl.items().size() == 2 && rl.items()[0].url == "http://example.org/b", "reading list: newest first");
+            CHECK(rl.items()[0].title == "Second with tabs and newline", "reading list: tabs and line breaks in a title become spaces");
+            CHECK(rl.unread_count() == 2 && rl.toggle_read("https://example.com/a") && rl.unread_count() == 1 && rl.items()[1].read, "reading list: toggle read");
+            CHECK(!rl.toggle_read("https://nope.example/") && !rl.remove("https://nope.example/"), "reading list: unknown URL is a no-op");
+            rl.add("https://example.net/", "", 4000);
+            CHECK(rl.items()[0].title == "https://example.net/", "reading list: empty title falls back to the URL");
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 3 && rl.items()[2].url == "https://example.com/a" && rl.items()[2].read && rl.items()[2].added == 1000,
+                  "reading list: survives a restart (order, read flag, time)");
+            CHECK(rl.remove("http://example.org/b") && rl.items().size() == 2, "reading list: remove");
+            CHECK(!fs::exists(rl.file_path().string() + ".tmp"), "reading list: no temporary file is left behind");
+        }
+        {   // a damaged file costs the bad lines only
+            std::ofstream(dir / "reading_list.tsv")
+                << "garbage line without tabs\n"
+                << "https://ok.example/one\tGood one\t1700000000\t0\n"
+                << "javascript:alert(1)\tBad scheme\t1700000000\t0\n"
+                << "https://ok.example/two\tBad time\tabc\t0\n"
+                << "https://ok.example/three\tBad flag\t1700000000\t7\n"
+                << "https://ok.example/one\tDuplicate\t1700000001\t1\n"
+                << "https://ok.example/four\tCRLF line\t1700000002\t1\r\n"
+                << "\n";
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 2 && rl.items()[0].url == "https://ok.example/one" && rl.items()[1].url == "https://ok.example/four" && rl.items()[1].read,
+                  "reading list: corrupt lines are skipped, the rest is kept");
+        }
+        {   // cap: a full list drops its oldest read item, and refuses when everything is unread
+            ReadingList rl;
+            fs::remove_all(dir, ec);
+            rl.init(dir.string());
+            for (size_t i = 0; i < ReadingList::kMaxItems; ++i) rl.add("https://cap.example/" + std::to_string(i), "t", 100 + static_cast<long long>(i));
+            CHECK(rl.items().size() == ReadingList::kMaxItems, "reading list: holds 500 items");
+            CHECK(rl.add("https://cap.example/extra", "t") == ReadingList::AddResult::Full && rl.items().size() == ReadingList::kMaxItems, "reading list: full of unread items refuses a new one");
+            rl.set_read("https://cap.example/7", true);
+            CHECK(rl.add("https://cap.example/extra", "t") == ReadingList::AddResult::Added && rl.items().size() == ReadingList::kMaxItems && !rl.contains("https://cap.example/7"),
+                  "reading list: a full list drops its oldest read item");
+        }
+        {
+            std::string long_title(1000, 'e');
+            long_title += "\xC3\xA9";
+            CHECK(ReadingList::clean_title(long_title).size() <= ReadingList::kMaxTitle, "reading list: long titles are cut");
+            const std::string cut = ReadingList::clean_title(std::string(299, 'a') + "\xC3\xA9\xC3\xA9");
+            CHECK(cut.size() == 299, "reading list: titles are cut on a character boundary");
+            CHECK(horeyeus::reading_age_text(1000, 990) == "just now" && horeyeus::reading_age_text(10000, 10000 - 60) == "1 minute ago" &&
+                  horeyeus::reading_age_text(1000000, 1000000 - 3 * 86400) == "3 days ago" && horeyeus::reading_age_text(100, 5000) == "just now",
+                  "reading list: age text");
+        }
+        {   // the page
+            horeyeus::UserConfig cfg;
+            ReadingList rl;
+            fs::remove_all(dir, ec);
+            rl.init(dir.string());
+            const std::string empty = horeyeus::build_reading_page_html(rl, cfg, 5000);
+            CHECK(empty.find("<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press Ctrl+Shift+D on any page to read it later.</p>") != std::string::npos, "reading page: empty state text");
+            rl.add("https://example.com/a?x=1&y=2", "<script>alert(1)</script> \"quoted\"", 1000);
+            rl.add("https://example.org/b", "Newer unread", 2000);
+            rl.add("https://example.net/c", "Old read", 500);
+            rl.set_read("https://example.net/c", true);
+            const std::string html = horeyeus::build_reading_page_html(rl, cfg, 2000 + 3 * 86400);
+            CHECK(html.find("<script>alert(1)</script>") == std::string::npos && html.find("&lt;script&gt;alert(1)&lt;/script&gt;") != std::string::npos,
+                  "reading page: titles are HTML-escaped");
+            CHECK(html.find("x=1&amp;y=2") != std::string::npos, "reading page: URLs are escaped in attributes");
+            const size_t unread_pos = html.find("Newer unread"), read_pos = html.find("Old read");
+            CHECK(unread_pos != std::string::npos && read_pos != std::string::npos && unread_pos < read_pos, "reading page: unread items come first");
+            CHECK(html.find("added 3 days ago") != std::string::npos && html.find("Mark unread") != std::string::npos && html.find("Mark read") != std::string::npos &&
+                  html.find("reading_toggle:") != std::string::npos && html.find("reading_remove:") != std::string::npos && html.find("reading-search") != std::string::npos,
+                  "reading page: buttons, filter and age text");
+            CHECK(html.find("Nothing saved yet") == std::string::npos, "reading page: no empty text when there are items");
+        }
+        {
+            CHECK(horeyeus::normalize_browser_input("about:reading", horeyeus::UserConfig{}) == "horeyeus://reading/", "about:reading opens the reading list");
+        }
+        fs::remove_all(dir, ec);
     }
 
     // ==================== COMBINED SUGGESTIONS ====================
@@ -1793,12 +2112,12 @@ int main(int argc, char** argv) {
 
             std::string notes_html = horeyeus::build_notes_page_html(c2);
             CHECK(notes_html.find("horeyeus-sparse-notes-v1") != std::string::npos &&
-                  notes_html.find("Detective Corkboard") != std::string::npos &&
-                  notes_html.find("Soft Grid (Default") != std::string::npos &&
-                  notes_html.find("Download Note Page (.html)") != std::string::npos &&
-                  notes_html.find("Elements Organizer") != std::string::npos &&
-                  notes_html.find("Connect Red String") != std::string::npos,
-                  "Notes page should include infinite sparse board, detective red strings, low-contrast grid default, left organizer menu, and HTML export");
+                  notes_html.find("Corkboard") != std::string::npos &&
+                  notes_html.find("Match the theme (default)") != std::string::npos &&
+                  notes_html.find("Save as web page (.html)") != std::string::npos &&
+                  notes_html.find("Search this board") != std::string::npos &&
+                  notes_html.find("Connect items") != std::string::npos,
+                  "Notes page should include the sparse board format, backgrounds, item search, connections and HTML export");
 
             auto tmp_dl = tmp_root / "horeyeus-base-notes-dl";
             fs::remove_all(tmp_dl, ec);
@@ -2192,7 +2511,7 @@ int main(int argc, char** argv) {
         }
         CHECK(all_ok, "every embedded toolbar icon path parses inside the 24x24 grid");
         CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && horeyeus::gtk_icons::find("puzzle") &&
-              horeyeus::gtk_icons::find("volume-2") && horeyeus::gtk_icons::find("volume-x") && !horeyeus::gtk_icons::find("nope"),
+              horeyeus::gtk_icons::find("volume-2") && horeyeus::gtk_icons::find("pin") && horeyeus::gtk_icons::find("volume-x") && !horeyeus::gtk_icons::find("nope"),
               "icon table lookup by name");
     }
 

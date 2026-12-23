@@ -2,6 +2,7 @@
 // Holds tabs, toolbar, menus, tab drag, privacy panel, the page message bridge and the horeyeus:// built-in pages.
 #include <csignal>
 #include "go_native_linux.hpp"
+#include "command_palette.hpp"
 #include "history_suggest.hpp"
 #include "web_suggest.hpp"
 #include "navigation.hpp"
@@ -28,6 +29,7 @@
 #include "page_finish.hpp"
 #include "page_actions.hpp"
 #include "page_messages.hpp"
+#include "favicon_cache.hpp"
 #include "port_common.hpp"
 #include "tab_drag.hpp"
 #include "community_api.hpp"
@@ -45,9 +47,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/wait.h>
@@ -281,15 +285,31 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "px; padding: 0px; min-width: " << px(24) << "px; min-height: " << px(34) << "px; }\n"
         << ".tab-item.tab-active .tab-mute { color: " << fg << "; }\n"
         << ".tab-mute:hover { background-color: " << tc.line << "; color: " << fg << "; }\n"
+        // Pinned tab: icon only in a horizontal strip (fit_tabs_to_window gives it a fixed width), so the title padding goes.
+        // In the side strip the title stays and a small pin marker takes the close button's place.
+        << ".tab-item.tab-pinned .tab-btn { padding-left: " << px(2) << "px; padding-right: " << px(2) << "px; min-width: 0px; }\n"
+        << ".tab-item.tab-pinned .tab-dot { margin: 0px 0px 0px " << px(2) << "px; }\n"
+        << ".tab-pin { color: " << accent << "; background-color: transparent; background-image: none; border: none; padding: 0px " << px(4)
+        << "px; min-height: " << px(34) << "px; }\n"
         << "#home-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
+        // Bookmarks bar: a thin row under the toolbar, same background and bottom border as the toolbar.
+        << "#bookmarks-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(2) << "px " << px(8)
+        << "px; min-height: " << px(30) << "px; }\n"
+        << ".bm-item, .bm-more { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; border-radius: " << px(6)
+        << "px; padding: 0px " << px(8) << "px; min-height: " << px(26) << "px; min-width: 0px; }\n"
+        << ".bm-item:hover, .bm-more:hover { background-color: " << card << "; }\n"
+        << ".bm-item label, .bm-more label { font-size: " << px(12) << "px; font-weight: 500; }\n"
+        << ".bm-empty { color: " << muted << "; font-size: " << px(12) << "px; }\n"
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
         << ".plain-btn:disabled { color: " << border << "; border-color: transparent; background-color: transparent; }\n"
-        // Toolbar / tab-bar icon buttons: one neutral colour, transparent until hovered, 44px hit area, 8px radius.
+        // Toolbar / tab-bar icon buttons: one neutral colour, transparent until hovered, 36px buttons, 8px radius.
         << ".icon-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; border-radius: " << px(8)
-        << "px; padding: 0px " << px(4) << "px; min-width: " << px(44) << "px; min-height: " << px(44) << "px; font-size: " << px(18) << "px; font-weight: 500; }\n"
+        << "px; padding: 0px; min-width: " << px(36) << "px; min-height: " << px(36) << "px; font-size: " << px(18) << "px; font-weight: 500; }\n"
         << ".icon-btn:hover { background-color: " << card << "; }\n"
-        << ".icon-btn:active, .icon-btn.panel-active, .icon-btn.dl-active { background-color: " << card << "; }\n"
+        << ".icon-btn:active { background-color: " << border << "; }\n"
+        << ".icon-btn.panel-active, .icon-btn.dl-active { background-color: " << card << "; color: " << accent << "; }\n"
+        << "button.icon-btn:focus { outline: 1px solid " << accent << "; outline-offset: -3px; }\n"
         << ".icon-btn:disabled { color: " << border << "; background-color: transparent; }\n"
         << "#tab-bar .icon-btn { min-height: " << px(36) << "px; }\n"
         << "#new-tab-btn { min-width: " << px(36) << "px; min-height: " << px(36) << "px; padding: 0px; margin: 0px; }\n"
@@ -317,22 +337,30 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".suggest-row .icon-sm { color: " << muted << "; }\n"
         << ".suggest-row.suggest-sel { background-color: " << card << "; }\n"
         << ".suggest-row.suggest-sel .icon-sm { color: " << accent << "; }\n"
+        // Quick find palette (Ctrl+K): the same popover and rows, plus its own entry and the hint line under it.
+        << "popover.palette-popover { padding: " << px(10) << "px; }\n"
+        << ".palette-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent
+        << "; border: 1px solid " << border << "; border-radius: " << px(10) << "px; padding: " << px(8) << "px " << px(12)
+        << "px; min-height: " << px(30) << "px; font-size: " << px(15) << "px; }\n"
+        << ".palette-entry:focus { border-color: " << accent << "; box-shadow: inset 0px 0px 0px 1px " << accent << "; }\n"
+        << ".palette-hint { color: " << muted << "; font-size: " << px(12) << "px; padding: " << px(2) << "px " << px(4) << "px; }\n"
         << ".menu-row switch { min-height: " << px(20) << "px; min-width: " << px(36) << "px; border-radius: 999px; background-color: " << border << "; border: 1px solid " << border << "; }\n"
         << ".menu-row switch:checked { background-color: " << fg << "; border-color: " << fg << "; }\n"
         << ".menu-row switch slider { background-color: " << bg << "; border-radius: 999px; min-width: " << px(16) << "px; min-height: " << px(16) << "px; margin: 1px; border: none; }\n"
         << ".toggle-on { background-color: " << ok << "; color: " << on_ok << "; border-color: " << ok << "; }\n"
         << ".toggle-tor { background-color: " << tor << "; color: " << on_tor << "; border-color: " << tor << "; }\n"
         << ".toggle-warn { background-color: " << danger << "; color: " << on_danger << "; border-color: " << danger << "; }\n"
-        << "#sec-badge { font-size: " << px(12) << "px; font-weight: 600; padding: " << px(2) << "px " << px(8) << "px; border: 1px solid transparent; border-radius: 999px; background-color: " << card << "; color: " << muted << "; }\n"
+        << "#sec-badge { font-size: " << px(12) << "px; font-weight: 600; padding: " << px(2) << "px " << px(10) << "px; border: 1px solid transparent; border-radius: 999px; background-color: " << card << "; color: " << muted << "; }\n"
+        << "#sec-badge { margin: 0px " << px(2) << "px 0px " << px(4) << "px; }\n"
         << ".sec-https { color: " << muted << "; }\n"
         << ".sec-local { color: " << muted << "; }\n"
         << ".sec-http { color: " << on_danger << "; background-color: " << danger << "; }\n"
-        << "#url-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: 999px; padding: " << px(5) << "px " << px(16) << "px; min-height: " << px(36) << "px; }\n"
+        << "#url-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: 999px; padding: 0px " << px(16) << "px; min-height: " << px(34) << "px; }\n"
         // Focus ring: the one accent on the address bar.
         << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; box-shadow: inset 0px 0px 0px 1px " << accent << "; }\n"
         // Address text: Inter 15/500 (the chrome face, one step larger).
         << "#url-entry { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(15)
-        << "px; font-weight: 500; min-height: " << px(36) << "px; }\n"
+        << "px; font-weight: 500; min-height: " << px(34) << "px; }\n"
         // Text-only toolbar buttons (the command-bar toggle) read at the same size as the icons.
         << "#home-bar .icon-btn label { font-size: " << px(18) << "px; font-weight: 500; }\n"
         << "#privacy-btn .badge { margin-left: " << px(4) << "px; }\n"
@@ -340,10 +368,10 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#load-bar progress { background-color: " << accent << "; min-height: 3px; }\n"
         << "#privacy-panel { background-color: " << panel << "; border-left: 1px solid " << border << "; padding: " << px(10) << "px; }\n"
         << "#privacy-header { border-bottom: 1px solid " << border << "; padding-bottom: 6px; margin-bottom: 6px; }\n"
-        << ".panel-title { color: " << accent << "; font-weight: bold; font-size: " << px(13) << "px; }\n"
+        << ".panel-title { color: " << fg << "; font-weight: bold; font-size: " << px(14) << "px; }\n"
         << ".panel-summary { color: " << fg << "; background-color: " << card << "; border: 1px solid " << border << "; padding: " << px(8) << "px; font-size: " << px(12) << "px; }\n"
         << ".panel-meta { color: " << muted << "; font-size: " << px(12) << "px; }\n"
-        << ".theme-pill { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; font-size: " << px(12) << "px; font-weight: bold; }\n"
+        << ".theme-pill { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; border-radius: 999px; padding: " << px(4) << "px " << px(8) << "px; font-size: " << px(12) << "px; font-weight: 500; }\n"
         << ".theme-pill:hover, .theme-pill.theme-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "#find-bar { background-color: " << bar << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#find-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(3) << "px " << px(8) << "px; }\n"
@@ -354,15 +382,15 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#switch-title { color: " << accent << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << ".switch-card { background-color: " << card << "; background-image: none; color: " << fg << "; border: 2px solid " << border << "; padding: " << px(6) << "px; }\n"
         << ".switch-card.switch-sel, .switch-card:hover { border-color: " << accent << "; }\n"
-        << "#site-bar { background-color: " << card << "; border-bottom: 2px solid " << accent << "; padding: " << px(5) << "px " << px(8) << "px; }\n"
+        << "#site-bar { background-color: " << card << "; border-bottom: 1px solid " << border << "; padding: " << px(5) << "px " << px(8) << "px; }\n"
         << "#site-bar-lbl { color: " << fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "#site-bar-noask { color: " << muted << "; font-size: " << px(12) << "px; }\n"
-        << "#cmd-bar { background-color: " << bg << "; border-top: 2px solid " << accent << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
+        << "#cmd-bar { background-color: " << bg << "; border-top: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#cmd-prefix { color: " << accent << "; font-weight: bold; font-size: " << px(15) << "px; padding-right: 4px; }\n"
         << "#cmd-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: none; padding: 2px 4px; font-weight: bold; }\n"
         << "#cmd-hint { color: " << muted << "; font-size: " << px(12) << "px; }\n"
-        << "#toast-bar { background-color: " << accent << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(10) << "px; }\n"
-        << "#toast-lbl { color: " << accent_fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
+        << "#toast-bar { background-color: " << card << "; border-top: 1px solid " << border << "; padding: " << px(8) << "px " << px(16) << "px; }\n"
+        << "#toast-lbl { color: " << fg << "; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << "scrollbar slider { background-color: " << border << "; min-width: 6px; min-height: 6px; }\n"
         << "scrollbar { background-color: transparent; border: none; }\n";
     css << "#win-row { background-color: " << bar << "; min-height: " << px(28) << "px; padding: 0px " << px(12) << "px; }\n"
@@ -426,6 +454,18 @@ void finish_scheme_with_string(WebKitURISchemeRequest* req, const std::string& b
     GInputStream* stream = g_memory_input_stream_new_from_data(copy, static_cast<gssize>(body.size()), g_free);
     webkit_uri_scheme_request_finish(req, stream, static_cast<gint64>(body.size()), mime);
     g_object_unref(stream);
+}
+
+// The cached icon of `host` as an image widget `side` px wide, or nullptr when there is none (or it cannot be read).
+GtkWidget* favicon_image(const std::string& root, const std::string& host, int side) {
+    if (!favicon_cache::has(root, host)) return nullptr;
+    GError* err = nullptr;
+    GdkPixbuf* pb = gdk_pixbuf_new_from_file_at_scale(favicon_cache::path_for(root, host).string().c_str(), side, side, 1, &err);
+    if (err) g_error_free(err);
+    if (!pb) return nullptr;
+    GtkWidget* img = gtk_image_new_from_pixbuf(pb);
+    g_object_unref(pb);  // the image keeps its own reference
+    return img;
 }
 
 GtkWidget* make_wrapped_lbl(const std::string& text, const char* css_cls, int max_chars = 44) {
@@ -562,9 +602,14 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
                        UserConfig& config)
     : privacy_(privacy), bookmarks_(bookmarks), config_(config) {
     config_.bridge_token = UserConfig::new_bridge_token();
+    reading_.init(bookmarks_.storage_dir());
     active_tor_proxy_uri_ = "socks5://127.0.0.1:" + std::to_string(config_.tor_socks_port);
     account_ = load_account_session(UserConfig::data_root_dir());
     app_alive_flag() = std::make_shared<std::atomic<bool>>(true);
+    // Icons are kept only for sites that still have a bookmark.
+    std::set<std::string> keep;
+    for (const auto& b : bookmarks_.page_bookmarks()) keep.insert(favicon_cache::host_of(b.url));
+    favicon_cache::prune(bookmark_icon_root(), keep);
 }
 
 BrowserApp::~BrowserApp() {
@@ -638,6 +683,7 @@ void BrowserApp::apply_theme_css() {
             screen, reinterpret_cast<GtkStyleProvider*>(css_provider_), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
     for (const auto& t : tabs_) update_tab_icon(t.get());  // the interface size may have changed
+    rebuild_bookmarks_bar();                                // so may the size of the bookmark icons
 }
 
 // ==================== BETA LAYOUT AND TOOLBAR ARRANGEMENT ====================
@@ -700,6 +746,11 @@ void BrowserApp::fit_tabs_to_window() {
 
     chrome::TabFit fit;
     int speakers = 0, speaker_extra = 0;
+    // Pinned tabs have a fixed small width and are left out of the width share.
+    size_t n_pinned = 0;
+    for (const auto& t : tabs_) if (t->pinned) ++n_pinned;
+    const int pinned_w = px(chrome::kPinnedTabW);
+    const bool active_pinned = current_tab_ && current_tab_->pinned;
     if (!vertical) {
         int avail = gtk_widget_get_allocated_width(tab_scroll_);
         if (place == chrome::Place::Inline) {
@@ -728,13 +779,15 @@ void BrowserApp::fit_tabs_to_window() {
             avail -= std::max(px(36), static_cast<int>(gtk_widget_get_allocated_width(new_tab_btn_))) + 6;
         const chrome::Metrics m = chrome::metrics(config_.beta.get(beta::kDensity), place);
         const int smallest = px(chrome::tab_min_width(config_.tab_min_size, m));
-        fit = chrome::tab_fit(tabs_.size(), avail, 2, smallest, px(m.tab_max), px(120));
+        const int active_min = active_pinned ? 0 : px(120);  // a pinned active tab needs no extra room from the others
+        fit = chrome::tab_fit_pinned(tabs_.size(), n_pinned, avail, 2, pinned_w, smallest, px(m.tab_max), active_min);
         // A speaker button does not fit on a very small tab: such a tab gets extra room, taken evenly from the others.
         for (const auto& t : tabs_)
-            if (t.get() != current_tab_ && t->mute_btn && gtk_widget_get_visible(t->mute_btn)) ++speakers;
+            if (!t->pinned && t.get() != current_tab_ && t->mute_btn && gtk_widget_get_visible(t->mute_btn)) ++speakers;
         if (speakers > 0 && fit.tab < px(72)) {
             speaker_extra = px(22);
-            fit = chrome::tab_fit(tabs_.size(), avail - speakers * speaker_extra, 2, smallest, px(m.tab_max), px(120));
+            fit = chrome::tab_fit_pinned(tabs_.size(), n_pinned, avail - speakers * speaker_extra, 2, pinned_w, smallest, px(m.tab_max),
+                                         active_min);
             if (fit.tab >= px(72)) speaker_extra = 0;
         }
         // In the toolbar the strip asks for exactly the room its tabs need (at most its share), so the address bar
@@ -742,8 +795,9 @@ void BrowserApp::fit_tabs_to_window() {
         auto* sw = reinterpret_cast<GtkScrolledWindow*>(tab_scroll_);
         int need = -1;
         if (place == chrome::Place::Inline) {
-            const int count = static_cast<int>(tabs_.size());
-            need = std::min(strip_w, (strip_w - avail) + fit.active + (count - 1) * (fit.tab + 2) + speakers * speaker_extra);
+            const int count = static_cast<int>(tabs_.size() - n_pinned);
+            const int unpinned_w = count == 0 ? 0 : active_pinned ? count * (fit.tab + 2) : fit.active + (count - 1) * (fit.tab + 2);
+            need = std::min(strip_w, (strip_w - avail) + static_cast<int>(n_pinned) * (pinned_w + 2) + unpinned_w + speakers * speaker_extra);
         }
         if (need != inline_strip_w_) {
             inline_strip_w_ = need;
@@ -758,6 +812,35 @@ void BrowserApp::fit_tabs_to_window() {
     for (const auto& t : tabs_) {
         if (!t->tab_box || !t->tab_row || !t->close_btn) continue;
         const bool active = t.get() == current_tab_;
+        if (t->pinned) {
+            // Pinned: no close button. Horizontal strip: only the website icon (no title, no speaker), fixed width.
+            // Side strip: the title stays and the pin marker shows.
+            gtk_widget_hide(t->close_btn);
+            if (t->pin_icon) gtk_widget_set_visible(t->pin_icon, vertical);
+            if (vertical) {
+                gtk_widget_show(t->tab_label);
+                gtk_widget_set_halign(t->tab_title_box, GTK_ALIGN_FILL);
+                gint cur_w = -1, cur_h = -1;
+                gtk_widget_get_size_request(t->tab_row, &cur_w, &cur_h);
+                if (cur_w != -1) gtk_widget_set_size_request(t->tab_row, -1, -1);
+            } else {
+                gtk_widget_hide(t->tab_label);
+                if (t->mute_btn) gtk_widget_hide(t->mute_btn);
+                gtk_widget_set_halign(t->tab_title_box, GTK_ALIGN_CENTER);
+                GtkStyleContext* ctx = gtk_widget_get_style_context(t->tab_box);
+                const guint state = gtk_style_context_get_state(ctx);
+                GtkBorder margin{0, 0, 0, 0}, border{0, 0, 0, 0}, padding{0, 0, 0, 0};
+                gtk_style_context_get_margin(ctx, state, &margin);
+                gtk_style_context_get_border(ctx, state, &border);
+                gtk_style_context_get_padding(ctx, state, &padding);
+                const int pw = std::max(1, pinned_w - margin.left - margin.right - border.left - border.right - padding.left - padding.right);
+                gint cur_w = -1, cur_h = -1;
+                gtk_widget_get_size_request(t->tab_row, &cur_w, &cur_h);
+                if (cur_w != pw) gtk_widget_set_size_request(t->tab_row, pw, -1);
+            }
+            continue;
+        }
+        if (t->pin_icon) gtk_widget_hide(t->pin_icon);
         if (active || !only_active) gtk_widget_show(t->close_btn);
         else gtk_widget_hide(t->close_btn);
         // Too narrow for a few letters next to the speaker and close button: only the website icon stays, centred.
@@ -844,34 +927,97 @@ void BrowserApp::apply_beta_layout() {
         size_tab_label(t.get());
         update_tab_label(t.get());
     }
+    apply_bookmarks_bar();  // the tab strip may have moved: the bookmarks bar stays right under the toolbar
     fit_tabs_to_window();
 }
 
 // Buttons the current window width has no room for, least used first. Settings, ⋮, back, reload and
-// the address bar always stay. Tier boundaries are window widths in (unscaled) pixels.
+// the address bar always stay. The rank is the fit tier from which a button is hidden (0 = never).
+int BrowserApp::homebar_fit_rank(GtkWidget* w) const {
+    if (!w) return 0;
+    if (w == share_btn_ || w == sec_badge_) return 1;
+    if (w == forward_btn_ || w == downloads_btn_ || w == cmd_toggle_btn_ || w == passwords_btn_ || w == ai_btn_) return 2;
+    if (w == home_btn_ || w == bookmark_btn_ || w == privacy_btn_ || w == extensions_btn_) return 3;
+    return 0;
+}
+
 std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
     std::vector<GtkWidget*> out;
-    if (homebar_fit_tier_ >= 1) out.insert(out.end(), {share_btn_, sec_badge_});
-    if (homebar_fit_tier_ >= 2) out.insert(out.end(), {forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_});
-    if (homebar_fit_tier_ >= 3) out.insert(out.end(), {home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_});
+    for (GtkWidget* w : {share_btn_, sec_badge_, forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_,
+                         home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_}) {
+        const int rank = homebar_fit_rank(w);
+        if (rank > 0 && rank <= homebar_fit_tier_) out.push_back(w);
+    }
     return out;
 }
 
+// Hides the buttons of the current tier and brings back the ones a wider window has room for again. Only buttons
+// this function hid itself come back, so a button that is off for another reason (setting, toolbar style) stays off.
+void BrowserApp::apply_homebar_fit() {
+    for (GtkWidget* w : {share_btn_, sec_badge_, forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_,
+                         home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_}) {
+        const int rank = homebar_fit_rank(w);
+        if (rank == 0) continue;
+        const auto took = std::find(homebar_fit_took_.begin(), homebar_fit_took_.end(), w);
+        if (rank <= homebar_fit_tier_) {
+            if (gtk_widget_get_visible(w)) {
+                gtk_widget_hide(w);
+                if (took == homebar_fit_took_.end()) homebar_fit_took_.push_back(w);
+            }
+        } else if (took != homebar_fit_took_.end()) {
+            homebar_fit_took_.erase(took);
+            const bool off = (w == passwords_btn_ && !config_.password_manager_enabled) || (w == cmd_toggle_btn_ && !config_.vim_mode_enabled);
+            if (!off) gtk_widget_show(w);
+        }
+    }
+    update_downloads_button();  // has its own rule (shown only once a download exists)
+}
+
+// Picks the fit tier from what the bar really needs, not from fixed window widths: the needed width changes with
+// the UI scale, the toolbar style, tabs in the toolbar and which buttons the user has at all.
 void BrowserApp::fit_homebar_to_window() {
-    if (!window_) return;
+    if (!window_ || !home_bar_) return;
+    GtkWidget* host = home_bar_scroll_ ? home_bar_scroll_ : window_;
+    const int avail = gtk_widget_get_allocated_width(host);
+    if (avail <= 1) return;  // not laid out yet
     const double sc = std::clamp(config_.ui_scale, 0.5, 3.0);
-    const int w = static_cast<int>(gtk_widget_get_allocated_width(window_) / sc);
-    // Small hysteresis so a width right on a boundary does not toggle back and forth.
-    auto tier_for = [](int px) { return px >= 1000 ? 0 : px >= 820 ? 1 : px >= 660 ? 2 : 3; };
-    int tier = tier_for(w);
-    if (tier != homebar_fit_tier_ && std::abs(tier - homebar_fit_tier_) == 1) {
-        const int edge = tier > homebar_fit_tier_ ? (tier == 1 ? 1000 : tier == 2 ? 820 : 660)
-                                                  : (tier == 0 ? 1000 : tier == 1 ? 820 : 660);
-        if (std::abs(w - edge) < 12) tier = homebar_fit_tier_;
+    auto px = [sc](int base) { return static_cast<int>(std::lround(base * sc)); };
+    const int gap = 6;       // box spacing between two children
+    int fixed = px(20);      // the bar's own side padding
+    int extra[4] = {0, 0, 0, 0};  // extra[r]: width of the rank-r buttons that are shown or would come back
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(home_bar_));
+    for (GList* k = kids; k; k = k->next) {
+        auto* w = static_cast<GtkWidget*>(k->data);
+        const bool visible = gtk_widget_get_visible(w);
+        gint min_w = 0, nat_w = 0;
+        gtk_widget_get_preferred_width(w, &min_w, &nat_w);
+        const int rank = homebar_fit_rank(w);
+        if (rank > 0) {
+            const bool taken = std::find(homebar_fit_took_.begin(), homebar_fit_took_.end(), w) != homebar_fit_took_.end();
+            if (visible || taken) extra[rank] += min_w + gap;
+            continue;
+        }
+        if (!visible) continue;
+        // The address bar keeps a width one can still read and type in; tabs in the toolbar keep their smallest share.
+        if (w == url_entry_) min_w = std::max(static_cast<int>(min_w), px(240)) + 4;
+        else if (w == tab_bar_) min_w = px(140);
+        fixed += min_w + gap;
+    }
+    g_list_free(kids);
+    auto need = [&](int tier) {
+        int n = fixed;
+        for (int r = tier + 1; r <= 3; ++r) n += extra[r];
+        return n;
+    };
+    int tier = 3;
+    for (int t = 0; t <= 3; ++t) {
+        // Buttons come back only with a little room to spare, so a width right on an edge does not flicker.
+        const int spare = t < homebar_fit_tier_ ? px(16) : 0;
+        if (need(t) + spare <= avail) { tier = t; break; }
     }
     if (tier == homebar_fit_tier_) return;
     homebar_fit_tier_ = tier;
-    apply_beta_layout();
+    apply_homebar_fit();
 }
 
 void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& pos, const std::string& newtab) {
@@ -914,6 +1060,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : 8);
     gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
 
+    homebar_fit_took_.clear();  // every button is shown again below; apply_homebar_fit() hides what does not fit
     for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, ai_btn_, privacy_btn_, settings_btn_, extensions_btn_}) {
         if (w) gtk_widget_show(w);
     }
@@ -922,12 +1069,12 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
         else gtk_widget_hide(cmd_toggle_btn_);
     }
     for (GtkWidget* w : hidden) if (w) gtk_widget_hide(w);
-    for (GtkWidget* w : homebar_fit_hidden()) if (w) gtk_widget_hide(w);
     if (!config_.password_manager_enabled && passwords_btn_) gtk_widget_hide(passwords_btn_);
     if (share_btn_) gtk_widget_hide(share_btn_);  // moved into the menu and the address-bar context menu
     update_downloads_button();                     // shown only once a download exists
     if (centered) { gtk_widget_show(tb_spacer_l_); gtk_widget_show(tb_spacer_r_); }
     else { gtk_widget_hide(tb_spacer_l_); gtk_widget_hide(tb_spacer_r_); }
+    apply_homebar_fit();
 }
 
 // ==================== RESKINS AND EXTENSION ACTIONS ====================
@@ -941,7 +1088,7 @@ void BrowserApp::reload_beta_pages(bool theme_changed) {
         } else if (u.rfind("horeyeus://home", 0) == 0 ||
                    (theme_changed && (u.rfind("horeyeus://bookmarks", 0) == 0 || u.rfind("horeyeus://downloads", 0) == 0 ||
                                       u.rfind("horeyeus://history", 0) == 0 || u.rfind("horeyeus://account", 0) == 0 ||
-                                      u.rfind("horeyeus://extensions", 0) == 0))) {
+                                      u.rfind("horeyeus://extensions", 0) == 0 || u.rfind("horeyeus://reading", 0) == 0))) {
             webkit_web_view_reload(t->web_view);
         }
     }
@@ -976,7 +1123,7 @@ void BrowserApp::reload_reskin_pages(const BrowserTab* skip) {
         if (!t->web_view || t.get() == skip) continue;
         const std::string& u = t->uri;
         for (const char* p : {"horeyeus://home", "horeyeus://settings", "horeyeus://reskins", "horeyeus://extensions",
-                              "horeyeus://bookmarks", "horeyeus://downloads", "horeyeus://history", "horeyeus://account"}) {
+                              "horeyeus://bookmarks", "horeyeus://downloads", "horeyeus://history", "horeyeus://account", "horeyeus://reading"}) {
             if (u.rfind(p, 0) == 0) { webkit_web_view_reload(t->web_view); break; }
         }
     }
@@ -1247,7 +1394,8 @@ void BrowserApp::sync_media_settings_to_webviews() {
         apply_media_settings(webkit_web_view_get_settings(t->web_view));
         if (t->udp) continue;
         webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
-    }    if (ai_panel_tab_ && ai_panel_tab_->web_view) apply_media_settings(webkit_web_view_get_settings(ai_panel_tab_->web_view));
+    }
+    if (ai_panel_tab_ && ai_panel_tab_->web_view) apply_media_settings(webkit_web_view_get_settings(ai_panel_tab_->web_view));
 }
 
 // ==================== FULLSCREEN ====================
@@ -1265,6 +1413,7 @@ void BrowserApp::enter_media_fullscreen(WebKitWebView* view, bool from_auto_medi
     if (tab_bar_) gtk_widget_hide(tab_bar_);
     if (win_row_) gtk_widget_hide(win_row_);
     if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
+    apply_bookmarks_bar();
     if (load_bar_) gtk_widget_hide(load_bar_);
     if (find_bar_) gtk_widget_hide(find_bar_);
     if (site_bar_) gtk_widget_hide(site_bar_);
@@ -1300,6 +1449,7 @@ void BrowserApp::leave_media_fullscreen(bool notify_js) {
         if (tab_bar_) gtk_widget_show(tab_bar_);
         if (win_row_) gtk_widget_show(win_row_);
         if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
+        apply_bookmarks_bar();
         if (window_) gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(window_));
     }
     if (notebook_ && fs_restore_notebook_) gtk_widget_show(notebook_);
@@ -1339,6 +1489,7 @@ void BrowserApp::toggle_browser_fullscreen() {
         if (tab_bar_) gtk_widget_hide(tab_bar_);
         if (win_row_) gtk_widget_hide(win_row_);
         if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
+        apply_bookmarks_bar();
         gtk_style_context_add_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_fullscreen(reinterpret_cast<GtkWindow*>(window_));
         show_status_toast("FULLSCREEN ON (Press F11 or Esc to exit)", 2800);
@@ -1348,6 +1499,7 @@ void BrowserApp::toggle_browser_fullscreen() {
         if (tab_bar_) gtk_widget_show(tab_bar_);
         if (win_row_) gtk_widget_show(win_row_);
         if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
+        apply_bookmarks_bar();
     }
 }
 
@@ -1552,6 +1704,73 @@ void BrowserApp::duplicate_current_tab() {
     open_tab(current_tab_->uri, true, current_tab_->isolated, current_tab_->tor_enabled);
 }
 
+// ==================== PINNED TABS ====================
+std::vector<bool> BrowserApp::pinned_flags() const {
+    std::vector<bool> flags;
+    flags.reserve(tabs_.size());
+    for (const auto& t : tabs_) flags.push_back(t->pinned);
+    return flags;
+}
+
+size_t BrowserApp::pin_clamped_slot(BrowserTab* tab, size_t target) const {
+    for (size_t i = 0; i < tabs_.size(); ++i)
+        if (tabs_[i].get() == tab) return chrome::clamp_drop_slot(pinned_flags(), i, target);
+    return target;
+}
+
+// Pinning moves the tab to the end of the pinned group, unpinning to the start of the others. The flag is set first,
+// so the move (which keeps every tab inside its own group) accepts the new slot.
+void BrowserApp::set_tab_pinned(BrowserTab* tab, bool pinned, bool announce) {
+    if (!tab_alive(tab) || tab->pinned == pinned) return;
+    size_t cur = tabs_.size();
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { cur = i; break; }
+    if (cur >= tabs_.size()) return;
+    const size_t slot = chrome::pin_slot(pinned_flags(), cur);
+    tab->pinned = pinned;
+    tab_move_to_index(tab, slot, true);
+    update_tab_label(tab);
+    update_tab_styles();
+    update_tab_audio(tab);  // the speaker button comes back on unpin; this also refits the strip
+    if (announce) show_status_toast(pinned ? "TAB PINNED" : "TAB UNPINNED", 2500);
+}
+
+void BrowserApp::toggle_pin_tab(BrowserTab* tab) {
+    if (tab) set_tab_pinned(tab, !tab->pinned, true);
+}
+
+// Ctrl+W: a pinned tab is never closed by accident. It hands over to the next unpinned tab, or does nothing.
+void BrowserApp::close_current_tab_guarded() {
+    if (!current_tab_) return;
+    if (!current_tab_->pinned) { close_tab(current_tab_); return; }
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].get() != current_tab_) continue;
+        if (const auto next = chrome::next_unpinned(pinned_flags(), i)) select_tab(tabs_[*next].get());
+        else show_status_toast("Pinned tab: unpin it first to close it.", 3000);
+        return;
+    }
+}
+
+void BrowserApp::close_other_tabs(BrowserTab* keep) {
+    if (!tab_alive(keep)) return;
+    size_t cur = tabs_.size();
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == keep) { cur = i; break; }
+    if (cur >= tabs_.size()) return;
+    std::vector<BrowserTab*> doomed;  // collect first: closing changes tabs_
+    for (size_t i : chrome::close_others_slots(pinned_flags(), cur)) doomed.push_back(tabs_[i].get());
+    select_tab(keep);
+    for (BrowserTab* t : doomed) if (tab_alive(t)) close_tab(t);
+}
+
+void BrowserApp::close_tabs_to_the_right(BrowserTab* from) {
+    if (!tab_alive(from)) return;
+    size_t cur = tabs_.size();
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == from) { cur = i; break; }
+    if (cur >= tabs_.size()) return;
+    std::vector<BrowserTab*> doomed;
+    for (size_t i : chrome::close_right_slots(pinned_flags(), cur)) doomed.push_back(tabs_[i].get());
+    for (BrowserTab* t : doomed) if (tab_alive(t)) close_tab(t);
+}
+
 void BrowserApp::toggle_reader_mode() {
     if (!current_tab_ || !current_tab_->web_view) return;
     if (current_tab_->uri.rfind("horeyeus://", 0) == 0) {
@@ -1569,6 +1788,73 @@ void BrowserApp::print_current_page() {
     if (!current_tab_ || !current_tab_->web_view) return;
     webkit_web_view_evaluate_javascript(current_tab_->web_view, "try{window.print();}catch(_){}", -1, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
+
+// ==================== PAGE SCREENSHOT ====================
+// WebKit renders the snapshot itself, so it works for pages that are scrolled or partly off screen. The picture goes
+// to the downloads folder as a PNG and, when it is not huge, onto the clipboard. The address is copied up front, so a
+// tab that is closed while WebKit renders only makes the snapshot fail (shown as a toast), never touches freed memory.
+void BrowserApp::take_screenshot(bool full) {
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return;
+    const std::string url = current_tab_->uri;
+    if (port::screenshot_blocked_for(url)) {
+        show_status_toast("No screenshots of pages that show passwords or passkeys.");
+        return;
+    }
+    struct Shot { BrowserApp* app; std::string url; };
+    show_status_toast(full ? "Taking a screenshot of the whole page..." : "Taking a screenshot...", 2500);
+    webkit_web_view_get_snapshot(
+        current_tab_->web_view, full ? WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT : WEBKIT_SNAPSHOT_REGION_VISIBLE,
+        WEBKIT_SNAPSHOT_OPTIONS_NONE, nullptr,
+        +[](GObject* src, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Shot> shot(static_cast<Shot*>(d));
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            BrowserApp* app = shot->app;
+            GError* err = nullptr;
+            cairo_surface_t* surf = webkit_web_view_get_snapshot_finish(reinterpret_cast<WebKitWebView*>(src), res, &err);
+            if (err) g_error_free(err);
+            if (!surf) { app->show_status_toast("Screenshot failed: the page could not be captured."); return; }
+            const int w = cairo_image_surface_get_width(surf), h = cairo_image_surface_get_height(surf);
+            if (w <= 0 || h <= 0 || h > 32000) {
+                cairo_surface_destroy(surf);
+                app->show_status_toast(h > 32000 ? "Screenshot failed: the page is too tall. Use the visible-page screenshot." : "Screenshot failed: the page is empty.");
+                return;
+            }
+            std::time_t now = std::time(nullptr);
+            std::tm tmv{};
+            platform::local_time_safe(now, tmv);
+            const fs::path dest = port::unique_download_path(app->config_.download_folder(platform::downloads_dir()),
+                                                             port::screenshot_file_name(shot->url, tmv));
+            const bool saved = cairo_surface_write_to_png(surf, dest.string().c_str()) == 0;
+            if (saved && h <= 8000) {
+                // The pixbuf is a full copy of the picture, so very tall pages stay file-only.
+                if (GdkPixbuf* pb = gdk_pixbuf_get_from_surface(surf, 0, 0, w, h)) {
+                    if (GtkClipboard* cb = gtk_clipboard_get(gdk_atom_intern("CLIPBOARD", 0))) gtk_clipboard_set_image(cb, pb);
+                    g_object_unref(pb);
+                }
+            }
+            cairo_surface_destroy(surf);
+            if (saved) app->show_status_toast("Screenshot saved: " + dest.filename().string());
+            else app->show_status_toast("Screenshot failed: could not write " + dest.string());
+        },
+        new Shot{this, url});
+}
+
+// ==================== READING LIST ====================
+void BrowserApp::save_current_to_reading_list() {
+    if (!current_tab_ || current_tab_->uri.empty()) return;
+    if (current_tab_->isolated || current_tab_->tor_enabled || config_.tor_whole_browser) {
+        show_status_toast("The reading list is not used in Tor and isolated tabs.");
+        return;
+    }
+    switch (reading_.add(current_tab_->uri, current_tab_->title)) {
+        case ReadingList::AddResult::Added: show_status_toast("Saved to reading list"); break;
+        case ReadingList::AddResult::Already: show_status_toast("Already in reading list"); break;
+        case ReadingList::AddResult::Full: show_status_toast("Reading list is full (500). Remove some items first."); break;
+        case ReadingList::AddResult::Rejected: show_status_toast("Only web pages (http or https) can go on the reading list."); break;
+    }
+}
+
+void BrowserApp::open_reading_list() { open_tab("horeyeus://reading/", true); }
 
 // ==================== DOWNLOADS BUTTON, ACCOUNT SYNC AND UPDATE CHECK ====================
 void BrowserApp::update_downloads_button() {
@@ -1797,6 +2083,16 @@ void BrowserApp::open_extensions_popover() {
 
 namespace {
 
+// Runs `fn` on the next idle turn of the main loop, unless the app is gone by then. Used where a popover must be
+// closed before the action it started (so focus and grabs have settled).
+void defer_ui(std::function<void()> fn) {
+    g_idle_add(+[](gpointer d) -> gboolean {
+        std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(d));
+        if (app_alive_flag() && app_alive_flag()->load()) (*f)();
+        return 0;
+    }, new std::function<void()>(std::move(fn)));
+}
+
 // Menu entry fields travel inside MenuEntry::label (the header is shared and stays untouched):
 // "label \x1f shortcut-or-value \x1f icon \x1f kind", kind = "" plain row, "s" on/off switch, "c" check mark.
 std::string menu_entry(const std::string& label, const std::string& key = "", const char* icon = "", const char* kind = "") {
@@ -1850,7 +2146,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Split screen", key("split"), "layout-grid", "s"), split_tab_ != nullptr, [this]() { toggle_split_screen(); });
     const bool is_muted = current_tab_ && current_tab_->muted;
     add(menu_entry("Mute tab", key("mute"), "", "s"), is_muted, [this]() { toggle_mute_current_tab(); });
-    add(menu_entry("Close tab", key("close_tab"), "x"), false, [this]() { close_tab(current_tab_); });
+    add(menu_entry("Close tab", key("close_tab"), "x"), false, [this]() { close_current_tab_guarded(); });
 
     cat("Page");
     if (config_.beta.get(beta::kToolbar) == "minimal" || homebar_fit_tier_ > 0) {
@@ -1869,12 +2165,15 @@ void BrowserApp::rebuild_three_dots_menu() {
         site_saved, [this]() { toggle_save_current_site(); });
     const bool is_reader = current_tab_ && current_tab_->reader_mode;
     add(menu_entry("Reader mode", "", "book-open", "s"), is_reader, [this]() { toggle_reader_mode(); });
+    add(menu_entry("Save to reading list", key("read_later"), "list-plus"), false, [this]() { save_current_to_reading_list(); });
     add(menu_entry("Find in page", key("find"), "search"), false, [this]() { open_find_bar(); });
+    add(menu_entry("Quick find", key("palette"), "search"), false, [this]() { defer_ui([this]() { toggle_palette(); }); });
     add(menu_entry("Full screen", "F11"), false, [this]() { toggle_browser_fullscreen(); });
     add(menu_entry("Zoom in", key("zoom_in"), "zoom-in"), false, [this]() { adjust_zoom(0.1, false); });
     add(menu_entry("Zoom out", key("zoom_out")), false, [this]() { adjust_zoom(-0.1, false); });
     add(menu_entry("Reset zoom", key("zoom_reset")), false, [this]() { adjust_zoom(0.0, true); });
     add(menu_entry("Print or save as PDF", key("print"), "printer"), false, [this]() { print_current_page(); });
+    add(menu_entry("Screenshot\xE2\x80\xA6", key("screenshot_full"), "camera"), false, [this]() { take_screenshot(true); });
     add(menu_entry("Share page\xE2\x80\xA6", "", "share"), false, [this]() { share_current_url(); });
     if (config_.password_manager_enabled) {
         // Password fill is user-initiated only; several accounts for this host get one item each.
@@ -1894,6 +2193,7 @@ void BrowserApp::rebuild_three_dots_menu() {
 
     cat("Library");
     add(menu_entry("Bookmarks", "", "bookmark"), false, [this]() { open_tab("horeyeus://bookmarks/", true); });
+    add(menu_entry("Reading list", "", "book-open"), false, [this]() { open_reading_list(); });
     add(menu_entry("History", key("history"), "clock"), false, [this]() { open_history_page(); });
     add(menu_entry("Downloads", key("downloads"), "download"), false, [this]() { open_downloads_page(); });
     add(menu_entry("Notes", "", "file-text"), false, [this]() { open_tab("horeyeus://notes/", true); });
@@ -2137,6 +2437,7 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
     const std::string host = PrivacyManager::extract_site_host(tab->uri);
     const std::string domain = host.empty() ? "" : site_modes::base_domain(host);
 
+    item(menu, tab->pinned ? "Unpin tab" : "Pin tab", [](BrowserApp* app, BrowserTab* t) { app->toggle_pin_tab(t); });
     item(menu, "Rename tab...", [](BrowserApp* app, BrowserTab* t) { app->rename_tab(t); });
     if (!tab->custom_title.empty())
         item(menu, "Use the page title again", [](BrowserApp* app, BrowserTab* t) { t->custom_title.clear(); app->update_tab_label(t); });
@@ -2184,8 +2485,19 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
         }
     }
     sep(menu);
+    item(menu, "Reload tab", [](BrowserApp* app, BrowserTab* t) {
+        if (t->web_view) { app->go_step_view_ = t->web_view; webkit_web_view_reload(t->web_view); }
+    });
     item(menu, "Duplicate tab", [](BrowserApp* app, BrowserTab* t) { app->select_tab(t); app->duplicate_current_tab(); });
+    item(menu, "Copy link", [](BrowserApp* app, BrowserTab* t) {
+        if (t->uri.empty()) return;
+        app->copy_text_to_clipboard(t->uri);
+        app->show_status_toast("Link copied.", 2000);
+    });
+    sep(menu);
     item(menu, "Close tab", [](BrowserApp* app, BrowserTab* t) { app->close_tab(t); });
+    item(menu, "Close other tabs", [](BrowserApp* app, BrowserTab* t) { app->close_other_tabs(t); });
+    item(menu, "Close tabs to the right", [](BrowserApp* app, BrowserTab* t) { app->close_tabs_to_the_right(t); });
     gtk_widget_show_all(menu);
     gtk_menu_attach_to_widget(reinterpret_cast<GtkMenu*>(menu), tab->tab_btn, nullptr);
     gtk_menu_popup_at_pointer(reinterpret_cast<GtkMenu*>(menu), event);
@@ -2355,6 +2667,7 @@ void BrowserApp::set_theme(const std::string& name) {
     for (const auto& t : tabs_) {
         if (t->uri.rfind("horeyeus://home", 0) == 0 ||
             t->uri.rfind("horeyeus://bookmarks", 0) == 0 ||
+            t->uri.rfind("horeyeus://reading", 0) == 0 ||
             t->uri.rfind("horeyeus://downloads", 0) == 0 ||
             t->uri.rfind("horeyeus://history", 0) == 0 ||
             t->uri.rfind("horeyeus://account", 0) == 0 ||
@@ -2662,11 +2975,16 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     apply_theme_css();
     build_window();
 
-    const std::vector<std::string> reopen = port::load_open_tabs(config_, UserConfig::data_root_dir());
+    const std::vector<port::SavedTab> session = port::load_open_session(config_, UserConfig::data_root_dir());
+    std::vector<std::string> reopen;
+    for (const auto& st : session) reopen.push_back(st.url);
     if (!initial_url.empty()) {
         open_tab(initial_url, true);
     } else if (!reopen.empty()) {  // Settings -> Reopen last tabs
-        for (size_t i = 0; i < reopen.size(); ++i) open_tab(reopen[i], i == 0);
+        for (size_t i = 0; i < reopen.size(); ++i) {
+            BrowserTab* t = open_tab(reopen[i], i == 0);
+            if (t && session[i].pinned) set_tab_pinned(t, true, false);
+        }
     } else if (!privacy_.restored_tabs().empty()) {
         bool first = true;
         for (const auto& u : privacy_.restored_tabs()) {
@@ -2683,8 +3001,6 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     if (ai::needs_onboarding(config_.ai_onboarded_version) && !port::opens_page(reopen, "horeyeus://ai") &&
         !port::opens_page(privacy_.restored_tabs(), "horeyeus://ai"))
         open_tab("horeyeus://ai/", false);
-    // TEMP-AIPANEL-TEST
-    if (std::getenv("HOREYEUS_TEST_OPEN_AI_PANEL")) g_timeout_add(3000, +[](gpointer d) -> gboolean { static_cast<BrowserApp*>(d)->open_ai_panel(); return 0; }, this);
     // First run (fresh install, or first launch after updating from a build without reskins).
     if (!config_.beta.prompted) open_tab("horeyeus://reskins/", true);
     update_privacy_badge();
@@ -2693,6 +3009,24 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 }
 
 // ==================== WINDOW CONSTRUCTION ====================
+namespace {
+
+// Fits the bookmarks bar from an idle: size-allocate must not change visibility itself.
+void bm_schedule_fit(BrowserApp* app) {
+    if (app->bm_fit_pending_) return;
+    app->bm_fit_pending_ = true;
+    struct Fit { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
+    g_idle_add(+[](gpointer p) -> gboolean {
+        std::unique_ptr<Fit> f(static_cast<Fit*>(p));
+        if (!f->alive || !f->alive->load()) return 0;
+        f->app->bm_fit_pending_ = false;
+        f->app->fit_bookmarks_bar();
+        return 0;
+    }, new Fit{app, app_alive_flag()});
+}
+
+}  // namespace
+
 void BrowserApp::build_window() {
     // ==================== TOP-LEVEL WINDOW ====================
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -2820,7 +3154,7 @@ void BrowserApp::build_window() {
     setup_tab_drop_target();
 
     // ==================== TOOLBAR AND ADDRESS BAR ====================
-    home_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    home_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_widget_set_name(home_bar_, "home-bar");
 
     // Toolbar buttons: one .icon-btn class; the cairo icon is remembered so it can be swapped later.
@@ -2844,6 +3178,7 @@ void BrowserApp::build_window() {
         gtk_widget_set_name(b, name);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "icon-btn");
         GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
         GtkWidget* ic = gtk_icons::make(icon);
         GtkWidget* badge = gtk_label_new("");
         gtk_style_context_add_class(gtk_widget_get_style_context(badge), "badge");
@@ -2865,11 +3200,12 @@ void BrowserApp::build_window() {
 
     sec_badge_ = gtk_label_new("Local");
     gtk_widget_set_name(sec_badge_, "sec-badge");
+    gtk_widget_set_valign(sec_badge_, GTK_ALIGN_CENTER);
 
     url_entry_ = gtk_entry_new();
     gtk_widget_set_name(url_entry_, "url-entry");
     gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(url_entry_),
-                                   "Search the web or enter an address (?w / ?s / ?b)...");
+                                   "Search or enter a web address");
     horeyeus_signal_connect(url_entry_, "activate", reinterpret_cast<GCallback>(on_url_activate), this);
     // Suggestions: the "changed" handler rebuilds the themed popover under the entry; picking a row opens it.
     horeyeus_signal_connect(url_entry_, "changed", reinterpret_cast<GCallback>(on_url_changed), this);
@@ -2977,6 +3313,23 @@ void BrowserApp::build_window() {
     gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(home_bar_scroll_), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
     gtk_container_add(reinterpret_cast<GtkContainer*>(home_bar_scroll_), home_bar_);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), home_bar_scroll_, 0, 1, 0);
+
+    // ==================== BOOKMARKS BAR ====================
+    // Packed right after the toolbar scroller (apply_bookmarks_bar keeps it there when tabs move); hidden unless the
+    // setting is on. Its own scroller lets the window get narrower than all the bookmarks together.
+    bm_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_set_name(bm_bar_, "bookmarks-bar");
+    bm_bar_scroll_ = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(bm_bar_scroll_), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(bm_bar_scroll_), bm_bar_);
+    gtk_widget_set_no_show_all(bm_bar_scroll_, 1);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), bm_bar_scroll_, 0, 1, 0);
+    horeyeus_signal_connect(bm_bar_scroll_, "size-allocate", reinterpret_cast<GCallback>(+[](GtkWidget*, void* alloc, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        // Only a new width needs a new fit; a fit itself never changes the scroller's width (no resize loop).
+        if (static_cast<GtkAllocation*>(alloc)->width != app->bm_fit_width_) bm_schedule_fit(app);
+    }), this);
+    rebuild_bookmarks_bar();
 
     load_bar_ = gtk_progress_bar_new();
     gtk_widget_set_name(load_bar_, "load-bar");
@@ -3164,6 +3517,7 @@ void BrowserApp::build_window() {
 
     // ==================== INITIAL VISIBILITY ====================
     gtk_widget_show_all(window_);
+    apply_bookmarks_bar();  // the bar is no_show_all: shown only when the setting is on
     if (const char* om = std::getenv("HOREYEUS_OPEN_MENU_AT_START"); om && om[0] == '1') {
         // Screenshot helper: pop the three-dots menu open shortly after start.
         struct Open { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
@@ -3404,8 +3758,15 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         gtk_container_add(reinterpret_cast<GtkContainer*>(tab->close_btn), cx);
     }
     gtk_widget_set_tooltip_text(tab->close_btn, "Close tab");
+    // Pin marker for a pinned tab in the side strip; shown by fit_tabs_to_window().
+    tab->pin_icon = gtk_icons::make("pin", false, 18);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab->pin_icon), "tab-pin");
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab->pin_icon), "icon-sm");
+    gtk_widget_set_valign(tab->pin_icon, GTK_ALIGN_CENTER);
+    gtk_widget_set_no_show_all(tab->pin_icon, 1);
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->tab_btn, 1, 1, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->pin_icon, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->mute_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->close_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, 0, 0, 0);
@@ -3445,6 +3806,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
             if (tabs_[i].get() == current_tab_) { insert_at = i + 1; break; }
         }
     }
+    insert_at = chrome::new_tab_slot(pinned_flags(), insert_at);  // new tabs open after the pinned group
     if (insert_at < tabs_.size()) {
         tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(insert_at), std::move(tab));
         gtk_box_reorder_child(reinterpret_cast<GtkBox*>(tab_strip_), raw->tab_box, static_cast<gint>(insert_at));
@@ -3465,7 +3827,8 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
             struct Close { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
             g_idle_add(+[](gpointer p) -> gboolean {
                 std::unique_ptr<Close> c(static_cast<Close*>(p));
-                if (c->alive && c->alive->load() && c->app->tab_alive(c->tab)) c->app->close_tab(c->tab);
+                // A pinned tab ignores a middle click: it is too easy to hit by accident.
+                if (c->alive && c->alive->load() && c->app->tab_alive(c->tab) && !c->tab->pinned) c->app->close_tab(c->tab);
                 return 0;
             }, new Close{tc->app, tc->tab, app_alive_flag()});
             return 1;
@@ -3525,7 +3888,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     g_signal_connect_data(raw->close_btn, "clicked",
                           reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
                               auto* td = static_cast<TabCbData*>(d);
-                              td->app->close_tab(td->tab);
+                              if (!td->tab->pinned) td->app->close_tab(td->tab);
                           }),
                           cls, +[](gpointer d, void*) { delete static_cast<TabCbData*>(d); }, 0);
 
@@ -3616,6 +3979,8 @@ void BrowserApp::update_tab_label(BrowserTab* tab) {
     std::string base = !tab->custom_title.empty() ? tab->custom_title : (tab->title.empty() ? "New Tab" : tab->title);
     if (config_.beta.get(beta::kTabStyle) == "bracket") base = ascii_upper(base);
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(tab->tab_label), (prefix + base).c_str());
+    // A pinned tab shows only its icon in a horizontal strip, so the title moves to the tooltip.
+    if (tab->tab_btn) gtk_widget_set_tooltip_text(tab->tab_btn, tab->pinned ? (prefix + base).c_str() : nullptr);
 }
 
 // Speaker button: shown while the tab plays audio, and on a muted tab so it can be unmuted there.
@@ -3661,6 +4026,7 @@ void BrowserApp::update_tab_icon(BrowserTab* tab, bool reset) {
     const bool has_icon = !tab->icon_host.empty();
     gtk_widget_set_visible(tab->tab_icon, has_icon);
     gtk_widget_set_visible(tab->tab_icon_fallback, !has_icon);
+    if (!reset && has_icon) save_bookmark_icon(tab);
 }
 
 void BrowserApp::select_tab(BrowserTab* tab) {
@@ -3772,7 +4138,8 @@ void BrowserApp::tab_drag_reorder() {
     if (!tab_drag_.tab || tab_drag_.starts.size() != tabs_.size()) return;
     for (size_t i = 0; i < tabs_.size(); ++i) {
         if (tabs_[i].get() != tab_drag_.tab) continue;
-        const size_t target = tabdrag::target_index_visual(tab_drag_.starts, tab_drag_.sizes, i, tab_drag_.visual_start);
+        const size_t target = pin_clamped_slot(tab_drag_.tab,
+            tabdrag::target_index_visual(tab_drag_.starts, tab_drag_.sizes, i, tab_drag_.visual_start));
         if (target != i) tab_drag_move_to(target);
         return;
     }
@@ -3843,8 +4210,11 @@ void BrowserApp::tab_drag_follow(double along) {
     size_t di = tabs_.size();
     for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { di = i; break; }
     if (di >= tabs_.size() || tab_drag_.starts.empty()) return;
-    tab_drag_.visual_start = tabdrag::clamp_start(along - tab_drag_.grab, tab_drag_.starts.front(),
-                                                  tab_drag_.starts.back() + tab_drag_.sizes.back(), tab_drag_.sizes[di]);
+    // The tab is drawn only within its own group: pinned tabs at the start, the others behind them.
+    const auto range = chrome::group_range(pinned_flags(), di);
+    const size_t lo = std::min(range.first, tab_drag_.starts.size() - 1), hi = std::min(range.second, tab_drag_.starts.size() - 1);
+    tab_drag_.visual_start = tabdrag::clamp_start(along - tab_drag_.grab, tab_drag_.starts[lo],
+                                                  tab_drag_.starts[hi] + tab_drag_.sizes[hi], tab_drag_.sizes[di]);
 }
 
 // Moves the dragged tab to slot `target` in tabs_ and in the strip. The slots change at once; every tab whose slot
@@ -3853,6 +4223,7 @@ void BrowserApp::tab_drag_follow(double along) {
 void BrowserApp::tab_drag_move_to(size_t target) {
     BrowserTab* tab = tab_drag_.tab;
     if (!tab || target >= tabs_.size()) return;
+    target = pin_clamped_slot(tab, target);
     size_t cur = tabs_.size();
     for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { cur = i; break; }
     if (cur >= tabs_.size() || cur == target) return;
@@ -4267,6 +4638,7 @@ bool BrowserApp::tab_layout(std::vector<int>& starts, std::vector<int>& sizes) c
 // Moves `tab` to slot `target` in tabs_ and in the strip. With `animate`, every tab whose slot changed (the moved
 // one included) starts at its old place and eases into the new one.
 void BrowserApp::tab_move_to_index(BrowserTab* tab, size_t target, bool animate) {
+    target = pin_clamped_slot(tab, target);  // a drop never crosses the border of the pinned group
     size_t cur = tabs_.size();
     for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { cur = i; break; }
     if (cur >= tabs_.size() || target >= tabs_.size() || cur == target) return;
@@ -4340,6 +4712,8 @@ void BrowserApp::update_tab_styles() {
         else gtk_style_context_remove_class(sc, "tab-active");
         if (t.get() == split_tab_) gtk_style_context_add_class(sc, "tab-split");
         else gtk_style_context_remove_class(sc, "tab-split");
+        if (t->pinned) gtk_style_context_add_class(sc, "tab-pinned");
+        else gtk_style_context_remove_class(sc, "tab-pinned");
         if (t->tor_enabled || config_.tor_whole_browser) {
             gtk_style_context_add_class(sc, "tab-tor");
             gtk_style_context_remove_class(sc, "tab-iso");
@@ -4509,6 +4883,23 @@ void BrowserApp::ensure_ai_panel_view() {
             app->open_tab(uri_c, true);
         }
         return nullptr;
+    }), this);
+    // Escape (and the AI shortcut again) close the panel even while the page has the keyboard focus.
+    horeyeus_signal_connect(holder->web_view, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* event, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+        guint keyval = 0, state = 0;
+        gdk_event_get_keyval(event, &keyval);
+        gdk_event_get_state(event, &state);
+        const bool ctrl = (state & GDK_CONTROL_MASK) != 0, shift = (state & GDK_SHIFT_MASK) != 0;
+        const bool alt = (state & GDK_MOD1_MASK) != 0, super = (state & GDK_SUPER_MASK) != 0;
+        if (keyval == GDK_KEY_Escape && !ctrl && !alt) { app->close_ai_panel(); return 1; }
+        const gchar* raw_name = gdk_keyval_name(keyval);
+        if (app->keymap_.match(ctrl, alt, shift, super, keybinds::key_from_display(raw_name ? raw_name : "")) == "ai_panel") {
+            app->close_ai_panel();
+            return 1;
+        }
+        return 0;
     }), this);
     horeyeus_signal_connect(holder->web_view, "load-changed", reinterpret_cast<GCallback>(+[](WebKitWebView* view, WebKitLoadEvent ev, gpointer d) {
         auto* app = static_cast<BrowserApp*>(d);
@@ -4782,7 +5173,12 @@ bool BrowserApp::host_in_history(const std::string& host) {
 void BrowserApp::navigate_typed(const std::string& raw_input) {
     const std::string url = normalize_user_input(raw_input, config_);
     const std::string host = site_modes::host_of_url(url);
-    if (!host.empty() && current_tab_ && !config_.tor_whole_browser) {
+    // The project's own site (account, forum, extensions market) shares the account session with the browser. In an
+    // isolated or Tor tab that session is not there, so sign-in and the browser-only pages fail: a site rule or the
+    // "how to open" question never applies to it.
+    const std::string own_host = site_modes::host_of_url(account_.api_origin.empty() ? "https://horeyeus.com" : account_.api_origin);
+    const bool own_site = !host.empty() && !own_host.empty() && site_modes::base_domain(host) == site_modes::base_domain(own_host);
+    if (!host.empty() && !own_site && current_tab_ && !config_.tor_whole_browser) {
         const std::string mode = site_rules_.mode_for(host);
         if (mode.empty() && site_rules_.ask && !host_in_history(host)) { show_site_mode_bar(url, host); return; }
         if (!mode.empty() && !apply_site_mode_to_tab(current_tab_, mode, url)) return;
@@ -5103,12 +5499,15 @@ void BrowserApp::toggle_bookmark_current_page() {
     const std::string& uri = current_tab_->uri;
     if (uri.rfind("horeyeus://bookmarks", 0) == 0) return;
     if (bookmarks_.is_bookmarked(uri)) {
-        bookmarks_.remove_page(uri);
-        update_bookmark_button();
-        show_status_toast("REMOVED BOOKMARK: " + uri);
+        const std::string gone = uri;  // `uri` refers to the tab and the removal below must not change it
+        bookmarks_.remove_page(gone);
+        forget_bookmark_icon(gone);
+        bookmarks_changed();
+        show_status_toast("REMOVED BOOKMARK: " + gone);
     } else {
         bookmarks_.add_or_update_page(uri, current_tab_->title);
-        update_bookmark_button();
+        save_bookmark_icon(current_tab_);  // the tab already has the site's icon
+        bookmarks_changed();
         show_status_toast("BOOKMARKED: " + uri);
     }
 }
@@ -5128,6 +5527,354 @@ void BrowserApp::update_bookmark_button() {
 void BrowserApp::export_bookmarks() {
     const std::string path = port::export_bookmarks_file(bookmarks_);
     show_status_toast(path.empty() ? "Bookmark export failed" : "EXPORTED BOOKMARKS -> " + path);
+}
+
+// ==================== BOOKMARK ICONS ====================
+std::set<std::string> BrowserApp::bookmark_icon_hosts() const {
+    std::set<std::string> out;
+    const std::string root = bookmark_icon_root();
+    for (const auto& b : bookmarks_.page_bookmarks()) {
+        const std::string host = favicon_cache::host_of(b.url);
+        if (!host.empty() && favicon_cache::has(root, host)) out.insert(host);
+    }
+    return out;
+}
+
+// Privacy: an icon is stored only for a normal tab (not Tor, not isolated) on a site that has a bookmark, never for
+// plain history. The write is skipped while the saved file is younger than a week.
+void BrowserApp::save_bookmark_icon(BrowserTab* tab) {
+    if (!tab || !tab->web_view || tab->tor_enabled || tab->isolated || tab->udp || config_.tor_whole_browser) return;
+    const std::string host = favicon_cache::host_of(tab->uri);
+    if (host.empty()) return;
+    bool bookmarked = false;
+    for (const auto& b : bookmarks_.page_bookmarks())
+        if (favicon_cache::host_of(b.url) == host) { bookmarked = true; break; }
+    if (!bookmarked) return;
+    const std::string root = bookmark_icon_root();
+    if (favicon_cache::fresh(root, host)) return;
+    // While a page loads WebKit may still hold the icon of the page before it; the next call (load finished or a
+    // new icon) saves the right one.
+    if (webkit_web_view_is_loading(tab->web_view)) return;
+    cairo_surface_t* src = webkit_web_view_get_favicon(tab->web_view);  // borrowed: never destroy
+    const int w = src ? cairo_image_surface_get_width(src) : 0, h = src ? cairo_image_surface_get_height(src) : 0;
+    if (w <= 0 || h <= 0) return;
+    std::error_code ec;
+    fs::create_directories(favicon_cache::dir_of(root), ec);
+    const std::string tmp = favicon_cache::temp_path_for(root, host).string();
+    constexpr int kMaxSide = 128;  // an icon, not a picture: bigger ones are scaled down
+    int status;
+    if (std::max(w, h) > kMaxSide) {
+        const double k = static_cast<double>(kMaxSide) / std::max(w, h);
+        const int nw = std::max(1, static_cast<int>(std::lround(w * k))), nh = std::max(1, static_cast<int>(std::lround(h * k)));
+        cairo_surface_t* out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, nw, nh);
+        cairo_t* cr = cairo_create(out);
+        cairo_scale(cr, static_cast<double>(nw) / w, static_cast<double>(nh) / h);
+        cairo_set_source_surface(cr, src, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+        cairo_paint(cr);
+        cairo_destroy(cr);
+        status = cairo_surface_write_to_png(out, tmp.c_str());
+        cairo_surface_destroy(out);
+    } else {
+        status = cairo_surface_write_to_png(src, tmp.c_str());
+    }
+    if (status != 0 || !favicon_cache::commit(root, host)) {  // 0 = CAIRO_STATUS_SUCCESS
+        fs::remove(tmp, ec);
+        return;
+    }
+    rebuild_bookmarks_bar();  // the bar shows the new icon at once
+}
+
+// After a removal: the icon goes when no other bookmark is on the same host.
+void BrowserApp::forget_bookmark_icon(const std::string& url) {
+    const std::string host = favicon_cache::host_of(url);
+    if (host.empty()) return;
+    for (const auto& b : bookmarks_.page_bookmarks())
+        if (favicon_cache::host_of(b.url) == host) return;
+    favicon_cache::remove(bookmark_icon_root(), host);
+}
+
+void BrowserApp::bookmarks_changed() {
+    update_bookmark_button();
+    rebuild_bookmarks_bar();
+}
+
+// ==================== BOOKMARKS BAR ====================
+void BrowserApp::toggle_bookmarks_bar() {
+    config_.bookmarks_bar_enabled = !config_.bookmarks_bar_enabled;
+    config_.save();
+    apply_bookmarks_bar();
+    show_status_toast(std::string("BOOKMARKS BAR -> ") + (config_.bookmarks_bar_enabled ? "ON" : "OFF"), 2800);
+    // The switch on an open settings page follows the shortcut.
+    if (current_tab_ && current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+        load_uri_in_tab(current_tab_, "horeyeus://settings/?tab=browsing");
+}
+
+// Shows or hides the bar (setting, hidden in fullscreen like the toolbar) and keeps it directly under the toolbar,
+// wherever the tab strip is (top, bottom, left and inline placements move only the tab bar).
+void BrowserApp::apply_bookmarks_bar() {
+    if (!bm_bar_scroll_ || !root_box_ || !home_bar_scroll_) return;
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(root_box_));
+    int home_at = -1, bar_at = -1, i = 0;
+    for (GList* k = kids; k; k = k->next, ++i) {
+        if (k->data == home_bar_scroll_) home_at = i;
+        else if (k->data == bm_bar_scroll_) bar_at = i;
+    }
+    g_list_free(kids);
+    if (home_at >= 0 && bar_at >= 0 && bar_at != home_at + 1)
+        gtk_box_reorder_child(reinterpret_cast<GtkBox*>(root_box_), bm_bar_scroll_, bar_at < home_at ? home_at : home_at + 1);
+    const bool show = config_.bookmarks_bar_enabled && !is_window_fullscreen_ && !is_html_fullscreen_;
+    if (!show) { gtk_widget_hide(bm_bar_scroll_); return; }
+    if (!gtk_widget_get_visible(bm_bar_scroll_)) {
+        rebuild_bookmarks_bar();
+        gtk_widget_show(bm_bar_scroll_);
+    }
+}
+
+void BrowserApp::open_bookmark(const std::string& url, bool new_tab) {
+    const std::string target = normalize_user_input(url, config_);
+    if (new_tab) open_tab(target, true);
+    else navigate_active(target);
+}
+
+namespace {
+
+// Pointer handling shared by the bar's buttons and the overflow list: middle click or Ctrl+click opens a new tab,
+// right click (bar only) shows the context menu; a plain left click is the button's own "clicked".
+struct BmClick { BrowserApp* app; std::string url; bool in_bar; };
+
+gboolean bm_press(GtkWidget* w, GdkEvent* ev, gpointer d) {
+    auto* c = static_cast<BmClick*>(d);
+    if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+    guint button = 0, state = 0;
+    gdk_event_get_button(ev, &button);
+    gdk_event_get_state(ev, &state);
+    if (button == 2 || (button == 1 && (state & GDK_CONTROL_MASK))) {
+        if (!c->in_bar && c->app->bm_pop_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(c->app->bm_pop_));
+        c->app->open_bookmark(c->url, true);
+        return 1;
+    }
+    if (button == 3 && c->in_bar) { c->app->show_bookmark_menu(w, c->url); return 1; }
+    return 0;
+}
+
+void bm_connect(GtkWidget* btn, BrowserApp* app, const std::string& url, bool in_bar) {
+    g_signal_connect_data(btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+        auto* c = static_cast<BmClick*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        if (!c->in_bar && c->app->bm_pop_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(c->app->bm_pop_));
+        c->app->open_bookmark(c->url, false);
+    }), new BmClick{app, url, in_bar}, +[](gpointer d, void*) { delete static_cast<BmClick*>(d); }, 0);
+    g_signal_connect_data(btn, "button-press-event", reinterpret_cast<GCallback>(bm_press),
+                          new BmClick{app, url, in_bar}, +[](gpointer d, void*) { delete static_cast<BmClick*>(d); }, 0);
+}
+
+// 16 px icon of a bookmark: its cached site icon, else the globe.
+GtkWidget* bm_icon(const std::string& root, const std::string& url, int side) {
+    GtkWidget* ic = favicon_image(root, favicon_cache::host_of(url), side);
+    if (ic) return ic;
+    ic = gtk_icons::make("globe", false, side);
+    gtk_style_context_remove_class(gtk_widget_get_style_context(ic), "icon");  // its CSS size would override `side`
+    return ic;
+}
+
+std::string bm_title(const PageBookmark& b) {
+    if (!b.title.empty()) return b.title;
+    const std::string host = favicon_cache::host_of(b.url);
+    return host.empty() ? b.url : host;
+}
+
+}  // namespace
+
+void BrowserApp::rebuild_bookmarks_bar() {
+    if (!bm_bar_) return;
+    if (bm_pop_) { gtk_widget_destroy(bm_pop_); bm_pop_ = nullptr; }
+    clear_container(bm_bar_);
+    bm_buttons_.clear();
+    bm_more_btn_ = nullptr;
+    bm_fitted_ = 0;
+    bm_fit_width_ = -1;
+    if (!config_.bookmarks_bar_enabled) return;  // built when the bar is shown (apply_bookmarks_bar)
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    const int side = static_cast<int>(std::lround(16 * sc));
+    const auto& all = bookmarks_.page_bookmarks();
+    if (all.empty()) {
+        GtkWidget* empty = gtk_label_new("Bookmark a page with Ctrl+D and it shows up here");
+        gtk_style_context_add_class(gtk_widget_get_style_context(empty), "bm-empty");
+        gtk_widget_set_margin_start(empty, 4);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(bm_bar_), empty, 0, 0, 0);
+    }
+    constexpr size_t kMaxButtons = 60;  // the rest only exist in the overflow list
+    const std::string root = bookmark_icon_root();
+    for (size_t i = 0; i < all.size() && i < kMaxButtons; ++i) {
+        const PageBookmark& bm = all[i];
+        GtkWidget* b = gtk_button_new();
+        gtk_widget_set_focus_on_click(b, 0);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "bm-item");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, static_cast<gint>(std::lround(6 * sc)));
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), bm_icon(root, bm.url, side), 0, 0, 0);
+        GtkWidget* lbl = gtk_label_new(bm_title(bm).c_str());
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);  // end
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 18);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 0, 0, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        gtk_widget_set_tooltip_text(b, bm.url.c_str());
+        bm_connect(b, this, bm.url, true);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(bm_bar_), b, 0, 0, 0);
+        bm_buttons_.push_back(b);
+    }
+    // The "»" for what does not fit: always built, shown by fit_bookmarks_bar() when needed.
+    bm_more_btn_ = gtk_button_new_with_label("\xC2\xBB");
+    gtk_widget_set_focus_on_click(bm_more_btn_, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(bm_more_btn_), "bm-more");
+    gtk_widget_set_tooltip_text(bm_more_btn_, "More bookmarks");
+    gtk_widget_set_no_show_all(bm_more_btn_, 1);
+    horeyeus_signal_connect(bm_more_btn_, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        static_cast<BrowserApp*>(d)->show_bookmark_overflow();
+    }), this);
+    gtk_box_pack_end(reinterpret_cast<GtkBox*>(bm_bar_), bm_more_btn_, 0, 0, 0);
+    gtk_widget_show_all(bm_bar_);
+    gtk_widget_hide(bm_more_btn_);
+    bm_schedule_fit(this);
+}
+
+// Hides the buttons that do not fit and shows "»" instead. Runs from an idle (never inside size-allocate) and only
+// for a new width or a rebuild, so it cannot start a resize loop.
+void BrowserApp::fit_bookmarks_bar() {
+    if (!bm_bar_scroll_ || !bm_more_btn_ || !gtk_widget_get_visible(bm_bar_scroll_)) return;
+    const int avail = gtk_widget_get_allocated_width(bm_bar_scroll_);
+    if (avail <= 1) return;  // not laid out yet; the first size-allocate comes back here
+    bm_fit_width_ = avail;
+    if (bm_buttons_.empty()) return;
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    const int gap = 2, pad = static_cast<int>(std::lround(16 * sc)) + 2;
+    // A hidden widget reports no width: show everything to measure, then hide what does not fit.
+    std::vector<int> widths;
+    for (GtkWidget* b : bm_buttons_) {
+        gtk_widget_show(b);
+        gint min_w = 0, nat_w = 0;
+        gtk_widget_get_preferred_width(b, &min_w, &nat_w);
+        widths.push_back(nat_w + gap);
+    }
+    gtk_widget_show(bm_more_btn_);
+    gint more_min = 0, more_nat = 0;
+    gtk_widget_get_preferred_width(bm_more_btn_, &more_min, &more_nat);
+    int total = 0;
+    for (int w : widths) total += w;
+    const size_t bookmarks = bookmarks_.page_bookmarks().size();
+    size_t fit = widths.size();
+    if (bookmarks > bm_buttons_.size() || total > avail - pad) {
+        const int budget = avail - pad - more_nat - gap;
+        int used = 0;
+        fit = 0;
+        while (fit < widths.size() && used + widths[fit] <= budget) used += widths[fit++];
+    }
+    for (size_t i = 0; i < bm_buttons_.size(); ++i) gtk_widget_set_visible(bm_buttons_[i], i < fit);
+    gtk_widget_set_visible(bm_more_btn_, fit < bookmarks);
+    bm_fitted_ = fit;
+}
+
+// Right-click menu of a bar button, built like the other popover menus.
+void BrowserApp::show_bookmark_menu(GtkWidget* anchor, const std::string& url) {
+    if (!anchor) return;
+    if (bm_pop_) { gtk_widget_destroy(bm_pop_); bm_pop_ = nullptr; }
+    bm_pop_ = gtk_popover_new(anchor);
+    gtk_style_context_add_class(gtk_widget_get_style_context(bm_pop_), "menu-popover");
+    gtk_popover_set_position(reinterpret_cast<GtkPopover*>(bm_pop_), GTK_POS_BOTTOM);
+    GtkWidget* outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_start(outer, 4);
+    gtk_widget_set_margin_end(outer, 4);
+    gtk_widget_set_margin_top(outer, 4);
+    gtk_widget_set_margin_bottom(outer, 4);
+    gtk_widget_set_size_request(outer, static_cast<gint>(std::lround(200 * std::clamp(config_.ui_scale, 0.75, 2.0))), -1);
+    struct Act { BrowserApp* app; std::string url; int what; };
+    const struct { const char* label; const char* icon; int what; } rows[] = {
+        {"Open in new tab", "plus", 0}, {"Copy link", "copy", 1}, {"Remove bookmark", "trash", 2}};
+    for (const auto& r : rows) {
+        GtkWidget* b = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "menu-row");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget* ic = gtk_icons::make(r.icon, false, 18);
+        gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), ic, 0, 0, 0);
+        GtkWidget* lbl = gtk_label_new(r.label);
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            auto* a = static_cast<Act*>(d);
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            if (a->app->bm_pop_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(a->app->bm_pop_));
+            // Deferred: removing rebuilds the bar, which destroys the button and menu handling this click.
+            struct Later { BrowserApp* app; std::string url; int what; std::shared_ptr<std::atomic<bool>> alive; };
+            g_idle_add(+[](gpointer p) -> gboolean {
+                std::unique_ptr<Later> l(static_cast<Later*>(p));
+                if (!l->alive || !l->alive->load()) return 0;
+                BrowserApp* app = l->app;
+                if (l->what == 0) {
+                    app->open_bookmark(l->url, true);
+                } else if (l->what == 1) {
+                    app->copy_text_to_clipboard(l->url);
+                    app->show_status_toast("COPIED LINK: " + l->url, 2800);
+                } else {
+                    app->bookmarks_.remove_page(l->url);
+                    app->forget_bookmark_icon(l->url);
+                    app->bookmarks_changed();
+                    if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://bookmarks", 0) == 0)
+                        app->load_uri_in_tab(app->current_tab_, "horeyeus://bookmarks/");
+                    app->show_status_toast("REMOVED BOOKMARK: " + l->url);
+                }
+                return 0;
+            }, new Later{a->app, a->url, a->what, app_alive_flag()});
+        }), new Act{this, url, r.what}, +[](gpointer d, void*) { delete static_cast<Act*>(d); }, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), b, 0, 1, 0);
+    }
+    gtk_container_add(reinterpret_cast<GtkContainer*>(bm_pop_), outer);
+    gtk_widget_show_all(outer);
+    gtk_popover_popup(reinterpret_cast<GtkPopover*>(bm_pop_));
+}
+
+// "»" popover: the bookmarks the bar had no room for.
+void BrowserApp::show_bookmark_overflow() {
+    if (!bm_more_btn_) return;
+    if (bm_pop_) { gtk_widget_destroy(bm_pop_); bm_pop_ = nullptr; }
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    const gint width = static_cast<gint>(std::lround(320 * sc));
+    bm_pop_ = gtk_popover_new(bm_more_btn_);
+    gtk_style_context_add_class(gtk_widget_get_style_context(bm_pop_), "menu-popover");
+    gtk_popover_set_position(reinterpret_cast<GtkPopover*>(bm_pop_), GTK_POS_BOTTOM);
+    GtkWidget* list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_size_request(list, width, -1);
+    const auto& all = bookmarks_.page_bookmarks();
+    const std::string root = bookmark_icon_root();
+    const int side = static_cast<int>(std::lround(16 * sc));
+    for (size_t i = bm_fitted_; i < all.size(); ++i) {
+        GtkWidget* b = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "menu-row");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), bm_icon(root, all[i].url, side), 0, 0, 0);
+        GtkWidget* lbl = gtk_label_new(bm_title(all[i]).c_str());
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 34);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        gtk_widget_set_tooltip_text(b, all[i].url.c_str());
+        bm_connect(b, this, all[i].url, false);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(list), b, 0, 1, 0);
+    }
+    GtkWidget* scroller = gtk_scrolled_window_new(nullptr, nullptr);
+    auto* ssw = reinterpret_cast<GtkScrolledWindow*>(scroller);
+    gtk_scrolled_window_set_policy(ssw, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_width(ssw, width);
+    gtk_scrolled_window_set_max_content_width(ssw, width);
+    gtk_scrolled_window_set_propagate_natural_height(ssw, 1);
+    gtk_scrolled_window_set_max_content_height(ssw, static_cast<gint>(std::lround(360 * sc)));
+    gtk_container_add(reinterpret_cast<GtkContainer*>(scroller), list);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(bm_pop_), scroller);
+    gtk_widget_show_all(scroller);
+    gtk_popover_popup(reinterpret_cast<GtkPopover*>(bm_pop_));
 }
 
 // ==================== PRIVACY TIER SIDEBAR ====================
@@ -5346,6 +6093,13 @@ gboolean BrowserApp::on_window_key_press(GtkWidget*, GdkEvent* event, gpointer d
         return 1;
     }
 
+    // Quick find open: it owns the keyboard. Its own keys are handled, everything else goes to its entry and no
+    // browser shortcut fires underneath.
+    if (app->palette_open()) {
+        app->tap_pending_.clear();
+        return app->palette_key(keyval, state) ? 1 : 0;
+    }
+
     if (app->switcher_win_) {
         if (keyval == GDK_KEY_Escape) { app->close_tab_switcher(false); return 1; }
         if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) { app->close_tab_switcher(true); return 1; }
@@ -5404,6 +6158,7 @@ gboolean BrowserApp::on_window_key_release(GtkWidget*, GdkEvent* event, gpointer
     gdk_event_get_keyval(event, &keyval);
     const gchar* raw_name = gdk_keyval_name(keyval);
     const std::string key_name = keybinds::key_from_display(raw_name ? raw_name : "");
+    if (app->palette_open()) { app->tap_pending_.clear(); return 0; }
     if (app->tap_pending_.empty() || key_name != app->tap_pending_) { app->tap_pending_.clear(); return 0; }
     const guint held_ms = gdk_event_get_time(event) - app->tap_time_;
     app->tap_pending_.clear();
@@ -5422,7 +6177,7 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true, false);
     else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
     else if (id == "reopen_tab") reopen_closed_tab();
-    else if (id == "close_tab") close_tab(current_tab_);
+    else if (id == "close_tab") close_current_tab_guarded();
     else if (id == "next_tab") cycle_tab(1);
     else if (id == "prev_tab") cycle_tab(-1);
     else if (id == "focus_url") {
@@ -5433,11 +6188,17 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "back") { if (wv) { go_step_view_ = wv; webkit_web_view_go_back(wv); } }
     else if (id == "forward") { if (wv) { go_step_view_ = wv; webkit_web_view_go_forward(wv); } }
     else if (id == "find") open_find_bar();
+    else if (id == "palette") toggle_palette();
     else if (id == "bookmark") toggle_bookmark_current_page();
     else if (id == "downloads") open_downloads_page();
     else if (id == "history") open_history_page();
+    else if (id == "bookmarks_bar") toggle_bookmarks_bar();
     else if (id == "mute") toggle_mute_current_tab();
+    else if (id == "pin_tab") toggle_pin_tab(current_tab_);
     else if (id == "print") print_current_page();
+    else if (id == "screenshot") take_screenshot(false);
+    else if (id == "screenshot_full") take_screenshot(true);
+    else if (id == "read_later") save_current_to_reading_list();
     else if (id == "settings") open_settings("general");
     else if (id == "menu") open_three_dots_menu();
     else if (id == "split") toggle_split_screen();
@@ -5612,9 +6373,9 @@ void BrowserApp::open_tab_switcher() {
 void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     {
-        std::vector<std::string> urls;  // never Tor or isolated tabs
-        for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) urls.push_back(t->uri);
-        port::save_open_tabs(app->config_, urls, UserConfig::data_root_dir());
+        std::vector<port::SavedTab> saved;  // never Tor or isolated tabs
+        for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) saved.push_back({t->uri, t->pinned});
+        port::save_open_session(app->config_, saved, UserConfig::data_root_dir());
     }
     if (app_alive_flag()) app_alive_flag()->store(false);
     if(app->toast_source_id_) {g_source_remove(app->toast_source_id_);app->toast_source_id_=0;}
@@ -5991,12 +6752,11 @@ void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows, bool anim
     for (size_t i = 0; i < rows.size(); ++i) {
         const Suggestion& s = rows[i];
         url_suggest_values_.push_back(s.value);
-        // Visited pages and untitled bookmarks show the address without scheme, "www." and a trailing slash.
+        // Visited pages show their full link; a titled bookmark shows its title followed by the full link.
         std::string text = s.label;
-        if ((s.kind == SuggestKind::Page || s.kind == SuggestKind::Bookmark) && is_history_web_url(text)) {
-            text = suggest_url_key(text);
-            if (!text.empty() && text.back() == '/') text.pop_back();
-        }
+        if (s.kind == SuggestKind::Page && is_history_web_url(s.value)) text = s.value;
+        else if (s.kind == SuggestKind::Bookmark && is_history_web_url(s.value) && s.label != s.value)
+            text = s.label + "  \xE2\x80\x94  " + s.value;
         const char* icon = s.kind == SuggestKind::Past ? "clock" : s.kind == SuggestKind::Page ? "globe"
                            : s.kind == SuggestKind::Bookmark ? "star" : "search";
         const char* kind = s.kind == SuggestKind::Past ? "Past search" : s.kind == SuggestKind::Page ? "Page"
@@ -6008,7 +6768,11 @@ void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows, bool anim
         gtk_style_context_add_class(bctx, "menu-row");
         gtk_style_context_add_class(bctx, "suggest-row");
         GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-        GtkWidget* ic = gtk_icons::make(icon, false, 18);
+        // A bookmark whose site has a cached icon shows it instead of the star.
+        GtkWidget* ic = s.kind == SuggestKind::Bookmark
+            ? favicon_image(bookmark_icon_root(), favicon_cache::host_of(s.value), static_cast<int>(std::lround(18 * std::clamp(config_.ui_scale, 0.75, 2.0))))
+            : nullptr;
+        if (!ic) ic = gtk_icons::make(icon, false, 18);
         gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
         gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), ic, 0, 0, 0);
         GtkWidget* lbl = gtk_label_new(text.c_str());
@@ -6111,6 +6875,420 @@ gboolean BrowserApp::on_url_key_press(GtkWidget*, GdkEvent* event, gpointer data
 gboolean BrowserApp::on_url_focus_out(GtkWidget*, GdkEvent*, gpointer data) {
     static_cast<BrowserApp*>(data)->url_suggest_hide();
     return 0;
+}
+
+// ==================== QUICK FIND PALETTE (Ctrl+K) ====================
+// One entry, one list: open tabs, browser actions, bookmarks, visited pages and a web search. The matching and
+// ranking is command_palette.hpp (no GTK, unit-tested); this part builds the rows and the popover. The popover is
+// modal, so a click outside closes it and the keyboard stays in the entry (on_window_key_press hands every key to
+// palette_key first and starts no browser shortcut while it is open).
+
+namespace {
+
+// Icon of a browser action in the palette; unknown ids get the generic "terminal" glyph.
+const char* palette_action_icon(const std::string& id) {
+    static const std::map<std::string, const char*> icons = {
+        {"tab_switcher", "layout-grid"}, {"new_tab", "plus"}, {"new_iso_tab", "shield"}, {"new_tor_tab", "globe"},
+        {"reopen_tab", "rotate-cw"}, {"close_tab", "x"}, {"next_tab", "arrow-right"}, {"prev_tab", "arrow-left"},
+        {"focus_url", "search"}, {"reload", "rotate-cw"}, {"back", "arrow-left"}, {"forward", "arrow-right"},
+        {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"history", "clock"},
+        {"mute", "volume-x"}, {"print", "printer"}, {"settings", "sliders"}, {"menu", "ellipsis-vertical"},
+        {"split", "layout-grid"}, {"ai_panel", "sparkles"}, {"zoom_in", "zoom-in"}, {"zoom_out", "zoom-in"}, {"zoom_reset", "zoom-in"},
+        {"fullscreen", "layout-grid"}, {"devtools", "terminal"}};
+    auto it = icons.find(id);
+    return it == icons.end() ? "terminal" : it->second;
+}
+
+// The website icon of a tab at 18px, or nullptr when the tab has none (the caller then uses the globe).
+GtkWidget* palette_favicon(const BrowserTab* tab, GtkWidget* scale_ref) {
+    if (!tab || !tab->web_view || tab->icon_host.empty()) return nullptr;
+    cairo_surface_t* src = webkit_web_view_get_favicon(tab->web_view);  // WebKit's: never destroyed here
+    const int w = src ? cairo_image_surface_get_width(src) : 0, h = src ? cairo_image_surface_get_height(src) : 0;
+    if (w <= 0 || h <= 0) return nullptr;
+    const int factor = std::max(1, static_cast<int>(gtk_widget_get_scale_factor(scale_ref)));
+    const int side = 18 * factor;
+    const double k = static_cast<double>(side) / std::max(w, h);
+    cairo_surface_t* out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, side, side);
+    cairo_t* cr = cairo_create(out);
+    cairo_translate(cr, (side - w * k) / 2.0, (side - h * k) / 2.0);
+    cairo_scale(cr, k, k);
+    cairo_set_source_surface(cr, src, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_set_device_scale(out, factor, factor);
+    GtkWidget* image = gtk_image_new();
+    gtk_image_set_from_surface(reinterpret_cast<GtkImage*>(image), out);
+    cairo_surface_destroy(out);
+    return image;
+}
+
+// Address as shown in the list: no scheme, no "www.", no trailing slash (same as the address-bar suggestions).
+std::string palette_pretty_url(const std::string& url) {
+    if (!is_history_web_url(url)) return url;
+    std::string t = suggest_url_key(url);
+    if (!t.empty() && t.back() == '/') t.pop_back();
+    return t.empty() ? url : t;
+}
+
+}  // namespace
+
+bool BrowserApp::palette_open() const { return palette_pop_ && gtk_widget_is_visible(palette_pop_); }
+
+void BrowserApp::toggle_palette() {
+    if (palette_open()) { close_palette(); return; }
+    if (!content_row_ || !window_) return;
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    if (!palette_pop_) {
+        palette_pop_ = gtk_popover_new(content_row_);
+        auto* pop = reinterpret_cast<GtkPopover*>(palette_pop_);
+        GtkStyleContext* pctx = gtk_widget_get_style_context(palette_pop_);
+        gtk_style_context_add_class(pctx, "menu-popover");
+        gtk_style_context_add_class(pctx, "palette-popover");
+        gtk_popover_set_position(pop, GTK_POS_BOTTOM);  // modal on purpose: a click outside closes it
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(palette_pop_), box);
+        palette_entry_ = gtk_entry_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(palette_entry_), "palette-entry");
+        gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(palette_entry_), "Find tabs, actions, bookmarks and history");
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), palette_entry_, 0, 0, 0);
+        palette_hint_ = gtk_label_new("Prefix:  > actions    @ tabs    * bookmarks    # history");
+        gtk_style_context_add_class(gtk_widget_get_style_context(palette_hint_), "palette-hint");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(palette_hint_), 0.0f);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), palette_hint_, 0, 0, 0);
+        palette_scroll_ = gtk_scrolled_window_new(nullptr, nullptr);
+        gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_propagate_natural_height(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_), 1);
+        palette_list_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(palette_scroll_), palette_list_);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(box), palette_scroll_, 1, 1, 0);
+        horeyeus_signal_connect(palette_entry_, "changed", reinterpret_cast<GCallback>(+[](GtkEditable*, gpointer d) {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            static_cast<BrowserApp*>(d)->palette_refill();
+        }), this);
+        horeyeus_signal_connect(palette_entry_, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* ev, gpointer d) -> gboolean {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+            guint keyval = 0, state = 0;
+            gdk_event_get_keyval(ev, &keyval);
+            gdk_event_get_state(ev, &state);
+            return static_cast<BrowserApp*>(d)->palette_key(keyval, state) ? 1 : 0;
+        }), this);
+        gtk_widget_show_all(box);
+        gtk_widget_set_no_show_all(palette_hint_, 1);
+    }
+    // Size: about 640px (times the interface scale), never wider than the window minus 32px.
+    GtkAllocation area{};
+    gtk_widget_get_allocation(content_row_, &area);
+    const gint width = std::max<gint>(240, std::min<gint>(static_cast<gint>(std::lround(640 * sc)), area.width - 32));
+    gtk_widget_set_size_request(palette_entry_, width, -1);
+    gtk_scrolled_window_set_min_content_width(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_), width);
+    gtk_scrolled_window_set_max_content_width(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_), width);
+    // Nine rows are visible, more scroll (row = 36px minimum height plus the 2px gap).
+    gtk_scrolled_window_set_max_content_height(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_),
+                                               9 * (static_cast<gint>(std::lround(36 * sc)) + 2));
+    gtk_widget_set_size_request(palette_list_, width, -1);
+    const GtkAllocation at{std::max(0, area.width / 2), static_cast<int>(std::lround(14 * sc)), 1, 1};
+    gtk_popover_set_pointing_to(reinterpret_cast<GtkPopover*>(palette_pop_), &at);
+    gtk_entry_set_text(reinterpret_cast<GtkEntry*>(palette_entry_), "");
+    palette_refill();
+    if (animations_enabled()) gtk_popover_popup(reinterpret_cast<GtkPopover*>(palette_pop_));
+    else gtk_widget_show(palette_pop_);
+    gtk_widget_grab_focus(palette_entry_);
+}
+
+void BrowserApp::close_palette(bool instant) {
+    if (!palette_open()) return;
+    if (animations_enabled() && !instant) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(palette_pop_));
+    else gtk_widget_hide(palette_pop_);
+}
+
+void BrowserApp::palette_refill() {
+    if (!palette_list_ || !palette_entry_) return;
+    const gchar* raw = gtk_entry_get_text(reinterpret_cast<GtkEntry*>(palette_entry_));
+    const palette::Query q = palette::parse_query(raw ? raw : "");
+    using palette::Filter;
+    const bool all = q.filter == Filter::All;
+
+    std::vector<PaletteRow> cand;
+    std::vector<palette::Item> items;
+    auto add = [&](PaletteRow r, int floor = 0) {
+        items.push_back({r.label, r.detail, floor});
+        cand.push_back(std::move(r));
+    };
+
+    // 1. Open tabs (source order = tab order).
+    if (all || q.filter == Filter::Tabs) {
+        for (const auto& t : tabs_) {
+            PaletteRow r;
+            r.kind = PaletteKind::Tab;
+            r.tab = t.get();
+            r.label = !t->custom_title.empty() ? t->custom_title : !t->title.empty() ? t->title : t->uri;
+            r.detail = t->uri;
+            r.icon = "globe";
+            add(std::move(r));
+        }
+    }
+
+    // 2. Actions: the rebindable ones from keybinds.hpp (through run_action, the keybind dispatcher) and menu
+    // entries without a shortcut. Most useful first, so an empty query shows those after the tabs.
+    if (all || q.filter == Filter::Actions) {
+        auto key_of = [&](const std::string& id) {
+            const auto list = keymap_.combos(id);
+            return list.empty() ? std::string() : keybinds::display(list.front());
+        };
+        auto bound = [&](const std::string& id) {
+            const keybinds::Action* a = keybinds::find_action(id);
+            if (!a) return;
+            PaletteRow r;
+            r.kind = PaletteKind::Action;
+            r.label = a->label;
+            r.shortcut = key_of(id);
+            r.icon = palette_action_icon(id);
+            r.action = id;
+            add(std::move(r));
+        };
+        auto extra = [&](const std::string& label, const char* icon, std::function<void()> fn) {
+            PaletteRow r;
+            r.kind = PaletteKind::Action;
+            r.label = label;
+            r.icon = icon;
+            r.fn = std::move(fn);
+            add(std::move(r));
+        };
+        static const char* kFirst[] = {"new_tab", "new_iso_tab", "reopen_tab", "bookmark", "history", "downloads", "settings",
+                                       "find", "focus_url", "tab_switcher"};
+        for (const char* id : kFirst) bound(id);
+        extra("Bookmarks page", "bookmark", [this]() { open_tab("horeyeus://bookmarks/", true); });
+        extra("Notes", "file-text", [this]() { open_tab("horeyeus://notes/", true); });
+        extra("Reader mode", "book-open", [this]() { toggle_reader_mode(); });
+        extra("Extensions", "layout-grid", [this]() { open_tab("horeyeus://extensions/", true); });
+        if (config_.password_manager_enabled) extra("Passwords", "lock", [this]() { open_tab("horeyeus://passwords/", true); });
+        extra("Clear browsing data", "trash", [this]() { open_settings("privacy"); });
+        for (const auto& a : keybinds::actions()) {
+            const std::string id = a.id;
+            if (id == "palette") continue;  // this very window
+            if (std::find(std::begin(kFirst), std::end(kFirst), id) != std::end(kFirst)) continue;
+            bound(id);
+        }
+        extra("Duplicate tab", "copy", [this]() { duplicate_current_tab(); });
+        extra("Share page", "share", [this]() { share_current_url(); });
+        extra("Prowseir AI", "sparkles", [this]() { open_ai_page(); });
+        extra("Passkeys", "key", [this]() { open_tab("horeyeus://passkeys/", true); });
+        extra("Open PDF", "file-text", [this]() { open_pdf_dialog(); });
+        extra("Check for updates", "rotate-cw", [this]() { check_for_updates_now(); });
+    }
+
+    // 3. Bookmarks and visited pages: the same sources and ranking the address bar uses (suggest_combined over
+    // privacy_.history() and the bookmarks), so the existing privacy rules apply unchanged.
+    const bool want_marks = all || q.filter == Filter::Bookmarks;
+    const bool want_pages = all || q.filter == Filter::History;
+    if (want_marks || want_pages) {
+        if (q.text.empty()) {
+            // Only reachable with a prefix: show the newest entries.
+            std::unordered_set<std::string> seen;
+            if (want_marks && !all) {
+                const auto& marks = bookmarks_.page_bookmarks();
+                for (size_t i = marks.size(); i-- > 0 && cand.size() < palette::kMaxResults;) {
+                    if (!is_history_web_url(marks[i].url) || !seen.insert(marks[i].url).second) continue;
+                    PaletteRow r;
+                    r.kind = PaletteKind::Bookmark;
+                    r.label = marks[i].title.empty() ? palette_pretty_url(marks[i].url) : marks[i].title;
+                    r.detail = marks[i].url;
+                    r.icon = "star";
+                    add(std::move(r));
+                }
+            }
+            if (want_pages && !all) {
+                const auto& hist = privacy_.history();
+                for (size_t i = hist.size(); i-- > 0 && cand.size() < palette::kMaxResults;) {
+                    if (!is_history_web_url(hist[i]) || !search_query_from_url(hist[i]).empty() || !seen.insert(hist[i]).second) continue;
+                    PaletteRow r;
+                    r.kind = PaletteKind::History;
+                    r.label = palette_pretty_url(hist[i]);
+                    r.detail = hist[i];
+                    r.icon = "clock";
+                    add(std::move(r));
+                }
+            }
+        } else {
+            std::vector<SuggestBookmark> marks;
+            for (const auto& b : bookmarks_.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
+            for (const Suggestion& s : suggest_combined(privacy_.history(), marks, q.text, all ? 16 : 40)) {
+                PaletteRow r;
+                if (s.kind == SuggestKind::Bookmark && want_marks) {
+                    r.kind = PaletteKind::Bookmark;
+                    r.label = is_history_web_url(s.label) ? palette_pretty_url(s.label) : s.label;
+                    r.icon = "star";
+                } else if (s.kind == SuggestKind::Page && want_pages) {
+                    r.kind = PaletteKind::History;
+                    r.label = palette_pretty_url(s.value);
+                    r.icon = "clock";
+                } else {
+                    continue;  // past searches and recommended searches are not pages
+                }
+                r.detail = s.value;
+                add(std::move(r), 300);  // already ranked by the address-bar rules: keep it listed
+            }
+        }
+    }
+
+    std::vector<PaletteRow> rows;
+    for (size_t i : palette::rank(items, q.text)) rows.push_back(cand[i]);
+    // 4. The last row always searches the web with what was typed (same path as the address bar).
+    if (all && !q.text.empty()) {
+        PaletteRow r;
+        r.kind = PaletteKind::Web;
+        r.label = "Search the web for \"" + q.text + "\"";
+        r.detail = q.text;
+        r.icon = "search";
+        rows.push_back(std::move(r));
+    }
+
+    // Rebuild the list widgets.
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(palette_list_));
+    for (GList* l = kids; l; l = l->next) gtk_widget_destroy(static_cast<GtkWidget*>(l->data));
+    g_list_free(kids);
+    palette_rows_ = std::move(rows);
+    palette_sel_ = 0;
+    gtk_widget_set_visible(palette_hint_, !raw || !*raw);  // the prefix hint only while nothing is typed
+
+    struct Pick { BrowserApp* app; size_t index; };
+    for (size_t i = 0; i < palette_rows_.size(); ++i) {
+        const PaletteRow& r = palette_rows_[i];
+        GtkWidget* b = gtk_button_new();
+        gtk_widget_set_can_focus(b, 0);  // a click must not pull the keyboard out of the entry
+        gtk_widget_set_focus_on_click(b, 0);
+        GtkStyleContext* bctx = gtk_widget_get_style_context(b);
+        gtk_style_context_add_class(bctx, "menu-row");
+        gtk_style_context_add_class(bctx, "suggest-row");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget* ic = r.kind == PaletteKind::Tab ? palette_favicon(r.tab, window_) : nullptr;
+        if (ic) gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+        else {
+            ic = gtk_icons::make(r.icon.c_str(), false, 18);
+            gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+        }
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), ic, 0, 0, 0);
+        GtkWidget* lbl = gtk_label_new(r.label.c_str());
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);  // end
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 10);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+        const char* kind = r.kind == PaletteKind::Tab ? "Tab" : r.kind == PaletteKind::Action ? "Action"
+                           : r.kind == PaletteKind::Bookmark ? "Bookmark" : r.kind == PaletteKind::History ? "History" : "Web";
+        GtkWidget* kl = gtk_label_new(kind);
+        gtk_style_context_add_class(gtk_widget_get_style_context(kl), "menu-key");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(kl), 1.0f);
+        gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), kl, 0, 0, 0);
+        if (!r.shortcut.empty()) {
+            GtkWidget* sl = gtk_label_new(r.shortcut.c_str());
+            gtk_style_context_add_class(gtk_widget_get_style_context(sl), "menu-key");
+            gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), sl, 0, 0, 8);
+        } else if (r.kind == PaletteKind::Tab || r.kind == PaletteKind::Bookmark) {
+            // The address, muted, between the title and the kind.
+            GtkWidget* ul = gtk_label_new(palette_pretty_url(r.detail).c_str());
+            gtk_style_context_add_class(gtk_widget_get_style_context(ul), "menu-key");
+            gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(ul), 3);
+            gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(ul), 28);
+            gtk_box_pack_end(reinterpret_cast<GtkBox*>(row), ul, 0, 0, 8);
+        }
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            auto* p = static_cast<Pick*>(d);
+            p->app->palette_run(p->index, false);
+        }), new Pick{this, i}, +[](gpointer d, void*) { delete static_cast<Pick*>(d); }, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(palette_list_), b, 0, 1, 0);
+    }
+    if (palette_rows_.empty()) {
+        GtkWidget* none = gtk_label_new("No matches");
+        gtk_style_context_add_class(gtk_widget_get_style_context(none), "palette-hint");
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(none), 0.0f);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(palette_list_), none, 0, 0, 0);
+    }
+    gtk_widget_show_all(palette_list_);
+    palette_select(0);
+}
+
+// Highlights row `index` and scrolls it into view.
+void BrowserApp::palette_select(int index) {
+    if (!palette_list_) return;
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(palette_list_));
+    int i = 0;
+    GtkWidget* sel = nullptr;
+    for (GList* l = kids; l; l = l->next, ++i) {
+        GtkWidget* w = static_cast<GtkWidget*>(l->data);
+        GtkStyleContext* ctx = gtk_widget_get_style_context(w);
+        if (i == index && !palette_rows_.empty()) { gtk_style_context_add_class(ctx, "suggest-sel"); sel = w; }
+        else gtk_style_context_remove_class(ctx, "suggest-sel");
+    }
+    g_list_free(kids);
+    palette_sel_ = index;
+    if (!sel || !palette_scroll_) return;
+    GtkAllocation a{};
+    gtk_widget_get_allocation(sel, &a);
+    GtkAdjustment* adj = gtk_scrolled_window_get_vadjustment(reinterpret_cast<GtkScrolledWindow*>(palette_scroll_));
+    if (!adj || a.height <= 1) return;  // not laid out yet: the first row is on top anyway
+    const double top = gtk_adjustment_get_value(adj), page = gtk_adjustment_get_page_size(adj);
+    if (a.y < top) gtk_adjustment_set_value(adj, a.y);
+    else if (a.y + a.height > top + page) gtk_adjustment_set_value(adj, a.y + a.height - page);
+}
+
+// Runs a row: the popover closes first, then the action starts on the next idle turn so focus is settled.
+void BrowserApp::palette_run(size_t index, bool new_tab) {
+    if (index >= palette_rows_.size()) return;
+    const PaletteRow r = palette_rows_[index];  // copy: the list is rebuilt when the popover is reused
+    close_palette(true);
+    defer_ui([this, r, new_tab]() {
+        switch (r.kind) {
+            case PaletteKind::Tab:
+                if (tab_alive(r.tab)) select_tab(r.tab);
+                break;
+            case PaletteKind::Action:
+                if (!r.action.empty()) run_action(r.action);
+                else if (r.fn) r.fn();
+                break;
+            case PaletteKind::Bookmark:
+            case PaletteKind::History:
+                if (new_tab) open_tab(r.detail, true);
+                else navigate_typed(r.detail);
+                break;
+            case PaletteKind::Web:
+                if (new_tab) open_tab(normalize_user_input(r.detail, config_), true);
+                else navigate_typed(r.detail);
+                break;
+        }
+    });
+}
+
+// Keys of the open palette. true = handled here. Everything else (typing, Ctrl+A, ...) reaches the entry.
+bool BrowserApp::palette_key(guint keyval, guint state) {
+    const bool ctrl = (state & GDK_CONTROL_MASK) != 0, alt = (state & GDK_MOD1_MASK) != 0;
+    const bool shift = (state & GDK_SHIFT_MASK) != 0, super = (state & GDK_SUPER_MASK) != 0;
+    const int n = static_cast<int>(palette_rows_.size());
+    auto step = [&](int delta) {
+        if (n == 0) return;
+        palette_select(((palette_sel_ + delta) % n + n) % n);  // wraps at both ends
+    };
+    if (keyval == GDK_KEY_Escape) { close_palette(); return true; }
+    if (keyval == GDK_KEY_Down) { step(1); return true; }
+    if (keyval == GDK_KEY_Up) { step(-1); return true; }
+    if (keyval == GDK_KEY_Tab && !ctrl) { step(1); return true; }
+    if (keyval == GDK_KEY_ISO_Left_Tab) { step(-1); return true; }
+    if (keyval == GDK_KEY_Page_Down) { if (n) palette_select(std::min(n - 1, palette_sel_ + 9)); return true; }
+    if (keyval == GDK_KEY_Page_Up) { if (n) palette_select(std::max(0, palette_sel_ - 9)); return true; }
+    if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+        if (n > 0) palette_run(static_cast<size_t>(palette_sel_), ctrl);
+        return true;
+    }
+    // The shortcut that opens the palette closes it again.
+    const gchar* raw_name = gdk_keyval_name(keyval);
+    const std::string key_name = keybinds::key_from_display(raw_name ? raw_name : "");
+    if (!keybinds::is_modifier_key(key_name) && keymap_.match(ctrl, alt, shift, super, key_name) == "palette") {
+        close_palette();
+        return true;
+    }
+    return false;
 }
 
 void BrowserApp::on_cmd_activate(GtkEntry* entry, gpointer data) {
@@ -6419,6 +7597,11 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("WINDOW BUTTONS -> ") + (app->config_.linux_window_buttons ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_bmbar:", 0) == 0) {
+        app->config_.bookmarks_bar_enabled = msg.substr(10) == "1";
+        app->config_.save();
+        app->apply_bookmarks_bar();
+        app->show_status_toast(std::string("BOOKMARKS BAR -> ") + (app->config_.bookmarks_bar_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_tab_min:", 0) == 0 || msg.rfind("cfg_tab_close:", 0) == 0) {
         const bool size = msg.rfind("cfg_tab_min:", 0) == 0;
         const std::string value = msg.substr(msg.find(':') + 1);
@@ -6697,11 +7880,23 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg.rfind("bm_del_page:", 0) == 0) {
         std::string url = msg.substr(12);
         app->bookmarks_.remove_page(url);
-        app->update_bookmark_button();
+        app->forget_bookmark_icon(url);
+        app->bookmarks_changed();
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://bookmarks", 0) == 0) {
             app->load_uri_in_tab(app->current_tab_, "horeyeus://bookmarks/");
         }
         app->show_status_toast("DELETED BOOKMARK: " + url);
+    } else if (trusted && msg.rfind("reading_", 0) == 0 && source_uri.rfind("horeyeus://reading", 0) == 0) {
+        // Reading-list buttons: only the internal page, through the privileged bridge, may change the list.
+        const size_t colon = msg.find(':');
+        const std::string verb = colon == std::string::npos ? msg : msg.substr(0, colon);
+        const std::string url = colon == std::string::npos ? std::string() : msg.substr(colon + 1);
+        bool changed = false;
+        if (url.size() > ReadingList::kMaxUrl) return;
+        if (verb == "reading_toggle") changed = app->reading_.toggle_read(url);
+        else if (verb == "reading_remove") changed = app->reading_.remove(url);
+        else if (verb == "reading_open") app->reading_.set_read(url, true);  // the link itself navigates; no reload
+        if (changed && sender->uri.rfind("horeyeus://reading", 0) == 0) app->load_uri_in_tab(sender, "horeyeus://reading/");
     } else if (msg.rfind("resources:", 0) == 0) {
         const std::vector<std::string> hosts = port::parse_resource_hosts(msg);
         if (!hosts.empty()) {
@@ -6932,21 +8127,9 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
     for(auto& tab:app->tabs_) if(tab->web_view==view && (tab->tor_enabled || app->config_.tor_whole_browser) && uri.rfind("horeyeus://",0)!=0) {
         tab->pending_tor_url=uri;app->load_uri_in_tab(tab.get(),"horeyeus://tor-blocked/");return 1;
     }
-    ThemePalette pal = app->config_.palette();
-    std::ostringstream html;
-    html << "<!doctype html><html><head><meta charset='utf-8'><title>Load Error</title>"
-         << "<style>body{background:" << pal.bg << ";color:" << pal.fg << ";font-family:monospace;padding:36px;max-width:760px;margin:0 auto;}"
-         << ".top{display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;border-bottom:2px solid " << pal.strong << ";padding-bottom:8px;margin-bottom:14px;}"
-         << ".creator-arch{display:block;image-rendering:pixelated;}"
-         << "h1{color:" << pal.danger << ";margin:0;}"
-         << "code{color:" << pal.accent << ";} a{color:" << pal.ok << ";}</style></head><body>"
-         << "<div class='top'><h1>PAGE FAILED TO LOAD</h1>" << build_creator_arch_svg(pal.fg) << "</div>"
-         << "<p>URL: <code>" << html_escape(uri) << "</code></p>"
-         << "<p>Reason: " << html_escape(msg) << "</p>"
-         << "<p><a href='horeyeus://home/'>Return to Home</a></p>"
-         << "</body></html>";
-    webkit_web_view_load_html(view, html.str().c_str(), uri.c_str());
-    app->show_status_toast("LOAD ERROR: " + msg);
+    const std::string html = build_load_error_page_html(app->config_, uri, msg);
+    webkit_web_view_load_html(view, html.c_str(), uri.c_str());
+    app->show_status_toast("Page did not load: " + msg);
     return 1;
 }
 
@@ -7043,7 +8226,8 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "home" || host.empty()) {
         const EngagementStats eng_stats = engagement_open_home(app->config_);
-        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all(), &eng_stats);
+        const std::set<std::string> icon_hosts = app->bookmark_icon_hosts();
+        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all(), &eng_stats, &icon_hosts);
         send_html(html);
         return;
     }
@@ -7065,12 +8249,37 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         finish_scheme_with_string(request, "", "image/svg+xml");
         return;
     }
+    if (host == "favicon") {
+        // horeyeus://favicon/?host=<host>: the cached icon of a bookmarked site, for built-in pages only. Anything
+        // that is not a plain host name, or has no icon, is an error, so the page's <img onerror> shows the letter.
+        auto fail = [&]() {
+            webkit_uri_scheme_request_finish_error(request, g_error_new_literal(g_quark_from_static_string("horeyeus-favicon"), 404, "no icon"));
+        };
+        WebKitWebView* from = webkit_uri_scheme_request_get_web_view(request);
+        const gchar* from_uri = from ? webkit_web_view_get_uri(from) : nullptr;
+        if (!from_uri || std::string(from_uri).rfind("horeyeus://", 0) != 0) { fail(); return; }
+        std::string want;
+        const size_t qpos = uri.find("?host=");
+        if (qpos != std::string::npos) {
+            want = uri.substr(qpos + 6);
+            want = want.substr(0, want.find_first_of("&#"));
+        }
+        std::string png;
+        if (!favicon_cache::valid_host(want) || !favicon_cache::read(app->bookmark_icon_root(), want, png)) { fail(); return; }
+        finish_scheme_with_string(request, png, "image/png");
+        return;
+    }
     if (host == "creator") {
         finish_scheme_with_string(request, build_creator_arch_svg(app->config_.palette().fg), "image/svg+xml");
         return;
     }
     if (host == "bookmarks") {
-        send_html(build_bookmarks_page_html(app->bookmarks_, app->config_));
+        const std::set<std::string> icon_hosts = app->bookmark_icon_hosts();
+        send_html(build_bookmarks_page_html(app->bookmarks_, app->config_, &icon_hosts));
+        return;
+    }
+    if (host == "reading") {
+        send_html(build_reading_page_html(app->reading_, app->config_));
         return;
     }
     if (host == "downloads") {
@@ -7131,7 +8340,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_, true));
         return;
     }
-    send_html("<h1>Unknown horeyeus:// page</h1>");
+    send_html(build_load_error_page_html(app->config_, uri, "not known: there is no such Prowseir page"));
 }
 
 } // namespace horeyeus

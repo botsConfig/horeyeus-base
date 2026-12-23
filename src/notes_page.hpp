@@ -2,6 +2,7 @@
 // Built-in Notes board page (horeyeus://notes/): on-disk store helpers and the HTML/JS page builder.
 
 #include "config.hpp"
+#include "page_art.hpp"
 #include "page_style.hpp"
 #include "platform.hpp"
 
@@ -93,20 +94,11 @@ inline std::string handle_notes_save_file_message(const std::string& body,
 }
 
 // ==================== NOTES PAGE HTML ====================
-// Built-in Infinite Detective Mindmap & Notes Board (horeyeus://notes/)
-// - Infinite canvas with sparse (x, y) distance-from-center storage (zero empty space saved)
-// - Default low-contrast, non-blinding grid + changeable backgrounds (Soft Grid, Dots, Warm Paper,
-//   Detective Corkboard/Brownboard, Matte Slate, Blueprint, Custom Color + Grid Opacity)
-// - TV-show detective red-string connections with push-pins, mindmap curves, arrows & labels
-// - Mindmap nodes with shapes, + Child Branch & Tidy Tree auto-layout
-// - Selectable fonts (Sans, Mono, Serif, Typewriter, Handwritten) & font sizes
-// - Importable images (file picker, drag-drop, Ctrl+V paste, URL) embedded compactly
-// - Collapsible left-side menu for organizing & clicking through every element
-// - Downloadable standalone interactive .html note page, sparse .pnote.json, .md outline, cropped .svg & .png
-// - Native Prowseir bridge saves directly to ~/Downloads & persists sparse boards across sessions
-// - Undo/Redo, Mini-Map radar, Multi-select, Checklists, Double-click quick note, Web-clip ?clip= support
-//
-// NOTE: Raw string literals are split into <10 KB chunks to satisfy MSVC C2026 limits on Windows.
+// Notes page (horeyeus://notes/): infinite canvas, mindmaps, red-string links, checklists.
+// Sparse (x, y) distance-from-center storage; empty space is not saved.
+// Themes and backgrounds: soft grid, dots, paper, corkboard, slate, blueprint, custom color.
+// Exports: standalone .html, .pnote.json, .md outline, .svg and .png.
+// Raw string literals are split into <10 KB chunks for MSVC C2026 limits.
 inline std::string build_notes_page_html(const UserConfig& cfg,
                                          const std::string& initial_clip_json = "") {
     const ThemePalette p = cfg.palette();
@@ -119,434 +111,257 @@ inline std::string build_notes_page_html(const UserConfig& cfg,
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Prowseir // Infinite Detective Notes &amp; Mindmap Board</title>
+<title>Notes // Prowseir</title>
 <style>
 )N1" << page_vars_css(p) << page_motion_css() << R"N1(
-:root {
-  --ui-bg: var(--bg);
-  --ui-panel: var(--bar);
-  --ui-panel-alt: var(--panel);
-  --ui-fg: var(--fg);
-  --ui-muted: var(--muted);
-  --ui-border: var(--border);
-  --ui-accent: var(--accent);
-  --ui-ok: var(--ok);
-  --ui-warn: var(--danger);
-  --sidebar-w: 304px;
-}
-* { box-sizing: border-box; }
-html, body {
-  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
-  background: var(--bg); color: var(--ui-fg);
-  font-family: var(--font);
-  user-select: none;
-}
-#app { display: flex; width: 100%; height: 100%; position: relative; }
-
-/* LEFT ORGANIZER SIDEBAR */
-#sidebar {
-  width: var(--sidebar-w); min-width: var(--sidebar-w); height: 100%;
-  background: var(--ui-panel); border-right: 1px solid var(--ui-border);
-  display: flex; flex-direction: column; z-index: 40;
-  transition: margin-left 0.18s ease;
-}
-#sidebar.collapsed { margin-left: calc(var(--sidebar-w) * -1); }
-.sb-head {
-  padding: 10px 12px; border-bottom: 1px solid var(--ui-border);
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  background: var(--ui-bg);
-}
-.sb-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.sb-brand-title { font-weight: 800; font-size: 13px; letter-spacing: 1px; color: var(--ui-accent); }
-.sb-brand-sub { font-size: 10px; color: var(--ui-muted); display: block; }
-.sb-scroll { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
-.sb-sec {
-  background: var(--ui-panel-alt); border: 1px solid var(--ui-border);
-  border-radius: 6px; padding: 9px;
-}
-.sb-sec-title {
-  font-size: 12px; font-weight: 600; letter-spacing: 0; 
-  color: var(--ui-muted); margin: 0 0 7px 0; display: flex; justify-content: space-between; align-items: center;
-}
-.btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.btn {
-  background: var(--ui-bg); color: var(--ui-fg); border: 1px solid var(--ui-border);
-  border-radius: 5px; padding: 6px 8px; font-size: 11px; font-weight: 600;
-  cursor: pointer; text-align: center; transition: border-color 0.12s, background 0.12s;
-  font-family: inherit;
-}
-.btn:hover { border-color: var(--ui-accent); }
-.btn.active, .btn.primary { background: var(--ui-accent); color: var(--accent-fg); border-color: var(--ui-accent); font-weight: 600; }
-.btn.ok { border-color: var(--ui-ok); color: var(--ui-ok); }
-.btn.ok:hover { background: var(--ui-ok); color: var(--on-ok); }
-.btn.danger { border-color: var(--ui-warn); color: var(--ui-warn); }
-.btn.danger:hover { background: var(--ui-warn); color: var(--on-danger); }
-.btn.sm { padding: 4px 6px; font-size: 10px; }
-.row { display: flex; gap: 6px; align-items: center; }
-.row-wrap { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
-.field { margin-bottom: 7px; }
-.field:last-child { margin-bottom: 0; }
-.field label { display: block; font-size: 10px; color: var(--ui-muted); margin-bottom: 3px; }
-input[type="text"], input[type="number"], select, textarea {
-  width: 100%; background: var(--ui-bg); color: var(--ui-fg);
-  border: 1px solid var(--ui-border); border-radius: 4px; padding: 5px 7px;
-  font-size: 11px; font-family: inherit;
-}
-input[type="range"] { width: 100%; accent-color: var(--ui-accent); }
-input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid var(--ui-border); background: transparent; cursor: pointer; }
-.swatch-row { display: flex; gap: 5px; flex-wrap: wrap; }
-.swatch {
-  width: 20px; height: 20px; border-radius: 4px; border: 2px solid transparent; cursor: pointer;
-}
-.swatch.active { border-color: #ffffff; box-shadow: 0 0 0 1px #000; }
-
-/* ELEMENTS ORGANIZER LIST */
-#el-list { display: flex; flex-direction: column; gap: 4px; max-height: 215px; overflow-y: auto; margin-top: 6px; }
-.el-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  padding: 5px 7px; border-radius: 4px; background: var(--ui-bg);
-  border: 1px solid transparent; cursor: pointer; font-size: 11px;
-}
-.el-row:hover { border-color: var(--ui-border); }
-.el-row.selected { border-color: var(--ui-accent); background: rgba(212, 175, 55, 0.12); }
-.el-row-main { min-width: 0; flex: 1; }
-.el-row-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.el-row-meta { font-size: 9px; color: var(--ui-muted); font-family: monospace; }
-.el-row-acts { display: flex; gap: 2px; }
-.el-row-acts button {
-  background: transparent; border: 1px solid var(--ui-border); color: var(--ui-muted);
-  border-radius: 3px; width: 20px; height: 20px; font-size: 10px; cursor: pointer; padding: 0;
-}
-.el-row-acts button:hover { color: var(--ui-fg); border-color: var(--ui-accent); }
-
-/* INFINITE STAGE */
-#stage-wrap {
-  flex: 1; position: relative; overflow: hidden; cursor: grab;
-  background-color: #14171f;
-}
-#stage-wrap.panning { cursor: grabbing; }
-#stage-wrap.connecting { cursor: crosshair; }
-#bg-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-#world {
-  position: absolute; left: 0; top: 0; width: 0; height: 0;
-  transform-origin: 0 0; will-change: transform;
-}
-#links-svg {
-  position: absolute; left: 0; top: 0; width: 1px; height: 1px;
-  overflow: visible; pointer-events: none; z-index: 5;
-}
-.link-hit { pointer-events: stroke; cursor: pointer; stroke: transparent; stroke-width: 16; fill: none; }
-.link-label-bg { fill: rgba(16, 19, 26, 0.88); stroke: rgba(255,255,255,0.18); stroke-width: 1; rx: 4; }
-.link-label-txt { fill: #eef2ff; font-size: 11px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
-#nodes-layer { position: absolute; left: 0; top: 0; z-index: 10; }
+:root{--sidebar-w:296px;--line:var(--border);--float:0 1px 2px rgba(0,0,0,.12),0 8px 24px rgba(0,0,0,.16)}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--fg);font:400 13px/1.45 var(--font);user-select:none;-webkit-font-smoothing:antialiased}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#app{display:flex;width:100%;height:100%;position:relative}
+.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+/* SIDEBAR */
+#sidebar{width:var(--sidebar-w);min-width:var(--sidebar-w);height:100%;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;z-index:40;transition:margin-left .18s ease-out}
+#sidebar.collapsed{margin-left:calc(var(--sidebar-w) * -1);visibility:hidden}
+.sb-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px 4px}
+.sb-brand-title{font-size:20px;font-weight:600;letter-spacing:-.01em}
+.sb-scroll{flex:1;overflow-y:auto;padding:0 16px 24px}
+.sb-sec{padding:16px 0;border-bottom:1px solid var(--line)}
+.sb-sec:last-child{border-bottom:0}
+.sb-sec-title{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 8px;font-size:13px;font-weight:600}
+.sb-sec-title span+span,.sb-note{font-size:12px;font-weight:400;color:var(--muted)}
+.sb-note{margin:8px 0 0}
+details.sb-sec>summary{display:flex;align-items:center;justify-content:space-between;min-height:28px;font-weight:600;cursor:pointer;list-style:none;border-radius:8px}
+details.sb-sec>summary::-webkit-details-marker{display:none}
+details.sb-sec>summary::after{content:"";width:7px;height:7px;margin-right:4px;border-right:1.75px solid var(--muted);border-bottom:1.75px solid var(--muted);transform:rotate(45deg)}
+details.sb-sec[open]>summary::after{transform:rotate(-135deg)}
+details.sb-sec[open]>summary{margin-bottom:8px}
+/* CONTROLS */
+.btn-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 12px;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;font:500 13px var(--font);text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color .12s ease-out,border-color .12s ease-out}
+.btn:hover{border-color:var(--strong)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.danger{background:transparent;color:var(--danger)}
+.btn.danger:hover{background:var(--danger);border-color:var(--danger);color:var(--on-danger)}
+.btn.wide{width:100%}
+.btn.icon{width:36px;padding:0;flex:none}
+.btn.quiet{background:transparent;border-color:transparent}
+.btn.quiet:hover{background:var(--card)}
+.btn.active{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.row{display:flex;gap:8px;align-items:center}
+.row>select,.row>input[type="text"]{flex:1;min-width:0}
+.field{margin-bottom:12px}.field:last-child{margin-bottom:0}
+.field label,.lab{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.check{display:flex;align-items:center;gap:8px;min-height:32px;cursor:pointer}
+input[type="text"],input[type="number"],select,textarea{width:100%;min-height:36px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:0 12px;font:400 13px var(--font)}
+select{appearance:none;-webkit-appearance:none;padding:0 32px 0 12px;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+input[type="text"]:focus,select:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 24%,transparent)}
+input::placeholder,textarea::placeholder{color:inherit;opacity:.55}
+input[type="range"]{width:100%;accent-color:var(--accent)}
+input[type="checkbox"]{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer}
+.swatch-row{display:flex;gap:8px;flex-wrap:wrap}
+.swatch{width:28px;height:28px;padding:0;border-radius:50%;border:1px solid var(--strong);cursor:pointer}
+.swatch.active{outline:2px solid var(--accent);outline-offset:2px}
+/* ITEM LIST */
+#el-list{display:flex;flex-direction:column;gap:2px;max-height:280px;overflow-y:auto;margin:8px -8px 0}
+.el-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;padding:4px 8px;border-radius:8px;cursor:pointer}
+.el-row:hover{background:var(--card)}
+.el-row.selected{background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.el-row-main{min-width:0;flex:1}
+.el-row-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.el-row-meta{font-size:12px;color:var(--muted)}
+.el-row-acts{display:flex;gap:2px;opacity:0}
+.el-row:hover .el-row-acts,.el-row:focus-within .el-row-acts{opacity:1}
+.el-row-acts button{width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--muted);font:500 13px var(--font);cursor:pointer}
+.el-row-acts button:hover{background:var(--bg);color:var(--fg)}
+.list-empty{padding:8px;color:var(--muted)}
 )N1";
 
     // ==================== CANVAS CSS AND TOP BAR MARKUP ====================
     out << R"N2(
-/* ELEMENTS ON INFINITE CANVAS */
-.el-card {
-  position: absolute; border-radius: 6px; border: 1.5px solid rgba(255,255,255,0.14);
-  box-shadow: 0 6px 20px rgba(0,0,0,0.34);
-  display: flex; flex-direction: column; overflow: visible;
-  transition: box-shadow 0.12s;
-}
-.el-card.selected {
-  border-color: var(--ui-accent) !important;
-  box-shadow: 0 0 0 2px var(--ui-accent), 0 10px 26px rgba(0,0,0,0.45);
-}
-.el-card.link-source {
-  border-color: #ef4444 !important;
-  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.55);
-}
-.el-card.shape-pill { border-radius: 999px; }
-.el-card.shape-oval { border-radius: 50%; }
-.el-card.shape-banner { border-left: 5px solid var(--ui-accent); border-radius: 3px; }
-.el-card.shape-diamond { border-radius: 4px; clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%); }
-
-.el-pin {
-  position: absolute; top: -8px; left: 50%; transform: translateX(-50%);
-  width: 15px; height: 15px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #ff8a8a, #c81e1e 65%, #690b0b);
-  border: 1.5px solid rgba(255,255,255,0.6);
-  box-shadow: 0 2px 5px rgba(0,0,0,0.6);
-  cursor: crosshair; z-index: 15;
-}
-.el-pin:hover { transform: translateX(-50%) scale(1.22); }
-.el-drag-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 4px;
-  padding: 5px 9px 4px; cursor: move; border-bottom: 1px solid rgba(255,255,255,0.08);
-  font-size: 10px; opacity: 0.9;
-}
-.el-card.shape-pill .el-drag-bar,
-.el-card.shape-oval .el-drag-bar,
-.el-card.shape-diamond .el-drag-bar {
-  border-bottom: none; justify-content: center; padding-bottom: 0;
-}
-.el-type-pill {
-  font-size: 12px; font-weight: 600; letter-spacing: 0;
-  opacity: 0.7; font-family: monospace;
-}
-.el-title-in {
-  background: transparent !important; border: none !important; outline: none;
-  color: inherit !important; font-weight: 700; font-size: 1em; width: 100%;
-  padding: 2px 9px; user-select: text;
-}
-.el-body-in {
-  flex: 1; background: transparent !important; border: none !important; outline: none;
-  color: inherit !important; resize: none; padding: 4px 9px 9px;
-  font-size: 0.92em; line-height: 1.45; user-select: text;
-  overflow-y: auto;
-}
-.el-card.shape-pill .el-title-in,
-.el-card.shape-oval .el-title-in,
-.el-card.shape-diamond .el-title-in { text-align: center; }
-.el-card.shape-pill .el-body-in,
-.el-card.shape-oval .el-body-in,
-.el-card.shape-diamond .el-body-in { text-align: center; }
-
-.el-img-wrap { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 4px 7px 7px; gap: 4px; }
-.el-img-wrap img { width: 100%; flex: 1; min-height: 60px; object-fit: contain; border-radius: 3px; pointer-events: none; background: rgba(0,0,0,0.18); }
-.el-check-list { flex: 1; overflow-y: auto; padding: 4px 9px 8px; display: flex; flex-direction: column; gap: 4px; }
-.el-check-row { display: flex; align-items: center; gap: 6px; font-size: 0.9em; }
-.el-check-row input[type="text"] {
-  background: transparent; border: none; border-bottom: 1px solid rgba(255,255,255,0.12);
-  color: inherit; padding: 2px 3px; font-size: inherit; user-select: text;
-}
-.el-check-row.done input[type="text"] { text-decoration: line-through; opacity: 0.55; }
-.el-clip-link {
-  display: block; padding: 3px 9px 6px; font-size: 10px; font-family: monospace;
-  color: var(--ui-accent); text-decoration: underline; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.el-resize {
-  position: absolute; right: 2px; bottom: 2px; width: 14px; height: 14px;
-  cursor: nwse-resize; opacity: 0.55;
-  background: linear-gradient(135deg, transparent 50%, currentColor 50%, currentColor 65%, transparent 65%, transparent 80%, currentColor 80%);
-}
-
-/* FONT FAMILIES */
-.font-sans { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; }
-.font-mono { font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace; }
-.font-serif { font-family: 'Georgia', 'Merriweather', 'Times New Roman', serif; }
-.font-typewriter { font-family: 'Courier New', 'Liberation Mono', Courier, monospace; letter-spacing: 0.3px; }
-.font-hand { font-family: 'Comic Sans MS', 'Bradley Hand', 'Segoe Print', cursive; }
-
-/* FLOATING HUD & MINIMAP */
-#hud-top {
-  position: absolute; top: 10px; left: 10px; right: 10px; z-index: 30;
-  display: flex; justify-content: space-between; align-items: center; pointer-events: none; gap: 8px;
-}
-.hud-group {
-  display: flex; gap: 6px; align-items: center; pointer-events: auto;
-  background: rgba(16, 19, 26, 0.88); border: 1px solid var(--ui-border);
-  backdrop-filter: blur(6px); border-radius: 6px; padding: 5px 8px; font-size: 11px;
-}
-#hud-bottom {
-  position: absolute; bottom: 10px; left: 10px; z-index: 30;
-  background: rgba(16, 19, 26, 0.86); border: 1px solid var(--ui-border);
-  border-radius: 6px; padding: 5px 9px; font-size: 10px; font-family: monospace; color: var(--ui-muted);
-}
-#minimap-wrap {
-  position: absolute; bottom: 10px; right: 10px; z-index: 30;
-  background: rgba(16, 19, 26, 0.88); border: 1px solid var(--ui-border);
-  border-radius: 6px; padding: 5px;
-}
-#minimap { display: block; width: 170px; height: 112px; cursor: pointer; border-radius: 4px; }
-#toast {
-  position: absolute; top: 54px; left: 50%; transform: translateX(-50%); z-index: 60;
-  background: #10131a; color: var(--ui-ok); border: 1px solid var(--ui-ok);
-  border-radius: 6px; padding: 6px 14px; font-size: 11px; font-weight: 700;
-  opacity: 0; pointer-events: none; transition: opacity 0.18s;
-}
-#toast.show { opacity: 1; }
-#marquee {
-  position: absolute; border: 1.5px dashed var(--ui-accent);
-  background: rgba(212, 175, 55, 0.12); pointer-events: none; display: none; z-index: 25;
-}
+/* STAGE */
+#stage-wrap{flex:1;min-width:0;position:relative;overflow:hidden;cursor:grab;background:var(--bg)}
+#stage-wrap.panning{cursor:grabbing}
+#stage-wrap.connecting,#stage-wrap.connecting .el-drag-bar{cursor:crosshair}
+#bg-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#world{position:absolute;left:0;top:0;width:0;height:0;transform-origin:0 0;will-change:transform}
+#links-svg{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none;z-index:5}
+.link-hit{pointer-events:stroke;cursor:pointer;stroke:transparent;stroke-width:16;fill:none}
+.link-label-bg{fill:var(--panel);stroke:var(--line);stroke-width:1;rx:11}
+.link-label-txt{fill:var(--fg);font:500 12px var(--font);text-anchor:middle;dominant-baseline:central;pointer-events:none}
+#nodes-layer{position:absolute;left:0;top:0;z-index:10}
+/* CARDS: lines use the card's own text colour, so they work on light and dark cards */
+.el-card{position:absolute;display:flex;flex-direction:column;overflow:visible;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:12px;box-shadow:0 1px 2px rgba(0,0,0,.12),0 4px 12px rgba(0,0,0,.12);transition:box-shadow .12s ease-out}
+.el-card:hover{box-shadow:0 2px 4px rgba(0,0,0,.14),0 8px 20px rgba(0,0,0,.18)}
+.el-card.selected{box-shadow:0 0 0 2px var(--accent),0 8px 20px rgba(0,0,0,.18)}
+.el-card.link-source{box-shadow:0 0 0 2px var(--ok),0 8px 20px rgba(0,0,0,.18)}
+.el-card.shape-pill{border-radius:999px}
+.el-card.shape-oval{border-radius:50%}
+.el-card.shape-banner{border-left:4px solid var(--accent);border-radius:8px}
+.el-card.shape-diamond{border-radius:4px;clip-path:polygon(50% 0%,100% 50%,50% 100%,0% 50%)}
+.el-pin{position:absolute;top:-8px;left:50%;width:16px;height:16px;margin-left:-8px;border-radius:50%;border:3px solid var(--panel);background:var(--accent);box-shadow:0 1px 3px rgba(0,0,0,.3);cursor:crosshair;z-index:15;opacity:0;transition:opacity .12s ease-out,transform .12s ease-out}
+.el-card:hover>.el-pin,.el-card.selected>.el-pin,.el-card.link-source>.el-pin,.connecting .el-pin{opacity:1}
+.el-pin:hover{transform:scale(1.25)}
+.el-drag-bar{display:flex;align-items:center;min-height:24px;padding:6px 12px 0;cursor:move}
+.el-type-pill{font-size:12px;font-weight:500;opacity:.7}
+.el-type-pill+.el-type-pill{display:none}
+.el-card.shape-pill .el-drag-bar,.el-card.shape-oval .el-drag-bar,.el-card.shape-diamond .el-drag-bar{justify-content:center;min-height:16px}
+.el-card.shape-pill .el-type-pill,.el-card.shape-oval .el-type-pill,.el-card.shape-diamond .el-type-pill{display:none}
+.el-card .el-title-in{min-height:0;width:100%;padding:2px 12px;border:0;border-radius:0;outline:0;box-shadow:none;background:transparent;color:inherit;font-family:inherit;font-size:1.05em;font-weight:600;user-select:text}
+.el-body-in{flex:1;min-height:0;width:100%;padding:4px 12px 12px;border:0;outline:0;resize:none;background:transparent;color:inherit;font-family:inherit;font-size:.95em;line-height:1.5;overflow-y:auto;user-select:text}
+.el-card.shape-pill .el-title-in,.el-card.shape-oval .el-title-in,.el-card.shape-diamond .el-title-in,.el-card.shape-pill .el-body-in,.el-card.shape-oval .el-body-in,.el-card.shape-diamond .el-body-in{text-align:center;padding-left:24px;padding-right:24px}
+.el-img-wrap{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:4px 12px 8px;gap:4px}
+.el-img-wrap img{width:100%;flex:1;min-height:60px;object-fit:contain;border-radius:8px;pointer-events:none;background:color-mix(in srgb,currentColor 8%,transparent)}
+.el-img-wrap .el-title-in{padding:2px 0}
+.el-check-list{flex:1;min-height:0;overflow-y:auto;padding:4px 12px 12px;display:flex;flex-direction:column;gap:2px}
+.el-check-row{display:flex;align-items:center;gap:8px;font-size:.95em}
+.el-check-row input[type="text"]{flex:1;min-width:0;min-height:28px;padding:0;border:0;border-radius:0;box-shadow:none;background:transparent;color:inherit;font-family:inherit;font-size:inherit;user-select:text}
+.el-check-row.done input[type="text"]{text-decoration:line-through;opacity:.6}
+.el-mini{flex:none;min-width:24px;min-height:24px;padding:0 4px;border:0;border-radius:6px;background:transparent;color:inherit;font:500 12px var(--font);opacity:.65;cursor:pointer}
+.el-mini:hover{opacity:1;background:color-mix(in srgb,currentColor 12%,transparent)}
+.el-mini.add{align-self:flex-start;padding:0 8px;margin-left:-8px}
+.el-check-row .el-mini{opacity:0}.el-check-row:hover .el-mini,.el-check-row .el-mini:focus-visible{opacity:.8}
+.el-clip-link{display:block;padding:0 12px 12px;font-size:12px;color:inherit;opacity:.8;text-decoration:underline;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.el-resize{position:absolute;right:4px;bottom:4px;width:12px;height:12px;cursor:nwse-resize;opacity:0;border-right:2px solid currentColor;border-bottom:2px solid currentColor;border-radius:0 0 6px 0}
+.el-card:hover>.el-resize,.el-card.selected>.el-resize{opacity:.5}
+/* NOTE FONTS */
+.font-sans{font-family:var(--font)}
+.font-mono{font-family:'JetBrains Mono','Fira Code','DejaVu Sans Mono',monospace}
+.font-serif{font-family:Georgia,'Noto Serif','DejaVu Serif',serif}
+.font-typewriter{font-family:'Courier New','Liberation Mono',monospace}
+.font-hand{font-family:'Comic Sans MS','Comic Neue','Segoe Print',cursive}
+/* FLOATING TOOLBARS */
+#hud-top{position:absolute;top:12px;left:12px;right:12px;z-index:30;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;pointer-events:none}
+.hud-group,#minimap-wrap,#hud-bottom{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--float)}
+.hud-group{display:flex;flex-wrap:wrap;gap:2px;align-items:center;padding:4px;pointer-events:auto}
+.hud-group .btn{background:transparent;border-color:transparent;padding:0 10px}
+.hud-group .btn:hover{background:var(--card)}
+.hud-group .btn.icon{padding:0}
+.hud-group .btn.active{background:var(--accent);color:var(--accent-fg)}
+.hud-sep{width:1px;height:20px;margin:0 4px;background:var(--line)}
+#zoom-lbl{min-width:44px;text-align:center;font-variant-numeric:tabular-nums}
+#hud-bottom{position:absolute;bottom:12px;left:12px;z-index:30;max-width:calc(100% - 220px);padding:8px 12px;font-size:12px;color:var(--muted);pointer-events:none}
+#minimap-wrap{position:absolute;bottom:12px;right:12px;z-index:30;padding:4px}
+#minimap{display:block;width:170px;height:112px;cursor:pointer;border-radius:8px}
+#stage-empty{position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;text-align:center;pointer-events:none;color:var(--muted)}
+#stage-empty>div{padding:16px 24px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+#stage-empty strong{display:block;font-size:16px;font-weight:600;color:var(--fg)}
+#stage-empty .art{width:144px;height:auto;margin:0 auto 8px;display:block}
+#toast{position:absolute;bottom:64px;left:50%;transform:translateX(-50%);z-index:60;padding:10px 16px;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--float);font-weight:500;opacity:0;pointer-events:none;transition:opacity .18s ease-out}
+#toast.show{opacity:1}
+#marquee{position:absolute;display:none;z-index:25;pointer-events:none;border:1px solid var(--accent);border-radius:4px;background:color-mix(in srgb,var(--accent) 12%,transparent)}
+@media(max-width:1320px){.hud-group .lbl{display:none}.hud-group .btn:has(.lbl){width:36px;padding:0}}
+@media(max-width:760px){#sidebar{position:absolute;box-shadow:var(--float)}#hud-bottom{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
-<div id="app">
-  <!-- ORGANIZED LEFT SIDE MENU -->
-  <aside id="sidebar">
-    <div class="sb-head">
-      <div class="sb-brand">
-        <div>
-          <span class="sb-brand-title">Prowseir NOTES</span>
-          <span class="sb-brand-sub">Infinite Detective Board &amp; Mindmap</span>
-        </div>
-      </div>
-      <a id="btn-home-link" class="btn sm" href="horeyeus://home/" title="Return to Prowseir Home">HOME</a>
-    </div>
-
-    <div class="sb-scroll">
-      <!-- BOARDS -->
-      <div class="sb-sec">
-        <div class="sb-sec-title"><span>Boards (Sparse Local)</span><span id="sparse-kb">0 B</span></div>
-        <div class="row" style="margin-bottom:6px;">
-          <select id="board-select" aria-label="Select Board"></select>
-          <button id="btn-new-board" class="btn sm primary" type="button" title="New Board">+</button>
-          <button id="btn-del-board" class="btn sm danger" type="button" title="Delete Board">X</button>
-        </div>
-        <input id="board-name-in" type="text" placeholder="Board title...">
-      </div>
-
-      <!-- CREATE ELEMENTS -->
-      <div class="sb-sec">
-        <div class="sb-sec-title"><span>Add Elements</span><span>Shortcuts</span></div>
-        <div class="btn-grid">
-          <button id="btn-add-note" class="btn" type="button">+ Note (N)</button>
-          <button id="btn-add-node" class="btn" type="button">+ Mindmap (M)</button>
-          <button id="btn-add-img" class="btn" type="button">+ Image File</button>
-          <button id="btn-add-img-url" class="btn" type="button">+ Image URL</button>
-          <button id="btn-add-check" class="btn" type="button">+ Checklist</button>
-          <button id="btn-add-clip" class="btn" type="button">+ Evidence Clip</button>
-        </div>
-        <div class="row" style="margin-top:6px;">
-          <button id="btn-connect" class="btn" type="button" style="flex:1;">Connect (C): OFF</button>
-          <select id="default-link-style" style="width:118px;" title="Default Connection Style">
-            <option value="string">Red String</option>
-            <option value="mindmap">Mindmap</option>
-            <option value="arrow">Arrow</option>
-            <option value="dashed">Dashed</option>
-          </select>
-        </div>
-        <input id="img-file-in" type="file" accept="image/*" style="display:none;">
-      </div>
-
-      <!-- BACKGROUND & GRID (LOW CONTRAST DEFAULT) -->
-      <div class="sb-sec">
-        <div class="sb-sec-title"><span>Canvas &amp; Background</span></div>
-        <div class="field">
-          <label>Theme Preset (Default: Low-Contrast Grid)</label>
-          <select id="bg-preset">
-            <option value="soft-grid">Soft Grid (Default · Low Contrast)</option>
-            <option value="soft-dots">Soft Dot Grid (Low Contrast)</option>
-            <option value="warm-paper">Warm Paper Grid (Light · Soft)</option>
-            <option value="corkboard">Detective Corkboard / Brownboard</option>
-            <option value="matte-slate">Matte Slate (No Grid)</option>
-            <option value="blueprint">Muted Blueprint Grid</option>
-            <option value="custom">Custom Background</option>
-          </select>
-        </div>
-        <div class="row" style="margin-bottom:7px;">
-          <input id="bg-color-in" type="color" value="#14171f" title="Custom Background Color">
-          <select id="bg-pattern-in" aria-label="Grid Style">
-            <option value="grid">Grid Lines</option>
-            <option value="dots">Soft Dots</option>
-            <option value="none">No Pattern</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>Grid Contrast / Opacity: <span id="grid-op-val">7%</span> (gentle on eyes)</label>
-          <input id="grid-op-in" type="range" min="0" max="25" value="7">
-        </div>
-        <div class="row" style="justify-content:space-between;">
-          <label style="font-size:11px;display:flex;align-items:center;gap:5px;cursor:pointer;">
-            <input id="snap-grid-in" type="checkbox"> Snap to Grid
-          </label>
-          <label style="font-size:11px;display:flex;align-items:center;gap:5px;cursor:pointer;">
-            <input id="minimap-toggle-in" type="checkbox" checked> Mini-Map
-          </label>
-        </div>
-      </div>
 )N2";
 
     // ==================== SIDEBAR MARKUP AND PAGE DATA ====================
     out << R"N3(
-      <!-- CONTEXTUAL INSPECTOR (ELEMENT OR CONNECTION) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+<symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+<symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></symbol>
+<symbol id="i-note" viewBox="0 0 24 24"><path d="M5 3h14a2 2 0 0 1 2 2v10l-6 6H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M15 21v-6h6M8 8h8M8 12h4"/></symbol>
+<symbol id="i-topic" viewBox="0 0 24 24"><rect x="2" y="9" width="8" height="6" rx="3"/><rect x="15" y="3" width="7" height="5" rx="2.5"/><rect x="15" y="16" width="7" height="5" rx="2.5"/><path d="M10 12h2c2 0 1-6.5 3-6.5M12 12c2 0 1 6.5 3 6.5"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m3 6 1.5 1.5 3-3M3 13l1.5 1.5 3-3M3 20l1.5 1.5 3-3M12 6h9M12 13h9M12 20h9"/></symbol>
+<symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m3 17 5-4 4 3 4-5 5 5"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19"/></symbol>
+<symbol id="i-clip" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 13h10M7 16.5h6"/></symbol>
+<symbol id="i-connect" viewBox="0 0 24 24"><circle cx="5" cy="18" r="3"/><circle cx="19" cy="6" r="3"/><path d="M8 18c7 0 1-12 8-12"/></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+<symbol id="i-center" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></symbol>
+<symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M5 9.5V20h5v-6h4v6h5V9.5"/></symbol>
+</defs></svg>
+<div id="app">
+  <aside id="sidebar" aria-label="Notes panel">
+    <div class="sb-head">
+      <span class="sb-brand-title">Notes</span>
+      <a id="btn-home-link" class="btn icon quiet" href="horeyeus://home/" title="Start page" aria-label="Start page"><svg class="ic"><use href="#i-home"/></svg></a>
+    </div>
+    <div class="sb-scroll">
+      <div class="sb-sec">
+        <div class="sb-sec-title"><span>Board</span></div>
+        <div class="row" style="margin-bottom:8px">
+          <select id="board-select" aria-label="Choose a board"></select>
+          <button id="btn-new-board" class="btn icon" type="button" title="New board" aria-label="New board"><svg class="ic"><use href="#i-plus"/></svg></button>
+          <button id="btn-del-board" class="btn icon danger" type="button" title="Delete this board" aria-label="Delete this board"><svg class="ic"><use href="#i-trash"/></svg></button>
+        </div>
+        <input id="board-name-in" type="text" placeholder="Board name" aria-label="Board name">
+        <p class="sb-note">Saved on this computer, <span id="sparse-kb">0 B</span></p>
+      </div>
       <div class="sb-sec" id="inspector-sec">
-        <div class="sb-sec-title"><span>Inspector</span><span id="insp-badge">NONE</span></div>
-        <div id="insp-empty" style="font-size:11px;color:var(--ui-muted);">
-          Click any element or red-string connection on the canvas to style fonts, colors, mindmap branches, or labels.
-        </div>
-
-        <div id="insp-el" style="display:none;">
-          <div class="field">
-            <label>Font Family</label>
-            <select id="el-font-in">
-              <option value="sans">Sans (Clean Modern)</option>
-              <option value="mono">Monospace (Technical)</option>
-              <option value="serif">Serif (Editorial)</option>
-              <option value="typewriter">Typewriter (Detective Dossier)</option>
-              <option value="hand">Handwritten (Marker)</option>
-            </select>
+        <div class="sb-sec-title"><span>Selection</span><span id="insp-badge">None</span></div>
+        <div id="insp-empty" class="sb-note" style="margin:0">Select an item or a line to change its font, colour, shape or label.</div>
+        <div id="insp-el" style="display:none">
+          <div class="field"><span class="lab">Colour</span><div class="swatch-row" id="el-swatches"></div></div>
+          <div class="row" style="margin-bottom:12px;align-items:flex-start">
+            <div style="flex:1;min-width:0"><label class="lab" for="el-font-in">Font</label>
+              <select id="el-font-in"><option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Monospace</option><option value="typewriter">Typewriter</option><option value="hand">Handwritten</option></select></div>
+            <div style="flex:1;min-width:0"><label class="lab" for="el-shape-in">Shape</label>
+              <select id="el-shape-in"><option value="box">Card</option><option value="pill">Pill</option><option value="oval">Oval</option><option value="banner">Banner</option><option value="diamond">Diamond</option></select></div>
           </div>
-          <div class="row" style="margin-bottom:7px;">
-            <div style="flex:1;">
-              <label style="font-size:10px;color:var(--ui-muted);display:block;">Size (<span id="el-fsize-val">14</span>px)</label>
-              <input id="el-fsize-in" type="range" min="11" max="30" value="14">
-            </div>
-            <div style="width:110px;">
-              <label style="font-size:10px;color:var(--ui-muted);display:block;">Shape</label>
-              <select id="el-shape-in">
-                <option value="box">Card / Box</option>
-                <option value="pill">Mindmap Pill</option>
-                <option value="oval">Oval</option>
-                <option value="banner">Accent Banner</option>
-                <option value="diamond">Diamond</option>
-              </select>
-            </div>
-          </div>
-          <div class="field">
-            <label>Card / Node Color</label>
-            <div class="swatch-row" id="el-swatches"></div>
-          </div>
-          <div class="btn-grid" style="margin-top:7px;">
-            <button id="btn-child-branch" class="btn ok" type="button">+ Child Branch</button>
-            <button id="btn-tidy-tree" class="btn" type="button">Tidy Tree</button>
+          <div class="field"><label for="el-fsize-in">Text size: <span id="el-fsize-val">14</span> px</label><input id="el-fsize-in" type="range" min="11" max="30" value="14"></div>
+          <div class="btn-grid">
+            <button id="btn-child-branch" class="btn" type="button" title="Tab">Add branch</button>
+            <button id="btn-tidy-tree" class="btn" type="button">Tidy branches</button>
             <button id="btn-dup-el" class="btn" type="button">Duplicate</button>
-            <button id="btn-lock-el" class="btn" type="button">Lock Pos</button>
-            <button id="btn-front-el" class="btn sm" type="button">Bring Front</button>
-            <button id="btn-del-el" class="btn sm danger" type="button">Delete</button>
+            <button id="btn-lock-el" class="btn" type="button">Lock</button>
+            <button id="btn-front-el" class="btn" type="button">Bring to front</button>
+            <button id="btn-del-el" class="btn danger" type="button">Delete</button>
           </div>
         </div>
-
-        <div id="insp-link" style="display:none;">
-          <div class="field">
-            <label>Connection Style</label>
-            <select id="link-style-in">
-              <option value="string">Detective Red String (Sag + Pins)</option>
-              <option value="mindmap">Mindmap Smooth Curve</option>
-              <option value="arrow">Directional Arrow</option>
-              <option value="dashed">Dashed Speculative Line</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Thread / Line Color</label>
-            <div class="swatch-row" id="link-swatches"></div>
-          </div>
-          <div class="field">
-            <label>Connection Label (e.g. ALIBI, SOURCE, CONTRADICTS)</label>
-            <input id="link-label-in" type="text" placeholder="Optional label...">
-          </div>
-          <button id="btn-del-link" class="btn danger" type="button" style="width:100%;">Remove Connection</button>
+        <div id="insp-link" style="display:none">
+          <div class="field"><label for="link-label-in">Label</label><input id="link-label-in" type="text" placeholder="For example: source, supports, next"></div>
+          <div class="field"><label for="link-style-in">Line</label><select id="link-style-in"><option value="mindmap">Curve</option><option value="arrow">Arrow</option><option value="dashed">Dashed</option><option value="string">String</option></select></div>
+          <div class="field"><span class="lab">Colour</span><div class="swatch-row" id="link-swatches"></div></div>
+          <button id="btn-del-link" class="btn danger wide" type="button">Remove line</button>
         </div>
       </div>
-
-      <!-- ORGANIZE & CLICK THROUGH ELEMENTS -->
       <div class="sb-sec">
-        <div class="sb-sec-title"><span>Elements Organizer</span><span id="el-count">0</span></div>
-        <input id="el-search-in" type="text" placeholder="Filter elements by title or text...">
+        <div class="sb-sec-title"><span>Items</span><span id="el-count">0</span></div>
+        <input id="el-search-in" type="text" placeholder="Search this board" aria-label="Search this board">
         <div id="el-list"></div>
       </div>
-
-      <!-- DOWNLOAD / EXPORT / IMPORT -->
-      <div class="sb-sec">
-        <div class="sb-sec-title"><span>Download &amp; Export</span><span>Zero Empty Space</span></div>
-        <button id="btn-dl-html" class="btn primary" type="button" style="width:100%;margin-bottom:6px;">Download Note Page (.html)</button>
-        <div class="btn-grid">
-          <button id="btn-exp-json" class="btn" type="button">Export .pnote.json</button>
-          <button id="btn-imp-json" class="btn" type="button">Import .json / .html</button>
-          <button id="btn-exp-svg" class="btn" type="button">Export .svg</button>
-          <button id="btn-exp-png" class="btn" type="button">Export .png</button>
+      <details class="sb-sec">
+        <summary>Canvas</summary>
+        <div class="field"><label for="bg-preset">Background</label>
+          <select id="bg-preset"><option value="theme">Match the theme (default)</option><option value="soft-grid">Soft grid</option><option value="soft-dots">Soft dots</option><option value="warm-paper">Warm paper</option><option value="corkboard">Corkboard</option><option value="matte-slate">Plain slate</option><option value="blueprint">Blueprint</option><option value="custom">Custom</option></select></div>
+        <div class="row" style="margin-bottom:12px">
+          <input id="bg-color-in" type="color" value="#14171f" title="Background colour" aria-label="Background colour">
+          <select id="bg-pattern-in" aria-label="Pattern"><option value="grid">Grid lines</option><option value="dots">Dots</option><option value="none">No pattern</option></select>
         </div>
-        <button id="btn-exp-md" class="btn" type="button" style="width:100%;margin-top:6px;">Export Outline (.md)</button>
-        <input id="json-file-in" type="file" accept=".json,.pnote.json,.html,.htm,application/json,text/html" style="display:none;">
-      </div>
+        <div class="field"><label for="grid-op-in">Pattern strength: <span id="grid-op-val">7%</span></label><input id="grid-op-in" type="range" min="0" max="25" value="7"></div>
+        <div class="field"><label for="default-link-style">New lines</label><select id="default-link-style"><option value="mindmap">Curve</option><option value="arrow">Arrow</option><option value="dashed">Dashed</option><option value="string">String</option></select></div>
+        <label class="check"><input id="snap-grid-in" type="checkbox"> Snap to grid</label>
+        <label class="check"><input id="minimap-toggle-in" type="checkbox" checked> Show overview map</label>
+      </details>
+      <details class="sb-sec">
+        <summary>Export and import</summary>
+        <button id="btn-dl-html" class="btn wide" type="button" style="margin-bottom:8px">Save as web page (.html)</button>
+        <div class="btn-grid">
+          <button id="btn-exp-png" class="btn" type="button">Image (.png)</button>
+          <button id="btn-exp-svg" class="btn" type="button">Vector (.svg)</button>
+          <button id="btn-exp-md" class="btn" type="button">Outline (.md)</button>
+          <button id="btn-exp-json" class="btn" type="button">Backup (.json)</button>
+        </div>
+        <button id="btn-imp-json" class="btn wide" type="button" style="margin-top:8px">Import a board</button>
+        <input id="json-file-in" type="file" accept=".json,.pnote.json,.html,.htm,application/json,text/html" style="display:none">
+      </details>
     </div>
   </aside>
+)N3";
 
-  <!-- INFINITE INTERACTIVE CANVAS -->
+    // ==================== STAGE AND HUD MARKUP ====================
+    out << R"N8(
   <main id="stage-wrap">
     <canvas id="bg-canvas"></canvas>
     <div id="world">
@@ -563,31 +378,37 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     <div id="marquee"></div>
 
     <div id="hud-top">
-      <div class="hud-group">
-        <button id="btn-toggle-sb" class="btn sm" type="button">MENU</button>
-        <button id="btn-undo" class="btn sm" type="button" title="Undo (Ctrl+Z)">UNDO</button>
-        <button id="btn-redo" class="btn sm" type="button" title="Redo (Ctrl+Y)">REDO</button>
+      <div class="hud-group" role="toolbar" aria-label="Board tools">
+        <button id="btn-toggle-sb" class="btn icon" type="button" title="Show or hide the panel" aria-label="Show or hide the panel"><svg class="ic"><use href="#i-panel"/></svg></button>
+        <button id="btn-undo" class="btn icon" type="button" title="Undo (Ctrl+Z)" aria-label="Undo"><svg class="ic"><use href="#i-undo"/></svg></button>
+        <button id="btn-redo" class="btn icon" type="button" title="Redo (Ctrl+Y)" aria-label="Redo"><svg class="ic"><use href="#i-redo"/></svg></button>
+        <span class="hud-sep"></span>
+        <button id="btn-add-note" class="btn" type="button" title="Add a note (N)" aria-label="Add a note"><svg class="ic"><use href="#i-note"/></svg><span class="lbl">Note</span></button>
+        <button id="btn-add-node" class="btn" type="button" title="Add a topic (M)" aria-label="Add a topic"><svg class="ic"><use href="#i-topic"/></svg><span class="lbl">Topic</span></button>
+        <button id="btn-add-check" class="btn" type="button" title="Add a checklist" aria-label="Add a checklist"><svg class="ic"><use href="#i-check"/></svg><span class="lbl">Checklist</span></button>
+        <button id="btn-add-clip" class="btn" type="button" title="Add a web clip" aria-label="Add a web clip"><svg class="ic"><use href="#i-clip"/></svg><span class="lbl">Clip</span></button>
+        <button id="btn-add-img" class="btn" type="button" title="Add an image from this computer" aria-label="Add an image"><svg class="ic"><use href="#i-image"/></svg><span class="lbl">Image</span></button>
+        <button id="btn-add-img-url" class="btn icon" type="button" title="Add an image from a web address" aria-label="Add an image from a web address"><svg class="ic"><use href="#i-link"/></svg></button>
+        <span class="hud-sep"></span>
+        <button id="btn-connect" class="btn" type="button" aria-pressed="false" title="Connect items (C)" aria-label="Connect items"><svg class="ic"><use href="#i-connect"/></svg><span class="lbl">Connect</span></button>
+        <input id="img-file-in" type="file" accept="image/*" style="display:none">
       </div>
-      <div class="hud-group">
-        <button id="btn-zoom-out" class="btn sm" type="button">-</button>
-        <span id="zoom-lbl" style="min-width:42px;text-align:center;font-family:monospace;">100%</span>
-        <button id="btn-zoom-in" class="btn sm" type="button">+</button>
-        <button id="btn-fit" class="btn sm" type="button" title="Fit All Elements (F)">FIT ALL</button>
-        <button id="btn-origin" class="btn sm" type="button" title="Recenter (0,0)">(0,0)</button>
+      <div class="hud-group" role="group" aria-label="Zoom" style="flex-wrap:nowrap">
+        <button id="btn-zoom-out" class="btn icon" type="button" title="Zoom out" aria-label="Zoom out"><svg class="ic"><use href="#i-minus"/></svg></button>
+        <span id="zoom-lbl">100%</span>
+        <button id="btn-zoom-in" class="btn icon" type="button" title="Zoom in" aria-label="Zoom in"><svg class="ic"><use href="#i-plus"/></svg></button>
+        <button id="btn-fit" class="btn icon" type="button" title="Show everything (F)" aria-label="Show everything"><svg class="ic"><use href="#i-fit"/></svg></button>
+        <button id="btn-origin" class="btn icon" type="button" title="Back to the centre (0)" aria-label="Back to the centre"><svg class="ic"><use href="#i-center"/></svg></button>
       </div>
     </div>
-
-    <div id="hud-bottom">
-      CENTER: (0, 0) &middot; CURSOR: <span id="cursor-xy">0, 0</span> &middot; Double-click canvas for Note &middot; Drag canvas to pan &middot; Drop/Paste images &middot; Click pins to string
-    </div>
-
-    <div id="minimap-wrap">
-      <canvas id="minimap" width="170" height="112"></canvas>
-    </div>
-
-    <div id="toast"></div>
+    <div id="stage-empty" hidden><div>)N8" << art::img("mascot/inspired", p.is_light, 144, 117) << R"N8(<strong>This board is empty</strong>Double-click anywhere to add a note, or pick a tool above.</div></div>
+    <div id="hud-bottom">Double-click to add a note. Drag to move around. Scroll to zoom.<span id="cursor-xy" hidden></span></div>
+    <div id="minimap-wrap"><canvas id="minimap" width="170" height="112" aria-label="Overview map"></canvas></div>
+    <div id="toast" role="status" aria-live="polite"></div>
   </main>
 </div>
+)N8";
+    out << R"N3(
 
 <script id="horeyeus-notes-bootstrap" type="application/json">null</script>
 <script id="horeyeus-notes-store" type="application/json">)N3" << notes_escape_json_for_script(saved_store) << R"N3(</script>
@@ -618,7 +439,17 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const hl = document.getElementById('btn-home-link');
     if (hl) hl.style.display = 'none';
   }
+  const cssVar = (n, d) => (getComputedStyle(document.documentElement).getPropertyValue(n) || '').trim() || d;
+  const LIGHT_THEME = (getComputedStyle(document.documentElement).colorScheme || '').indexOf('light') >= 0;
+  const THEME_BG = cssVar('--bg', '#14171f'), THEME_PANEL = cssVar('--panel', '#1b1f29'), THEME_LINE = cssVar('--border', '#3a4154');
+  const THEME_MUTED = cssVar('--muted', '#8fa3c7'), THEME_ACCENT = cssVar('--accent', '#d4af37');
+  const NOTE_BG = LIGHT_THEME ? '#ffffff' : '#1e2432', NOTE_FG = LIGHT_THEME ? '#1f2937' : '#eaf0fb';
+  const TOPIC_BG = LIGHT_THEME ? '#dbeafe' : '#18243a', TOPIC_FG = LIGHT_THEME ? '#1e2a44' : '#dbeafe';
+  const LINE_COLOR = '#7484a3';
+  const TYPE_LABELS = { note: 'Note', mindmap: 'Topic', image: 'Image', checklist: 'Checklist', clip: 'Web clip' };
+  const typeLabel = (t) => TYPE_LABELS[t] || 'Note';
   const BG_PRESETS = {
+    'theme': { bg: THEME_BG, pattern: 'dots', opacity: 12, gridRgb: LIGHT_THEME ? '40,48,66' : '190,208,240', cork: false },
     'soft-grid':  { bg: '#14171f', pattern: 'grid', opacity: 7,  gridRgb: '190,208,240', cork: false },
     'soft-dots':  { bg: '#14171f', pattern: 'dots', opacity: 10, gridRgb: '190,208,240', cork: false },
     'warm-paper': { bg: '#f2ede2', pattern: 'grid', opacity: 8,  gridRgb: '90,78,60',    cork: false },
@@ -627,17 +458,23 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     'blueprint':  { bg: '#0f1c2e', pattern: 'grid', opacity: 9,  gridRgb: '125,211,252', cork: false },
     'custom':     { bg: '#14171f', pattern: 'grid', opacity: 7,  gridRgb: '190,208,240', cork: false }
   };
+  const boardBg = (b) => b.bgPreset === 'theme' ? THEME_BG : (b.bgColor || (BG_PRESETS[b.bgPreset] || BG_PRESETS['soft-grid']).bg);
   const CARD_SWATCHES = [
+    { bg: '#ffffff', fg: '#1f2937', name: 'White' },
     { bg: '#1e2432', fg: '#eaf0fb', name: 'Slate' },
-    { bg: '#2b2416', fg: '#f7e7be', name: 'Amber Dark' },
-    { bg: '#fef3c7', fg: '#1f2937', name: 'Sticky Yellow' },
-    { bg: '#f5efe6', fg: '#1f1b16', name: 'Dossier Paper' },
-    { bg: '#331a1f', fg: '#fde2e4', name: 'Evidence Red' },
-    { bg: '#162b26', fg: '#d1fae5', name: 'Intel Green' },
-    { bg: '#18243a', fg: '#dbeafe', name: 'Case Blue' },
-    { bg: '#2c1e38', fg: '#f3e8ff', name: 'Violet' }
+    { bg: '#2b2416', fg: '#f7e7be', name: 'Amber' },
+    { bg: '#fef3c7', fg: '#1f2937', name: 'Yellow' },
+    { bg: '#f5efe6', fg: '#1f1b16', name: 'Paper' },
+    { bg: '#331a1f', fg: '#fde2e4', name: 'Red' },
+    { bg: '#162b26', fg: '#d1fae5', name: 'Green' },
+    { bg: '#18243a', fg: '#dbeafe', name: 'Blue' },
+    { bg: '#2c1e38', fg: '#f3e8ff', name: 'Violet' },
+    { bg: '#dbeafe', fg: '#1e2a44', name: 'Light blue' },
+    { bg: '#dcfce7', fg: '#14321f', name: 'Light green' },
+    { bg: '#fee2e2', fg: '#4a1518', name: 'Light red' }
   ];
-  const LINK_COLORS = ['#d63638', '#d4af37', '#38bdf8', '#34d399', '#e2e8f0', '#f97316'];
+  const LINK_COLORS = [LINE_COLOR, '#d63638', '#d4af37', '#38bdf8', '#34d399', '#e2e8f0', '#f97316'];
+  const LINK_NAMES = ['Slate', 'Red', 'Gold', 'Blue', 'Green', 'Light grey', 'Orange'];
 
   function uid(p) { return (p || 'e') + '_' + Math.random().toString(36).slice(2, 9); }
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
@@ -648,23 +485,23 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const cId = uid('el'), n1 = uid('el'), n2 = uid('el'), n3 = uid('el');
     return {
       id: uid('brd'),
-      name: 'Case Board #1',
-      bgPreset: 'soft-grid',
-      bgColor: '#14171f',
-      bgPattern: 'grid',
-      gridOpacity: 7,
+      name: 'My board',
+      bgPreset: 'theme',
+      bgColor: THEME_BG,
+      bgPattern: 'dots',
+      gridOpacity: 12,
       snapGrid: false,
       defaultFont: 'sans',
       elements: [
-        { id: cId, type: 'mindmap', x: -120, y: -55, w: 240, h: 96, title: 'Central Investigation', body: 'Press Tab to spawn a child branch, or click red pins to link elements.', font: 'sans', fontSize: 14, shape: 'pill', bg: '#18243a', fg: '#dbeafe', z: 2, locked: false },
-        { id: n1, type: 'note', x: -430, y: -150, w: 235, h: 155, title: 'Field Notes', body: 'Infinite canvas: only (x, y) distance from center (0,0) is saved — zero empty space stored.', font: 'typewriter', fontSize: 13, shape: 'box', bg: '#f5efe6', fg: '#1f1b16', z: 1, locked: false },
-        { id: n2, type: 'checklist', x: 200, y: -145, w: 230, h: 155, title: 'Leads Checklist', items: [{ text: 'Drop or paste an image (Ctrl+V)', done: false }, { text: 'Try Detective Corkboard preset', done: false }, { text: 'Download standalone .html note page', done: false }], font: 'sans', fontSize: 13, shape: 'box', bg: '#1e2432', fg: '#eaf0fb', z: 1, locked: false },
-        { id: n3, type: 'mindmap', x: -110, y: 120, w: 220, h: 86, title: 'Key Connection', body: 'Click red strings to edit labels or switch to Mindmap Curves.', font: 'serif', fontSize: 13, shape: 'banner', bg: '#331a1f', fg: '#fde2e4', z: 1, locked: false }
+        { id: cId, type: 'mindmap', x: -120, y: -55, w: 240, h: 96, title: 'Main topic', body: 'Press Tab to add a branch.', font: 'sans', fontSize: 14, shape: 'pill', bg: TOPIC_BG, fg: TOPIC_FG, z: 2, locked: false },
+        { id: n1, type: 'note', x: -430, y: -150, w: 235, h: 155, title: 'Welcome to Notes', body: 'Drag cards to arrange them. Everything is saved on this computer as you type.', font: 'sans', fontSize: 13, shape: 'box', bg: NOTE_BG, fg: NOTE_FG, z: 1, locked: false },
+        { id: n2, type: 'checklist', x: 200, y: -145, w: 230, h: 190, title: 'Try this', items: [{ text: 'Paste an image with Ctrl+V', done: false }, { text: 'Connect two items with C', done: false }, { text: 'Save the board as a web page', done: false }], font: 'sans', fontSize: 13, shape: 'box', bg: NOTE_BG, fg: NOTE_FG, z: 1, locked: false },
+        { id: n3, type: 'mindmap', x: -110, y: 120, w: 220, h: 86, title: 'Second topic', body: 'Select a line to give it a label.', font: 'sans', fontSize: 13, shape: 'banner', bg: NOTE_BG, fg: NOTE_FG, z: 1, locked: false }
       ],
       links: [
-        { id: uid('lk'), from: n1, to: cId, style: 'string', color: '#d63638', label: 'CLUE #1' },
-        { id: uid('lk'), from: cId, to: n2, style: 'mindmap', color: '#d4af37', label: 'NEXT' },
-        { id: uid('lk'), from: cId, to: n3, style: 'string', color: '#d63638', label: 'LINKED' }
+        { id: uid('lk'), from: n1, to: cId, style: 'mindmap', color: LINE_COLOR, label: '' },
+        { id: uid('lk'), from: cId, to: n2, style: 'mindmap', color: LINE_COLOR, label: '' },
+        { id: uid('lk'), from: cId, to: n3, style: 'mindmap', color: LINE_COLOR, label: '' }
       ]
     };
   }
@@ -813,7 +650,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       }
       boards.push({
         id: bid,
-        name: String(rawB.name || 'Case Board').slice(0, 120),
+        name: String(rawB.name || 'Untitled board').slice(0, 120),
         bgPreset: presetKey,
         bgColor: sanitizeColor(rawB.bgColor, BG_PRESETS[presetKey].bg),
         bgPattern: ['grid','dots','none'].includes(rawB.bgPattern) ? rawB.bgPattern : BG_PRESETS[presetKey].pattern,
@@ -942,16 +779,16 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       const el = {
         id: uid('el'), type: 'clip',
         x: -130 + offset, y: -80 + offset, w: 280, h: 155,
-        title: clip.title || 'Web Evidence Clip',
+        title: clip.title || 'Web clip',
         body: clip.body || '',
         url: clip.url || '',
         font: b.defaultFont || 'sans', fontSize: 13, shape: 'banner',
-        bg: '#18243a', fg: '#dbeafe', z: ++maxZ, locked: false
+        bg: NOTE_BG, fg: NOTE_FG, z: ++maxZ, locked: false
       };
       b.elements.push(el);
       selectedIds = new Set([el.id]);
       persist();
-      toast('Clipped webpage onto Notes Board!');
+      toast('Page added to this board.');
     } catch (_) {}
   }
 
@@ -994,11 +831,11 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const preset = BG_PRESETS[b.bgPreset] || BG_PRESETS['soft-grid'];
-    const bgColor = b.bgColor || preset.bg;
+    const bgColor = boardBg(b);
     ctx.fillStyle = bgColor;
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle detective corkboard grain when corkboard preset is active
+    // Grain for the corkboard background
     if (preset.cork) {
       ctx.fillStyle = 'rgba(255, 224, 178, 0.035)';
       const step = 48 * cam.zoom;
@@ -1062,7 +899,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const b = board();
     const ctx = minimapCanvas.getContext('2d');
     const mw = minimapCanvas.width, mh = minimapCanvas.height;
-    ctx.fillStyle = '#0e1118';
+    ctx.fillStyle = THEME_PANEL;
     ctx.fillRect(0, 0, mw, mh);
 
     let minX = -400, maxX = 400, minY = -300, maxY = 300;
@@ -1077,7 +914,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const oy = mh / 2 - ((minY + maxY) / 2) * scale;
 
     // Origin cross
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.strokeStyle = THEME_LINE;
     ctx.beginPath(); ctx.moveTo(ox, 0); ctx.lineTo(ox, mh); ctx.moveTo(0, oy); ctx.lineTo(mw, oy); ctx.stroke();
 
     // Links
@@ -1085,7 +922,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       const a = b.elements.find((e) => e.id === l.from);
       const c = b.elements.find((e) => e.id === l.to);
       if (!a || !c) return;
-      ctx.strokeStyle = l.color || '#d63638';
+      ctx.strokeStyle = l.color || LINE_COLOR;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(ox + (a.x + a.w / 2) * scale, oy + (a.y + a.h / 2) * scale);
@@ -1095,7 +932,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 
     // Elements
     b.elements.forEach((e) => {
-      ctx.fillStyle = selectedIds.has(e.id) ? '#d4af37' : '#8fa3c7';
+      ctx.fillStyle = selectedIds.has(e.id) ? THEME_ACCENT : THEME_MUTED;
       ctx.fillRect(ox + e.x * scale, oy + e.y * scale, Math.max(3, e.w * scale), Math.max(3, e.h * scale));
     });
 
@@ -1105,7 +942,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const vy = (-r.height / 2 - cam.y) / cam.zoom;
     const vw = r.width / cam.zoom;
     const vh = r.height / cam.zoom;
-    ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+    ctx.strokeStyle = THEME_ACCENT;
     ctx.lineWidth = 1.2;
     ctx.strokeRect(ox + vx * scale, oy + vy * scale, vw * scale, vh * scale);
     minimapCanvas._map = { ox, oy, scale };
@@ -1121,7 +958,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const dx = p2.x - p1.x, dy = p2.y - p1.y;
     const dist = Math.hypot(dx, dy);
     if (style === 'string') {
-      // Classic TV detective yarn sag (catenary approximation)
+      // Sagging string curve
       const sag = Math.min(115, Math.max(24, dist * 0.16));
       const mx = (p1.x + p2.x) / 2;
       const my = (p1.y + p2.y) / 2 + sag;
@@ -1192,7 +1029,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 
     const pin = document.createElement('div');
     pin.className = 'el-pin';
-    pin.title = 'Click pin to connect red string to another element';
+    pin.title = 'Connect to another item';
     pin.addEventListener('pointerdown', (ev) => {
       ev.stopPropagation();
       handlePinClick(el.id);
@@ -1201,13 +1038,13 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 
     const bar = document.createElement('div');
     bar.className = 'el-drag-bar';
-    bar.innerHTML = `<span class="el-type-pill">${escHtml(el.type)}${el.locked ? ' [LOCKED]' : ''}</span><span class="el-type-pill">(${Math.round(el.x)}, ${Math.round(el.y)})</span>`;
+    bar.innerHTML = `<span class="el-type-pill">${typeLabel(el.type)}${el.locked ? ', locked' : ''}</span><span class="el-type-pill">(${Math.round(el.x)}, ${Math.round(el.y)})</span>`;
     div.appendChild(bar);
 
     const titleIn = document.createElement('input');
     titleIn.className = 'el-title-in';
     titleIn.value = el.title || '';
-    titleIn.placeholder = el.type === 'mindmap' ? 'Mindmap concept...' : 'Title...';
+    titleIn.placeholder = el.type === 'mindmap' ? 'Topic' : 'Title';
     titleIn.addEventListener('pointerdown', (e) => e.stopPropagation());
     titleIn.addEventListener('input', () => {
       el.title = titleIn.value;
@@ -1221,14 +1058,14 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       wrap.className = 'el-img-wrap';
       const img = document.createElement('img');
       img.src = el.src || '';
-      img.alt = el.title || 'Board Image';
+      img.alt = el.title || 'Image';
       wrap.appendChild(img);
       const cap = document.createElement('input');
       cap.className = 'el-title-in';
       cap.style.fontSize = '0.82em';
       cap.style.fontWeight = '400';
       cap.value = el.body || '';
-      cap.placeholder = 'Photo caption / detective note...';
+      cap.placeholder = 'Caption';
       cap.addEventListener('pointerdown', (e) => e.stopPropagation());
       cap.addEventListener('input', () => { el.body = cap.value; persist(); });
       wrap.appendChild(cap);
@@ -1246,23 +1083,23 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
           cb.addEventListener('pointerdown', (e) => e.stopPropagation());
           cb.addEventListener('change', () => { it.done = cb.checked; row.classList.toggle('done', it.done); persist(); });
           const txt = document.createElement('input');
-          txt.type = 'text'; txt.value = it.text || '';
+          txt.type = 'text'; txt.value = it.text || ''; txt.setAttribute('aria-label', 'Task');
           txt.addEventListener('pointerdown', (e) => e.stopPropagation());
           txt.addEventListener('input', () => { it.text = txt.value; persist(); });
           const rm = document.createElement('button');
-          rm.className = 'btn sm'; rm.textContent = 'x';
+          rm.className = 'el-mini'; rm.textContent = '\u00d7'; rm.setAttribute('aria-label', 'Remove task');
           rm.addEventListener('pointerdown', (e) => e.stopPropagation());
           rm.addEventListener('click', () => { pushUndo(); el.items.splice(idx, 1); persist(); renderItems(); });
           row.append(cb, txt, rm);
           list.appendChild(row);
         });
         const addBtn = document.createElement('button');
-        addBtn.className = 'btn sm'; addBtn.textContent = '+ Add Task';
+        addBtn.className = 'el-mini add'; addBtn.textContent = 'Add task';
         addBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
         addBtn.addEventListener('click', () => {
           pushUndo();
           if (!el.items) el.items = [];
-          el.items.push({ text: 'New task', done: false });
+          el.items.push({ text: '', done: false });
           persist(); renderItems();
         });
         list.appendChild(addBtn);
@@ -1273,7 +1110,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       const bodyIn = document.createElement('textarea');
       bodyIn.className = 'el-body-in';
       bodyIn.value = el.body || '';
-      bodyIn.placeholder = el.type === 'mindmap' ? 'Details...' : 'Write your notes here...';
+      bodyIn.placeholder = el.type === 'mindmap' ? 'Details' : 'Write a note';
       bodyIn.addEventListener('pointerdown', (e) => e.stopPropagation());
       bodyIn.addEventListener('input', () => { el.body = bodyIn.value; persist(); });
       div.appendChild(bodyIn);
@@ -1371,7 +1208,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   function handlePinClick(elId) {
     if (!connectFromId) {
       connectFromId = elId;
-      toast('Now click another element (or its pin) to connect red string...');
+      toast('Now click the item to connect to.');
       renderSelectionOnly();
       return;
     }
@@ -1383,8 +1220,8 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const b = board();
     pushUndo();
     const defStyleEl = document.getElementById('default-link-style');
-    const style = (defStyleEl && defStyleEl.value) ? defStyleEl.value : 'string';
-    const defColor = style === 'mindmap' ? '#d4af37' : (style === 'arrow' ? '#38bdf8' : '#d63638');
+    const style = (defStyleEl && defStyleEl.value) ? defStyleEl.value : 'mindmap';
+    const defColor = style === 'string' ? '#d63638' : LINE_COLOR;
     const lk = { id: uid('lk'), from: connectFromId, to: elId, style, color: defColor, label: '' };
     b.links.push(lk);
     connectFromId = null;
@@ -1394,7 +1231,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     renderLinks();
     renderSelectionOnly();
     drawMinimap();
-    toast('Connected elements with detective string!');
+    toast('Connected.');
   }
 
   function renderNodes() {
@@ -1404,13 +1241,14 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       if ((el.z || 1) > maxZ) maxZ = el.z || 1;
       nodesLayer.appendChild(createElementDom(el));
     });
+    document.getElementById('stage-empty').hidden = b.elements.length > 0;
   }
 
   function renderOrganizerList() {
     const b = board();
     const q = (document.getElementById('el-search-in').value || '').trim().toLowerCase();
     const listEl = document.getElementById('el-list');
-    document.getElementById('el-count').textContent = `${b.elements.length} el · ${b.links.length} lnk`;
+    document.getElementById('el-count').textContent = b.elements.length === 1 ? '1 item' : b.elements.length + ' items';
     const filtered = b.elements.filter((e) =>
       !q || (e.title || '').toLowerCase().includes(q) || (e.body || '').toLowerCase().includes(q) || (e.type || '').includes(q)
     );
@@ -1418,15 +1256,15 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       const sel = selectedIds.has(e.id) ? ' selected' : '';
       return `<div class="el-row${sel}" data-nav-el="${e.id}">
         <div class="el-row-main">
-          <div class="el-row-title">${escHtml(e.title || ('Untitled ' + e.type))}</div>
-          <div class="el-row-meta">${escHtml(e.type.toUpperCase())} &middot; (${Math.round(e.x)}, ${Math.round(e.y)})</div>
+          <div class="el-row-title">${escHtml(e.title || ('Untitled ' + typeLabel(e.type).toLowerCase()))}</div>
+          <div class="el-row-meta">${escHtml(typeLabel(e.type))}</div>
         </div>
         <div class="el-row-acts">
-          <button type="button" data-ord-up="${e.id}" title="Move Up">&uarr;</button>
-          <button type="button" data-ord-dn="${e.id}" title="Move Down">&darr;</button>
+          <button type="button" data-ord-up="${e.id}" title="Move up" aria-label="Move up">&uarr;</button>
+          <button type="button" data-ord-dn="${e.id}" title="Move down" aria-label="Move down">&darr;</button>
         </div>
       </div>`;
-    }).join('') || '<div style="font-size:11px;color:var(--ui-muted);padding:6px;">No matching elements.</div>';
+    }).join('') || `<div class="list-empty">${q ? 'Nothing matches.' : 'No items yet.'}</div>`;
 
     listEl.querySelectorAll('[data-nav-el]').forEach((row) => {
       row.addEventListener('click', (ev) => {
@@ -1471,11 +1309,11 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       const lk = b.links.find((x) => x.id === selectedLinkId);
       if (lk) {
         empty.style.display = 'none'; elPane.style.display = 'none'; lkPane.style.display = 'block';
-        badge.textContent = 'STRING LINK';
+        badge.textContent = 'Line';
         document.getElementById('link-style-in').value = lk.style || 'string';
         document.getElementById('link-label-in').value = lk.label || '';
         const sw = document.getElementById('link-swatches');
-        sw.innerHTML = LINK_COLORS.map((c) => `<div class="swatch ${lk.color === c ? 'active' : ''}" style="background:${c}" data-lk-col="${c}"></div>`).join('');
+        sw.innerHTML = LINK_COLORS.map((c, i) => `<button type="button" class="swatch ${lk.color === c ? 'active' : ''}" style="background:${c}" title="${LINK_NAMES[i]}" aria-label="${LINK_NAMES[i]}" data-lk-col="${c}"></button>`).join('');
         sw.querySelectorAll('[data-lk-col]').forEach((s) => s.addEventListener('click', () => {
           pushUndo(); lk.color = s.getAttribute('data-lk-col'); persist(); renderLinks(); renderInspector(); drawMinimap();
         }));
@@ -1487,15 +1325,15 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     if (selList.length > 0) {
       const el = selList[0];
       empty.style.display = 'none'; lkPane.style.display = 'none'; elPane.style.display = 'block';
-      badge.textContent = selList.length > 1 ? `${selList.length} SELECTED` : el.type.toUpperCase();
+      badge.textContent = selList.length > 1 ? `${selList.length} selected` : typeLabel(el.type);
       document.getElementById('el-font-in').value = el.font || 'sans';
       document.getElementById('el-fsize-in').value = el.fontSize || 14;
       document.getElementById('el-fsize-val').textContent = String(el.fontSize || 14);
       document.getElementById('el-shape-in').value = el.shape || 'box';
-      document.getElementById('btn-lock-el').textContent = el.locked ? 'Unlock Pos' : 'Lock Pos';
+      document.getElementById('btn-lock-el').textContent = el.locked ? 'Unlock' : 'Lock';
       const sw = document.getElementById('el-swatches');
       sw.innerHTML = CARD_SWATCHES.map((c, idx) =>
-        `<div class="swatch ${el.bg === c.bg ? 'active' : ''}" style="background:${c.bg}" title="${c.name}" data-el-sw="${idx}"></div>`
+        `<button type="button" class="swatch ${el.bg === c.bg ? 'active' : ''}" style="background:${c.bg}" title="${c.name}" aria-label="${c.name}" data-el-sw="${idx}"></button>`
       ).join('');
       sw.querySelectorAll('[data-el-sw]').forEach((s) => s.addEventListener('click', () => {
         const c = CARD_SWATCHES[Number(s.getAttribute('data-el-sw'))];
@@ -1507,7 +1345,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     }
 
     empty.style.display = 'block'; elPane.style.display = 'none'; lkPane.style.display = 'none';
-    badge.textContent = 'NONE';
+    badge.textContent = 'None';
   }
 
   function renderSelectionOnly() {
@@ -1529,11 +1367,11 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     store.boards.forEach((x) => {
       const opt = document.createElement('option');
       opt.value = x.id;
-      opt.textContent = x.name || 'Case Board';
+      opt.textContent = x.name || 'Untitled board';
       opt.selected = (x.id === b.id);
       sel.appendChild(opt);
     });
-    document.getElementById('board-name-in').value = b.name || '';
+    if (document.activeElement !== document.getElementById('board-name-in')) document.getElementById('board-name-in').value = b.name || '';
     document.getElementById('bg-preset').value = b.bgPreset || 'soft-grid';
     document.getElementById('bg-color-in').value = b.bgColor || '#14171f';
     document.getElementById('bg-pattern-in').value = b.bgPattern || 'grid';
@@ -1558,12 +1396,12 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const center = screenToWorld(r.left + r.width / 2, r.top + r.height / 2);
     const jitter = ((b.elements.length * 29) % 120) - 60;
     const defaults = {
-      note:      { w: 240, h: 155, title: 'New Note', body: '', shape: 'box', bg: '#1e2432', fg: '#eaf0fb' },
-      mindmap:   { w: 220, h: 86,  title: 'Mindmap Idea', body: '', shape: 'pill', bg: '#18243a', fg: '#dbeafe' },
-      image:     { w: 270, h: 220, title: 'Evidence Photo', body: '', shape: 'box', bg: '#f5efe6', fg: '#1f1b16' },
-      checklist: { w: 235, h: 165, title: 'Checklist', items: [{ text: 'First step', done: false }], shape: 'box', bg: '#1e2432', fg: '#eaf0fb' },
-      clip:      { w: 275, h: 145, title: 'Evidence Clip', body: 'Paste source quote or summary...', url: 'https://', shape: 'banner', bg: '#331a1f', fg: '#fde2e4' }
-    }[type] || { w: 230, h: 140, title: 'Note', body: '', shape: 'box', bg: '#1e2432', fg: '#eaf0fb' };
+      note:      { w: 240, h: 155, title: '', body: '', shape: 'box', bg: NOTE_BG, fg: NOTE_FG },
+      mindmap:   { w: 220, h: 86,  title: 'New topic', body: '', shape: 'pill', bg: TOPIC_BG, fg: TOPIC_FG },
+      image:     { w: 270, h: 220, title: 'Image', body: '', shape: 'box', bg: NOTE_BG, fg: NOTE_FG },
+      checklist: { w: 235, h: 165, title: 'Checklist', items: [{ text: '', done: false }], shape: 'box', bg: NOTE_BG, fg: NOTE_FG },
+      clip:      { w: 275, h: 145, title: 'Web clip', body: '', url: 'https://', shape: 'banner', bg: NOTE_BG, fg: NOTE_FG }
+    }[type] || { w: 230, h: 140, title: '', body: '', shape: 'box', bg: NOTE_BG, fg: NOTE_FG };
 
     const el = Object.assign({
       id: uid('el'), type,
@@ -1583,17 +1421,17 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   function addChildBranch() {
     const b = board();
     const parent = b.elements.find((x) => selectedIds.has(x.id));
-    if (!parent) { toast('Select a node first to spawn a child branch.'); return; }
+    if (!parent) { toast('Select an item first.'); return; }
     const existingChildren = b.links.filter((l) => l.from === parent.id).length;
     const angle = (-0.65 + existingChildren * 0.45);
     const nx = round1(parent.x + parent.w + 95);
     const ny = round1(parent.y + Math.sin(angle) * 165 + existingChildren * 36);
     const child = addElement('mindmap', {
-      x: nx, y: ny, title: 'Branch ' + (existingChildren + 1),
+      x: nx, y: ny, title: 'New topic',
       shape: parent.shape === 'box' ? 'pill' : parent.shape,
       bg: parent.bg, fg: parent.fg, font: parent.font
     });
-    b.links.push({ id: uid('lk'), from: parent.id, to: child.id, style: 'mindmap', color: '#d4af37', label: '' });
+    b.links.push({ id: uid('lk'), from: parent.id, to: child.id, style: 'mindmap', color: LINE_COLOR, label: '' });
     persist(); renderLinks(); drawMinimap();
   }
 
@@ -1624,7 +1462,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
         el.y = round1(root.y - totalH / 2 + idx * 145);
       });
     });
-    persist(); renderAll(); toast('Tidied connected mindmap branches!');
+    persist(); renderAll(); toast('Branches tidied.');
   }
 )N6";
 
@@ -1652,7 +1490,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
         const extra = { src: dataUrl, title: (file.name || 'Imported Image').replace(/\.[^.]+$/, ''), w: cardW, h: cardH };
         if (dropWorldPos) { extra.x = round1(dropWorldPos.x - cardW / 2); extra.y = round1(dropWorldPos.y - cardH / 2); }
         addElement('image', extra);
-        toast('Image imported & embedded offline!');
+        toast('Image added.');
       };
       img.src = reader.result;
     };
@@ -1670,7 +1508,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const r = stageWrap.getBoundingClientRect();
     const bw = Math.max(200, maxX - minX + 120);
     const bh = Math.max(160, maxY - minY + 120);
-    cam.zoom = clamp(Math.min(r.width / bw, r.height / bh), 0.2, 1.4);
+    cam.zoom = clamp(Math.min(r.width / bw, r.height / bh), 0.2, 1);
     cam.x = -((minX + maxX) / 2) * cam.zoom;
     cam.y = -((minY + maxY) / 2) * cam.zoom;
     updateWorldTransform();
@@ -1724,14 +1562,14 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     const elL = clone.querySelector('#el-list'); if (elL) elL.innerHTML = '';
     const htmlStr = '<!doctype html>\n' + clone.outerHTML;
     triggerDownload(new Blob([htmlStr], { type: 'text/html;charset=utf-8' }), safeSlug(b.name) + '.html');
-    toast('Downloaded standalone interactive Note Page (.html)!');
+    toast('Saved as a web page.');
   }
 
   function exportMarkdownOutline() {
     const b = board();
-    const lines = ['# ' + (b.name || 'Prowseir Detective Notes'), '', '> Sparse coordinates relative to center `(0, 0)`', ''];
+    const lines = ['# ' + (b.name || 'Notes'), ''];
     b.elements.forEach((e) => {
-      lines.push(`## [${(e.type || 'note').toUpperCase()}] ${e.title || 'Untitled'} — \`(${Math.round(e.x)}, ${Math.round(e.y)})\``);
+      lines.push(`## ${e.title || typeLabel(e.type)}`);
       if (e.type === 'checklist' && Array.isArray(e.items)) {
         e.items.forEach((it) => lines.push(`- [${it.done ? 'x' : ' '}] ${it.text || ''}`));
       } else if (e.body) {
@@ -1741,7 +1579,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       lines.push('');
     });
     if (b.links.length) {
-      lines.push('## Detective Connections');
+      lines.push('## Connections');
       b.links.forEach((l) => {
         const a = b.elements.find((x) => x.id === l.from);
         const c = b.elements.find((x) => x.id === l.to);
@@ -1749,7 +1587,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       });
     }
     triggerDownload(new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }), safeSlug(b.name) + '.md');
-    toast('Exported Markdown Outline (.md)!');
+    toast('Outline saved.');
   }
 
   function buildTightSvg() {
@@ -1761,19 +1599,18 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       maxX = Math.max(maxX, e.x + e.w + 40); maxY = Math.max(maxY, e.y + e.h + 40);
     });
     const vw = Math.round(maxX - minX), vh = Math.round(maxY - minY);
-    let body = `<rect x="${minX}" y="${minY}" width="${vw}" height="${vh}" fill="${escHtml(b.bgColor || '#14171f')}"/>`;
+    let body = `<rect x="${minX}" y="${minY}" width="${vw}" height="${vh}" fill="${escHtml(boardBg(b))}"/>`;
     b.links.forEach((l) => {
       const a = b.elements.find((e) => e.id === l.from), c = b.elements.find((e) => e.id === l.to);
       if (!a || !c) return;
       const geo = linkPathData(a, c, l.style || 'string');
       const dash = l.style === 'dashed' ? 'stroke-dasharray="7 6"' : '';
-      body += `<path d="${geo.d}" fill="none" stroke="${escHtml(l.color || '#d63638')}" stroke-width="2.6" ${dash}/>`;
-      if (l.label) body += `<text x="${geo.lx}" y="${geo.ly - 4}" fill="#ffffff" font-size="11" font-family="sans-serif" text-anchor="middle">${escHtml(l.label)}</text>`;
+      body += `<path d="${geo.d}" fill="none" stroke="${escHtml(l.color || LINE_COLOR)}" stroke-width="2.6" ${dash}/>`;
+      if (l.label) body += `<text x="${geo.lx}" y="${geo.ly - 4}" fill="${escHtml(THEME_MUTED)}" font-size="11" font-family="sans-serif" text-anchor="middle">${escHtml(l.label)}</text>`;
     });
     b.elements.forEach((e) => {
-      const rx = e.shape === 'pill' ? 32 : (e.shape === 'oval' ? e.w / 2 : 6);
+      const rx = e.shape === 'pill' ? 32 : (e.shape === 'oval' ? e.w / 2 : 12);
       body += `<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="${rx}" fill="${escHtml(e.bg || '#1e2432')}" stroke="rgba(255,255,255,0.22)"/>`;
-      body += `<circle cx="${e.x + e.w / 2}" cy="${e.y - 1}" r="6" fill="#d63638" stroke="#fff" stroke-width="1"/>`;
       body += `<text x="${e.x + 12}" y="${e.y + 26}" fill="${escHtml(e.fg || '#eaf0fb')}" font-size="${e.fontSize || 14}" font-weight="700" font-family="sans-serif">${escHtml(e.title || '')}</text>`;
       if (e.type === 'image' && e.src) {
         body += `<image href="${escHtml(e.src)}" x="${e.x + 8}" y="${e.y + 34}" width="${e.w - 16}" height="${Math.max(40, e.h - 46)}" preserveAspectRatio="xMidYMid meet"/>`;
@@ -1789,7 +1626,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 
   function exportPng() {
     const built = buildTightSvg();
-    if (!built) { toast('Add at least one element first.'); return; }
+    if (!built) { toast('Add an item first.'); return; }
     const img = new Image();
     img.onload = () => {
       const cv = document.createElement('canvas');
@@ -1797,7 +1634,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       const ctx = cv.getContext('2d');
       ctx.scale(cv.width / built.vw, cv.height / built.vh);
       ctx.drawImage(img, 0, 0);
-      cv.toBlob((blob) => { if (blob) triggerDownload(blob, safeSlug(board().name) + '.png'); toast('Exported cropped PNG (zero empty space)!'); });
+      cv.toBlob((blob) => { if (blob) triggerDownload(blob, safeSlug(board().name) + '.png'); toast('Image saved.'); });
     };
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(built.svg);
   }
@@ -1900,22 +1737,26 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   });
   document.getElementById('btn-new-board').addEventListener('click', () => {
     const nb = createStarterBoard();
-    nb.name = 'Board #' + (store.boards.length + 1);
+    nb.name = 'Board ' + (store.boards.length + 1);
     nb.elements = []; nb.links = [];
     store.boards.push(nb); store.activeBoardId = nb.id;
     selectedIds.clear(); selectedLinkId = null; cam = { x: 0, y: 0, zoom: 1 };
-    persist(); renderAll(); toast('Created new infinite board!');
+    undoStack = []; redoStack = [];
+    persist(); renderAll(); toast('New board created.');
   });
   document.getElementById('btn-del-board').addEventListener('click', () => {
-    if (store.boards.length <= 1) { toast('Cannot delete the only board.'); return; }
+    if (store.boards.length <= 1) { toast('This is your only board, so it cannot be deleted.'); return; }
+    if (board().elements.length && !confirm('Delete the board "' + board().name + '"? This cannot be undone.')) return;
     store.boards = store.boards.filter((x) => x.id !== board().id);
     store.activeBoardId = store.boards[0].id;
     selectedIds.clear(); selectedLinkId = null;
+    undoStack = []; redoStack = [];
     persist(); renderAll();
   });
   document.getElementById('board-select').addEventListener('change', (e) => {
     store.activeBoardId = e.target.value;
     selectedIds.clear(); selectedLinkId = null;
+    undoStack = []; redoStack = [];
     persist(); renderAll(); fitAll();
   });
   document.getElementById('board-name-in').addEventListener('input', (e) => {
@@ -1932,7 +1773,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     e.target.value = '';
   });
   document.getElementById('btn-add-img-url').addEventListener('click', () => {
-    const url = prompt('Enter Image URL (https://... or data:image/...):');
+    const url = prompt('Image address (https://...)');
     if (url && url.trim()) addElement('image', { src: url.trim(), title: 'Linked Image' });
   });
 
@@ -1940,7 +1781,8 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
     connectMode = on; connectFromId = null;
     const btn = document.getElementById('btn-connect');
     btn.classList.toggle('active', on);
-    btn.textContent = on ? 'Connect Red String (C): ON (Click 2 Items)' : 'Connect Red String (C): OFF';
+    btn.setAttribute('aria-pressed', String(on));
+    if (on) toast('Click two items to connect them.');
     stageWrap.classList.toggle('connecting', on);
     renderSelectionOnly();
   }
@@ -2037,7 +1879,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   document.getElementById('btn-exp-json').addEventListener('click', () => {
     const b = serializeBoardSparse(board());
     triggerDownload(new Blob([JSON.stringify(b, null, 2)], { type: 'application/json' }), safeSlug(b.name) + '.pnote.json');
-    toast('Saved compact sparse .pnote.json!');
+    toast('Backup saved.');
   });
   document.getElementById('btn-imp-json').addEventListener('click', () => document.getElementById('json-file-in').click());
   document.getElementById('json-file-in').addEventListener('change', (e) => {
@@ -2055,16 +1897,17 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
         const nb = clean.boards[0];
         nb.id = uid('brd');
         store.boards.push(nb); store.activeBoardId = nb.id;
-        persist(); renderAll(); fitAll(); toast('Imported board!');
-      } catch (_) { toast('Invalid .pnote.json or .html note file.'); }
+        undoStack = []; redoStack = [];
+        persist(); renderAll(); fitAll(); toast('Board imported.');
+      } catch (_) { toast('This file is not a notes board.'); }
     };
     r.readAsText(f); e.target.value = '';
   });
   document.getElementById('btn-exp-svg').addEventListener('click', () => {
     const built = buildTightSvg();
-    if (!built) { toast('Add at least one element first.'); return; }
+    if (!built) { toast('Add an item first.'); return; }
     triggerDownload(new Blob([built.svg], { type: 'image/svg+xml' }), safeSlug(board().name) + '.svg');
-    toast('Exported cropped SVG (zero empty space)!');
+    toast('Vector image saved.');
   });
   document.getElementById('btn-exp-png').addEventListener('click', exportPng);
   document.getElementById('btn-exp-md')?.addEventListener('click', exportMarkdownOutline);
@@ -2096,6 +1939,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       return;
     }
     if (typing) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === 'n') { e.preventDefault(); addElement('note'); }
     else if (k === 'm') { e.preventDefault(); addElement('mindmap'); }

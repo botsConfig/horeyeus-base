@@ -182,6 +182,7 @@ struct UserConfig {
     bool suggestion_animation_enabled = true; // suggestion lists fade in (off, or reduced motion: instant)
     bool web_suggestions_enabled = true;  // live suggestions from the search provider while typing (never in Tor mode)
     bool linux_window_buttons = true;      // Linux: macOS-style close/min/max buttons in the thin row above the tabs (on by default; off in Settings)
+    bool bookmarks_bar_enabled = false;    // Linux: row of bookmarks under the toolbar (Ctrl+Shift+B, Settings -> Tabs and browsing)
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
     // Start page blocks (Settings -> Appearance -> Start page). Search always stays.
     bool home_show_greeting = true;
@@ -190,6 +191,7 @@ struct UserConfig {
     bool home_show_driftline = true;
     std::string home_background;        // "" = theme colour, or #RRGGBB (an image is a file, see home_background_path)
     bool home_background_image = false; // use the picture saved with Settings -> Start page
+    std::string home_art;  // "" or a scene name (page_art "scene/<name>"), drawn for the current light or dark theme
     // Text and motion of the built-in pages
     std::string page_font = "default";  // default | system | serif | mono | rounded
     int page_text_size = 100;           // percent, 80 to 150
@@ -659,6 +661,10 @@ struct UserConfig {
     static std::string home_background_path() {
         return (std::filesystem::path(data_root_dir()) / "home-background.txt").string();
     }
+    // Start page artwork: one of the scene pictures in page_art.hpp (scene/<name>), or "" for none.
+    static bool valid_home_art(const std::string& v) {
+        return v == "orbit" || v == "daydream" || v == "tidal" || v == "eclipse" || v == "sunrise";
+    }
     // Longest saved picture, as data: address text (about 600 KB of picture). It must fit one page message
     // (page_actions::kMaxMessageChars) and, inside the start page, WebView2's NavigateToString limit of 2 MB UTF-16.
     static constexpr std::size_t kMaxBackgroundText = 800000;
@@ -742,6 +748,8 @@ struct UserConfig {
                 home_background = (v.size() == 7 && v[0] == '#') ? sanitize_hex_color(v, "") : "";
             } else if (k == "home_background_image") {
                 home_background_image = (v == "1" || v == "true" || v == "on");
+            } else if (k == "home_art") {
+                home_art = valid_home_art(v) ? v : "";
             } else if (k == "page_font") {
                 page_font = (v == "system" || v == "serif" || v == "mono" || v == "rounded") ? v : "default";
             } else if (k == "page_text_size") {
@@ -790,6 +798,8 @@ struct UserConfig {
                 web_suggestions_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "linux_window_buttons") {
                 linux_window_buttons = (v == "1" || v == "true" || v == "on");
+            } else if (k == "bookmarks_bar_enabled") {
+                bookmarks_bar_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "tab_min_size") {
                 set_tab_min_size(v);
             } else if (k == "tab_close_button") {
@@ -841,6 +851,7 @@ struct UserConfig {
             << "home_show_driftline=" << (home_show_driftline ? "1" : "0") << "\n"
             << "home_background=" << home_background << "\n"
             << "home_background_image=" << (home_background_image ? "1" : "0") << "\n"
+            << "home_art=" << home_art << "\n"
             << "page_font=" << page_font << "\n"
             << "page_text_size=" << page_text_size << "\n"
             << "page_animations=" << (page_animations ? "1" : "0") << "\n"
@@ -865,6 +876,7 @@ struct UserConfig {
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
+            << "bookmarks_bar_enabled=" << (bookmarks_bar_enabled ? "1" : "0") << "\n"
             << "tab_min_size=" << tab_min_size << "\n"
             << "tab_close_button=" << tab_close_button << "\n"
             << "tab_drag_mode=" << tab_drag_mode << "\n"
@@ -919,6 +931,7 @@ struct UserConfig {
             << "home_show_driftline=" << (home_show_driftline ? "1" : "0") << "\n"
             << "home_background=" << home_background << "\n"
             << "home_background_image=" << (home_background_image ? "1" : "0") << "\n"
+            << "home_art=" << home_art << "\n"
             << "page_font=" << page_font << "\n"
             << "page_text_size=" << page_text_size << "\n"
             << "page_animations=" << (page_animations ? "1" : "0") << "\n"
@@ -943,6 +956,7 @@ struct UserConfig {
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
+            << "bookmarks_bar_enabled=" << (bookmarks_bar_enabled ? "1" : "0") << "\n"
             << "tab_min_size=" << tab_min_size << "\n"
             << "tab_close_button=" << tab_close_button << "\n"
             << "tab_drag_mode=" << tab_drag_mode << "\n"

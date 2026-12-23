@@ -417,6 +417,8 @@ gint64 g_get_monotonic_time(void);
 GtkWidget* gtk_popover_new(GtkWidget* relative_to);
 void gtk_popover_set_relative_to(GtkPopover* popover, GtkWidget* relative_to);
 void gtk_popover_set_position(GtkPopover* popover, GtkPositionType position);
+// Quick find palette: centred under a point of the page area. GdkRectangle has the layout of GtkAllocation.
+void gtk_popover_set_pointing_to(GtkPopover* popover, const GtkAllocation* rect);
 void gtk_popover_popup(GtkPopover* popover);
 void gtk_popover_popdown(GtkPopover* popover);
 // Address-bar suggestions: a popover that never takes the keyboard, rows that never take focus.
@@ -430,6 +432,7 @@ void gtk_widget_set_margin_top(GtkWidget* widget, gint margin);
 void gtk_widget_set_margin_bottom(GtkWidget* widget, gint margin);
 GtkClipboard* gtk_clipboard_get(GdkAtom selection);
 void gtk_clipboard_set_text(GtkClipboard* clipboard, const gchar* text, gint len);
+void gtk_clipboard_set_image(GtkClipboard* clipboard, GdkPixbuf* pixbuf);
 
 // ==================== SOUP 3 ====================
 struct SoupCookie;
@@ -680,6 +683,7 @@ void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* c
 const gchar* webkit_web_view_get_uri(WebKitWebView* web_view);
 const gchar* webkit_web_view_get_title(WebKitWebView* web_view);
 double webkit_web_view_get_estimated_load_progress(WebKitWebView* web_view);
+gboolean webkit_web_view_is_loading(WebKitWebView* web_view);
 void webkit_web_view_go_back(WebKitWebView* web_view);
 void webkit_web_view_go_forward(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_back(WebKitWebView* web_view);
@@ -813,6 +817,8 @@ constexpr guint GDK_KEY_Shift_R = 0xffe2;
 constexpr guint GDK_KEY_Up = 0xff52;
 constexpr guint GDK_KEY_Down = 0xff54;
 constexpr guint GDK_KEY_KP_Enter = 0xff8d;
+constexpr guint GDK_KEY_Page_Up = 0xff55;
+constexpr guint GDK_KEY_Page_Down = 0xff56;
 
 // ==================== REDESIGN: CAIRO-DRAWN ICONS, SWITCH, SETTINGS, SCROLLED MENU ====================
 // by roman a. s. arco
