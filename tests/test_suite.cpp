@@ -30,6 +30,7 @@
 #include "../src/page_messages.hpp"
 #include "../src/port_common.hpp"
 #include "../src/community_pages.hpp"
+#include "../src/command_palette.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
 #include "../src/tab_drag.hpp"
@@ -817,6 +818,57 @@ int main(int argc, char** argv) {
         CHECK(port::key_name_from_mac(17, "T") == "t" && port::key_name_from_mac(43, ",") == "comma" && port::key_name_from_mac(48, "\t") == "tab" &&
                   port::key_name_from_mac(103, "").compare("f11") == 0, "macOS key codes");
         fs::remove_all(dir, ec);
+    }
+
+    // ==================== QUICK FIND PALETTE ====================
+    {
+        namespace pal = horeyeus::palette;
+        auto q = pal::parse_query("> close tab");
+        CHECK(q.filter == pal::Filter::Actions && q.text == "close tab", "'>' selects actions and trims the rest");
+        CHECK(pal::parse_query("@git").filter == pal::Filter::Tabs && pal::parse_query("*").filter == pal::Filter::Bookmarks &&
+                  pal::parse_query("#x").filter == pal::Filter::History && pal::parse_query("  plain ").filter == pal::Filter::All &&
+                  pal::parse_query("plain").text == "plain" && pal::parse_query("@").text.empty(),
+              "prefixes @ * # pick tabs, bookmarks, history; plain text and a bare prefix parse");
+
+        // Ranking: prefix > word start > substring > fuzzy; case-insensitive.
+        const std::vector<pal::Item> items = {
+            {"Reopen closed tab", "", 0},   // 0: "tab" at a word start
+            {"Table of contents", "", 0},   // 1: prefix
+            {"Wastable", "", 0},            // 2: substring
+            {"Toggle all bars", "", 0},     // 3: fuzzy (t..a..b)
+            {"Unrelated", "", 0},           // 4: no match
+        };
+        const auto order = pal::rank(items, "TAB");
+        CHECK(order == std::vector<size_t>({1, 0, 2, 3}), "rank(): prefix, word start, substring, fuzzy, no match dropped");
+        CHECK(pal::rank(items, "tab", 2) == std::vector<size_t>({1, 0}), "rank() honours the cap");
+
+        // Ties keep source order; an empty query keeps everything in source order.
+        const std::vector<pal::Item> same = {{"alpha one", "", 0}, {"alpha two", "", 0}, {"alpha three", "", 0}};
+        CHECK(pal::rank(same, "alpha") == std::vector<size_t>({0, 1, 2}), "rank(): equal scores keep source order");
+        CHECK(pal::rank(items, "") == std::vector<size_t>({0, 1, 2, 3, 4}), "rank(): empty query lists everything in source order");
+        std::vector<pal::Item> many;
+        for (int i = 0; i < 100; ++i) many.push_back({"tab " + std::to_string(i), "", 0});
+        CHECK(pal::rank(many, "").size() == pal::kMaxResults && pal::rank(many, "tab").size() == pal::kMaxResults,
+              "rank(): results are capped at kMaxResults");
+
+        // Several words must all match; the address counts, without scheme and www.
+        const std::vector<pal::Item> pages = {
+            {"News front page", "https://www.example.org/news", 0},
+            {"Docs", "https://github.com/user/repo", 0},
+            {"Github Desktop", "https://desktop.github.com/", 0},
+        };
+        CHECK(pal::rank(pages, "git") == std::vector<size_t>({2, 1}), "rank(): title prefix beats an address word start; 'https' is ignored");
+        CHECK(pal::rank(pages, "https").empty(), "the scheme is not matchable");
+        CHECK(pal::rank(pages, "repo user") == std::vector<size_t>({1}) && pal::rank(pages, "news zzz").empty(),
+              "rank(): every word must match");
+        CHECK(pal::rank(pages, "example") == std::vector<size_t>({0}) && pal::rank(pages, "www").empty(),
+              "rank(): www. is not part of the address");
+
+        // A floor keeps a row another ranker already picked, below real matches.
+        const std::vector<pal::Item> floor = {{"zzz", "http://x.test/", 300}, {"abc", "", 0}, {"abcd", "", 0}};
+        CHECK(pal::rank(floor, "abc") == std::vector<size_t>({1, 2, 0}) , "rank(): floor_score rows stay listed but rank low");
+        CHECK(pal::score({"Reader mode", "", 0}, "rm") == pal::kScoreFuzzy && pal::score({"x", "", 0}, "q") == 0,
+              "score(): fuzzy needs letters in order; no match scores 0");
     }
 
     // ==================== REBINDABLE SHORTCUTS ====================

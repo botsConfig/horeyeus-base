@@ -417,6 +417,8 @@ gint64 g_get_monotonic_time(void);
 GtkWidget* gtk_popover_new(GtkWidget* relative_to);
 void gtk_popover_set_relative_to(GtkPopover* popover, GtkWidget* relative_to);
 void gtk_popover_set_position(GtkPopover* popover, GtkPositionType position);
+// Quick find palette: centred under a point of the page area. GdkRectangle has the layout of GtkAllocation.
+void gtk_popover_set_pointing_to(GtkPopover* popover, const GtkAllocation* rect);
 void gtk_popover_popup(GtkPopover* popover);
 void gtk_popover_popdown(GtkPopover* popover);
 // Address-bar suggestions: a popover that never takes the keyboard, rows that never take focus.
@@ -813,6 +815,8 @@ constexpr guint GDK_KEY_Shift_R = 0xffe2;
 constexpr guint GDK_KEY_Up = 0xff52;
 constexpr guint GDK_KEY_Down = 0xff54;
 constexpr guint GDK_KEY_KP_Enter = 0xff8d;
+constexpr guint GDK_KEY_Page_Up = 0xff55;
+constexpr guint GDK_KEY_Page_Down = 0xff56;
 
 // ==================== REDESIGN: CAIRO-DRAWN ICONS, SWITCH, SETTINGS, SCROLLED MENU ====================
 // by roman a. s. arco
