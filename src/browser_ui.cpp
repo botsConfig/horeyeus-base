@@ -3535,6 +3535,7 @@ void BrowserApp::update_tab_icon(BrowserTab* tab, bool reset) {
     if (!tab || !tab->tab_icon || !tab->tab_icon_fallback) return;
     const std::string host = PrivacyManager::extract_site_host(tab->uri);
     auto* image = reinterpret_cast<GtkImage*>(tab->tab_icon);
+    // The surface belongs to WebKit: never destroy it.
     cairo_surface_t* src = !reset && tab->web_view ? webkit_web_view_get_favicon(tab->web_view) : nullptr;
     const int w = src ? cairo_image_surface_get_width(src) : 0, h = src ? cairo_image_surface_get_height(src) : 0;
     if (w > 0 && h > 0) {
@@ -3557,7 +3558,6 @@ void BrowserApp::update_tab_icon(BrowserTab* tab, bool reset) {
         gtk_image_clear(image);
         tab->icon_host.clear();
     }
-    if (src) cairo_surface_destroy(src);
     const bool has_icon = !tab->icon_host.empty();
     gtk_widget_set_visible(tab->tab_icon, has_icon);
     gtk_widget_set_visible(tab->tab_icon_fallback, !has_icon);
