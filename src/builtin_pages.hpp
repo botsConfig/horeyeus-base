@@ -1029,6 +1029,7 @@ inline std::string home_background_css(const UserConfig& cfg) {
                    ".home-nav,.hint,.home-foot,.tile-label{background:color-mix(in srgb,var(--bg) 84%,transparent);border-radius:8px}"
                    ".hint{width:fit-content;margin-left:auto;margin-right:auto;padding:4px 12px}.home-nav{padding:4px}"
                    ".tile-label{padding:0 8px;color:var(--fg)}.home-foot{border-top:0;padding-top:16px;padding-bottom:16px;margin-bottom:16px;border-radius:12px}";
+    if (!img.empty()) css += page_outline_off_css();  // the artwork or picture is the background, not the outline
     return css;
 }
 

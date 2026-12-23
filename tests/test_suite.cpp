@@ -421,6 +421,9 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::corners::gtk_css("round", 1.0, 2, true).find(".tab-item") == std::string::npos &&
                   horeyeus::corners::gtk_css("square", 1.0, -1, true).find(".tab-item") != std::string::npos,
               "Round corners leave a tab look's own shape alone; square corners apply to it");
+        CHECK(horeyeus::corners::gtk_css("square", 1.0).find("border-radius: 0px") != std::string::npos &&
+                  horeyeus::corners::gtk_css("square", 1.0).find("menu menuitem") != std::string::npos,
+              "Square corners zero the menu radius and the menu item selectors are styled");
         CHECK(horeyeus::corners::native_radius("round", 32, 4) == 4 && horeyeus::corners::native_radius("round", 32) == 16 &&
                   horeyeus::corners::native_radius("square", 32, 4) == 0,
               "Native controls follow the reskin's corners unless square or angled is chosen");
@@ -1858,6 +1861,33 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::goudp_dm(base).empty() && horeyeus::goudp_base(base) == base, "goudp without #dm");
         horeyeus::UserConfig dcfg;
         CHECK(horeyeus::normalize_browser_input(base + "#dm=alice", dcfg) == base + "#dm=alice", "#dm link passes the address bar");
+    }
+
+    // ==================== MASCOT OUTLINE ====================
+    {
+        for (const auto& [tk, tlabel] : horeyeus::UserConfig::all_themes()) {
+            (void)tlabel;
+            horeyeus::UserConfig oc;
+            oc.set_theme_by_name(tk);
+            const horeyeus::ThemePalette op = oc.palette();
+            const std::string sheet = horeyeus::page_base_css(op);
+            CHECK(sheet.find("html::before") != std::string::npos && sheet.find("data:image/svg+xml") != std::string::npos,
+                  "Outline: the shared page sheet draws the mascot outline");
+            const double alpha = horeyeus::outline_alpha(op);
+            CHECK(alpha >= 0.10 - 1e-9 && alpha <= 0.28 + 1e-9, "Outline: alpha stays between 0.10 and 0.28");
+            const std::string line = horeyeus::outline_detail::mix_hex(op.accent, op.bg, alpha);
+            CHECK(horeyeus::outline_detail::contrast_ratio(op.muted, line) >= 4.5 || alpha <= 0.10 + 1e-9,
+                  "Outline: muted text keeps 4.5:1 on the line colour, or the alpha is the floor");
+        }
+        horeyeus::UserConfig oc;
+        oc.set_theme_by_name("obsidian");
+        oc.home_art = "orbit";
+        CHECK(horeyeus::build_home_page_html(horeyeus::BookmarkManager(), oc).find("html::before{content:none}") != std::string::npos,
+              "Outline: a start page scene turns the outline off");
+        oc.home_art.clear();
+        CHECK(horeyeus::build_home_page_html(horeyeus::BookmarkManager(), oc).find("html::before{content:none}") == std::string::npos,
+              "Outline: a start page without a scene keeps the outline");
+        CHECK(horeyeus::build_notes_page_html(oc).find("html::before") == std::string::npos, "Outline: the Notes page has no outline");
     }
 
     // ==================== THEMES ====================

@@ -170,7 +170,7 @@ public:
     std::string build_user_agent() const;
 
     // ==================== THEME AND APPEARANCE ====================
-    // Theme & appearance (7 high-contrast themes)
+    // Theme & appearance (9 high-contrast themes)
     void apply_theme_css();
     void set_theme(const std::string& name);
     void cycle_theme();

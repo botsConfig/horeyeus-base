@@ -76,7 +76,9 @@ enum class ThemeMode {
     SolarizedDark = 4,     // Deep Solarized teal (#002B36 + #FDF6E3 + #B58900)
     EmeraldMatrix = 5,     // Terminal phosphor green (#040A06 + #D8FFE4 + #00FF66)
     CrimsonHorus = 6,      // Royal Horus crimson & gold (#0D0507 + #FFF5F5 + #FF3355)
-    CustomShared = 7       // User-created or community-shared custom theme (PTHEME1 / .ptheme)
+    PirateNight = 7,       // Pirate octopus, dark: plum hull, cream text, orange accent, gold trim
+    PirateDay = 8,         // Pirate octopus, light: cream sail, plum text, purple accent
+    CustomShared = 9       // User-created or community-shared custom theme (PTHEME1 / .ptheme)
 };
 
 struct ThemePalette {
@@ -271,7 +273,9 @@ struct UserConfig {
             {"cyberpunk", "Sunset Pop"},
             {"solarized", "Ocean Drift"},
             {"emerald", "Mint Meadow"},
-            {"crimson", "Berry Glow"}
+            {"crimson", "Berry Glow"},
+            {"pirate", "Pirate Night"},
+            {"pirate-day", "Pirate Day"}
         };
         return kThemes;
     }
@@ -341,6 +345,8 @@ struct UserConfig {
             case ThemeMode::SolarizedDark: return "solarized";
             case ThemeMode::EmeraldMatrix: return "emerald";
             case ThemeMode::CrimsonHorus: return "crimson";
+            case ThemeMode::PirateNight: return "pirate";
+            case ThemeMode::PirateDay: return "pirate-day";
             case ThemeMode::CustomShared: return has_custom_theme ? "custom" : "obsidian";
         }
         return "obsidian";
@@ -367,11 +373,13 @@ struct UserConfig {
         else if (n == "solarized" || n == "teal") theme = ThemeMode::SolarizedDark;
         else if (n == "emerald" || n == "matrix" || n == "green") theme = ThemeMode::EmeraldMatrix;
         else if (n == "crimson" || n == "horus" || n == "red") theme = ThemeMode::CrimsonHorus;
+        else if (n == "pirate" || n == "pirate-night") theme = ThemeMode::PirateNight;
+        else if (n == "pirate-day") theme = ThemeMode::PirateDay;
         else theme = ThemeMode::DarkObsidian;
     }
 
     void cycle_theme() {
-        int count = has_custom_theme ? 8 : 7;
+        int count = has_custom_theme ? 10 : 9;
         int next = (static_cast<int>(theme) + 1) % count;
         theme = static_cast<ThemeMode>(next);
     }
@@ -412,6 +420,16 @@ struct UserConfig {
                 if (theme == ThemeMode::CrimsonHorus)
                     return {"#260F21", "#381731", "#471E3F", "#3F1A37", "#FFF7FB", "#E6BFD8",
                             "#703561", "#FF85B3", "#FFE66D", "#2B1025", "#64F0C4", "#F472B6", "#FF6B8B", false};
+                [[fallthrough]];
+            case ThemeMode::PirateNight:
+                if (theme == ThemeMode::PirateNight)
+                    return {"#1A0518", "#270A2B", "#33103D", "#3D1549", "#FFF6E3", "#D9C0DC",
+                            "#6A2C80", "#FFC61A", "#FF7A1A", "#1A0518", "#5CE6A8", "#7CC4FF", "#FF6480", false, "#C77DFF", "#1A0518", "#1A0518"};
+                [[fallthrough]];
+            case ThemeMode::PirateDay:
+                if (theme == ThemeMode::PirateDay)
+                    return {"#FFF8E8", "#FFFDF6", "#FFFDF6", "#FAEFD8", "#2A0A24", "#6E4A6B",
+                            "#E8D6BC", "#B93E00", "#8F00C0", "#FFFFFF", "#187A45", "#1F66B5", "#C4203A", true, "#5B3FD0", "#FFFFFF", "#FFFFFF"};
                 [[fallthrough]];
             case ThemeMode::DarkObsidian:
             default:

@@ -12,7 +12,9 @@
 // kept for every shared component.
 
 #include "config.hpp"
+#include "page_art.hpp"
 
+#include <algorithm>
 #include <string>
 
 namespace horeyeus {
@@ -57,6 +59,66 @@ html.hy-noenter body,html.hy-noenter .sec.active{animation:none}
 }
 )CSS";
 }
+
+// ==================== MASCOT OUTLINE ====================
+// Line drawing of the mascot (art "outline/mascot") fixed behind every element of the built-in pages.
+// Its opacity is the first step from 0.28 down to 0.10 at which both text colours keep WCAG 4.5:1 on the line colour.
+namespace outline_detail {
+inline int hex_digit(char x) {
+    if (x >= '0' && x <= '9') return x - '0';
+    if (x >= 'A' && x <= 'F') return x - 'A' + 10;
+    if (x >= 'a' && x <= 'f') return x - 'a' + 10;
+    return 0;
+}
+
+// Channel c (0..2) of a #RRGGBB colour; a malformed colour counts as black.
+inline double hex_channel(const std::string& hex, std::size_t c) {
+    if (hex.size() != 7 || hex[0] != '#') return 0.0;
+    const std::size_t i = 1 + 2 * c;
+    return hex_digit(hex[i]) * 16 + hex_digit(hex[i + 1]);
+}
+
+// fg at alpha a over bg, as #RRGGBB.
+inline std::string mix_hex(const std::string& fg, const std::string& bg, double a) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out = "#";
+    for (std::size_t c = 0; c < 3; ++c) {
+        const int v = static_cast<int>(hex_channel(fg, c) * a + hex_channel(bg, c) * (1.0 - a) + 0.5);
+        out.push_back(kHex[(v >> 4) & 0xF]);
+        out.push_back(kHex[v & 0xF]);
+    }
+    return out;
+}
+
+// WCAG contrast ratio between two colours (hex_rel_luminance tolerates malformed input).
+inline double contrast_ratio(const std::string& a, const std::string& b) {
+    const double la = hex_rel_luminance(a), lb = hex_rel_luminance(b);
+    return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+}
+}  // namespace outline_detail
+
+inline double outline_alpha(const ThemePalette& pal) {
+    for (int step = 28; step >= 10; step -= 2) {
+        const double a = step / 100.0;
+        const std::string line = outline_detail::mix_hex(pal.accent, pal.bg, a);
+        if (outline_detail::contrast_ratio(pal.muted, line) >= 4.5 && outline_detail::contrast_ratio(pal.fg, line) >= 4.5)
+            return a;
+    }
+    return 0.10;  // floor
+}
+
+inline std::string page_outline_css(const ThemePalette& in) {
+    const ThemePalette p = with_derived_colors(in);
+    const int hundredths = static_cast<int>(outline_alpha(p) * 100 + 0.5);  // 10..28, written as 0.NN (no locale)
+    const std::string opacity = "0." + std::to_string(hundredths);
+    const std::string svg = art::replace_ci(art::svg("outline/mascot", false), "#010203", p.accent);
+    return "html::before{content:\"\";position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:" + opacity +
+           ";background:url(\"data:image/svg+xml;base64," + art::base64(svg) +
+           "\") center top 16px/min(100vw,145vh) auto no-repeat}@media print{html::before{display:none}}";
+}
+
+// Appended by pages that paint their own artwork or picture behind the page (the outline would sit on top of it).
+inline const char* page_outline_off_css() { return "html::before{content:none}"; }
 
 // ==================== BASE COMPONENT CSS ====================
 inline std::string page_base_css(const ThemePalette& pal) {
@@ -146,6 +208,7 @@ footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--border);displ
 .toast{position:fixed;right:24px;bottom:24px;z-index:50;display:flex;align-items:center;gap:8px;min-height:40px;padding:8px 16px;background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--e2);font:500 14px var(--font)}.toast .tick{color:var(--ok);font-weight:600}
 @media(max-width:640px){.page,.wrap{padding:16px}.brand .art{width:72px}.art-split{flex-direction:column;align-items:stretch}.art-split>.art{align-self:center}}
 )CSS";
+    css += page_outline_css(pal);
     css += page_motion_css();
     return css;
 }

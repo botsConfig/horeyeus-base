@@ -4,6 +4,7 @@
 
 #include "config.hpp"
 #include "horeyeus_logo_data.hpp"
+#include "horeyeus_mark_data.hpp"
 #include "page_art.hpp"
 #include "extensions_manager.hpp"
 #include "navigation.hpp"
@@ -43,24 +44,15 @@ inline std::string extra_html_escape(const std::string& s) {
 }
 
 inline std::string build_horeyeus_mark_svg(int size_px = 72) {
+    // The black-and-gold eye-and-key mark on a white rounded square, so it reads the same on every theme.
     std::ostringstream s;
     s << "<svg class=\"hyu-mark\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" "
       << "width=\"" << size_px << "\" height=\"" << size_px << "\" "
       << "role=\"img\" aria-label=\"Prowseir eye mark\">"
-      << "<defs>"
-      << "<linearGradient id=\"hym-bg\" x1=\"12\" y1=\"8\" x2=\"116\" y2=\"120\" gradientUnits=\"userSpaceOnUse\">"
-      << "<stop offset=\"0%\" stop-color=\"#3b2069\"/><stop offset=\"55%\" stop-color=\"#271647\"/><stop offset=\"100%\" stop-color=\"#190e2f\"/></linearGradient>"
-      << "<linearGradient id=\"hym-acc\" x1=\"22\" y1=\"36\" x2=\"106\" y2=\"98\" gradientUnits=\"userSpaceOnUse\">"
-      << "<stop offset=\"0%\" stop-color=\"#fff48f\"/><stop offset=\"55%\" stop-color=\"#f2e75a\"/><stop offset=\"100%\" stop-color=\"#ffbe55\"/></linearGradient>"
-      << "</defs>"
-      << "<rect width=\"128\" height=\"128\" rx=\"32\" fill=\"url(#hym-bg)\"/>"
-      << "<path d=\"M97 26l2.4 5.6 5.6 2.4-5.6 2.4-2.4 5.6-2.4-5.6-5.6-2.4 5.6-2.4Z\" fill=\"#fff38a\"/>"
-      << "<circle cx=\"29\" cy=\"34\" r=\"2.6\" fill=\"#d3b2ff\" opacity=\"0.85\"/>"
-      << "<path d=\"M22 62C33 44 48 35 64 35s31 9 42 27c-11 18-26 27-42 27S33 80 22 62Z\" fill=\"#1c1033\" fill-opacity=\"0.55\" stroke=\"url(#hym-acc)\" stroke-width=\"6.5\" stroke-linejoin=\"round\"/>"
-      << "<circle cx=\"64\" cy=\"62\" r=\"13.5\" fill=\"url(#hym-acc)\"/>"
-      << "<circle cx=\"64\" cy=\"62\" r=\"5.2\" fill=\"#28164a\"/>"
-      << "<circle cx=\"68.5\" cy=\"57.5\" r=\"2.4\" fill=\"#fffbe0\"/>"
-      << "<path d=\"M64 76v22m0-7h10\" stroke=\"url(#hym-acc)\" stroke-width=\"6.5\" stroke-linecap=\"round\"/></svg>";
+      << "<defs><clipPath id=\"hym-clip\"><rect width=\"128\" height=\"128\" rx=\"28\"/></clipPath></defs>"
+      << "<rect width=\"128\" height=\"128\" rx=\"28\" fill=\"#ffffff\"/>"
+      << "<image width=\"128\" height=\"128\" clip-path=\"url(#hym-clip)\" href=\"data:image/png;base64," << kHoreyeusEyeMarkPngBase64 << "\"/>"
+      << "</svg>";
     return s.str();
 }
 

@@ -105,7 +105,7 @@ inline std::string gtk_css(const std::string& style, double ui_scale, int reskin
     if (style == "round") r = px(8);
     else if (style == "angle-s") r = px(2);
     else if (style == "angle-l") r = px(4);
-    std::string css = std::string("button, entry, popover, popover.menu-popover, scrollbar slider, .panel-summary, .theme-pill, #sec-badge") +
+    std::string css = std::string("button, entry, popover, popover.menu-popover, menu, menu menuitem, window:not(.dialog) treeview.view, modelbutton, scrollbar slider, .panel-summary, .theme-pill, #sec-badge") +
                       std::string(style == "round" && own_tab_shape ? "" :
                       ", .tab-item, .tab-item.tab-active, .tab-item.tab-split, .tab-item.tab-iso, .tab-item.tab-tor, .tab-close") +
                       " { border-radius: " + std::to_string(r) + "px; }\n";
