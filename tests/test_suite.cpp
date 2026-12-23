@@ -1865,6 +1865,10 @@ int main(int argc, char** argv) {
 
     // ==================== MASCOT OUTLINE ====================
     {
+        CHECK(horeyeus::art::svg("outline/mascot", false).find("\" stroke-linecap") != std::string::npos,
+              "Mascot outline keeps its round line caps");
+        CHECK(horeyeus::art::svg("mascot/saved", false).find("#b83b78") == std::string::npos,
+              "Mascot artwork stays as drawn in the kit");
         for (const auto& [tk, tlabel] : horeyeus::UserConfig::all_themes()) {
             (void)tlabel;
             horeyeus::UserConfig oc;
@@ -1891,10 +1895,10 @@ int main(int argc, char** argv) {
     }
 
     // ==================== THEMES ====================
-    // 2. All 7 High-Contrast Themes round-trip & cycle
+    // 2. All 9 High-Contrast Themes round-trip & cycle
     {
         horeyeus::UserConfig ucfg;
-        CHECK(horeyeus::UserConfig::all_themes().size() == 7, "Should support 7 distinct high-contrast themes");
+        CHECK(horeyeus::UserConfig::all_themes().size() == 9, "Should support 9 distinct high-contrast themes");
         for (const auto& [tk, tlabel] : horeyeus::UserConfig::all_themes()) {
             (void)tlabel;
             ucfg.set_theme_by_name(tk);
@@ -1904,8 +1908,8 @@ int main(int argc, char** argv) {
                   "Theme palette should be populated for " + tk);
         }
         ucfg.set_theme_by_name("obsidian");
-        for (int i = 0; i < 7; ++i) ucfg.cycle_theme();
-        CHECK(ucfg.theme_name() == "obsidian", "Cycling 7 times should wrap back to obsidian");
+        for (int i = 0; i < 9; ++i) ucfg.cycle_theme();
+        CHECK(ucfg.theme_name() == "obsidian", "Cycling 9 times should wrap back to obsidian");
         // Inactive tabs stand out from the strip in every shipped theme and reskin, on both strip colours.
         auto check_tabs = [&](const horeyeus::ThemePalette& p, const std::string& name) -> int {  // 1 = a CHECK failed
             namespace tcol = horeyeus::tabcolors;
@@ -1938,6 +1942,34 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::tabcolors::contrast_ratio(
                   horeyeus::tabcolors::step_to_contrast("#777777", "#777777", "#777777", 3.0), "#777777") >= 3.0,
               "Tab border contrast holds for odd imported palettes");
+    }
+
+    // ==================== PIRATE THEMES ====================
+    // Pirate Night (dark) and Pirate Day (light): palette contrast limits and config round trip.
+    {
+        namespace tcol = horeyeus::tabcolors;
+        for (const std::string key : {std::string("pirate"), std::string("pirate-day")}) {
+            horeyeus::UserConfig pc;
+            pc.set_theme_by_name(key);
+            CHECK(pc.theme_name() == key, "Pirate theme setter and getter should round-trip for " + key);
+            const horeyeus::ThemePalette pal = pc.palette();
+            CHECK(pal.is_light == (key == "pirate-day"), "Pirate palette light flag matches its mode: " + key);
+            for (const std::string* field : {&pal.bg, &pal.bar, &pal.panel, &pal.card, &pal.fg, &pal.muted,
+                                             &pal.border, &pal.strong, &pal.accent, &pal.accent_fg, &pal.ok,
+                                             &pal.info, &pal.danger, &pal.tor, &pal.on_ok, &pal.on_danger})
+                CHECK(!field->empty(), "Pirate palette has every field set: " + key);
+            for (const std::string& bg : {pal.bg, pal.bar, pal.panel, pal.card}) {
+                for (const std::string& fg : {pal.fg, pal.muted, pal.accent, pal.strong, pal.ok, pal.info, pal.danger})
+                    CHECK(tcol::contrast_ratio(fg, bg) >= 4.5, "Pirate text colour reads on the surface: " + key);
+            }
+            CHECK(tcol::contrast_ratio(pal.accent_fg, pal.accent) >= 4.5, "Pirate accent text reads on accent: " + key);
+            CHECK(tcol::contrast_ratio(pal.on_ok, pal.ok) >= 4.5, "Pirate text reads on ok: " + key);
+            CHECK(tcol::contrast_ratio(pal.on_danger, pal.danger) >= 4.5, "Pirate text reads on danger: " + key);
+            CHECK(tcol::contrast_ratio(pal.tor, pal.card) >= 3.0, "Pirate Tor colour is visible on card: " + key);
+            horeyeus::UserConfig restored;
+            restored.import_config_text(pc.export_config_text());
+            CHECK(restored.theme_name() == key, "Pirate theme survives the config round trip: " + key);
+        }
     }
 
     // ==================== PRIVACY MANAGER ====================

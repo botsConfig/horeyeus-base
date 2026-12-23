@@ -391,7 +391,7 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "menu menuitem check:checked, menu menuitem radio:checked { background-color: " << accent << "; border-color: " << accent << "; }\n"
         << "menu separator { background-color: " << border << "; min-height: 1px; margin: " << px(4) << "px " << px(8) << "px; padding: 0px; }\n"
         << "menu > arrow { background-color: " << panel << "; color: " << muted << "; min-height: " << px(16) << "px; }\n"
-        << "window:not(.dialog) treeview.view { background-color: " << panel << "; color: " << fg << "; padding: " << px(8) << "px " << px(12) << "px; border: none; }\n"
+        << "window:not(.dialog) treeview.view { background-color: " << panel << "; color: " << fg << "; padding: " << px(8) << "px " << px(12) << "px; border: none; border-radius: 0px; }\n"
         << "window:not(.dialog) treeview.view:hover, window:not(.dialog) treeview.view:selected { background-color: " << card << "; color: " << fg << "; }\n"
         << "window:not(.dialog) treeview.view:disabled { color: alpha(" << muted << ", 0.6); }\n"
         << "window.popup scrolledwindow { background-color: " << panel << "; border: 1px solid " << border << "; }\n"

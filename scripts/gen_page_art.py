@@ -18,11 +18,10 @@ Kit files are read from <kit>/<folder>/<variant>/<stem>.svg, or from
 """
 
 import argparse
-import bisect
-import math
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 SWAP_FROM = "#49376c"
 SWAP_TO = "#eee7ff"
@@ -276,437 +275,27 @@ def icon_markup(name, svg_text):
     return text
 
 
-# ---------------------------------------------------------------------------
-# Suction cups on the tentacles and cheek dots. Applied to every embedded SVG
-# (dark and light) after minify. Both variants get the same inserts, so the
-# "light derived" check still holds.
-# ---------------------------------------------------------------------------
-
-CUP_STROKE = "#211934"
-CUP_TINT_A = "#d7beff"
-CHEEK_TINT_A = "#b83b78"
-MOUTH_TAG = '<path d="M-7 12Q0 21 7 12" fill="none"/>'
-BLUSH_END = '<ellipse cx="263" cy="259" rx="18" ry="9"/><ellipse cx="388" cy="259" rx="18" ry="9"/></g>'
-OUTLINE_MOUTH_TAG = '<path fill="none" d="M310 254q18 14 29-7"/>'
-CHEEKS_A = [(263.0, 259.0), (388.0, 259.0)]
-DOTS_A = [(-8.5, -2.5), (8.5, -2.5), (0.0, 3.5)]  # relative to each cheek centre
-DOTS_B = [(-36.0, 14.0), (-28.0, 14.0), (-32.0, 20.0), (28.0, 14.0), (36.0, 14.0), (32.0, 20.0)]
-
-# {(piece, tentacle_index): (start, end)}: arc-fraction override for family B tentacles.
-CUP_RANGE = {}
-
-# Family A (mascot/*): (anchor, cubic, base t, tip t, side, offset, r0, r1).
-# anchor = ("tag", exact tag text) or ("d", start of the path data).
-MASCOT_CUPS = [
-    (("tag", '<use href="#arm"/>'), ((71, 325), (101, 303), (79, 430), (197, 435)), 0.72, 0.26, "left", 11.0, 6.5, 4.2),
-    (("d", "M404 360C537 399"), ((404, 360), (537, 399), (451, 238), (550, 268)), 0.58, 0.98, "right", 10.0, 5.8, 4.0),
-    (("d", "M190 335C83 236"), ((181, 222), (181, 249), (63, 342), (181, 407)), 0.62, 0.28, "left", 10.0, 5.8, 4.2),
-    (("d", "M436 366C480 363"), ((436, 366), (480, 363), (483, 305), (539, 337)), 0.12, 0.95, "right", 11.0, 6.2, 4.2),
-]
-
-# Outline: the four matching paths, with the cubic tail that must lie inside each.
-OUTLINE_CUP_PATHS = [
-    ("M220 363C134 400", "C101 303 79 430 197 435"),
-    ("M404 360C537 399", "C537 399 451 238 550 268"),
-    ("M190 335C83 236", "C181 249 63 342 181 407"),
-    ("M436 366C480 363", "C480 363 483 305 539 337"),
-]
-
-TAG_RE = re.compile(r"<[^>]*>")
-_D_RE = re.compile(r'\sd="([^"]*)"')
-_ATTR_RE = re.compile(r'([\w:-]+)="([^"]*)"')
-_COLOUR_ATTR_RE = re.compile(r'\s(?:fill|stroke)="[^"]*"')
-_PATH_TOK = re.compile(r"[MLHVCSQTZmlhvcsqtz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
-
-
-def cubic_points(p0, p1, p2, p3, n=200):
-    """Sample a cubic bezier at n+1 evenly spaced t values: [(t, x, y), ...]."""
-    seg = (p0, p1, p2, p3)
-    return [(i / n,) + _bez(seg, i / n)[0] for i in range(n + 1)]
-
-
-def _bez(seg, t):
-    """Point and derivative (in the cubic's own direction) at t."""
-    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = seg
-    mt = 1.0 - t
-    a, b, c, d = mt * mt * mt, 3 * mt * mt * t, 3 * mt * t * t, t * t * t
-    point = (a * x0 + b * x1 + c * x2 + d * x3, a * y0 + b * y1 + c * y2 + d * y3)
-    k0, k1, k2 = 3 * mt * mt, 6 * mt * t, 3 * t * t
-    slope = (k0 * (x1 - x0) + k1 * (x2 - x1) + k2 * (x3 - x2),
-             k0 * (y1 - y0) + k1 * (y2 - y1) + k2 * (y3 - y2))
-    return point, slope
-
-
-def _eval(segs, u):
-    """u is segment index + t, so one cubic runs over u in [0, 1]."""
-    k = min(max(int(math.floor(u)), 0), len(segs) - 1)
-    return _bez(segs[k], u - k)
-
-
-def _line_seg(p0, p1):
-    return (p0, (p0[0] + (p1[0] - p0[0]) / 3, p0[1] + (p1[1] - p0[1]) / 3),
-            (p0[0] + 2 * (p1[0] - p0[0]) / 3, p0[1] + 2 * (p1[1] - p0[1]) / 3), p1)
-
-
-def _quad_seg(p0, q, p2):
-    return (p0, (p0[0] + 2 * (q[0] - p0[0]) / 3, p0[1] + 2 * (q[1] - p0[1]) / 3),
-            (p2[0] + 2 * (q[0] - p2[0]) / 3, p2[1] + 2 * (q[1] - p2[1]) / 3), p2)
-
-
-def parse_path(d):
-    """Path data (M L H V C S Q T Z, any case) as a list of cubic segments."""
-    toks = _PATH_TOK.findall(d)
-    segs = []
-    pos = 0
-    cmd = None
-    cur = start = (0.0, 0.0)
-    last_c = last_q = None  # control points for S and T reflection
-
-    def take(n):
-        nonlocal pos
-        if pos + n > len(toks) or any(t.isalpha() for t in toks[pos:pos + n]):
-            raise ValueError("unsupported or bad path data: %s" % d[:60])
-        vals = [float(t) for t in toks[pos:pos + n]]
-        pos += n
-        return vals
-
-    while pos < len(toks):
-        if toks[pos].isalpha():
-            cmd = toks[pos]
-            pos += 1
-            if cmd in "Zz":
-                if cur != start:
-                    segs.append(_line_seg(cur, start))
-                cur = start
-                last_c = last_q = None
-                continue
-        if cmd is None:
-            raise ValueError("path data does not start with a command")
-        rel = cmd.islower()
-        up = cmd.upper()
-        base = cur if rel else (0.0, 0.0)
-        if up == "M":
-            x, y = take(2)
-            cur = start = (x + base[0], y + base[1])
-            cmd = "l" if rel else "L"  # further pairs are line-tos
-            last_c = last_q = None
-        elif up == "L":
-            x, y = take(2)
-            end = (x + base[0], y + base[1])
-            segs.append(_line_seg(cur, end))
-            cur, last_c, last_q = end, None, None
-        elif up == "H":
-            (x,) = take(1)
-            end = (x + cur[0] if rel else x, cur[1])
-            segs.append(_line_seg(cur, end))
-            cur, last_c, last_q = end, None, None
-        elif up == "V":
-            (y,) = take(1)
-            end = (cur[0], y + cur[1] if rel else y)
-            segs.append(_line_seg(cur, end))
-            cur, last_c, last_q = end, None, None
-        elif up == "C":
-            x1, y1, x2, y2, x, y = take(6)
-            c1 = (x1 + base[0], y1 + base[1])
-            c2 = (x2 + base[0], y2 + base[1])
-            end = (x + base[0], y + base[1])
-            segs.append((cur, c1, c2, end))
-            cur, last_c, last_q = end, c2, None
-        elif up == "S":
-            x2, y2, x, y = take(4)
-            c2 = (x2 + base[0], y2 + base[1])
-            end = (x + base[0], y + base[1])
-            c1 = (2 * cur[0] - last_c[0], 2 * cur[1] - last_c[1]) if last_c else cur
-            segs.append((cur, c1, c2, end))
-            cur, last_c, last_q = end, c2, None
-        elif up == "Q":
-            qx, qy, x, y = take(4)
-            q = (qx + base[0], qy + base[1])
-            end = (x + base[0], y + base[1])
-            segs.append(_quad_seg(cur, q, end))
-            cur, last_c, last_q = end, None, q
-        elif up == "T":
-            x, y = take(2)
-            end = (x + base[0], y + base[1])
-            q = (2 * cur[0] - last_q[0], 2 * cur[1] - last_q[1]) if last_q else cur
-            segs.append(_quad_seg(cur, q, end))
-            cur, last_c, last_q = end, None, q
-        else:
-            raise ValueError("unsupported path command %s" % cmd)
-    return segs
-
-
-def arc_place(segs, u0, u1, fracs, per_unit=200):
-    """Points at arc-length fractions `fracs` of the run u0..u1. Returns [(u, point, slope)]."""
-    count = max(2, int(math.ceil(abs(u1 - u0) * per_unit)))
-    us = [u0 + (u1 - u0) * k / count for k in range(count + 1)]
-    pts = [_eval(segs, u)[0] for u in us]
-    cum = [0.0]
-    for a, b in zip(pts, pts[1:]):
-        cum.append(cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
-    out = []
-    for f in fracs:
-        target = f * cum[-1]
-        j = min(max(bisect.bisect_right(cum, target) - 1, 0), count - 1)
-        span = cum[j + 1] - cum[j]
-        w = (target - cum[j]) / span if span > 0 else 0.0
-        u = us[j] + (us[j + 1] - us[j]) * w
-        point, slope = _eval(segs, u)
-        out.append((u, point, slope))
-    return out
-
-
-def _unit_normal(slope, side):
-    dx, dy = slope
-    n = math.hypot(dx, dy) or 1.0
-    if side == "left":
-        return dy / n, -dx / n
-    return -dy / n, dx / n
-
-
-def place_cups(segs, u0, u1, fracs, radii, side, offset):
-    """(x, y, r) per cup: arc placement, pushed `offset` along the side normal."""
-    out = []
-    for (u, point, slope), r in zip(arc_place(segs, u0, u1, fracs), radii):
-        nx, ny = _unit_normal(slope, side)
-        out.append((point[0] + nx * offset, point[1] + ny * offset, r))
-    return out
-
-
-def _six(a, b):
-    """Six values from a to b, evenly spaced, both ends included."""
-    return [a + (b - a) * i / 5 for i in range(6)]
-
-
-def cups(placements, tint=None, stroke_width="1.6"):
-    """Group of cup circles. tint None: the circles inherit the outline colours."""
-    parts = []
-    for x, y, r in placements:
-        if tint is None:
-            parts.append('<circle cx="%.1f" cy="%.1f" r="%.1f" stroke-width="%s"/>' % (x, y, r, stroke_width))
-        else:
-            parts.append('<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s" stroke="%s" stroke-opacity=".5" stroke-width="%s"/>'
-                         % (x, y, r, tint, CUP_STROKE, stroke_width))
-    return "<g>" + "".join(parts) + "</g>"
-
-
-def _bend_sum(segs):
-    """Sum of cross products of successive unit tangents. > 0 bends to the right normal."""
-    pts = []
-    for seg in segs:
-        pts += [(x, y) for _, x, y in cubic_points(*seg, n=64)]
-    dirs = []
-    for a, b in zip(pts, pts[1:]):
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        length = math.hypot(dx, dy)
-        if length > 1e-9:
-            dirs.append((dx / length, dy / length))
-    return sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(dirs, dirs[1:]))
-
-
-def _mix_white(colour, keep=0.6):
-    rgb = [int(colour.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)]
-    return "#%02x%02x%02x" % tuple(int(round(c * keep + 255 * (1 - keep))) for c in rgb)
-
-
-def _cheek_group_a():
-    dots = ['<circle cx="%.1f" cy="%.1f" r="3.4"/>' % (cx + dx, cy + dy) for cx, cy in CHEEKS_A for dx, dy in DOTS_A]
-    return '<g fill="%s" stroke="none">%s</g>' % (CHEEK_TINT_A, "".join(dots))
-
-
-def _cheek_group_b():
-    dots = ['<circle cx="%.1f" cy="%.1f" r="2.0"/>' % xy for xy in DOTS_B]
-    return '<g fill="#211934" fill-opacity=".42" stroke="none">%s</g>' % "".join(dots)
-
-
-def _dots_outline():
-    return "".join('<circle cx="%.1f" cy="%.1f" r="3.4" fill="#fff" stroke="none"/>' % (cx + dx, cy + dy)
-                   for cx, cy in CHEEKS_A for dx, dy in DOTS_A)
-
-
-def _attrs(tag):
-    return dict(_ATTR_RE.findall(tag))
-
-
-def _tentacle_pair(a, b):
-    """First path: outline #211934 at width W; second: colour C at width w, W - w == 7, w >= 21."""
-    if a.get("d") is None or a.get("d") != b.get("d"):
-        return False
+def check_svg(piece, text):
+    """Every emitted SVG must parse as XML; the error names the piece."""
     try:
-        wa = float(a["stroke-width"])
-        wb = float(b["stroke-width"])
-    except (KeyError, ValueError):
-        return False
-    colour_b = b.get("stroke", "").lower()
-    return (a.get("stroke", "").lower() == CUP_STROKE and colour_b not in ("", CUP_STROKE)
-            and abs((wa - wb) - 7) < 1e-6 and wb >= 21)
-
-
-def _find(tags, kind, key):
-    """Indices of tags matching an anchor: exact tag text, or a path whose d starts with key."""
-    hits = []
-    for i, m in enumerate(tags):
-        tag = m.group(0)
-        if kind == "tag":
-            ok = tag == key
-        else:
-            dm = _D_RE.search(tag)
-            ok = tag.startswith("<path") and dm is not None and dm.group(1).startswith(key)
-        if ok:
-            hits.append(i)
-    return hits
-
-
-def _anchor(tags, anchor, missing, what):
-    hits = _find(tags, anchor[0], anchor[1])
-    if len(hits) != 1:
-        missing.append("%s (%d matches)" % (what, len(hits)))
-        return None
-    return hits[0]
-
-
-def _blush_index(text, tags, missing):
-    count = text.count(BLUSH_END)
-    if count != 1:
-        missing.append("blush ellipses (%d matches)" % count)
-        return None
-    end = text.index(BLUSH_END) + len(BLUSH_END)
-    hits = [i for i, m in enumerate(tags) if m.end() == end]
-    if len(hits) != 1:
-        missing.append("blush end tag")
-        return None
-    return hits[0]
-
-
-def plan_piece(name, text):
-    """Inserts for one minified SVG: {tag index: [strings placed after that tag]}, and report lines."""
-    tags = list(TAG_RE.finditer(text))
-    inserts = {}
-    notes = []
-    missing = []
-
-    def add(index, piece):
-        inserts.setdefault(index, []).append(piece)
-
-    if name.startswith("mascot/"):
-        dots = 0
-        cups_per = []
-        blush = _blush_index(text, tags, missing)
-        if blush is not None:
-            add(blush, _cheek_group_a())
-            dots = 6
-        for anchor, cubic, t0, t1, side, offset, r0, r1 in MASCOT_CUPS:
-            index = _anchor(tags, anchor, missing, "tentacle %s" % anchor[1][:30])
-            if index is None:
-                cups_per.append(0)
-                continue
-            placed = place_cups([cubic], t0, t1, _six(0.0, 1.0), _six(r0, r1), side, offset)
-            add(index, cups(placed, CUP_TINT_A, "1.6"))
-            cups_per.append(len(placed))
-        notes.append("%s: family A, cheek dots %d, cups per tentacle %s" % (name, dots, cups_per))
-    else:
-        hits = _find(tags, "tag", MOUTH_TAG)
-        if len(hits) > 1:
-            missing.append("mouth (%d matches)" % len(hits))
-        elif len(hits) == 0 and re.match(r"(welcome/|scene/|drift/welcome$)", name):
-            missing.append("mouth not found")
-        elif len(hits) == 1:
-            add(hits[0], _cheek_group_b())
-            paths = [i for i, m in enumerate(tags) if m.group(0).startswith("<path")]
-            cups_per = []
-            for j in range(len(paths) - 1):
-                a_i, b_i = paths[j], paths[j + 1]
-                a = _attrs(tags[a_i].group(0))
-                b = _attrs(tags[b_i].group(0))
-                if not _tentacle_pair(a, b):
-                    continue
-                k = len(cups_per)
-                f0, f1 = CUP_RANGE.get((name, k), (0.36, 0.94))
-                w = float(b["stroke-width"])
-                try:
-                    segs = parse_path(b["d"])
-                except ValueError as exc:
-                    missing.append("tentacle %d: %s" % (k, exc))
-                    cups_per.append(0)
-                    continue
-                side = "left" if _bend_sum(segs) < -1e-3 else "right"
-                placed = place_cups(segs, 0.0, float(len(segs)), _six(f0, f1),
-                                    _six(0.17 * w, 0.115 * w), side, 0.2 * w)
-                add(b_i, cups(placed, _mix_white(b["stroke"]), "1.2"))
-                cups_per.append(len(placed))
-            if not cups_per:
-                missing.append("tentacle pairs")
-            notes.append("%s: family B, cheek dots 6, cups per tentacle %s" % (name, cups_per))
-    notes.extend("NOT FOUND %s: %s" % (name, m) for m in missing)
-    return inserts, notes
-
-
-def plan_outline(text):
-    tags = list(TAG_RE.finditer(text))
-    inserts = {}
-    notes = []
-    missing = []
-    mouth = _anchor(tags, ("tag", OUTLINE_MOUTH_TAG), missing, "outline mouth")
-    if mouth is not None:
-        inserts.setdefault(mouth, []).append(_dots_outline())
-    cups_per = []
-    for i, (prefix, tail) in enumerate(OUTLINE_CUP_PATHS):
-        _, cubic, t0, t1, side, offset, r0, r1 = MASCOT_CUPS[i]
-        index = _anchor(tags, ("d", prefix), missing, "outline path %s" % prefix)
-        if index is None:
-            cups_per.append(0)
-            continue
-        if tail not in tags[index].group(0):
-            missing.append("outline tail %s" % tail)
-            cups_per.append(0)
-            continue
-        placed = place_cups([cubic], t0, t1, _six(0.0, 1.0), _six(r0, r1), side, offset)
-        inserts.setdefault(index, []).append(cups(placed, None, "1.8"))
-        cups_per.append(len(placed))
-    notes.append("outline/mascot: cheek dots %d, cups per path %s" % (6 if mouth is not None else 0, cups_per))
-    notes.extend("NOT FOUND outline/mascot: %s" % m for m in missing)
-    return inserts, notes
-
-
-def apply_inserts(text, inserts):
-    if not inserts:
-        return text
-    out = []
-    last = 0
-    for i, m in enumerate(TAG_RE.finditer(text)):
-        out.append(text[last:m.end()])
-        out.extend(inserts.get(i, []))
-        last = m.end()
-    out.append(text[last:])
-    return "".join(out)
-
-
-def _same_tags(a, b):
-    """True when both texts have the same tags once fill and stroke colours are ignored."""
-    def shape(text):
-        return [_COLOUR_ATTR_RE.sub("", m.group(0)) for m in TAG_RE.finditer(text)]
-    return shape(a) == shape(b)
+        ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise SystemExit("error: %s is not well-formed SVG: %s" % (piece, exc))
 
 
 def build(kit):
     lines = []
     report = []
     for name, folder, stem, derivable in ENTRIES:
-        raw_dark = read_svg(kit, folder, "dark", stem)
-        dark_inserts, notes = plan_piece(name, raw_dark)
-        report.extend(notes)
-        dark = apply_inserts(raw_dark, dark_inserts)
+        dark = read_svg(kit, folder, "dark", stem)
         if name.startswith("icon/"):
             dark = icon_markup(name, dark)
+            check_svg("%s (dark)" % name, dark)
             lines.append('        {"%s", %s, nullptr},' % (name, raw_literal(dark)))
             report.append("%s: light derived (inline icon)" % name)
             continue
-        raw_light = read_svg(kit, folder, "light", stem)
-        if _same_tags(raw_dark, raw_light):
-            light_inserts = dark_inserts  # same inserts in both variants
-        else:
-            light_inserts, _ = plan_piece(name, raw_light)
-        light = apply_inserts(raw_light, light_inserts)
+        check_svg("%s (dark)" % name, dark)
+        light = read_svg(kit, folder, "light", stem)
         if derivable:
             derived = re.sub(re.escape(SWAP_FROM), SWAP_TO, dark, flags=re.I)
             same = derived.lower() == light.lower()
@@ -716,14 +305,13 @@ def build(kit):
             light_field = "nullptr"
             report.append("%s: light derived" % name)
         else:
+            check_svg("%s (light)" % name, light)
             light_field = raw_literal(light)
             report.append("%s: both embedded" % name)
         lines.append('        {"%s", %s, %s},' % (name, raw_literal(dark), light_field))
     # line drawing of the 01-mascot figure; #010203 is replaced by the theme colour
-    outline_inserts, outline_notes = plan_outline(OUTLINE_SVG)
-    report.extend(outline_notes)
-    outline = apply_inserts(OUTLINE_SVG, outline_inserts)
-    lines.append('        {"%s", %s, nullptr},' % ("outline/mascot", raw_literal(outline)))
+    check_svg("outline/mascot", OUTLINE_SVG)
+    lines.append('        {"%s", %s, nullptr},' % ("outline/mascot", raw_literal(OUTLINE_SVG)))
     return HEADER + "\n".join(lines) + "\n" + FOOTER, report
 
 
