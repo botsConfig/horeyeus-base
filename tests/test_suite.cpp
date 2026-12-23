@@ -463,6 +463,20 @@ int main(int argc, char** argv) {
             set_dev("1");
         }
 
+        // ==================== PAGES FOR MISSING FEATURES ====================
+        {
+            horeyeus::UserConfig uc;
+            uc.bridge_token = "tok123";
+            const std::string un = horeyeus::build_unavailable_page_html(uc, "Pass<words>", "Why & how");
+            CHECK(un.find("Not available on this system yet") != std::string::npos && un.find("Pass<words>") == std::string::npos &&
+                      un.find("Why &amp; how") != std::string::npos && un.find("--accent") != std::string::npos,
+                  "Missing features get a page on the shared design, text escaped");
+            const std::string tb = horeyeus::build_tor_blocked_page_html(uc);
+            CHECK(tb.find("post('tor_retry')") != std::string::npos && tb.find("post('tor_direct')") != std::string::npos &&
+                      tb.find("@internal:tok123:") != std::string::npos && tb.find("--accent") != std::string::npos,
+                  "Tor-blocked page uses the shared design and keeps both buttons");
+        }
+
         // ==================== WINDOW LAYOUT RULES ====================
         // Toolbar order, tab look and strip geometry every port follows (chrome_layout.hpp).
         {

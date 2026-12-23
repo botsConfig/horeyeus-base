@@ -65,6 +65,21 @@ inline std::string build_extra_page_css(const ThemePalette& pal) {
     return page_base_css(pal);
 }
 
+// ==================== NOT YET ON THIS SYSTEM ====================
+// Page for a feature this platform does not have yet (password manager, passkeys), instead of a silent start page.
+inline std::string build_unavailable_page_html(const UserConfig& cfg, const std::string& feature, const std::string& why) {
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>" << extra_html_escape(feature) << " // Prowseir</title><style>" << build_extra_page_css(cfg.palette()) << "</style></head><body>"
+        << "<main class=\"page\"><header class=\"page-head\"><div><h1>" << extra_html_escape(feature) << "</h1>"
+        << "<p>Not available on this system yet.</p></div></header>"
+        << "<div class=\"card\"><p>" << extra_html_escape(why) << "</p>"
+        << "<div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"horeyeus://home/\">Start page</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a></div></div></main></body></html>";
+    return out.str();
+}
+
 // ==================== DOWNLOADS, HISTORY AND ACCOUNT PAGES ====================
 inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>& downloads,
                                               const UserConfig& cfg) {

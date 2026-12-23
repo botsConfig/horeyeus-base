@@ -1758,6 +1758,7 @@ struct BrowserApp::Impl {
     else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
     else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
     else if (host == "notes") { body = horeyeus::build_notes_page_html(self.impl->config); }
+    else if (host == "passwords") { body = horeyeus::build_unavailable_page_html(self.impl->config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here."); }
     else if (host == "reskins") { body = horeyeus::build_reskins_page_html(self.impl->config, !self.impl->config.beta.prompted); }
     else if (host == "passkeys") {
         std::string err;
