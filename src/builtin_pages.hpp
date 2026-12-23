@@ -1806,8 +1806,16 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                    seg += std::string("<button type=\"button\"") + (on ? " class=\"on\"" : "") + " aria-pressed=\"" + (on ? "true" : "false") + "\" onclick=\"post('cfg_zoom:" + std::to_string(z) + "')\">" + std::to_string(z) + "%</button>";
                }
                return seg + "</div>";
-           }())
-        << "</div><div class=\"card\"><h2>Media</h2>"
+           }());
+#if defined(__linux__) && !defined(__APPLE__)
+    out << settings_row("Smallest tab size", "Tabs get smaller as the window narrows or more tabs open. At this size they stop and the tab strip scrolls.",
+                        "tab size width shrink small narrow scroll",
+                        settings_choice("cfg_tab_min", cfg.tab_min_size, {{"tiny", "Tiny"}, {"small", "A few letters"}, {"readable", "Readable title"}}, "Smallest tab size"))
+        << settings_row("Close button on tabs", "Small tabs show it only on the active tab. A middle click closes any tab.",
+                        "tab close button x hover middle click",
+                        settings_choice("cfg_tab_close", cfg.tab_close_button, {{"hover", "When pointing at a tab"}, {"always", "On every tab"}, {"active", "Only on the active tab"}}, "Close button on tabs"));
+#endif
+    out << "</div><div class=\"card\"><h2>Media</h2>"
         << settings_row("Smooth media playback", "GPU video compositing, MediaSource, WebAudio, WebGL, accelerated canvas and smooth scrolling", "media video smooth playback gpu mse webgl",
                         settings_switch("cfg_smooth_media", cfg.smooth_media_playback, "Smooth media playback"))
         << settings_row("Full-screen videos automatically", "Off by default so videos play inline. Turn on to expand playing videos automatically", "auto fullscreen full-screen video",

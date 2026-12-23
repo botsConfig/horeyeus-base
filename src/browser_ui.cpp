@@ -261,6 +261,10 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".tab-close { background-color: transparent; background-image: none; color: " << muted << "; border: none; border-radius: " << px(8)
         << "px; padding: 0px; min-width: " << px(44) << "px; min-height: " << px(34) << "px; opacity: 0; }\n"
         << ".tab-item:hover .tab-close, .tab-item.tab-active .tab-close { opacity: 1; }\n"
+        // Set by fit_tabs_to_window(): close button on every tab, and less padding on very small tabs.
+        << "#tab-bar.tabs-close-always .tab-close { opacity: 1; }\n"
+        << "#tab-bar.tabs-tight .tab-item .tab-btn { padding-left: " << px(2) << "px; padding-right: " << px(2) << "px; min-width: 0px; }\n"
+        << "#tab-bar.tabs-tight .tab-item .tab-dot { margin: 0px 0px 0px " << px(2) << "px; }\n"
         << ".tab-close:hover { background-color: " << border << "; color: " << fg << "; }\n"
         << "#home-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
@@ -646,11 +650,105 @@ int BrowserApp::tab_label_chars() const {
     return chrome::title_chars(chrome::place_of(config_.beta.get(beta::kTabPosition)));
 }
 
+// Horizontal strips: the title asks for almost nothing and fills the width fit_tabs_to_window() gives the tab,
+// so a tab does not grow or shrink with its title. Vertical tabs take the column width instead.
+void BrowserApp::size_tab_label(BrowserTab* tab) {
+    if (!tab || !tab->tab_label) return;
+    const bool vertical = config_.beta.get(beta::kTabPosition) == "left";
+    auto* label = reinterpret_cast<GtkLabel*>(tab->tab_label);
+    gtk_label_set_max_width_chars(label, vertical ? tab_label_chars() : 1);
+    gtk_label_set_width_chars(label, vertical ? -1 : 1);
+}
+
+void BrowserApp::fit_tabs_to_window() {
+    if (!window_ || !tab_bar_ || !tab_scroll_ || !tab_row_ || !new_tab_btn_ || tabs_.empty()) return;
+    if (tab_drag_.active) return;  // a drag works with the sizes it measured; tab_drag_end() refits
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    auto px = [sc](int base) { return static_cast<int>(std::lround(base * sc)); };
+    const chrome::Place place = chrome::place_of(config_.beta.get(beta::kTabPosition));
+    const bool vertical = place == chrome::Place::Left;
+    const std::string& close = config_.tab_close_button;
+
+    GtkStyleContext* bar = gtk_widget_get_style_context(tab_bar_);
+    auto set_class = [bar](const char* cls, bool on) {
+        if (on) gtk_style_context_add_class(bar, cls); else gtk_style_context_remove_class(bar, cls);
+    };
+    set_class("tabs-close-always", close == "always");
+
+    chrome::TabFit fit;
+    if (!vertical) {
+        int avail = gtk_widget_get_allocated_width(tab_scroll_);
+        if (place == chrome::Place::Inline) {
+            // The strip here is as wide as its tabs, so its own width cannot be the measure: take a share of the window.
+            // What the toolbar has left once every other control has its smallest width.
+            GtkWidget* bar_w = home_bar_scroll_ ? home_bar_scroll_ : window_;
+            int room = gtk_widget_get_allocated_width(bar_w) - px(24);
+            if (home_bar_ && gtk_widget_get_parent(tab_bar_) == home_bar_) {
+                GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(home_bar_));
+                for (GList* k = kids; k; k = k->next) {
+                    auto* w = static_cast<GtkWidget*>(k->data);
+                    if (w == tab_bar_ || !gtk_widget_get_visible(w)) continue;
+                    gint min_w = 0, nat_w = 0;
+                    gtk_widget_get_preferred_width(w, &min_w, &nat_w);
+                    room -= min_w + 5 + 4;  // box spacing and the child's own packing
+                }
+                g_list_free(kids);
+            } else {
+                room = room * 28 / 100;
+            }
+            avail = gtk_widget_get_allocated_width(bar_w) > 1 ? std::clamp(room, px(140), px(560)) : 0;
+        }
+        if (avail <= 1) return;  // not laid out yet; the first size-allocate comes back here
+        const int strip_w = avail;
+        if (gtk_widget_get_parent(new_tab_btn_) == tab_row_)  // the + button, its padding and the box spacing
+            avail -= std::max(px(36), static_cast<int>(gtk_widget_get_allocated_width(new_tab_btn_))) + 6;
+        const chrome::Metrics m = chrome::metrics(config_.beta.get(beta::kDensity), place);
+        fit = chrome::tab_fit(tabs_.size(), avail, 2, px(chrome::tab_min_width(config_.tab_min_size, m)), px(m.tab_max), px(120));
+        // In the toolbar the strip asks for exactly the room its tabs need (at most its share), so the address bar
+        // cannot squeeze it into scrolling while the tabs could still be seen.
+        auto* sw = reinterpret_cast<GtkScrolledWindow*>(tab_scroll_);
+        int need = -1;
+        if (place == chrome::Place::Inline) {
+            const int count = static_cast<int>(tabs_.size());
+            need = std::min(strip_w, (strip_w - avail) + fit.active + (count - 1) * (fit.tab + 2));
+        }
+        if (need != inline_strip_w_) {
+            inline_strip_w_ = need;
+            gtk_scrolled_window_set_min_content_width(sw, -1);
+            if (need > 0) gtk_scrolled_window_set_max_content_width(sw, strip_w);
+            gtk_scrolled_window_set_min_content_width(sw, need);
+        }
+    }
+    set_class("tabs-tight", !vertical && fit.tab < px(72));
+
+    const bool only_active = close == "active" || (!vertical && fit.tab < px(112));
+    for (const auto& t : tabs_) {
+        if (!t->tab_box || !t->tab_row || !t->close_btn) continue;
+        const bool active = t.get() == current_tab_;
+        if (active || !only_active) gtk_widget_show(t->close_btn);
+        else gtk_widget_hide(t->close_btn);
+        int want = -1;
+        if (!vertical) {
+            GtkStyleContext* ctx = gtk_widget_get_style_context(t->tab_box);
+            const guint state = gtk_style_context_get_state(ctx);
+            GtkBorder margin{0, 0, 0, 0}, border{0, 0, 0, 0}, padding{0, 0, 0, 0};
+            gtk_style_context_get_margin(ctx, state, &margin);
+            gtk_style_context_get_border(ctx, state, &border);
+            gtk_style_context_get_padding(ctx, state, &padding);
+            want = std::max(1, (active ? fit.active : fit.tab) - margin.left - margin.right - border.left - border.right -
+                                   padding.left - padding.right);
+        }
+        gint cur_w = -1, cur_h = -1;
+        gtk_widget_get_size_request(t->tab_row, &cur_w, &cur_h);
+        if (cur_w != want) gtk_widget_set_size_request(t->tab_row, want, -1);
+    }
+}
+
 void BrowserApp::apply_beta_layout() {
     if (!window_ || !root_box_ || !tab_bar_ || !home_bar_ || !content_row_ || !tab_scroll_ || !tab_row_) return;
     // The Original widget tree from build_window() is never touched until a reskin (or
     // HOREYEUS_DEV=1) is used; after that the engine also restores the Original arrangement.
-    if (!beta::dev_enabled() && !config_.beta.active() && !beta_layout_touched_) return;
+    if (!beta::dev_enabled() && !config_.beta.active() && !beta_layout_touched_) { fit_tabs_to_window(); return; }
     beta_layout_touched_ = true;
 
     const std::string pos = config_.beta.get(beta::kTabPosition);
@@ -702,14 +800,11 @@ void BrowserApp::apply_beta_layout() {
 
     // ==================== TAB LABELS ====================
     // Width and bracket caps.
-    const int chars = tab_label_chars();
     for (const auto& t : tabs_) {
-        if (t->tab_label) {
-            gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), chars);
-            gtk_label_set_width_chars(reinterpret_cast<GtkLabel*>(t->tab_label), vertical ? -1 : chars);  // as in open_tab
-        }
+        size_tab_label(t.get());
         update_tab_label(t.get());
     }
+    fit_tabs_to_window();
 }
 
 // Buttons the current window width has no room for, least used first. Settings, ⋮, back, reload and
@@ -2544,7 +2639,7 @@ void BrowserApp::build_window() {
     gtk_widget_set_name(window_, "horeyeus-window");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(window_), "Prowseir");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(window_), 1360, 860);
-    // Refit the homebar after every resize (deferred: changing visibility inside size-allocate is not allowed).
+    // Refit the homebar and the tabs after every resize (deferred: changing visibility inside size-allocate is not allowed).
     horeyeus_signal_connect(window_, "size-allocate", reinterpret_cast<GCallback>(+[](GtkWidget*, void*, gpointer d) {
         auto* app = static_cast<BrowserApp*>(d);
         if (app->homebar_fit_pending_) return;
@@ -2555,6 +2650,7 @@ void BrowserApp::build_window() {
             if (!f->alive || !f->alive->load()) return 0;
             f->app->homebar_fit_pending_ = false;
             f->app->fit_homebar_to_window();
+            f->app->fit_tabs_to_window();
             return 0;
         }, new Fit{app, app_alive_flag()});
     }), this);
@@ -3173,6 +3269,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     // tab_box (the strip child: drag, reorder, CSS) > revealer (new-tab slide-in) > row with dot, title, close.
     GtkWidget* tab_reveal = gtk_revealer_new();
     GtkWidget* tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    tab->tab_row = tab_row;
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab_reveal), tab_row);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab->tab_box), tab_reveal, 1, 1, 0);
     // Status dot (isolated / Tor / split); coloured by the tab-iso / tab-tor / tab-split classes in CSS.
@@ -3184,11 +3281,8 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_btn), "tab-btn");
     tab->tab_label = gtk_label_new("New Tab");
     gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(tab->tab_label), 3);
-    gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), tab_label_chars());
-    // Fixed title width on horizontal strips: the tab is final-size from the start and does not grow when
-    // the page title replaces "New Tab". Vertical tabs take the column width instead.
+    size_tab_label(tab.get());
     const bool vertical_tabs = config_.beta.get(beta::kTabPosition) == "left";
-    gtk_label_set_width_chars(reinterpret_cast<GtkLabel*>(tab->tab_label), vertical_tabs ? -1 : tab_label_chars());
     gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(tab->tab_label), 0.0f);
     gtk_container_add(reinterpret_cast<GtkContainer*>(tab->tab_btn), tab->tab_label);
 
@@ -3204,7 +3298,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->tab_btn, 1, 1, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->close_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, 0, 0, 0);
-    // New tabs open in one motion: the revealer grows from zero to the final width (fixed above) over 180ms
+    // New tabs open in one motion: the revealer grows from zero to the final width (fit_tabs_to_window) over 180ms
     // while .tab-new fades the opacity in over the same 180ms. Tabs restored at startup and reduced motion
     // show at once (the revealer also skips its animation when gtk-enable-animations is off).
     const bool animate_in = ui_ready_ && animations_enabled();
@@ -3256,6 +3350,15 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         gdk_event_get_button(ev, &button);
         if (!tc->app->tab_alive(tc->tab)) return 0;
         if (button == 1) { tc->app->tab_drag_press(tc->tab, ev); return 0; }  // the button still sees the press
+        if (button == 2) {  // middle click closes; deferred, because closing destroys the button handling this event
+            struct Close { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
+            g_idle_add(+[](gpointer p) -> gboolean {
+                std::unique_ptr<Close> c(static_cast<Close*>(p));
+                if (c->alive && c->alive->load() && c->app->tab_alive(c->tab)) c->app->close_tab(c->tab);
+                return 0;
+            }, new Close{tc->app, tc->tab, app_alive_flag()});
+            return 1;
+        }
         if (button != 3) return 0;
         tc->app->show_tab_menu(tc->tab, ev);
         return 1;
@@ -3736,6 +3839,7 @@ void BrowserApp::tab_drag_end(bool commit_pull_out) {
     } else {
         tab_slide_clear(nullptr);
     }
+    if (was_active) fit_tabs_to_window();  // skipped while the drag ran
     if (!(commit_pull_out && was_active && out && tab)) return;
     struct Out { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
     // Deferred: closing the tab destroys the button whose release event is still being handled.
@@ -4002,6 +4106,7 @@ void BrowserApp::update_tab_styles() {
             gtk_style_context_remove_class(sc, "tab-tor");
         }
     }
+    fit_tabs_to_window();
 }
 
 void BrowserApp::update_nav_buttons() {
@@ -5923,6 +6028,13 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("WINDOW BUTTONS -> ") + (app->config_.linux_window_buttons ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_tab_min:", 0) == 0 || msg.rfind("cfg_tab_close:", 0) == 0) {
+        const bool size = msg.rfind("cfg_tab_min:", 0) == 0;
+        const std::string value = msg.substr(msg.find(':') + 1);
+        if (!(size ? app->config_.set_tab_min_size(value) : app->config_.set_tab_close_button(value))) return;
+        app->config_.save();
+        app->fit_tabs_to_window();
+        app->show_status_toast(size ? "Smallest tab size changed." : "Close button on tabs changed.");
     } else if (msg.rfind("cfg_autofs:", 0) == 0) {
         app->config_.auto_fullscreen_videos = (msg.substr(11) == "1");
         app->config_.save();

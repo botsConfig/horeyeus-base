@@ -587,6 +587,20 @@ int main(int argc, char** argv) {
                   "Side strip: tabs stacked, drag runs along y");
             const ch::StripGeom many = ch::strip_geom(40, 800, 44, false, ch::PlusAt::End, m, 44);
             CHECK(many.tabs[0].w == m.tab_min, "Many tabs shrink to the minimum width");
+            const ch::TabFit few = ch::tab_fit(3, 1000, 2, 36, 220, 96), mid = ch::tab_fit(8, 1000, 2, 36, 220, 96);
+            CHECK(few.tab == 220 && few.active == 220, "A few tabs keep the full width");
+            CHECK(mid.tab == (1000 - 14) / 8 && mid.active == mid.tab, "More tabs share the strip evenly");
+            CHECK(ch::tab_fit(8, 700, 2, 36, 220, 96).tab < mid.tab, "A narrower window makes the tabs smaller");
+            const ch::TabFit tight = ch::tab_fit(15, 1000, 2, 36, 220, 96);
+            CHECK(tight.active == 96 && tight.tab < 96 && tight.active + 14 * (tight.tab + 2) <= 1000,
+                  "The active tab stays usable and all tabs still fit");
+            const ch::TabFit full = ch::tab_fit(60, 1000, 2, 36, 220, 96);
+            CHECK(full.tab == 36 && full.active == 96, "Tabs stop at the smallest size");
+            CHECK(ch::tab_fit(0, 1000, 2, 36, 220, 96).tab == 220 && ch::tab_fit(1, 10, 2, 36, 220, 96).active == 96,
+                  "No tabs and a tiny strip are safe");
+            CHECK(ch::tab_min_width("tiny", m) < ch::tab_min_width("small", m) &&
+                      ch::tab_min_width("small", m) < ch::tab_min_width("readable", m) && ch::tab_min_width("readable", m) == m.tab_min,
+                  "Smallest tab size: three steps");
             CHECK(v.tabs[0].contains(v.tabs[0].x + 1, v.tabs[0].y + 1) && !v.tabs[0].contains(v.tabs[1].x + 1, v.tabs[1].y + 1),
                   "Hit test of a tab box");
         }
@@ -927,9 +941,27 @@ int main(int argc, char** argv) {
             {
                 horeyeus::UserConfig wb;
                 CHECK(wb.linux_window_buttons, "Linux window buttons are on by default");
+                CHECK(wb.tab_min_size == "tiny" && wb.tab_close_button == "hover", "Tab size and close button defaults");
+                horeyeus::UserConfig tc;
+                tc.import_config_text("tab_min_size=small\ntab_close_button=always\n");
+                horeyeus::UserConfig tc2;
+                tc2.import_config_text(tc.export_config_text());
+                CHECK(tc2.tab_min_size == "small" && tc2.tab_close_button == "always", "Tab options survive export and import");
+                const std::string tab_ini = (horeyeus::platform::temp_root_dir() / "horeyeus-base-test-tabs.ini").string();
+                tc.save(tab_ini);
+                horeyeus::UserConfig tc3;
+                tc3.load(tab_ini);
+                std::remove(tab_ini.c_str());
+                CHECK(tc3.tab_min_size == "small" && tc3.tab_close_button == "always", "Tab options survive save and load");
+                tc2.import_config_text("tab_min_size=huge\ntab_close_button=\n");
+                CHECK(tc2.tab_min_size == "small" && tc2.tab_close_button == "always", "Invalid tab options are ignored");
 #if defined(__linux__) && !defined(__APPLE__)
                 CHECK(horeyeus::build_settings_page_html(wb, horeyeus::ExtensionsManager()).find("cfg_winbtn") != std::string::npos,
                       "Linux settings offer the window-buttons switch");
+                const std::string tab_page = horeyeus::build_settings_page_html(tc, horeyeus::ExtensionsManager());
+                CHECK(tab_page.find("data-post=\"cfg_tab_min\"") != std::string::npos &&
+                          tab_page.find("data-post=\"cfg_tab_close\"") != std::string::npos,
+                      "Linux settings offer the tab size and close button choices");
 #endif
             }
             {
