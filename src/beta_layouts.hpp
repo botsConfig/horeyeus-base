@@ -187,7 +187,7 @@ inline bool valid_vote_id(const std::string& v) {
 // ==================== PERSISTED LAYOUT STATE ====================
 // Persisted state. Lives inside UserConfig as `beta`.
 struct Layout {
-    std::string preset = "classic";  // preset id, or "custom" after hand-mixing (dev only)
+    std::string preset = "classic";  // preset id, or "custom" after hand-mixing (Settings -> Layout)
     std::vector<std::pair<std::string, std::string>> values;  // stored choices (validated)
     std::vector<std::string> installed = {"classic"};  // reskins the user chose to install
     bool prompted = false;           // first-run / post-update chooser already shown
@@ -231,15 +231,16 @@ struct Layout {
         for (const auto& kv : values) if (kv.first == key) return kv.second;
         return default_value(key);
     }
-    // Effective value: dev mode -> any stored mix; users -> the active installed reskin's values.
+    // Effective value: the user's own mix (Settings -> Layout), or the active installed reskin's values.
+    // Developer mode shows any stored values, also of reskins that are not installed.
     std::string get(const std::string& key) const {
-        if (dev_enabled()) return stored(key);
-        if (preset != "custom" && is_installed(preset)) return stored(key);
+        if (dev_enabled() || preset == "custom") return stored(key);
+        if (is_installed(preset)) return stored(key);
         return default_value(key);
     }
     bool active() const {
-        if (dev_enabled()) return preset != "classic";
-        return preset != "classic" && preset != "custom" && is_installed(preset);
+        if (dev_enabled() || preset == "custom") return preset != "classic";
+        return preset != "classic" && is_installed(preset);
     }
 
     bool set(const std::string& key, const std::string& value) {

@@ -158,6 +158,17 @@ struct UserConfig {
     bool home_show_sites = true;
     bool home_show_tools = true;
     bool home_show_driftline = true;
+    std::string home_background;        // "" = theme colour, or #RRGGBB (an image is a file, see home_background_path)
+    bool home_background_image = false; // use the picture saved with Settings -> Start page
+    // Text and motion of the built-in pages
+    std::string page_font = "default";  // default | system | serif | mono | rounded
+    int page_text_size = 100;           // percent, 80 to 150
+    bool page_animations = true;
+    // Startup and tabs
+    bool restore_tabs = false;          // reopen last session's tabs (never Tor or isolated tabs)
+    std::string new_tab_page = "home";  // home | blank | homepage
+    std::string custom_search_url;      // https://...%s... used when search_engine is "custom"
+    std::string download_dir;           // "" = the system Downloads folder
     std::string corner_style = "round"; // square | round | angle-s | angle-l (Appearance -> Corners)
     std::string ui_language = "en"; // en | fr | de | ru | es | zh (built-in pages only)
     std::string homepage = "horeyeus://home/";
@@ -557,8 +568,62 @@ struct UserConfig {
         return true;
     }
 
+    // ==================== STARTUP, NEW TABS, SEARCH AND DOWNLOADS ====================
+    // A custom search address: https, one %s for the words, nothing that could break out of a line or a URL.
+    static bool valid_custom_search_url(const std::string& u) {
+        if (u.size() > 300 || u.rfind("https://", 0) != 0 || u.size() < 12) return false;
+        const size_t at = u.find("%s");
+        if (at == std::string::npos || u.find("%s", at + 2) != std::string::npos) return false;
+        const size_t host_end = u.find_first_of("/?#", 8);
+        if (host_end == 8 || (host_end != std::string::npos && host_end > at)) return false;  // %s never in the host
+        for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
+        return true;
+    }
+    // A download folder: an absolute path to a folder that exists.
+    static bool valid_download_dir(const std::string& d) {
+        if (d.empty() || d.size() > 1024 || d.find_first_of("\r\n") != std::string::npos) return false;
+        std::error_code ec;
+        const std::filesystem::path p(d);
+        return p.is_absolute() && std::filesystem::is_directory(p, ec);
+    }
+    // Folder new downloads go to: the chosen one while it still exists, else the system Downloads folder.
+    std::filesystem::path download_folder(const std::filesystem::path& system_default) const {
+        return valid_download_dir(download_dir) ? std::filesystem::path(download_dir) : system_default;
+    }
+    // Address a new tab opens.
+    std::string new_tab_url() const {
+        if (new_tab_page == "blank") return "about:blank";
+        if (new_tab_page == "homepage" && !homepage.empty()) return homepage;
+        return "horeyeus://home/";
+    }
+    // The start page picture, saved as a data: address by Settings -> Start page.
+    static std::string home_background_path() {
+        return (std::filesystem::path(data_root_dir()) / "home-background.txt").string();
+    }
+    // A data: address of a PNG, JPEG, WebP or GIF picture, at most 3 MB of text, base64 only.
+    static bool valid_background_image(const std::string& data_url) {
+        if (data_url.size() > 3 * 1024 * 1024) return false;
+        static const char* kTypes[] = {"data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,", "data:image/gif;base64,"};
+        size_t head = 0;
+        for (const char* t : kTypes) if (data_url.rfind(t, 0) == 0) head = std::string(t).size();
+        if (head == 0 || data_url.size() == head) return false;
+        return std::all_of(data_url.begin() + static_cast<std::ptrdiff_t>(head), data_url.end(),
+                           [](unsigned char c) { return std::isalnum(c) || c == '+' || c == '/' || c == '='; });
+    }
+    static std::string load_background_image(const std::string& path) {
+        std::error_code ec;
+        if (std::filesystem::file_size(path, ec) > 3 * 1024 * 1024 || ec) return {};
+        std::ifstream in(path, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return valid_background_image(text) ? text : std::string();
+    }
+
     // ==================== SEARCH URL, CONFIG IMPORT AND EXPORT ====================
     std::string search_url_for(const std::string& encoded_query) const {
+        if (search_engine == "custom" && valid_custom_search_url(custom_search_url)) {
+            std::string u = custom_search_url;
+            return u.replace(u.find("%s"), 2, encoded_query);
+        }
         if (search_engine == "wikipedia" || search_engine == "wiki") {
             return "https://en.wikipedia.org/w/index.php?search=" + encoded_query;
         }
@@ -611,6 +676,24 @@ struct UserConfig {
                 home_show_tools = !(v == "0" || v == "false" || v == "off");
             } else if (k == "home_show_driftline") {
                 home_show_driftline = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_background") {
+                home_background = (v.size() == 7 && v[0] == '#') ? sanitize_hex_color(v, "") : "";
+            } else if (k == "home_background_image") {
+                home_background_image = (v == "1" || v == "true" || v == "on");
+            } else if (k == "page_font") {
+                page_font = (v == "system" || v == "serif" || v == "mono" || v == "rounded") ? v : "default";
+            } else if (k == "page_text_size") {
+                try { page_text_size = std::clamp(std::stoi(v), 80, 150); } catch (...) { page_text_size = 100; }
+            } else if (k == "page_animations") {
+                page_animations = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "restore_tabs") {
+                restore_tabs = (v == "1" || v == "true" || v == "on");
+            } else if (k == "new_tab_page") {
+                new_tab_page = (v == "blank" || v == "homepage") ? v : "home";
+            } else if (k == "custom_search_url") {
+                custom_search_url = valid_custom_search_url(v) ? v : "";
+            } else if (k == "download_dir") {
+                download_dir = valid_download_dir(v) ? v : "";
             } else if (k == "corner_style") {
                 corner_style = (v == "square" || v == "round" || v == "angle-s" || v == "angle-l") ? v : "round";
             } else if (k == "ui_language") {
@@ -672,6 +755,15 @@ struct UserConfig {
             << "home_show_sites=" << (home_show_sites ? "1" : "0") << "\n"
             << "home_show_tools=" << (home_show_tools ? "1" : "0") << "\n"
             << "home_show_driftline=" << (home_show_driftline ? "1" : "0") << "\n"
+            << "home_background=" << home_background << "\n"
+            << "home_background_image=" << (home_background_image ? "1" : "0") << "\n"
+            << "page_font=" << page_font << "\n"
+            << "page_text_size=" << page_text_size << "\n"
+            << "page_animations=" << (page_animations ? "1" : "0") << "\n"
+            << "restore_tabs=" << (restore_tabs ? "1" : "0") << "\n"
+            << "new_tab_page=" << new_tab_page << "\n"
+            << "custom_search_url=" << custom_search_url << "\n"
+            << "download_dir=" << download_dir << "\n"
             << "corner_style=" << corner_style << "\n"
             << "theme_follows_reskin=" << (theme_follows_reskin ? "1" : "0") << "\n"
             << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"
@@ -730,6 +822,15 @@ struct UserConfig {
             << "home_show_sites=" << (home_show_sites ? "1" : "0") << "\n"
             << "home_show_tools=" << (home_show_tools ? "1" : "0") << "\n"
             << "home_show_driftline=" << (home_show_driftline ? "1" : "0") << "\n"
+            << "home_background=" << home_background << "\n"
+            << "home_background_image=" << (home_background_image ? "1" : "0") << "\n"
+            << "page_font=" << page_font << "\n"
+            << "page_text_size=" << page_text_size << "\n"
+            << "page_animations=" << (page_animations ? "1" : "0") << "\n"
+            << "restore_tabs=" << (restore_tabs ? "1" : "0") << "\n"
+            << "new_tab_page=" << new_tab_page << "\n"
+            << "custom_search_url=" << custom_search_url << "\n"
+            << "download_dir=" << download_dir << "\n"
             << "corner_style=" << corner_style << "\n"
             << "theme_follows_reskin=" << (theme_follows_reskin ? "1" : "0") << "\n"
             << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"

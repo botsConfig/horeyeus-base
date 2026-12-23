@@ -2720,7 +2720,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 
 - (void)download:(WKDownload*)download decideDestinationUsingResponse:(NSURLResponse*)response suggestedFilename:(NSString*)name
     completionHandler:(void (^)(NSURL*))completionHandler {
-    const std::filesystem::path dest = horeyeus::port::unique_download_path(horeyeus::platform::downloads_dir(), std::string(name.UTF8String ?: ""));
+    const std::filesystem::path dest = horeyeus::port::unique_download_path(self.impl->config.download_folder(horeyeus::platform::downloads_dir()), std::string(name.UTF8String ?: ""));
     if (auto* d = self.impl->find_download(download)) {
         d->filename = dest.filename().string();
         d->dest_path = dest.string();
@@ -2864,7 +2864,9 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 - (void)onPrint:(id)sender {
     [self printPage];
 }
-- (void)onNewTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:NO tor:NO]; }
+- (void)onNewTab:(id)sender {
+    [self createTabWithUrl:[NSString stringWithUTF8String:self.impl->config.new_tab_url().c_str()] isolated:NO tor:NO];
+}
 - (void)onNewIsoTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:NO]; }
 - (void)onNewTorTab:(id)sender { [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:YES]; }
 - (void)onPrivacy:(id)sender { self.impl->navigate("horeyeus://settings/?tab=privacy"); }
@@ -3259,7 +3261,9 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     else if (const horeyeus::port::SettingResult set = trusted ? horeyeus::port::apply_setting(msg, self.impl->config, self.impl->keymap, self.impl->site_rules, horeyeus::UserConfig::data_root_dir())
                                                                : horeyeus::port::SettingResult{}; set.handled) {
         if (msg.rfind("kb_", 0) == 0) [self buildMainMenu];
-        [message.webView reload];
+        if (set.layout_changed) self.impl->apply_layout();  // Settings -> Layout
+        if (set.pages_changed) self.impl->reload_reskin_pages();
+        else [message.webView reload];
         if (!set.toast.empty()) self.impl->show_toast(set.toast);
     }
     else if (msg.rfind("kb_record:", 0) == 0) {
@@ -3725,6 +3729,18 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 // ==================== CONTROLLER: APP LIFECYCLE ====================
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)app { return YES; }
 - (void)applicationWillTerminate:(NSNotification*)notification {
+    {
+        auto* impl = self.impl;
+        std::vector<std::string> urls;  // never Tor, isolated or goudp:// app tabs
+        for (size_t i = 0; i < impl->tabs.size(); ++i) {
+            const bool iso = i < impl->tab_isolated.size() && impl->tab_isolated[i];
+            const bool tor = i < impl->tab_tor.size() && impl->tab_tor[i];
+            const bool app = i < impl->tab_goudp.size() && impl->tab_goudp[i];
+            NSString* u = impl->tabs[i].URL.absoluteString;
+            if (!iso && !tor && !app && u) urls.push_back(u.UTF8String);
+        }
+        horeyeus::port::save_open_tabs(impl->config, urls, horeyeus::UserConfig::data_root_dir());
+    }
     if (self.keyMonitor) [NSEvent removeMonitor:self.keyMonitor];
     self.keyMonitor = nil;
     self.impl->local_chatd_stop(true);
@@ -3924,7 +3940,10 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         };
         impl_->replace_view = [controller](size_t i, const std::string& u) { [controller replaceViewAt:i withUrl:u]; };
         impl_->refresh_tabs = [controller]() { [controller rebuildTabStrip]; };
-        [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
+        const std::vector<std::string> reopen = initial_url.empty() ? port::load_open_tabs(impl_->config, UserConfig::data_root_dir())
+                                                                    : std::vector<std::string>{};
+        if (reopen.empty()) [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
+        for (const auto& u : reopen) [ctrl createTabWithUrl:[NSString stringWithUTF8String:u.c_str()] isolated:NO tor:NO];  // Settings -> Reopen last tabs
         // First run (fresh install, or first launch after updating from a build without reskins).
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
         impl_->apply_layout();          // tab placement and toolbar order; also palette tint + tab strip (needs the first tab)

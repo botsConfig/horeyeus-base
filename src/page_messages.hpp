@@ -19,7 +19,10 @@ inline const std::vector<Message>& all() {
         // Search, startup, appearance
         {"cfg_engine:", kAll}, {"cfg_homepage:", kAll}, {"cfg_theme:", kAll}, {"cfg_zoom:", kAll}, {"priv_scale:", kAll},
         {"theme_import:", kAll}, {"cfg_auto_update:", kAll}, {"check_updates", kAll}, {"share_url", kAll},
-        {"cfg_engage:", kAll}, {"cfg_beta:", kLinux}, {"cfg_beta_preset:", kLinux},
+        {"cfg_engage:", kAll}, {"cfg_beta:", kAll}, {"cfg_beta_preset:", kLinux},
+        {"cfg_home_show:", kAll}, {"cfg_home_bg:", kAll}, {"cfg_home_bg_image:", kAll}, {"cfg_page_font:", kAll},
+        {"cfg_text_size:", kAll}, {"cfg_motion:", kAll}, {"cfg_restore_tabs:", kAll}, {"cfg_newtab:", kAll},
+        {"cfg_search_custom:", kAll}, {"cfg_download_dir:", kAll},
         {"reskins_install:", kAll}, {"reskin_switch:", kAll}, {"reskin_vote:", kAll}, {"reskins_done", kAll},
         // Privacy and saved data
         {"cfg_strict_trk:", kAll}, {"cfg_cleantrack:", kAll}, {"cfg_tor_port:", kAll},

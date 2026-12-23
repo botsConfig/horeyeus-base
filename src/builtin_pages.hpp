@@ -624,12 +624,14 @@ function searchTarget(raw){
  const authority=low.split(/[/?#]/)[0];
  const match=authority.match(/^(localhost|127\.0\.0\.1|\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::([0-9]{1,5}))?$/i);
  if(match&&!/[\s<>"'\\]/.test(q)&&(!match[2]||(+match[2]>0&&+match[2]<=65535))&&validSearchHost(match[1])){const local=['localhost','127.0.0.1','[::1]'].includes(match[1]);return (local?'http://':'https://')+q;}
- return (map[engine]||map.ddg)+encodeURIComponent(q).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+ const words=encodeURIComponent(q).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+ if(engine==='custom'&&typeof CUSTOM_SEARCH==='string'&&CUSTOM_SEARCH)return CUSTOM_SEARCH.replace('%s',words);
+ return (map[engine]||map.ddg)+words;
 }
 function validSearchHost(host){if(host==='localhost')return true;if(host.startsWith('[')){try{return host.includes(':')&&new URL('https://'+host).hostname.length>0;}catch(_){return false;}}return host.length<=253&&host.split('.').every(label=>label.length>0&&label.length<=63&&!label.startsWith('-')&&!label.endsWith('-'));}
-function goSearch(){const target=searchTarget(document.getElementById('q').value);if(target)location.href=target;return false;}
+function goSearch(){const q=document.getElementById('q');const target=q?searchTarget(q.value):'';if(target)location.href=target;return false;}
 function filterBookmarks(){const query=document.getElementById('bookmark-filter').value.trim().toLocaleLowerCase();let visible=0;document.querySelectorAll('[data-bookmark]').forEach(row=>{row.hidden=!row.textContent.toLocaleLowerCase().includes(query);if(!row.hidden)visible++;});document.getElementById('bookmark-count').textContent=visible+' shown';document.getElementById('no-matches').hidden=visible!==0;}
-document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;const el=e.target;if(el.closest&&el.closest('input,textarea,select,[contenteditable="true"],button,a'))return;if(e.key==='/'){e.preventDefault();document.getElementById('q').focus();}});
+document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;const el=e.target;if(el.closest&&el.closest('input,textarea,select,[contenteditable="true"],button,a'))return;if(e.key==='/'){const q=document.getElementById('q');if(q){e.preventDefault();q.focus();}}});
 )HOME";
 }
 
@@ -915,6 +917,19 @@ inline size_t home_enabled_ext_count(const std::vector<HoreyeusExtension>* exts)
     return n;
 }
 
+// Start page background: a colour or the saved picture (Settings -> Start page), over the theme colour.
+inline std::string home_background_css(const UserConfig& cfg) {
+    std::string css;
+    if (!cfg.home_background.empty()) css += "body{background:" + cfg.home_background + "}";
+    if (cfg.home_background_image) {
+        const std::string img = UserConfig::load_background_image(UserConfig::home_background_path());
+        if (!img.empty())
+            css += "body{background:var(--bg) url(\"" + img + "\") center/cover fixed no-repeat}"
+                   ".hero h1,.hint,.home-foot,.tile-label{text-shadow:0 1px 3px color-mix(in srgb,var(--bg) 80%,transparent)}";
+    }
+    return css;
+}
+
 // Extensions card of the reskins' start pages: a switch and the extension's own buttons per row.
 inline std::string home_extensions_card_html(const std::vector<HoreyeusExtension>* exts, bool open) {
     std::ostringstream o;
@@ -1002,8 +1017,9 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 @media(max-width:640px){.home-top,.home-main,.home-foot{padding-left:16px;padding-right:16px}.hero h1{font-size:28px}}
 @media (prefers-reduced-motion:no-preference){.eng-menu{animation:eng-in var(--ease-pop) ease-out}@keyframes eng-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}.eng-opt,.go,.eng-badge{transition:background-color var(--ease-hover) ease-out,color var(--ease-hover) ease-out,filter var(--ease-hover) ease-out}}
 )HOME"
-        << home_suggest_css() << home_progress_css() << layout_css << "</style><script>"
+        << home_suggest_css() << home_progress_css() << layout_css << home_background_css(cfg) << "</style><script>"
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
+        << "const CUSTOM_SEARCH=" << ExtensionsManager::js_string_literal(UserConfig::valid_custom_search_url(cfg.custom_search_url) ? cfg.custom_search_url : std::string()) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
         << home_page_script_body() << home_suggest_script() << (layout.empty() ? "" : home_extensions_script())
@@ -1035,10 +1051,12 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
     const std::string cur_engine = cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine;
     const std::vector<std::pair<std::string, std::string>> engines = {
         {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"}};
-    for (const auto& [k, l] : engines) if (k == cur_engine) engine_label = l;
+    std::vector<std::pair<std::string, std::string>> engine_list = engines;
+    if (UserConfig::valid_custom_search_url(cfg.custom_search_url)) engine_list.push_back({"custom", "Custom"});
+    for (const auto& [k, l] : engine_list) if (k == cur_engine) engine_label = l;
     out << "<form class=\"searchpill\" role=\"search\" onsubmit=\"return goSearch();\">"
         << "<details class=\"eng\" id=\"eng\"><summary class=\"eng-badge\" id=\"eng-badge\" aria-label=\"Search engine\">" << engine_label << "</summary><div class=\"eng-menu\" role=\"group\" aria-label=\"Search with\">";
-    for (const auto& [key, label] : engines) {
+    for (const auto& [key, label] : engine_list) {
         const bool active = cur_engine == key;
         out << "<button type=\"button\" class=\"eng-opt" << (active ? " active" : "") << "\" data-eng=\"" << key
             << "\" aria-pressed=\"" << (active ? "true" : "false") << "\" onclick=\"pickEngine('" << key << "','" << label << "')\">" << label << "</button>";
@@ -1335,6 +1353,57 @@ inline const char* settings_page_css() {
 }
 
 // ==================== SETTINGS PAGE BUILDER ====================
+// A drop-down posting "<msg>:<value>"; reload=true redraws the page after the change.
+inline std::string settings_choice(const std::string& msg, const std::string& current,
+                                   const std::vector<std::pair<std::string, std::string>>& options, const std::string& label,
+                                   bool reload = false) {
+    std::string o = "<select class=\"ctl-mid\" data-post=\"" + msg + "\"" + (reload ? " data-reload=\"1\"" : "") +
+                    " aria-label=\"" + html_escape(label) + "\" onchange=\"choose(this)\">";
+    for (const auto& [v, l] : options)
+        o += "<option value=\"" + html_escape(v) + "\"" + (v == current ? " selected" : "") + ">" + html_escape(l) + "</option>";
+    return o + "</select>";
+}
+
+// Appearance -> Layout, Start page, Text and motion.
+inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
+    std::ostringstream o;
+    o << "<div class=\"card\" id=\"layout\" data-keywords=\"layout tabs toolbar tab position density new tab button\"><h2>Layout</h2>"
+      << "<p class=\"muted\">Mix your own layout. Changing one makes it a custom mix; pick a reskin above to go back to one.</p>";
+    for (const auto& opt : beta::options()) {
+        if (std::string(opt.key) == beta::kHome) continue;  // the start page arrangement belongs to the reskins
+        std::vector<std::pair<std::string, std::string>> choices;
+        for (const auto& ch : opt.choices) choices.push_back({std::string(opt.key) + "=" + ch.value, ch.label});
+        o << settings_row(opt.label, "", std::string("layout ") + opt.label,
+                          settings_choice("cfg_beta", std::string(opt.key) + "=" + cfg.beta.get(opt.key), choices, opt.label, true));
+    }
+    o << "</div><div class=\"card\" id=\"start-page\" data-keywords=\"start page home greeting sites tools driftline background picture\"><h2>Start page</h2>"
+      << settings_row("Greeting", "", "greeting hello start page", settings_switch("cfg_home_show:greeting", cfg.home_show_greeting, "Show the greeting"))
+      << settings_row("Top sites", "Your bookmarks and recent sites", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"))
+      << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
+      << settings_row("Driftline", "", "driftline chat start page", settings_switch("cfg_home_show:driftline", cfg.home_show_driftline, "Show Driftline"))
+      << settings_row("Background colour", "Replaces the theme colour behind the start page", "background colour color start page",
+                      "<input id=\"cfg-home-bg\" type=\"color\" aria-label=\"Start page background colour\" value=\"" +
+                          html_escape(cfg.home_background.empty() ? cfg.palette().bg : cfg.home_background) + "\">"
+                          "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_home_bg:'+document.getElementById('cfg-home-bg').value)\">Use colour</button>"
+                          "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"post('cfg_home_bg:')\">Theme colour</button>")
+      << settings_row("Background picture", cfg.home_background_image ? "A picture is set" : "PNG, JPEG, WebP or GIF, up to 2 MB. It stays on this computer.",
+                      "background picture image photo wallpaper start page",
+                      std::string("<label class=\"btn file-btn\">Choose picture<input type=\"file\" accept=\"image/png,image/jpeg,image/webp,image/gif\" onchange=\"homeBgImage(this)\"></label>") +
+                          (cfg.home_background_image ? "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"post('cfg_home_bg_image:');setTimeout(()=>location.reload(),150)\">Remove</button>" : ""))
+      << "</div><div class=\"card\" id=\"text-motion\" data-keywords=\"font text size animations motion reduce\"><h2>Text and motion</h2>"
+      << settings_row("Page font", "Font of the built-in pages", "font typeface serif mono",
+                      settings_choice("cfg_page_font", cfg.page_font,
+                                      {{"default", "Prowseir (Inter)"}, {"system", "System"}, {"serif", "Serif"}, {"mono", "Monospace"}, {"rounded", "Rounded"}},
+                                      "Page font", true))
+      << settings_row("Text size", "Size of text on the built-in pages", "text size bigger smaller zoom",
+                      settings_choice("cfg_text_size", std::to_string(cfg.page_text_size),
+                                      {{"90", "90%"}, {"100", "100%"}, {"110", "110%"}, {"125", "125%"}, {"150", "150%"}}, "Text size", true))
+      << settings_row("Animations", "Fades and slides on the built-in pages", "animations motion reduce transitions",
+                      settings_switch("cfg_motion", cfg.page_animations, "Animations"))
+      << "</div>";
+    return o.str();
+}
+
 inline std::string build_settings_page_html(const UserConfig& cfg,
                                             const ExtensionsManager& exts,
                                             const std::string& initial_tab = "general",
@@ -1373,6 +1442,9 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         // Remember the section so a bridge call that reloads this page returns to it.
         << "function post(m){try{sessionStorage.setItem('hy_sec',JSON.stringify({s:CUR_SEC,t:Date.now()}));}catch(_){}try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function toggle(el){if(el.dataset.msg){post(el.dataset.msg);if(el.dataset.reload!=='0')setTimeout(()=>location.reload(),150);}else post(el.dataset.post+':'+(el.checked?'1':'0'));}"
+        << "function choose(el){post(el.dataset.post+':'+el.value);if(el.dataset.reload==='1')setTimeout(()=>location.reload(),150);}"
+        << "function homeBgImage(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;if(f.size>2*1024*1024){alert('Pick a picture under 2 MB.');inp.value='';return;}"
+           "const r=new FileReader();r.onload=()=>{post('cfg_home_bg_image:'+String(r.result||''));setTimeout(()=>location.reload(),300);};r.readAsDataURL(f);}"
         << "const EXT_LIST = " << exts.export_all_json() << ";"
         << "const ACTIVE_THEME_SHARE = " << ExtensionsManager::js_string_literal(cfg.export_theme_share_code()) << ";"
         << "const ACTIVE_PTHEME_TEXT = " << ExtensionsManager::js_string_literal(cfg.export_ptheme_text()) << ";"
@@ -1486,7 +1558,9 @@ document.addEventListener('DOMContentLoaded',()=>{
     {
         std::string seg = "<div class=\"segmented\" role=\"group\" aria-label=\"Search engine\">";
         for (const auto& [ek, el] : std::vector<std::pair<std::string, std::string>>{
-                 {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"}}) {
+                 {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
+                 {"custom", "Custom"}}) {
+            if (ek == "custom" && !UserConfig::valid_custom_search_url(cfg.custom_search_url)) continue;
             const bool on = cfg.search_engine == ek || (ek == "wikipedia" && cfg.search_engine == "wiki");
             seg += "<button type=\"button\"" + std::string(on ? " class=\"on\"" : "") + " aria-pressed=\"" + (on ? "true" : "false") +
                    "\" onclick=\"post('cfg_engine:" + ek + "');setTimeout(()=>location.reload(),120);\">" + el + "</button>";
@@ -1497,11 +1571,22 @@ document.addEventListener('DOMContentLoaded',()=>{
                             "homepage startup start page url",
                             "<input id=\"cfg-home\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.homepage) + "\" aria-label=\"Home page address\">"
                             "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_homepage:'+document.getElementById('cfg-home').value)\">Save</button>")
+            << settings_row("Custom search", "Your own search address: https, with %s where the words go", "custom search engine url address own",
+                            "<input id=\"cfg-search\" class=\"ctl-wide\" type=\"url\" placeholder=\"https://example.com/search?q=%s\" value=\"" +
+                                html_escape(cfg.custom_search_url) + "\" aria-label=\"Custom search address\">"
+                                "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_search_custom:'+document.getElementById('cfg-search').value);setTimeout(()=>location.reload(),150)\">Save and use</button>")
+            << settings_row("New tabs open", "What a new tab shows", "new tab page blank start homepage",
+                            settings_choice("cfg_newtab", cfg.new_tab_page, {{"home", "Start page"}, {"homepage", "Home page"}, {"blank", "Blank page"}}, "New tabs open"))
+            << settings_row("Reopen last tabs", "Open the tabs of your last session at startup. Tor and isolated tabs never reopen.",
+                            "restore reopen session tabs startup continue", settings_switch("cfg_restore_tabs", cfg.restore_tabs, "Reopen last tabs"))
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>");
     }
     out << "</div><div class=\"card\"><h2>Downloads and history</h2>"
         << settings_row("Downloads", "See saved files and progress (Ctrl+J)", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
+        << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
+                        "<input id=\"cfg-dl-dir\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" + html_escape(cfg.download_dir) +
+                            "\" aria-label=\"Download folder\"><button type=\"button\" class=\"btn\" onclick=\"post('cfg_download_dir:'+document.getElementById('cfg-dl-dir').value)\">Save</button>")
         << settings_row("History", "Browse or clear this session&rsquo;s history (Ctrl+H)", "history clear session", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
         << settings_row("Share the current page", "Copy the address of the page you are viewing", "share url link copy", "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">Share current URL</button>")
         << "</div><div class=\"card\"><h2>Updates</h2>"
@@ -1550,7 +1635,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         const bool on = (cfg.corner_style == ck);
         out << "<a" << (on ? " class=\"on\" aria-current=\"true\"" : "") << " href=\"horeyeus://settings/?tab=themes&amp;corners=" << ck << "#corners\">" << html_escape(cl) << "</a>";
     }
-    out << "</div></div><div class=\"card\"><h2>Display</h2>"
+    out << "</div></div>" << build_layout_settings_cards_html(cfg) << "<div class=\"card\"><h2>Display</h2>"
         << "<div class=\"row\" data-keywords=\"window scale size ui zoom interface\"><div><span class=\"row-title\">Window scale (" << static_cast<int>(std::round(cfg.ui_scale * 100.0)) << "%)</span>"
         << "<span class=\"row-desc\">Size of the browser interface, 75% to 200%</span></div><div class=\"row-ctl\"><div class=\"segmented\" role=\"group\" aria-label=\"Window scale\">";
     for (int spct : {75, 85, 100, 125, 150, 175, 200}) {

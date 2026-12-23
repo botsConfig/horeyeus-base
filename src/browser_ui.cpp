@@ -799,9 +799,9 @@ void BrowserApp::run_extension_action(const std::string& payload) {
     show_status_toast(act.ext->name + ": " + act.label, 2500);
 }
 
-void BrowserApp::reload_reskin_pages() {
+void BrowserApp::reload_reskin_pages(const BrowserTab* skip) {
     for (const auto& t : tabs_) {
-        if (!t->web_view) continue;
+        if (!t->web_view || t.get() == skip) continue;
         const std::string& u = t->uri;
         for (const char* p : {"horeyeus://home", "horeyeus://settings", "horeyeus://reskins", "horeyeus://extensions",
                               "horeyeus://bookmarks", "horeyeus://downloads", "horeyeus://history", "horeyeus://account"}) {
@@ -1536,7 +1536,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     const std::string cur_host = current_tab_ ? PrivacyManager::extract_site_host(current_tab_->uri) : "";
 
     cat("New");
-    add(menu_entry("New tab", key("new_tab"), "plus"), false, [this]() { open_tab("horeyeus://home/", true); });
+    add(menu_entry("New tab", key("new_tab"), "plus"), false, [this]() { open_tab(config_.new_tab_url(), true); });
     add(menu_entry("New isolated tab", key("new_iso_tab"), "shield"), false, [this]() { open_tab("horeyeus://home/", true, true, false); });
     add(menu_entry("New Tor tab", key("new_tor_tab"), "globe"), false, [this]() { open_tab("horeyeus://home/", true, true, true); });
     add(menu_entry("Reopen closed tab", key("reopen_tab"), "rotate-cw"), false, [this]() { reopen_closed_tab(); });
@@ -2292,8 +2292,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     apply_theme_css();
     build_window();
 
+    const std::vector<std::string> reopen = port::load_open_tabs(config_, UserConfig::data_root_dir());
     if (!initial_url.empty()) {
         open_tab(initial_url, true);
+    } else if (!reopen.empty()) {  // Settings -> Reopen last tabs
+        for (size_t i = 0; i < reopen.size(); ++i) open_tab(reopen[i], i == 0);
     } else if (!privacy_.restored_tabs().empty()) {
         bool first = true;
         for (const auto& u : privacy_.restored_tabs()) {
@@ -4578,7 +4581,7 @@ gboolean BrowserApp::on_window_key_release(GtkWidget*, GdkEvent* event, gpointer
 void BrowserApp::run_action(const std::string& id) {
     WebKitWebView* wv = (current_tab_ && current_tab_->web_view) ? current_tab_->web_view : nullptr;
     if (id == "tab_switcher") { if (switcher_win_) close_tab_switcher(true); else open_tab_switcher(); }
-    else if (id == "new_tab") open_tab("horeyeus://home/", true);
+    else if (id == "new_tab") open_tab(config_.new_tab_url(), true);
     else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true, false);
     else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
     else if (id == "reopen_tab") reopen_closed_tab();
@@ -4770,6 +4773,11 @@ void BrowserApp::open_tab_switcher() {
 // ==================== WINDOW AND TOOLBAR BUTTON CALLBACKS ====================
 void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
+    {
+        std::vector<std::string> urls;  // never Tor or isolated tabs
+        for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) urls.push_back(t->uri);
+        port::save_open_tabs(app->config_, urls, UserConfig::data_root_dir());
+    }
     if (app_alive_flag()) app_alive_flag()->store(false);
     if(app->toast_source_id_) {g_source_remove(app->toast_source_id_);app->toast_source_id_=0;}
     app->toast_bar_=nullptr;
@@ -4814,7 +4822,8 @@ void BrowserApp::on_home_clicked(GtkButton*, gpointer data) {
 }
 
 void BrowserApp::on_new_tab_clicked(GtkButton*, gpointer data) {
-    static_cast<BrowserApp*>(data)->open_tab("horeyeus://home/", true);
+    auto* app = static_cast<BrowserApp*>(data);
+    app->open_tab(app->config_.new_tab_url(), true);
 }
 
 void BrowserApp::on_bookmark_clicked(GtkButton*, gpointer data) {
@@ -4884,7 +4893,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
     app->downloads_.push_back(item);
     app->active_downloads_.push_back({item.id, download});
     app->update_downloads_button();
-    app->show_status_toast("Downloading to Downloads folder...", 3500);
+    app->show_status_toast(app->config_.download_dir.empty() ? "Downloading to the Downloads folder..." : "Downloading to " + app->config_.download_dir + "...", 3500);
 
     struct DlCtx {
         BrowserApp* app;
@@ -4898,7 +4907,7 @@ void BrowserApp::on_download_started(WebKitWebContext*, WebKitDownload* download
         reinterpret_cast<GCallback>(+[](WebKitDownload* dl, const gchar* suggested, gpointer d) -> gboolean {
             auto* c = static_cast<DlCtx*>(d);
             if (!c || !c->alive || !c->alive->load()) return 0;
-            const fs::path dest = port::unique_download_path(platform::downloads_dir(), suggested ? suggested : "");
+            const fs::path dest = port::unique_download_path(c->app->config_.download_folder(platform::downloads_dir()), suggested ? suggested : "");
             for (auto& entry : c->app->downloads_) {
                 if (entry.id == c->id) {
                     entry.filename = dest.filename().string();
@@ -5318,7 +5327,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg == "check_updates") {
         app->check_for_updates_now();
     } else if (msg == "new_tab:") {
-        app->open_tab("horeyeus://home/", true);
+        app->open_tab(app->config_.new_tab_url(), true);
     } else if (msg == "dup_tab:") {
         app->duplicate_current_tab();
     } else if (msg == "mute_tab:") {
@@ -5503,6 +5512,14 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->start_shortcut_recording(msg.substr(10));
     } else if (const port::SettingResult set = port::apply_setting(msg, app->config_, app->keymap_, app->site_rules_, UserConfig::data_root_dir());
                set.handled) {
+        if (set.layout_changed) {  // Settings -> Layout: same steps as switching a reskin
+            app->apply_theme_css();
+            app->apply_beta_layout();
+            app->update_tab_styles();
+            for (const auto& t : app->tabs_) app->update_tab_label(t.get());
+            app->sync_theme_to_webviews();
+        }
+        if (set.pages_changed) app->reload_reskin_pages(sender);
         if (!set.toast.empty()) app->show_status_toast(set.toast);  // the act route brings the page back redrawn
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
         // ==================== MORE SETTINGS, CONFIG EXPORT AND IMPORT ====================
