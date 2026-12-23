@@ -463,6 +463,7 @@ symbols =
       ] )
   , ( "tests/test_suite.cpp"
     , [ ("main", "Runs all shared tests, stops at the first failure; --emit-html <dir> writes sample pages instead.")
+      , ("use_throwaway_profile", "Points the profile path at a fresh temporary folder, so tests never touch real settings.")
       , ("bytes_hex", "Bytes as lower-case hex text, for comparing test vectors.")
       , ("cbor_int", "CBOR bytes of one integer, for comparing test vectors.")
       , ("ScriptedResponse", "Scripted answer for the fake passkey prompt: accept or cancel, PIN, PIN repeat, account index.")
