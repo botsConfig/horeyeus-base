@@ -20,6 +20,7 @@
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
+#include "chrome_layout.hpp"
 #include "page_finish.hpp"
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
@@ -950,7 +951,17 @@ struct BrowserApp::Impl {
     NSButton* bookmark_btn = nil;        // star / star.fill for the active page
     NSButton* privacy_btn = nil;         // shield + tracker count
     NSStackView* tab_strip = nil;        // pill tab strip (the NSTabView only holds the pages)
-    NSLayoutConstraint* strip_h = nil;
+    NSLayoutConstraint* strip_h = nil;   // height of a horizontal strip (nil for the side strip)
+    NSLayoutConstraint* strip_w = nil;   // width of the side strip (nil otherwise)
+    NSView* root_view = nil;             // window content view
+    NSView* pages_view = nil;            // split view holding the pages
+    NSView* find_view = nil;             // find field under the pages
+    NSView* spacer_l = nil;              // flexible space around a centred address
+    NSView* spacer_r = nil;
+    std::vector<NSLayoutConstraint*> btn_size;  // height and minimum width of every bar button (density)
+    std::vector<float> bar_prio;                // narrow-window priority per bar button (same order as bar_buttons)
+    NSArray<NSLayoutConstraint*>* place_constraints = nil;  // tab placement and toolbar order of apply_layout()
+    std::vector<NSView*> tab_pills;      // pills in tab order (the strip may also hold the + button)
     std::function<void()> refresh_tabs;  // rebuilds the tab strip (set in init_ui)
     NSTextField* cmd_field = nil;
     NSTextField* toast_label = nil;
@@ -1018,10 +1029,11 @@ struct BrowserApp::Impl {
         in_media_fs = enter;
         if (top_bar) [top_bar setHidden:(enter ? YES : NO)];
         if (tab_strip) [tab_strip setHidden:(enter ? YES : NO)];
-        if (strip_h) strip_h.constant = enter ? 0 : 44;
+        if (strip_h) strip_h.constant = enter ? 0 : metrics_now().strip_h;
+        if (strip_w) strip_w.constant = enter ? 0 : metrics_now().side_w;
         if (toast_label) [toast_label setHidden:(enter ? YES : NO)];
         if (cmd_field) [cmd_field setHidden:((enter || !config.vim_mode_enabled) ? YES : NO)];
-        if (bar_h) bar_h.constant = enter ? 0 : 46;
+        if (bar_h) bar_h.constant = enter ? 0 : metrics_now().toolbar_h;
         if (toast_h) toast_h.constant = enter ? 0 : 18;
         if (cmd_h) cmd_h.constant = (enter || !config.vim_mode_enabled) ? 0 : 26;
         BOOL isWinFs = (([window styleMask] & NSWindowStyleMaskFullScreen) != 0);
@@ -1082,7 +1094,7 @@ struct BrowserApp::Impl {
         }
         if (tab_strip) {
             tab_strip.wantsLayer = YES;
-            tab_strip.layer.backgroundColor = hy_color(p.bar).CGColor;
+            tab_strip.layer.backgroundColor = hy_color(tab_place() == chrome::Place::Left ? p.panel : p.bar).CGColor;
         }
         NSColor* fg = hy_color(p.fg);
         for (NSButton* b : bar_buttons) b.contentTintColor = fg;
@@ -1137,6 +1149,109 @@ struct BrowserApp::Impl {
 
     void apply_scale() {
         for (WKWebView* wv : tabs) wv.pageZoom = config.ui_scale * config.default_zoom;
+    }
+
+    // ==================== WINDOW LAYOUT ====================
+    // Tab placement, toolbar order, tab look and sizes from the rules all ports share (chrome_layout.hpp).
+    chrome::Place tab_place() const { return chrome::place_of(config.beta.get(beta::kTabPosition)); }
+    chrome::Metrics metrics_now() const { return chrome::metrics(config.beta.get(beta::kDensity), tab_place()); }
+    // Corner size of a tab `h` points tall for its look; a corner setting other than "round" still wins.
+    CGFloat tab_radius(const chrome::TabLook& lk, int h) const {
+        if (lk.mark == chrome::Mark::ShortLine || config.corner_style != "round")
+            return std::min(corners::native_radius(config.corner_style, h, reskin_control_radius(config)), 18);
+        if (lk.radius < 0) return h / 2.0;
+        return std::min(lk.radius, h / 2);
+    }
+
+    // Rebuilds the toolbar row and places the tab strip. Main thread only.
+    void apply_layout() {
+        NSStackView* bar = (NSStackView*)top_bar;
+        NSStackView* strip = tab_strip;
+        if (!bar || !strip || !root_view || !pages_view || !find_view || !url_field) return;
+        const chrome::Place place = tab_place();
+        const chrome::ToolbarPlan plan = chrome::toolbar_plan(config.beta.get(beta::kToolbar), config.beta.get(beta::kTabPosition),
+                                                              config.beta.get(beta::kNewTabButton));
+        const chrome::Metrics m = metrics_now();
+        // bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, new tab, extensions, settings, menu.
+        auto view_of = [&](chrome::Item it) -> NSView* {
+            using I = chrome::Item;
+            const auto& bb = bar_buttons;
+            auto at = [&](size_t i) -> NSView* { return i < bb.size() ? bb[i] : nil; };
+            switch (it) {
+                case I::Back: return at(0);       case I::Forward: return at(1);   case I::Reload: return at(2);
+                case I::Home: return at(3);       case I::Bookmark: return at(4);  case I::Privacy: return at(5);
+                case I::Downloads: return at(6);  case I::NewTab: return at(7);    case I::Extensions: return at(8);
+                case I::Settings: return at(9);   case I::Menu: return at(10);     case I::Address: return url_field;
+                case I::InlineTabs: return strip; case I::SpacerLeft: return spacer_l;
+                case I::SpacerRight: return spacer_r;
+                default: return nil;  // security badge, share, passwords and the command button live elsewhere here
+            }
+        };
+        if (place_constraints) [NSLayoutConstraint deactivateConstraints:place_constraints];
+        for (NSView* v in [bar.arrangedSubviews copy]) { [bar removeArrangedSubview:v]; [v removeFromSuperview]; }
+        if (strip.superview) [strip removeFromSuperview];
+        for (const auto& sl : plan.order) {
+            if (plan.is_hidden(sl.item)) continue;
+            if (NSView* v = view_of(sl.item)) [bar addArrangedSubview:v];
+        }
+        for (size_t i = 0; i < bar_buttons.size() && i < bar_prio.size(); ++i)
+            if (bar_buttons[i].superview == bar) [bar setVisibilityPriority:bar_prio[i] forView:bar_buttons[i]];
+        if (place != chrome::Place::Inline) [root_view addSubview:strip];
+        bar_h.constant = m.toolbar_h;
+        for (NSLayoutConstraint* c : btn_size) c.constant = m.button;
+
+        const bool vertical = place == chrome::Place::Left;
+        strip.orientation = vertical ? NSUserInterfaceLayoutOrientationVertical : NSUserInterfaceLayoutOrientationHorizontal;
+        strip.alignment = vertical ? NSLayoutAttributeWidth : NSLayoutAttributeCenterY;
+        strip.spacing = m.gap;
+        strip.edgeInsets = NSEdgeInsetsMake(vertical ? m.pad : 0, m.pad, vertical ? m.pad : 0, m.pad);
+
+        NSView* root = root_view;
+        NSView* pages = pages_view;
+        NSMutableArray<NSLayoutConstraint*>* c = [NSMutableArray array];
+        strip_h = nil;
+        strip_w = nil;
+        if (place == chrome::Place::Top) {
+            strip_h = [strip.heightAnchor constraintEqualToConstant:m.strip_h];
+            [c addObjectsFromArray:@[[strip.topAnchor constraintEqualToAnchor:root.topAnchor],
+                                     [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+                                     [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor], strip_h,
+                                     [bar.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
+                                     [pages.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+                                     [pages.bottomAnchor constraintEqualToAnchor:find_view.topAnchor]]];
+        } else if (place == chrome::Place::Bottom) {
+            strip_h = [strip.heightAnchor constraintEqualToConstant:m.strip_h];
+            [c addObjectsFromArray:@[[bar.topAnchor constraintEqualToAnchor:root.topAnchor],
+                                     [pages.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+                                     [pages.bottomAnchor constraintEqualToAnchor:strip.topAnchor],
+                                     [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+                                     [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor], strip_h,
+                                     [strip.bottomAnchor constraintEqualToAnchor:find_view.topAnchor]]];
+        } else if (vertical) {
+            strip_w = [strip.widthAnchor constraintEqualToConstant:m.side_w];
+            [c addObjectsFromArray:@[[bar.topAnchor constraintEqualToAnchor:root.topAnchor],
+                                     [strip.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
+                                     [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor], strip_w,
+                                     [strip.bottomAnchor constraintEqualToAnchor:find_view.topAnchor],
+                                     [pages.leadingAnchor constraintEqualToAnchor:strip.trailingAnchor],
+                                     [pages.bottomAnchor constraintEqualToAnchor:find_view.topAnchor]]];
+        } else {  // inline: the strip is one of the toolbar's items
+            NSLayoutConstraint* wide = [strip.widthAnchor constraintLessThanOrEqualToConstant:
+                                            chrome::inline_strip_width(tabs.size(), chrome::plus_of(config.beta.get(beta::kNewTabButton)), m)];
+            [c addObjectsFromArray:@[[bar.topAnchor constraintEqualToAnchor:root.topAnchor],
+                                     [strip.heightAnchor constraintEqualToConstant:m.button], wide,
+                                     [pages.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+                                     [pages.bottomAnchor constraintEqualToAnchor:find_view.topAnchor]]];
+        }
+        [c addObject:[pages.topAnchor constraintEqualToAnchor:bar.bottomAnchor]];
+        if (plan.centered) {
+            [c addObject:[spacer_l.widthAnchor constraintEqualToAnchor:spacer_r.widthAnchor]];
+            [c addObject:[url_field.widthAnchor constraintLessThanOrEqualToConstant:760]];
+        }
+        place_constraints = [c copy];
+        [NSLayoutConstraint activateConstraints:place_constraints];
+        apply_corner_style();
+        apply_toolbar_colors();  // also rebuilds the strip
     }
 
     // Address-bar row shape (Themes -> Corners): round buttons and a pill address field unless the user
@@ -1466,7 +1581,7 @@ struct BrowserApp::Impl {
         if (!code.empty() && config.theme_follows_reskin) config.import_shared_theme(code, true);  // keep colours the user picked
         if (id == "classic" && reskin::theme_is_reskin_theme(config)) config.set_theme_by_name("obsidian");
         config.save();
-        apply_corner_style();  // the reskin brings its own corner sizes
+        apply_layout();  // tab placement, toolbar order, sizes and corners of the reskin
         sync_theme_to_tabs();
         reload_reskin_pages();
         show_toast("RESKIN -> " + reskin::display_name(id));
@@ -2014,46 +2129,97 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 // One pill per tab: card background + 2pt accent indicator when active, a 6pt status dot for isolated
 // (info) and Tor (tor) tabs, a 44pt title hit area and a 44pt close hit area. Rebuilt on every change.
 - (NSView*)makeTabPillAt:(size_t)i active:(BOOL)active palette:(const horeyeus::ThemePalette&)p {
+    namespace ch = horeyeus::chrome;
     auto* impl = self.impl;
+    const ch::Place place = impl->tab_place();
+    const bool vertical = place == ch::Place::Left;
+    const ch::TabLook lk = ch::tab_look(impl->config.beta.get(horeyeus::beta::kTabStyle));
+    const ch::Metrics m = impl->metrics_now();
     // Same rule as Linux: Tor (tab or whole browser) shows the Tor dot, else an isolated tab shows the info dot.
     const bool tor = (i < impl->tab_tor.size() && impl->tab_tor[i]) || impl->config.tor_whole_browser;
     const bool iso = !tor && i < impl->tab_isolated.size() && impl->tab_isolated[i];
-    NSColor* fg = horeyeus::hy_color(active ? p.fg : p.muted);
+    std::string text_hex = active ? p.fg : p.muted;
+    if (active && lk.fills_accent) text_hex = p.accent_fg;
+    if (active && lk.mark == ch::Mark::Brackets) text_hex = p.accent;
+    NSColor* fg = horeyeus::hy_color(text_hex);
+    const CGFloat tall = place == ch::Place::Inline ? m.button : m.strip_h;
 
     NSView* pill = [[NSView alloc] initWithFrame:NSZeroRect];
     pill.translatesAutoresizingMaskIntoConstraints = NO;
-    [pill.heightAnchor constraintEqualToConstant:44].active = YES;
-    [pill.widthAnchor constraintLessThanOrEqualToConstant:220].active = YES;
-    NSLayoutConstraint* minW = [pill.widthAnchor constraintGreaterThanOrEqualToConstant:104];
-    minW.priority = 750;
-    minW.active = YES;
+    [pill.heightAnchor constraintEqualToConstant:tall].active = YES;
+    if (!vertical) {
+        [pill.widthAnchor constraintLessThanOrEqualToConstant:m.tab_max].active = YES;
+        NSLayoutConstraint* minW = [pill.widthAnchor constraintGreaterThanOrEqualToConstant:m.tab_min];
+        minW.priority = 750;
+        minW.active = YES;
+    }
 
-    // Visible card: 36pt tall inside the 44pt hit area.
+    // Visible card inside the hit area. Folder tabs reach the edge next to the toolbar and join it.
+    CGFloat top_in = vertical ? 2 : 4, bottom_in = top_in;
+    if (lk.mark == ch::Mark::Folder && place == ch::Place::Top) bottom_in = 0;
+    if (lk.mark == ch::Mark::Folder && place == ch::Place::Bottom) top_in = 0;
     NSView* card = [[NSView alloc] initWithFrame:NSZeroRect];
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.wantsLayer = YES;
-    card.layer.cornerRadius = std::min(horeyeus::corners::native_radius(impl->config.corner_style, 36, horeyeus::reskin_control_radius(impl->config)), 18);
-    card.layer.backgroundColor = active ? horeyeus::hy_color(p.card).CGColor : [NSColor clearColor].CGColor;
+    card.layer.cornerRadius = impl->tab_radius(lk, static_cast<int>(tall - top_in - bottom_in));
+    NSColor* clear = [NSColor clearColor];
+    NSColor* card_bg = clear;
+    switch (lk.mark) {
+        case ch::Mark::ShortLine: case ch::Mark::SideBar: if (active) card_bg = horeyeus::hy_color(p.card); break;
+        case ch::Mark::Underline: break;
+        case ch::Mark::Fill:
+            card_bg = active ? horeyeus::hy_color(p.accent) : clear;
+            card.layer.borderWidth = 1;
+            card.layer.borderColor = horeyeus::hy_color(active ? p.accent : p.border).CGColor;
+            break;
+        case ch::Mark::Folder:
+            card_bg = horeyeus::hy_color(active ? p.bar : p.bg);
+            card.layer.borderWidth = 1;
+            card.layer.borderColor = horeyeus::hy_color(p.border).CGColor;
+            if (place == ch::Place::Top) card.layer.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+            else if (place == ch::Place::Bottom) card.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+            break;
+        case ch::Mark::Brackets:
+            if (active) {
+                card_bg = horeyeus::hy_color(p.card);
+                card.layer.borderWidth = 1;
+                card.layer.borderColor = horeyeus::hy_color(p.accent).CGColor;
+            }
+            break;
+    }
+    card.layer.backgroundColor = card_bg.CGColor;
     [pill addSubview:card];
     [NSLayoutConstraint activateConstraints:@[
         [card.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor],
         [card.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor],
-        [card.topAnchor constraintEqualToAnchor:pill.topAnchor constant:4],
-        [card.bottomAnchor constraintEqualToAnchor:pill.bottomAnchor constant:-4],
+        [card.topAnchor constraintEqualToAnchor:pill.topAnchor constant:top_in],
+        [card.bottomAnchor constraintEqualToAnchor:pill.bottomAnchor constant:-bottom_in],
     ]];
-    if (active) {
+    if (active && (lk.mark == ch::Mark::ShortLine || lk.mark == ch::Mark::Underline || lk.mark == ch::Mark::SideBar)) {
         NSView* ind = [[NSView alloc] initWithFrame:NSZeroRect];
         ind.translatesAutoresizingMaskIntoConstraints = NO;
         ind.wantsLayer = YES;
-        ind.layer.cornerRadius = 1;
+        ind.layer.cornerRadius = lk.mark == ch::Mark::ShortLine ? 1 : 0;
         ind.layer.backgroundColor = horeyeus::hy_color(p.accent).CGColor;
         [pill addSubview:ind];
-        [NSLayoutConstraint activateConstraints:@[
-            [ind.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12],
-            [ind.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12],
-            [ind.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
-            [ind.heightAnchor constraintEqualToConstant:2],
-        ]];
+        const bool side = lk.mark == ch::Mark::SideBar || (lk.mark == ch::Mark::ShortLine && vertical);
+        if (side) {
+            const CGFloat inset = lk.mark == ch::Mark::SideBar ? 0 : 8;
+            [NSLayoutConstraint activateConstraints:@[
+                [ind.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+                [ind.topAnchor constraintEqualToAnchor:card.topAnchor constant:inset],
+                [ind.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-inset],
+                [ind.widthAnchor constraintEqualToConstant:(lk.mark == ch::Mark::SideBar ? 3 : 2)],
+            ]];
+        } else {
+            const CGFloat inset = lk.mark == ch::Mark::ShortLine ? 12 : 0;
+            [NSLayoutConstraint activateConstraints:@[
+                [ind.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:inset],
+                [ind.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-inset],
+                [ind.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+                [ind.heightAnchor constraintEqualToConstant:2],
+            ]];
+        }
     }
 
     NSStackView* row = [[NSStackView alloc] initWithFrame:NSZeroRect];
@@ -2088,6 +2254,12 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         const BOOL internal = [wv.URL.scheme isEqualToString:@"horeyeus"];
         title = (!internal && wv.URL.host.length) ? wv.URL.host : @"New tab";
     }
+    NSFont* font = horeyeus::hy_ui_font(13);
+    NSString* shown = title;
+    if (lk.mono_caps) {
+        font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightMedium];
+        shown = [title uppercaseString];
+    }
     NSMutableParagraphStyle* ps = [[NSMutableParagraphStyle alloc] init];
     ps.lineBreakMode = NSLineBreakByTruncatingTail;
     ps.alignment = NSTextAlignmentLeft;
@@ -2097,15 +2269,16 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     tb.alignment = NSTextAlignmentLeft;
     tb.lineBreakMode = NSLineBreakByTruncatingTail;
     tb.toolTip = title;
-    tb.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
-        NSFontAttributeName: horeyeus::hy_ui_font(13),
+    tb.attributedTitle = [[NSAttributedString alloc] initWithString:shown attributes:@{
+        NSFontAttributeName: font,
         NSForegroundColorAttributeName: fg,
         NSParagraphStyleAttributeName: ps}];
     [tb setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     [tb setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [tb.heightAnchor constraintEqualToConstant:44].active = YES;
+    [tb.heightAnchor constraintEqualToConstant:tall].active = YES;
     [row addArrangedSubview:tb];
 
+    const CGFloat close_w = std::min<CGFloat>(m.button, tall);
     NSImage* xi = horeyeus::hy_symbol(@"xmark", @"Close tab", 12);
     NSButton* cb = xi ? [NSButton buttonWithImage:xi target:self action:@selector(onCloseTab:)]
                       : [NSButton buttonWithTitle:@"\xC3\x97" target:self action:@selector(onCloseTab:)];
@@ -2115,10 +2288,32 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     cb.toolTip = @"Close tab";
     cb.contentTintColor = fg;
     cb.alphaValue = active ? 1.0 : 0.55;  // full strength on the active tab; dimmed on the others
-    [cb.widthAnchor constraintEqualToConstant:44].active = YES;
-    [cb.heightAnchor constraintEqualToConstant:44].active = YES;
+    [cb.widthAnchor constraintEqualToConstant:close_w].active = YES;
+    [cb.heightAnchor constraintEqualToConstant:close_w].active = YES;
     [row addArrangedSubview:cb];
     return pill;
+}
+
+// The + of the tab strip (before or after the tabs; none when the reskin keeps it in the toolbar).
+- (NSView*)makeStripPlusVertical:(BOOL)vertical palette:(const horeyeus::ThemePalette&)p {
+    const horeyeus::chrome::Metrics m = self.impl->metrics_now();
+    NSImage* img = horeyeus::hy_symbol(@"plus", @"New tab", 14);
+    NSButton* b = img ? [NSButton buttonWithImage:img target:self action:@selector(onNewTab:)]
+                      : [NSButton buttonWithTitle:@"+" target:self action:@selector(onNewTab:)];
+    b.bordered = NO;
+    b.toolTip = @"New tab";
+    b.contentTintColor = horeyeus::hy_color(p.muted);
+    if (vertical) {  // the side strip names the button, like Linux
+        b.title = @"New tab";
+        if (img) b.imagePosition = NSImageLeft;
+        b.alignment = NSTextAlignmentLeft;
+    } else if (img) {
+        b.imagePosition = NSImageOnly;
+        [b.widthAnchor constraintEqualToConstant:m.strip_h].active = YES;
+    }
+    b.translatesAutoresizingMaskIntoConstraints = NO;
+    [b.heightAnchor constraintEqualToConstant:std::min(m.strip_h, m.button)].active = YES;
+    return b;
 }
 
 - (void)rebuildTabStrip {
@@ -2134,8 +2329,16 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (old.count) dispatch_async(dispatch_get_main_queue(), ^{ (void)old.count; });
     const horeyeus::ThemePalette p = impl->config.palette();
     const size_t active = impl->active_index();
-    for (size_t i = 0; i < impl->tabs.size(); ++i)
-        [strip addArrangedSubview:[self makeTabPillAt:i active:(i == active) palette:p]];
+    const bool vertical = impl->tab_place() == horeyeus::chrome::Place::Left;
+    const horeyeus::chrome::PlusAt plus = horeyeus::chrome::plus_of(impl->config.beta.get(horeyeus::beta::kNewTabButton));
+    impl->tab_pills.clear();
+    if (plus == horeyeus::chrome::PlusAt::Start) [strip addArrangedSubview:[self makeStripPlusVertical:vertical palette:p]];
+    for (size_t i = 0; i < impl->tabs.size(); ++i) {
+        NSView* pill = [self makeTabPillAt:i active:(i == active) palette:p];
+        impl->tab_pills.push_back(pill);
+        [strip addArrangedSubview:pill];
+    }
+    if (plus == horeyeus::chrome::PlusAt::End) [strip addArrangedSubview:[self makeStripPlusVertical:vertical palette:p]];
 }
 
 - (void)selectTabAtIndex:(NSInteger)idx {
@@ -2158,9 +2361,14 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     sizes.clear();
     NSStackView* strip = self.impl->tab_strip;
     [strip layoutSubtreeIfNeeded];
-    for (NSView* v in strip.arrangedSubviews) {
-        starts.push_back(static_cast<int>(std::lround(NSMinX(v.frame))));
-        sizes.push_back(static_cast<int>(std::lround(NSWidth(v.frame))));
+    // Positions along the strip's axis, growing in tab order (a side strip lists tabs top down).
+    const bool vertical = self.impl->tab_place() == horeyeus::chrome::Place::Left;
+    const CGFloat h = NSHeight(strip.bounds);
+    for (NSView* v : self.impl->tab_pills) {
+        const NSRect f = v.frame;
+        const CGFloat start = !vertical ? NSMinX(f) : (strip.isFlipped ? NSMinY(f) : h - NSMaxY(f));
+        starts.push_back(static_cast<int>(std::lround(start)));
+        sizes.push_back(static_cast<int>(std::lround(vertical ? NSHeight(f) : NSWidth(f))));
     }
 }
 
@@ -2206,8 +2414,14 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     std::vector<int> starts, sizes;
     [self tabSlotsStarts:starts sizes:sizes];
     const NSPoint start = down.locationInWindow;
-    const double press_x = [strip convertPoint:start fromView:nil].x;
-    const double grab = static_cast<size_t>(tag) < starts.size() ? press_x - starts[static_cast<size_t>(tag)] : 0.0;
+    const bool vertical = impl->tab_place() == horeyeus::chrome::Place::Left;
+    // Pointer position along the strip's axis, in the same direction as the slots.
+    auto along = [&](NSPoint sp) -> double {
+        if (!vertical) return sp.x;
+        return strip.isFlipped ? sp.y : NSHeight(strip.bounds) - sp.y;
+    };
+    const double press_at = along([strip convertPoint:start fromView:nil]);
+    const double grab = static_cast<size_t>(tag) < starts.size() ? press_at - starts[static_cast<size_t>(tag)] : 0.0;
     BOOL dragging = NO;
     for (;;) {
         NSEvent* ev = [win nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)];
@@ -2223,7 +2437,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         const NSPoint s = [strip convertPoint:w fromView:nil];
         NSView* content = win.contentView;
         const NSPoint c = [content convertPoint:w fromView:nil];
-        const bool out = horeyeus::tabdrag::pulled_out(s.y, static_cast<int>(NSHeight(strip.bounds))) ||
+        const bool out = horeyeus::tabdrag::pulled_out(vertical ? s.x : s.y,
+                                                       static_cast<int>(vertical ? NSWidth(strip.bounds) : NSHeight(strip.bounds))) ||
                          horeyeus::tabdrag::outside_window(c.x, c.y, static_cast<int>(NSWidth(content.bounds)),
                                                            static_cast<int>(NSHeight(content.bounds)));
         if (out) {
@@ -2232,7 +2447,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         }
         [self tabSlotsStarts:starts sizes:sizes];
         if (idx >= starts.size()) continue;
-        const double visual = horeyeus::tabdrag::clamp_start(s.x - grab, starts.front(), starts.back() + sizes.back(), sizes[idx]);
+        const double visual = horeyeus::tabdrag::clamp_start(along(s) - grab, starts.front(), starts.back() + sizes.back(), sizes[idx]);
         const size_t target = horeyeus::tabdrag::target_index_visual(starts, sizes, idx, visual);
         if (target != idx) [self moveTabFrom:idx to:target];
     }
@@ -2298,7 +2513,9 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (!data || !strip) return NO;
     const auto payload = horeyeus::tabdrag::decode_payload(static_cast<const char*>(data.bytes), static_cast<size_t>(data.length));
     if (!payload) return NO;
-    const double along = [strip convertPoint:[info draggingLocation] fromView:nil].x;
+    const NSPoint dp = [strip convertPoint:[info draggingLocation] fromView:nil];
+    const bool vertical = self.impl->tab_place() == horeyeus::chrome::Place::Left;
+    const double along = !vertical ? dp.x : (strip.isFlipped ? dp.y : NSHeight(strip.bounds) - dp.y);
     std::vector<int> starts, sizes;
     [self tabSlotsStarts:starts sizes:sizes];
     if ([info draggingSource] == self) {
@@ -2784,7 +3001,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         // Buttons a narrow window detached from the bar stay one click away here.
         NSStackView* bar = (NSStackView*)impl->top_bar;
         const auto& bb = impl->bar_buttons;
-        auto gone = [&](size_t i) { return i < bb.size() && [bar.detachedViews containsObject:bb[i]]; };
+        auto gone = [&](size_t i) { return i < bb.size() && (bb[i].superview == nil || [bar.detachedViews containsObject:bb[i]]); };
         if (gone(1)) addItem(@"Forward", @"arrow.right", @selector(onFwd:), -1);
         if (gone(3)) addItem(@"Home", @"house", @selector(onHome:), -1);
     }
@@ -3567,8 +3784,12 @@ void BrowserApp::init_ui(const std::string& initial_url) {
             if (img) b.imagePosition = NSImageOnly;
             b.font = [NSFont systemFontOfSize:19];  // text fallback only
             b.toolTip = desc;
-            [b.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
-            [b.heightAnchor constraintEqualToConstant:44].active = YES;
+            NSLayoutConstraint* bw = [b.widthAnchor constraintGreaterThanOrEqualToConstant:44];
+            NSLayoutConstraint* bh = [b.heightAnchor constraintEqualToConstant:44];
+            bw.active = YES;
+            bh.active = YES;
+            impl_->btn_size.push_back(bw);
+            impl_->btn_size.push_back(bh);
             [bar addArrangedSubview:b];
             impl_->bar_buttons.push_back(b);
             return b;
@@ -3610,6 +3831,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
             auto& bb = impl_->bar_buttons;
             const float prio[] = {NSStackViewVisibilityPriorityMustHold, 500, NSStackViewVisibilityPriorityMustHold, 300,
                                   400, 350, 450, 250, 200, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
+            impl_->bar_prio.assign(prio, prio + sizeof(prio) / sizeof(prio[0]));
             for (size_t i = 0; i < bb.size() && i < sizeof(prio) / sizeof(prio[0]); ++i)
                 [bar setVisibilityPriority:prio[i] forView:bb[i]];
             [urlField setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
@@ -3651,7 +3873,6 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         strip.translatesAutoresizingMaskIntoConstraints = NO;
         [strip setClippingResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         impl_->tab_strip = strip;
-        impl_->strip_h = [strip.heightAnchor constraintEqualToConstant:44];
         NSTextField* toast = [NSTextField labelWithString:@"Prowseir // 100% Free Native Browser (All Privacy Controls Opt-In)"];
         toast.translatesAutoresizingMaskIntoConstraints = NO;
         impl_->toast_label = toast;
@@ -3665,20 +3886,23 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->bar_h = [bar.heightAnchor constraintEqualToConstant:46];
         impl_->toast_h = [toast.heightAnchor constraintEqualToConstant:18];
         impl_->cmd_h = [cmd.heightAnchor constraintEqualToConstant:(impl_->config.vim_mode_enabled ? 26 : 0)];
+        NSView* spl = [[NSView alloc] initWithFrame:NSZeroRect];
+        NSView* spr = [[NSView alloc] initWithFrame:NSZeroRect];
+        for (NSView* sp in @[spl, spr]) {
+            sp.translatesAutoresizingMaskIntoConstraints = NO;
+            [sp setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+        }
+        impl_->spacer_l = spl;
+        impl_->spacer_r = spr;
+        impl_->root_view = root;
+        impl_->pages_view = pages;
+        impl_->find_view = find;
         [root addSubview:bar]; [root addSubview:strip]; [root addSubview:pages]; [root addSubview:find]; [root addSubview:toast]; [root addSubview:cmd];
         [NSLayoutConstraint activateConstraints:@[
-            [bar.topAnchor constraintEqualToAnchor:root.topAnchor],
             [bar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [bar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             impl_->bar_h,
-            [strip.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
-            [strip.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
-            [strip.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
-            impl_->strip_h,
-            [pages.topAnchor constraintEqualToAnchor:strip.bottomAnchor],
-            [pages.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
             [pages.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
-            [pages.bottomAnchor constraintEqualToAnchor:find.topAnchor],
             [find.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:6],
             [find.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-6],
             [find.bottomAnchor constraintEqualToAnchor:toast.topAnchor],
@@ -3703,7 +3927,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
         // First run (fresh install, or first launch after updating from a build without reskins).
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
-        impl_->apply_toolbar_colors();  // palette tint + tab strip (needs the first tab)
+        impl_->apply_layout();          // tab placement and toolbar order; also palette tint + tab strip (needs the first tab)
         impl_->update_toolbar_state();
         [ctrl buildMainMenu];
         ctrl.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskFlagsChanged)
