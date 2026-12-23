@@ -32,6 +32,7 @@
 #include <windowsx.h>
 #include <objbase.h>
 #include <shlwapi.h>
+#include <wincodec.h>
 #include <wrl.h>
 #include <shellapi.h>
 #include "WebView2.h"
@@ -57,10 +58,15 @@
 #include "web_suggest.hpp"
 #include "tab_colors.hpp"
 #include "tab_drag.hpp"
+#include "command_palette.hpp"
+#include "ai_panel.hpp"
+#include "favicon_cache.hpp"
+#include "favicon_fetch.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cwctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -69,7 +75,9 @@
 #include <sstream>
 #include <string>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -79,6 +87,7 @@
   #pragma comment(lib, "ole32.lib")
   #pragma comment(lib, "shlwapi.lib")
   #pragma comment(lib, "advapi32.lib")
+  #pragma comment(lib, "windowscodecs.lib")
 #endif
 
 namespace fs = std::filesystem;
@@ -114,6 +123,7 @@ constexpr int kIdCmdBtn = 1021;
 constexpr int kIdTabBar = 1022;
 constexpr int kIdAiBtn = 1090;         // Prowseir AI button on the homebar
 constexpr int kIdExt = 1023;            // puzzle-piece button: installed extensions with on/off rows
+constexpr int kIdBmBar = 1025;         // bookmarks bar row under the toolbar (Settings -> Browsing, Ctrl+Shift+B)
 constexpr int kIdNewTabBtn = 1024;     // + in the toolbar (reskins that put the new-tab button there)
 constexpr int kIdMenuNewTab = 2001;
 constexpr int kIdMenuDl = 2002;
@@ -156,6 +166,14 @@ constexpr int kIdMenuMarket = 2038;
 constexpr int kIdMenuForum = 2039;
 constexpr int kIdMenuUpdates = 2040;
 constexpr int kIdMenuAi = 2041;           // Prowseir AI
+constexpr int kIdMenuSaveReading = 2042;  // Save to reading list
+constexpr int kIdMenuReading = 2043;      // Reading list (Library)
+constexpr int kIdMenuQuickFind = 2044;    // Quick find (command palette)
+constexpr int kIdMenuScreenshot = 2045;   // Screenshot of the whole page
+constexpr int kIdMenuPinTab = 2046;       // Pin tab / Unpin tab
+constexpr int kIdPaletteEdit = 1026;      // edit of the command palette
+constexpr int kIdCtxBase = 2400;          // + index into Impl::ctx_actions (tab, bookmark and overflow menus)
+constexpr int kIdCtxMax = 2499;
 constexpr int kIdMenuChooseReskins = 2099;
 constexpr int kIdExtToggleBase = 2300;   // + row in Impl::ext_menu_ids (Extensions popup)
 constexpr int kIdExtToggleMax = 2399;
@@ -164,6 +182,7 @@ constexpr int kIdMenuReskinBase = 2100;  // + index into beta::presets()
 constexpr UINT kMsgToast = WM_APP + 11;
 constexpr UINT kMsgRunFn = WM_APP + 19;  // LPARAM: std::function<void()>* (heap, owned by the receiver); AI bridge callbacks
 constexpr UINT_PTR kEngineTimer = 1;
+constexpr UINT_PTR kIconFetchTimer = 2;  // a few seconds after start: fetch the icons bookmarks still lack
 constexpr UINT_PTR kTabAnimTimer = 2;      // on the tab bar: new-tab grow + fade (kTabAnimMs)
 constexpr UINT_PTR kSuggestAnimTimer = 3;  // on the suggestion popup: open fade (kSuggestAnimMs)
 constexpr UINT_PTR kTabSlideTimer = 4;     // on the tab bar: rearranging slides, drag edge scroll, Escape during a drag
@@ -194,6 +213,161 @@ static HICON icon_from_png(IStream* s, int size) {
     while (data.size() < 1024 * 1024 && SUCCEEDED(s->Read(buf, sizeof buf, &got)) && got > 0) data.insert(data.end(), buf, buf + got);
     if (data.size() < 8) return nullptr;
     return CreateIconFromResourceEx(data.data(), static_cast<DWORD>(data.size()), TRUE, 0x00030000, size, size, LR_DEFAULTCOLOR);
+}
+
+// Whole content of a stream (from the start), at most `cap` bytes.
+static std::string stream_bytes(IStream* s, size_t cap) {
+    std::string out;
+    if (!s) return out;
+    LARGE_INTEGER zero{};
+    s->Seek(zero, STREAM_SEEK_SET, nullptr);
+    char buf[4096];
+    ULONG got = 0;
+    while (out.size() < cap && SUCCEEDED(s->Read(buf, sizeof buf, &got)) && got > 0) out.append(buf, got);
+    return out;
+}
+
+// ----- Windows Imaging Component helpers: bookmark icons and the screenshot clipboard copy -----
+static ComPtr<IWICImagingFactory> wic_factory() {
+    ComPtr<IWICImagingFactory> f;
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory),
+                     reinterpret_cast<void**>(f.GetAddressOf()));
+    return f;
+}
+
+// Any image the engine or a site gave (PNG, ICO, GIF, JPEG, ...): the largest frame is scaled down to at most 128 px
+// and written as a PNG file. False when it cannot be decoded.
+static bool icon_bytes_to_png(const std::string& bytes, const std::wstring& out_path) {
+    if (bytes.size() < 8 || bytes.size() > 4 * 1024 * 1024) return false;
+    ComPtr<IWICImagingFactory> f = wic_factory();
+    if (!f) return false;
+    ComPtr<IWICStream> in;
+    if (FAILED(f->CreateStream(&in)) || !in) return false;
+    if (FAILED(in->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<char*>(bytes.data())), static_cast<DWORD>(bytes.size())))) return false;
+    ComPtr<IWICBitmapDecoder> dec;
+    if (FAILED(f->CreateDecoderFromStream(in.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec)) || !dec) return false;
+    UINT count = 0;
+    if (FAILED(dec->GetFrameCount(&count)) || count == 0) return false;
+    ComPtr<IWICBitmapFrameDecode> best;
+    UINT best_w = 0, best_h = 0;
+    for (UINT i = 0; i < count && i < 16; ++i) {
+        ComPtr<IWICBitmapFrameDecode> fr;
+        UINT w = 0, h = 0;
+        if (FAILED(dec->GetFrame(i, &fr)) || !fr || FAILED(fr->GetSize(&w, &h))) continue;
+        if (w > 2048 || h > 2048) continue;
+        if (!best || w * h > best_w * best_h) { best = fr; best_w = w; best_h = h; }
+    }
+    if (!best || best_w == 0 || best_h == 0) return false;
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(f->CreateFormatConverter(&conv)) || !conv) return false;
+    if (FAILED(conv->Initialize(best.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return false;
+    ComPtr<IWICBitmapSource> src = conv;
+    UINT w = best_w, h = best_h;
+    if (w > 128 || h > 128) {
+        const double k = 128.0 / static_cast<double>(std::max(w, h));
+        w = std::max<UINT>(1, static_cast<UINT>(w * k));
+        h = std::max<UINT>(1, static_cast<UINT>(h * k));
+        ComPtr<IWICBitmapScaler> sc;
+        if (FAILED(f->CreateBitmapScaler(&sc)) || !sc) return false;
+        if (FAILED(sc->Initialize(conv.Get(), w, h, WICBitmapInterpolationModeFant))) return false;
+        src = sc;
+    }
+    ComPtr<IWICStream> out;
+    if (FAILED(f->CreateStream(&out)) || !out || FAILED(out->InitializeFromFilename(out_path.c_str(), GENERIC_WRITE))) return false;
+    ComPtr<IWICBitmapEncoder> enc;
+    if (FAILED(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) || !enc) return false;
+    if (FAILED(enc->Initialize(out.Get(), WICBitmapEncoderNoCache))) return false;
+    ComPtr<IWICBitmapFrameEncode> fe;
+    ComPtr<IPropertyBag2> props;
+    if (FAILED(enc->CreateNewFrame(&fe, &props)) || !fe || FAILED(fe->Initialize(props.Get()))) return false;
+    WICPixelFormatGUID pf = GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(fe->SetSize(w, h)) || FAILED(fe->SetPixelFormat(&pf))) return false;
+    if (FAILED(fe->WriteSource(src.Get(), nullptr)) || FAILED(fe->Commit()) || FAILED(enc->Commit())) return false;
+    return true;
+}
+
+// A square HICON of `size` px from image bytes (PNG of the icon cache): decoded and scaled with WIC.
+static HICON icon_from_image_bytes(const std::string& bytes, int size) {
+    if (bytes.size() < 8 || bytes.size() > 4 * 1024 * 1024 || size < 8 || size > 256) return nullptr;
+    ComPtr<IWICImagingFactory> f = wic_factory();
+    if (!f) return nullptr;
+    ComPtr<IWICStream> in;
+    if (FAILED(f->CreateStream(&in)) || !in) return nullptr;
+    if (FAILED(in->InitializeFromMemory(reinterpret_cast<BYTE*>(const_cast<char*>(bytes.data())), static_cast<DWORD>(bytes.size())))) return nullptr;
+    ComPtr<IWICBitmapDecoder> dec;
+    ComPtr<IWICBitmapFrameDecode> fr;
+    if (FAILED(f->CreateDecoderFromStream(in.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &dec)) || !dec || FAILED(dec->GetFrame(0, &fr)) || !fr) return nullptr;
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(f->CreateFormatConverter(&conv)) || !conv) return nullptr;
+    if (FAILED(conv->Initialize(fr.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return nullptr;
+    ComPtr<IWICBitmapScaler> sc;
+    if (FAILED(f->CreateBitmapScaler(&sc)) || !sc) return nullptr;
+    if (FAILED(sc->Initialize(conv.Get(), static_cast<UINT>(size), static_cast<UINT>(size), WICBitmapInterpolationModeFant))) return nullptr;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;  // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP color = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!color || !bits) { if (color) DeleteObject(color); return nullptr; }
+    HICON icon = nullptr;
+    if (SUCCEEDED(sc->CopyPixels(nullptr, static_cast<UINT>(size) * 4, static_cast<UINT>(size) * static_cast<UINT>(size) * 4, static_cast<BYTE*>(bits)))) {
+        HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
+        ICONINFO ii{};
+        ii.fIcon = TRUE;
+        ii.hbmMask = mask;
+        ii.hbmColor = color;
+        icon = CreateIconIndirect(&ii);
+        if (mask) DeleteObject(mask);
+    }
+    DeleteObject(color);
+    return icon;
+}
+
+// Puts a PNG file on the clipboard as a bitmap (CF_DIB). Pictures taller than 8000 px are left out: the clipboard copy
+// would need hundreds of MB. Failures are silent: the file in the downloads folder is the result.
+static void copy_png_file_to_clipboard(HWND owner, const std::wstring& path) {
+    ComPtr<IWICImagingFactory> f = wic_factory();
+    if (!f) return;
+    ComPtr<IWICBitmapDecoder> dec;
+    if (FAILED(f->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) || !dec) return;
+    ComPtr<IWICBitmapFrameDecode> fr;
+    UINT w = 0, h = 0;
+    if (FAILED(dec->GetFrame(0, &fr)) || !fr || FAILED(fr->GetSize(&w, &h))) return;
+    if (w == 0 || h == 0 || h > 8000 || w > 8000 || static_cast<unsigned long long>(w) * h * 4 > 128ull * 1024 * 1024) return;
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(f->CreateFormatConverter(&conv)) || !conv) return;
+    if (FAILED(conv->Initialize(fr.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return;
+    const UINT stride = w * 4;
+    const size_t image = static_cast<size_t>(stride) * h;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + image);
+    if (!mem) return;
+    BYTE* p = static_cast<BYTE*>(GlobalLock(mem));
+    if (!p) { GlobalFree(mem); return; }
+    BITMAPINFOHEADER bi{};
+    bi.biSize = sizeof(bi);
+    bi.biWidth = static_cast<LONG>(w);
+    bi.biHeight = static_cast<LONG>(h);  // positive: rows run bottom to top
+    bi.biPlanes = 1;
+    bi.biBitCount = 32;
+    bi.biCompression = BI_RGB;
+    bi.biSizeImage = static_cast<DWORD>(image);
+    memcpy(p, &bi, sizeof(bi));
+    bool ok = true;
+    for (UINT y = 0; y < h && ok; ++y) {
+        WICRect r{0, static_cast<INT>(y), static_cast<INT>(w), 1};
+        BYTE* row = p + sizeof(bi) + static_cast<size_t>(h - 1 - y) * stride;
+        ok = SUCCEEDED(conv->CopyPixels(&r, stride, stride, row));
+        for (UINT x = 3; ok && x < stride; x += 4) row[x] = 0xFF;  // a page picture is opaque; clipboard readers differ on alpha
+    }
+    GlobalUnlock(mem);
+    if (!ok || !OpenClipboard(owner)) { GlobalFree(mem); return; }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_DIB, mem)) GlobalFree(mem);
+    CloseClipboard();
 }
 constexpr UINT kEngineTimeoutMs = 20000;
 constexpr UINT kMsgAction = WM_APP + 16;    // WPARAM: index into keybinds::actions() (runs outside the page's own handler)
@@ -243,6 +417,7 @@ struct WinTab {
     ComPtr<ICoreWebView2Deferral> opener_deferral;
     HICON favicon = nullptr;     // website icon (ICoreWebView2_15); not drawn on built-in pages
     bool audible = false;        // the page is playing sound: the tab shows a speaker button
+    bool pinned = false;         // pinned group at the start of the strip: icon only, no close button (chrome_layout.hpp)
     double slide_from = 0;       // rearranging: offset along the strip that eases back to 0 (tab_drag.hpp)
     ULONGLONG slide_start = 0;
     WinTab() = default;
@@ -454,6 +629,7 @@ struct BrowserApp::Impl {
     ExtensionsManager extensions;
     AccountSession account;
     std::vector<DownloadItemInfo> downloads;
+    ReadingList reading;  // "read later" list (horeyeus://reading/), stored next to bookmarks.tsv
 
     HWND hwnd = nullptr;
     HWND tabbar = nullptr;
@@ -471,15 +647,23 @@ struct BrowserApp::Impl {
     HFONT tab_font = nullptr; HFONT tab_font_active = nullptr;
     HFONT menu_font = nullptr; HFONT menu_key_font = nullptr; HFONT menu_head_font = nullptr;
     int url_text_h = 20;
-    // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
-    // Same tiers as Linux, in unscaled pixels of the window's client width.
+    // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu). The tier comes from
+    // the width the bar really needs (layout()), as on Linux. A button's rank is the tier from which it is hidden
+    // (0 = never): share and the security badge first, then forward / downloads / command / AI, then home / bookmark /
+    // privacy / extensions.
     int homebar_fit_tier = 0;
+    static int homebar_fit_rank(int id) {
+        if (id == kIdShare || id == kIdSec) return 1;
+        if (id == kIdFwd || id == kIdDl || id == kIdCmdBtn || id == kIdAiBtn) return 2;
+        if (id == kIdHome || id == kIdBookmark || id == kIdPrivacy || id == kIdExt) return 3;
+        return 0;
+    }
     std::vector<int> homebar_fit_hidden() const {
         std::vector<int> out;
-        if (homebar_fit_tier >= 1) out.insert(out.end(), {kIdShare, kIdSec});
-        if (homebar_fit_tier >= 2) out.insert(out.end(), {kIdFwd, kIdDl, kIdCmdBtn, kIdExt});
-        if (homebar_fit_tier >= 3) out.push_back(kIdAiBtn);
-        if (homebar_fit_tier >= 3) out.insert(out.end(), {kIdHome, kIdBookmark, kIdPrivacy});
+        for (int id : {kIdShare, kIdSec, kIdFwd, kIdDl, kIdCmdBtn, kIdAiBtn, kIdHome, kIdBookmark, kIdPrivacy, kIdExt}) {
+            const int rank = homebar_fit_rank(id);
+            if (rank > 0 && rank <= homebar_fit_tier) out.push_back(id);
+        }
         return out;
     }
     // Window layout from the rules all ports share (chrome_layout.hpp): tab placement, toolbar order, tab look and
@@ -578,6 +762,7 @@ struct BrowserApp::Impl {
         extensions.init(config.extensions_dir());
         keymap.load(UserConfig::data_root_dir());
         site_rules.load(UserConfig::data_root_dir());
+        reading.init(bookmarks.storage_dir());
         init_ai();
     }
 
@@ -1038,10 +1223,21 @@ struct BrowserApp::Impl {
             if (sel) fill_rc(dc, r, col.card);
             RECT tr{r.left + px(10), r.top, r.right - px(8), r.bottom};
             const Suggestion& it = suggest_items[i];
-            // Searches (past and recommended) get a magnifier mark and the muted colour, bookmarks a star.
+            // Searches (past and recommended) get a magnifier mark and the muted colour, bookmarks a star (or the
+            // site's cached icon). Visited pages show their full link; a titled bookmark its title and then the link.
             const bool search = it.kind == SuggestKind::Past || it.kind == SuggestKind::Recommended;
-            const std::wstring label = search ? L"\x2315  " + to_wide(it.label)
-                                       : it.kind == SuggestKind::Bookmark ? L"\x2605  " + to_wide(it.label) : to_wide(it.label);
+            std::string text = it.label;
+            if (it.kind == SuggestKind::Page && is_history_web_url(it.value)) text = it.value;
+            else if (it.kind == SuggestKind::Bookmark && is_history_web_url(it.value) && it.label != it.value)
+                text = it.label + "  \xE2\x80\x94  " + it.value;
+            HICON bicon = it.kind == SuggestKind::Bookmark ? bm_icon(it.value) : nullptr;
+            std::wstring label = search ? L"\x2315  " + to_wide(text)
+                                 : (it.kind == SuggestKind::Bookmark && !bicon) ? L"\x2605  " + to_wide(text) : to_wide(text);
+            if (bicon) {
+                const int is = px(16);
+                DrawIconEx(dc, tr.left, (r.top + r.bottom) / 2 - is / 2, bicon, is, is, 0, nullptr, DI_NORMAL);
+                tr.left += is + px(8);
+            }
             draw_text_rc(dc, label, tr, sel ? col.accent : (search ? col.muted : col.fg), menu_font,
                          DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         }
@@ -1168,6 +1364,7 @@ struct BrowserApp::Impl {
         add(L"Tab switcher", false, kIdMenuSwitcher, L"\xE7C4", keys("tab_switcher"));
         add(L"Split screen", split != nullptr, kIdMenuSplit, L"\xE745", keys("split"));
         add(L"Mute tab", is_muted(cur), kIdMenuMute, L"\xE74F", keys("mute"));
+        add(L"Pin tab", cur && cur->pinned, kIdMenuPinTab, L"\xE718", keys("pin_tab"));
         add(L"Close tab", false, kIdMenuCloseTab, L"\xE711", keys("close_tab"));
 
         group(L"Page", 0);
@@ -1183,20 +1380,24 @@ struct BrowserApp::Impl {
         const bool saved = !host.empty() && privacy.is_site_saved(host);
         add(host.empty() ? std::wstring(L"Save site data (open a site first)") : L"Always save data for " + to_wide(host),
             saved, kIdMenuSaveSite, L"\xE72E");
+        add(L"Save to reading list", false, kIdMenuSaveReading, L"\xE8F1", keys("read_later"));
         add(L"Reader mode", cur && cur->reader, kIdMenuReader, L"\xE736");
         add(L"Find in page", false, kIdMenuFind, L"\xE721", keys("find"));
+        add(L"Quick find", false, kIdMenuQuickFind, L"\xE721", keys("palette"));
         add(L"Zoom in", false, kIdMenuZoomIn, L"\xE8A3");
         add(L"Zoom out", false, kIdMenuZoomOut);
         add(L"Reset zoom", false, kIdMenuZoomReset);
-        add(L"Print or save as PDF", false, kIdMenuPrint, L"\xE749");
+        add(L"Print or save as PDF", false, kIdMenuPrint, L"\xE749", keys("print"));
+        add(L"Screenshot\x2026", false, kIdMenuScreenshot, L"\xE722", keys("screenshot_full"));
         add(L"Share page\x2026", false, kIdShare, L"\xE72D");
 
         group(L"Library", 0);
         add(L"Bookmarks", false, kIdMenuBm, L"\xE734");
+        add(L"Reading list", false, kIdMenuReading, L"\xE8F1");
         add(L"History", false, kIdMenuHistory, L"\xE81C");
         add(L"Downloads", false, kIdMenuDl, L"\xE896");
         add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
-        add(L"Prowseir AI", false, kIdMenuAi, L"\xE8BD");
+        add(L"Prowseir AI", false, kIdMenuAi, L"\xE8BD", keys("ai_panel"));
         add(L"Extensions", false, kIdMenuExts, L"\xE80A");
         add(L"Market", false, kIdMenuMarket, L"\xE719");
         add(L"Forum", false, kIdMenuForum, L"\xE8F2");
@@ -1258,19 +1459,29 @@ struct BrowserApp::Impl {
         total_h = std::max(y[0], y[1]) + menu_pad();
     }
 
-    void show_menu(bool ext = false) {
+    // `at`: a context menu whose rows were built by ctx_begin()/ctx_add() is shown at that screen point (one column).
+    void show_menu(bool ext = false, const POINT* at = nullptr) {
         if (!menu_wnd || !hwnd) return;
-        menu_is_ext = ext;
-        if (ext) build_ext_menu(); else build_menu();
+        menu_is_ext = ext || at != nullptr;
+        if (at) {}
+        else if (ext) build_ext_menu();
+        else build_menu();
         std::vector<RECT> rr;
         int h = 0;
         menu_layout(rr, h);
         const int w = menu_pad() * 2 + menu_col_w() * menu_cols() + menu_gap() * (menu_cols() - 1);
         RECT br{};
-        HWND anchor = GetDlgItem(hwnd, ext ? kIdExt : kIdMenu);
-        if (!anchor || !IsWindowVisible(anchor)) anchor = GetDlgItem(hwnd, kIdMenu);
-        GetWindowRect(anchor, &br);
-        int x = br.right - w, y = br.bottom + px(4);
+        int x = 0, y = 0;
+        if (at) {
+            x = at->x;
+            y = at->y;
+        } else {
+            HWND anchor = GetDlgItem(hwnd, ext ? kIdExt : kIdMenu);
+            if (!anchor || !IsWindowVisible(anchor)) anchor = GetDlgItem(hwnd, kIdMenu);
+            GetWindowRect(anchor, &br);
+            x = br.right - w;
+            y = br.bottom + px(4);
+        }
         MONITORINFO mi{sizeof(mi)};
         if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
             x = std::clamp<int>(x, mi.rcWork.left, std::max<int>(mi.rcWork.left, mi.rcWork.right - w));
@@ -1356,6 +1567,7 @@ struct BrowserApp::Impl {
             }
             if (!t->goudp_view) t->webview->ExecuteScript(js.c_str(), nullptr);
         }
+        refresh_ai_panel_if_stale();
     }
 
     void set_fullscreen(bool enable, bool from_auto_media = false) {
@@ -1433,6 +1645,7 @@ struct BrowserApp::Impl {
                        kIdCmdBtn, kIdExt, kIdAiBtn, kIdTheme, kIdMenu, kIdToast, kIdNewTabBtn}) {
             if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, show_chrome);
         }
+        if (bmbar && is_fullscreen) ShowWindow(bmbar, SW_HIDE);
         int show_cmd = (!is_fullscreen && config.vim_mode_enabled) ? SW_SHOW : SW_HIDE;
         ShowWindow(cmd_edit, show_cmd);
         ShowWindow(GetDlgItem(hwnd, kIdRunCmd), show_cmd);
@@ -1441,19 +1654,6 @@ struct BrowserApp::Impl {
             place_pages(wrc);
             return;
         }
-        {
-            const int unscaled = w * 100 / std::max(1, px(100));
-            homebar_fit_tier = unscaled >= 1000 ? 0 : unscaled >= 820 ? 1 : unscaled >= 660 ? 2 : 3;
-        }
-        const std::vector<int> fit_hidden = homebar_fit_hidden();
-        // Share lives in the menu only; Downloads shows once a download exists.
-        auto fit_off = [&](int id) {
-            return id == kIdShare || (id == kIdDl && downloads.empty()) ||
-                   std::find(fit_hidden.begin(), fit_hidden.end(), id) != fit_hidden.end();
-        };
-        for (int id : fit_hidden) if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, SW_HIDE);
-        if (HWND c = GetDlgItem(hwnd, kIdShare)) ShowWindow(c, SW_HIDE);
-        if (downloads.empty()) if (HWND c = GetDlgItem(hwnd, kIdDl)) ShowWindow(c, SW_HIDE);
         const chrome::Metrics m = sm();
         const chrome::Place place = tab_place();
         const chrome::ToolbarPlan plan = chrome::toolbar_plan(config.beta.get(beta::kToolbar), config.beta.get(beta::kTabPosition),
@@ -1462,7 +1662,8 @@ struct BrowserApp::Impl {
         const int bot_h = config.vim_mode_enabled ? 52 : 24;
         const int cap_h = cap_row_h();  // caption row with the window buttons: everything starts below it
         tool_y = cap_h + (place == chrome::Place::Top ? strip_h : 0);
-        const int pages_top = tool_y + home_h;
+        const int bm_h = bmbar_height();  // the bookmarks bar sits right under the toolbar row
+        const int pages_top = tool_y + home_h + bm_h;
         const int pages_bottom = std::max(pages_top + 100, h - bot_h - (place == chrome::Place::Bottom ? strip_h : 0));
         const int pages_left = place == chrome::Place::Left ? m.side_w : 0;
         const int by = tool_y + (home_h - btn_h) / 2;
@@ -1490,6 +1691,43 @@ struct BrowserApp::Impl {
         auto width_of = [&](int id) { return id == kIdSec ? px(92) : id == kIdPrivacy ? px(64) : btn_h; };
         plan_hidden_ids.clear();
         for (chrome::Item it : plan.hidden) if (int id = id_of(it)) plan_hidden_ids.push_back(id);
+        const int pad = px(6);
+        // Fit by measured width: the bar needs the address bar's smallest width, tabs in the toolbar their smallest
+        // share, every button its width and a gap. The lowest tier whose buttons all fit is used; a tier just left needs
+        // a little room to spare so a width right on an edge does not flicker.
+        {
+            auto base_off = [&](int id) {  // off for another reason: share lives in the menu only, downloads show once one exists
+                return id == kIdShare || (id == kIdDl && downloads.empty()) || (id == kIdCmdBtn && !config.vim_mode_enabled) ||
+                       std::find(plan_hidden_ids.begin(), plan_hidden_ids.end(), id) != plan_hidden_ids.end();
+            };
+            int fixed_w = 2 * pad;
+            int extra[4] = {0, 0, 0, 0};  // extra[r]: width of the rank-r buttons that are in the bar or would come back
+            for (const auto& sl : plan.order) {
+                if (sl.item == chrome::Item::Address) { fixed_w += px(240) + gap; continue; }
+                if (sl.item == chrome::Item::InlineTabs) { fixed_w += px(140) + gap; continue; }
+                const int id = id_of(sl.item);
+                if (!id || base_off(id)) continue;
+                const int rank = homebar_fit_rank(id);
+                if (rank > 0) extra[rank] += width_of(id) + gap;
+                else fixed_w += width_of(id) + gap;
+            }
+            int tier = 3;
+            for (int t = 0; t <= 3; ++t) {
+                int need = fixed_w;
+                for (int r = t + 1; r <= 3; ++r) need += extra[r];
+                const int spare = t < homebar_fit_tier ? px(16) : 0;
+                if (need + spare <= w) { tier = t; break; }
+            }
+            homebar_fit_tier = tier;
+        }
+        const std::vector<int> fit_hidden = homebar_fit_hidden();
+        auto fit_off = [&](int id) {
+            return id == kIdShare || (id == kIdDl && downloads.empty()) ||
+                   std::find(fit_hidden.begin(), fit_hidden.end(), id) != fit_hidden.end();
+        };
+        for (int id : fit_hidden) if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, SW_HIDE);
+        if (HWND c = GetDlgItem(hwnd, kIdShare)) ShowWindow(c, SW_HIDE);
+        if (downloads.empty()) if (HWND c = GetDlgItem(hwnd, kIdDl)) ShowWindow(c, SW_HIDE);
         std::vector<int> placed;
         int fixed = 0, n_fixed = 0;
         for (const auto& sl : plan.order) {
@@ -1505,7 +1743,6 @@ struct BrowserApp::Impl {
             if (std::find(placed.begin(), placed.end(), id) == placed.end())
                 if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, SW_HIDE);
         }
-        const int pad = px(6);
         const int n_specials = 1 + (plan.inline_tabs ? 1 : 0);  // address (+ inline tabs); spacers take no gap
         int room = std::max(0, w - 2 * pad - fixed - gap * (n_fixed + n_specials - 1));
         int inline_w = 0;
@@ -1538,6 +1775,10 @@ struct BrowserApp::Impl {
         }
         const int eh = std::min(url_text_h, url_h - 4);
         MoveWindow(url_edit, url_outer.left + px(12), uby + (url_h - eh) / 2, (url_outer.right - url_outer.left) - px(24), eh, TRUE);
+        if (bmbar) {
+            if (bm_h > 0) { MoveWindow(bmbar, 0, tool_y + home_h, w, bm_h, TRUE); ShowWindow(bmbar, SW_SHOW); InvalidateRect(bmbar, nullptr, FALSE); }
+            else ShowWindow(bmbar, SW_HIDE);
+        }
 
         const int web_h = pages_bottom - pages_top;
         RECT wrc{pages_left, pages_top, w, pages_bottom};
@@ -1570,9 +1811,17 @@ struct BrowserApp::Impl {
     void toggle_bookmark() {
         const std::string u = cur_url();
         if (!cur || u.empty() || u.rfind("horeyeus://bookmarks", 0) == 0) return;
-        if (bookmarks.is_bookmarked(u)) { bookmarks.remove_page(u); set_toast("BOOKMARK REMOVED"); }
-        else { bookmarks.add_or_update_page(u, cur->title.empty() ? u : cur->title); set_toast("BOOKMARKED"); }
-        update_badges();
+        if (bookmarks.is_bookmarked(u)) {
+            bookmarks.remove_page(u);
+            forget_bookmark_icon(u);
+            set_toast("BOOKMARK REMOVED");
+        } else {
+            bookmarks.add_or_update_page(u, cur->title.empty() ? u : cur->title);
+            set_toast("BOOKMARKED");
+            fetch_favicon(cur);  // the page's own icon is stored once it arrives (save_bookmark_icon)
+            fetch_missing_bookmark_icons();
+        }
+        bookmarks_changed();
     }
 
     void navigate(std::string raw) { navigate_tab(cur, raw); }
@@ -1620,16 +1869,17 @@ struct BrowserApp::Impl {
                 }
             }
             if(u=="horeyeus://tor-blocked/") html=build_tor_blocked_page_html(config);
-            else if (u.find("horeyeus://bookmarks") == 0) html = build_bookmarks_page_html(bookmarks, config);
+            else if (u.find("horeyeus://bookmarks") == 0) { const std::set<std::string> icon_hosts = bookmark_icon_hosts(); html = build_bookmarks_page_html(bookmarks, config, &icon_hosts); }
+            else if (u.find("horeyeus://reading") == 0) html = build_reading_page_html(reading, config);
             else if (u.find("horeyeus://market") == 0) html = build_market_page_html(config);
             else if (u.find("horeyeus://forum") == 0) html = build_forum_page_html(config, account);
             else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config);
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
-            else if (u.find("horeyeus://notes") == 0) html = build_notes_page_html(config);
+            else if (u.find("horeyeus://notes") == 0) { ai::notes_page_opened(); html = build_notes_page_html(config); }  // the page now holds what the companion wrote
             else if (u.find("horeyeus://passwords") == 0) html = build_unavailable_page_html(config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here.");
             else if (u.find("horeyeus://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
-            else if (u.find("horeyeus://ai") == 0) html = build_ai_page_html(config);
+            else if (u.find("horeyeus://ai") == 0) html = build_ai_page_html(config, ai_panel::wants_panel_layout(u));
             else if (u.find("horeyeus://reskins") == 0) html = build_reskins_page_html(config, !config.beta.prompted);
             else if (u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0) {
                 std::string tab = "general";
@@ -1646,10 +1896,19 @@ struct BrowserApp::Impl {
                 }
                 html = build_settings_page_html(config, extensions, tab, &privacy, account);
             } else {
-                const EngagementStats eng_stats = engagement_open_home(config);
-                html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats);
+                // Home for horeyeus://home/ and a bare horeyeus://; any other name is a page that does not exist.
+                std::string page_host = u.substr(std::string("horeyeus://").size());
+                page_host = page_host.substr(0, page_host.find_first_of("/?#"));
+                if (page_host == "home" || page_host.empty()) {
+                    const EngagementStats eng_stats = engagement_open_home(config);
+                    const std::set<std::string> icon_hosts = bookmark_icon_hosts();
+                    html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats, &icon_hosts);
+                } else {
+                    html = build_load_error_page_html(config, u, "not known: there is no such Prowseir page");
+                }
             }
             html = finish_builtin_page(html, config, lang_page);
+            inline_bookmark_icons(html);  // horeyeus://favicon/?host= has no scheme handler here: inline the cached PNGs
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
             t->string_nav = true;
             t->webview->NavigateToString(to_wide(html).c_str());
@@ -1895,7 +2154,7 @@ struct BrowserApp::Impl {
             config.save();
             sync_theme_to_webview();
             set_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (config.smooth_media_playback ? "ON" : "OFF"));
-        } else if (cmd == "b") { bookmarks.add_or_update_page(cur_url(), cur_url()); set_toast("BOOKMARKED"); }
+        } else if (cmd == "b") { bookmarks.add_or_update_page(cur_url(), cur_url()); bookmarks_changed(); set_toast("BOOKMARKED"); }
         else if (cmd == "bms") navigate("horeyeus://bookmarks/");
         else if (cmd == "home") navigate(config.homepage);
         else if (cmd == "settings") navigate("horeyeus://settings/");
@@ -1927,7 +2186,7 @@ struct BrowserApp::Impl {
     // Re-renders the visible internal page so it picks up the new look.
     void reload_reskin_pages() {
         for (const char* p : {"horeyeus://home", "horeyeus://settings", "horeyeus://reskins", "horeyeus://extensions",
-                              "horeyeus://bookmarks", "horeyeus://downloads", "horeyeus://history", "horeyeus://account"}) {
+                              "horeyeus://bookmarks", "horeyeus://reading", "horeyeus://downloads", "horeyeus://history", "horeyeus://account"}) {
             if (cur_url().rfind(p, 0) == 0) { navigate(cur_url()); return; }
         }
     }
@@ -2029,6 +2288,7 @@ struct BrowserApp::Impl {
             [this, t, ta](HRESULT hr, IStream* stream) -> HRESULT {
                 if (!*ta) return S_OK;
                 set_favicon(t, SUCCEEDED(hr) ? icon_from_png(stream, px(16)) : nullptr);
+                if (SUCCEEDED(hr) && stream && !t->internal_doc) save_bookmark_icon(t, stream_bytes(stream, 256 * 1024));  // only for a bookmarked site
                 return S_OK;
             }).Get());
     }
@@ -2210,7 +2470,11 @@ struct BrowserApp::Impl {
     void navigate_typed(const std::string& raw) {
         const std::string url = normalize_url(raw, config);
         const std::string host = is_goudp_url(url) ? std::string() : site_modes::host_of_url(url);
-        if (host.empty() || config.tor_whole_browser) { navigate(raw); return; }
+        // The project's own site (account, forum, extensions market) shares the account session with the browser; in an
+        // isolated or Tor tab that session is missing, so a site rule or the "how to open" question never applies to it.
+        const std::string own_host = site_modes::host_of_url(account.api_origin.empty() ? "https://horeyeus.com" : account.api_origin);
+        const bool own_site = !host.empty() && !own_host.empty() && site_modes::base_domain(host) == site_modes::base_domain(own_host);
+        if (host.empty() || own_site || config.tor_whole_browser) { navigate(raw); return; }
         const std::string mode = site_rules.mode_for(host);
         if (!mode.empty()) { apply_site_mode(mode, url); return; }
         if (!site_rules.ask || port::host_in_history(host, privacy.history())) { navigate(raw); return; }
@@ -2273,12 +2537,20 @@ struct BrowserApp::Impl {
     }
 
     void run_action(const std::string& id) {
+        if (id != "ai_panel" && ai_panel_visible()) close_ai_panel();  // any other action takes over from the drop-down
         if (id == "tab_switcher") show_tab_switcher();
         else if (id == "new_tab") open_tab(config.new_tab_url(), true);
         else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true);
         else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
         else if (id == "reopen_tab") reopen_closed_tab();
-        else if (id == "close_tab") close_tab(cur);
+        else if (id == "close_tab") close_tab_guarded(cur);
+        else if (id == "pin_tab") toggle_pin_tab(cur);
+        else if (id == "palette") toggle_palette();
+        else if (id == "read_later") save_current_to_reading_list();
+        else if (id == "bookmarks_bar") toggle_bookmarks_bar();
+        else if (id == "screenshot") take_screenshot(false);
+        else if (id == "screenshot_full") take_screenshot(true);
+        else if (id == "ai_panel") toggle_ai_panel();
         else if (id == "next_tab") next_tab(1);
         else if (id == "prev_tab") next_tab(-1);
         else if (id == "focus_url") focus_address();
@@ -2325,6 +2597,7 @@ struct BrowserApp::Impl {
         const bool right_alt = (GetKeyState(VK_RMENU) & 0x8000) != 0, altgr = port::is_altgr(ctrl, right_alt);
         const bool win = ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
         auto run = [&](const std::string& action) {
+            if (palette_visible() && action != "palette") return;  // no browser shortcut while the palette is open
             const auto& list = keybinds::actions();
             for (size_t i = 0; i < list.size(); ++i) if (action == list[i].id) PostMessageW(hwnd, kMsgAction, i, 0);
         };
@@ -2381,6 +2654,27 @@ struct BrowserApp::Impl {
         else if(msg.rfind("theme_install:",0)==0 && msg.size()<=65536 && source.rfind("https://",0)==0) {}
         else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && origin_of_win(source)==allowedProj) {}
         else return;
+        if(trusted && msg=="ai_open_tab" && tab->url.rfind("horeyeus://ai",0)==0) {close_ai_panel();open_page("horeyeus://ai/");return;}
+        if(trusted && msg.rfind("cfg_bmbar:",0)==0) {
+            config.bookmarks_bar_enabled=msg.substr(10)=="1";
+            config.save();
+            apply_bookmarks_bar();
+            set_toast(std::string("BOOKMARKS BAR -> ")+(config.bookmarks_bar_enabled?"ON":"OFF"));
+            return;
+        }
+        if(trusted && msg.rfind("reading_",0)==0 && tab->url.rfind("horeyeus://reading",0)==0) {
+            // Reading-list buttons: only the internal page, through the privileged bridge, may change the list.
+            const size_t colon=msg.find(':');
+            const std::string verb=colon==std::string::npos?msg:msg.substr(0,colon);
+            const std::string rurl=colon==std::string::npos?std::string():msg.substr(colon+1);
+            if(rurl.size()>ReadingList::kMaxUrl)return;
+            bool changed=false;
+            if(verb=="reading_toggle")changed=reading.toggle_read(rurl);
+            else if(verb=="reading_remove")changed=reading.remove(rurl);
+            else if(verb=="reading_open")reading.set_read(rurl,true);  // the link itself navigates; no reload
+            if(changed)navigate_tab(tab,"horeyeus://reading/");
+            return;
+        }
         if(trusted && ai::AiBridge::wants(msg, tab->url)) {  // AI page: all logic is in ai_bridge.hpp
             if(ai_bridge && tab->webview) {
                 const std::string js=ai_bridge->handle(std::move(msg));
@@ -2508,7 +2802,7 @@ struct BrowserApp::Impl {
         else if(msg.rfind("cfg_import:",0)==0) {config.import_config_text(msg.substr(11));layout();apply_scale();}
         else if(msg.rfind("notes_sync:",0)==0) {if(!ai::save_notes_store_keep_ai(msg.substr(11)))set_toast("Notes save failed");}
         else if(msg.rfind("notes_save:",0)==0) {if(handle_notes_save_file_message(msg.substr(11)).empty())set_toast("Note export failed");}
-        else if(msg.rfind("bm_del_page:",0)==0) {bookmarks.remove_page(msg.substr(12));navigate_tab(tab,"horeyeus://bookmarks/");}
+        else if(msg.rfind("bm_del_page:",0)==0) {const std::string du=msg.substr(12);bookmarks.remove_page(du);forget_bookmark_icon(du);bookmarks_changed();navigate_tab(tab,"horeyeus://bookmarks/");}
         else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
             bool install=msg.rfind("ext_install:",0)==0;
             auto ext=ExtensionsManager::parse_json_payload(msg.substr(install?12:9));
@@ -2674,6 +2968,1038 @@ struct BrowserApp::Impl {
         std::string u = closed_tabs.back();
         closed_tabs.pop_back();
         open_tab(u, true);
+    }
+
+    // ==================== PINNED TABS ====================
+    // Pinned tabs form a group at the start of the strip (chrome_layout.hpp): the website icon only, a fixed small
+    // width, no close button. A drag stays inside its group; new tabs open behind the group.
+    std::vector<bool> pinned_flags() const {
+        std::vector<bool> flags;
+        flags.reserve(tabs.size());
+        for (const auto& t : tabs) flags.push_back(t->pinned);
+        return flags;
+    }
+    size_t pin_clamped_slot(const WinTab* t, size_t target) const {
+        const int i = tab_index(t);
+        return i < 0 ? target : chrome::clamp_drop_slot(pinned_flags(), static_cast<size_t>(i), target);
+    }
+    // Pinning moves the tab to the end of the pinned group, unpinning to the start of the others.
+    void set_tab_pinned(WinTab* t, bool pinned, bool announce) {
+        const int i = tab_index(t);
+        if (i < 0 || t->pinned == pinned) return;
+        const size_t slot = chrome::pin_slot(pinned_flags(), static_cast<size_t>(i));
+        t->pinned = pinned;
+        if (static_cast<size_t>(i) != slot && slot < tabs.size()) move_tab(static_cast<size_t>(i), slot);
+        layout();
+        invalidate_tabbar();
+        if (announce) set_toast(pinned ? "TAB PINNED" : "TAB UNPINNED");
+    }
+    void toggle_pin_tab(WinTab* t) { if (t) set_tab_pinned(t, !t->pinned, true); }
+    // Ctrl+W: a pinned tab is never closed by accident. It hands over to the next unpinned tab, or does nothing.
+    void close_tab_guarded(WinTab* t) {
+        if (!t) return;
+        if (!t->pinned) { close_tab(t); return; }
+        const int i = tab_index(t);
+        if (i >= 0 && t == cur) {
+            if (const auto next = chrome::next_unpinned(pinned_flags(), static_cast<size_t>(i))) { select_tab(tabs[*next].get()); return; }
+        }
+        set_toast("Pinned tab: unpin it first to close it.");
+    }
+    void close_other_tabs(WinTab* keep) {
+        const int ci = tab_index(keep);
+        if (ci < 0) return;
+        std::vector<int> doomed;  // ids first: closing changes `tabs`
+        for (size_t i : chrome::close_others_slots(pinned_flags(), static_cast<size_t>(ci))) doomed.push_back(tabs[i]->id);
+        for (int id : doomed) if (WinTab* t = find_tab_id(id)) close_tab(t);
+    }
+    void close_tabs_to_the_right(WinTab* from) {
+        const int ci = tab_index(from);
+        if (ci < 0) return;
+        std::vector<int> doomed;
+        for (size_t i : chrome::close_right_slots(pinned_flags(), static_cast<size_t>(ci))) doomed.push_back(tabs[i]->id);
+        for (int id : doomed) if (WinTab* t = find_tab_id(id)) close_tab(t);
+    }
+
+    // ==================== THEMED CONTEXT MENUS ====================
+    // Tab, bookmarks-bar and overflow menus reuse the owner-drawn popup of the three-dots menu (one column, theme
+    // colours). Each row's action is kept in ctx_actions and runs when its row is picked (WM_COMMAND kIdCtxBase + n).
+    std::vector<std::function<void()>> ctx_actions;
+    void ctx_begin() { menu_rows.clear(); ctx_actions.clear(); }
+    void ctx_add(const std::wstring& label, std::function<void()> fn, bool on = false, const wchar_t* icon = L"") {
+        if (ctx_actions.size() > static_cast<size_t>(kIdCtxMax - kIdCtxBase)) return;
+        MenuItem m;
+        m.label = label;
+        m.active = on;
+        m.cmd = kIdCtxBase + static_cast<int>(ctx_actions.size());
+        m.icon = icon;
+        menu_rows.push_back(m);
+        ctx_actions.push_back(std::move(fn));
+    }
+    void ctx_sep() {
+        MenuItem h;
+        h.header = true;  // a header row without text is the separator line
+        menu_rows.push_back(h);
+    }
+    void ctx_show(POINT screen_at) { show_menu(false, &screen_at); }
+    void run_ctx_action(int id) {
+        const size_t k = static_cast<size_t>(id - kIdCtxBase);
+        if (k >= ctx_actions.size()) return;
+        std::function<void()> fn = ctx_actions[k];  // a copy: the action may open another menu
+        if (fn) fn();
+    }
+
+    // Right click on a tab (the Linux rows, minus Rename and the per-site rows).
+    void show_tab_menu(WinTab* t, POINT screen_at) {
+        if (!t || tab_index(t) < 0) return;
+        const int id = t->id;
+        auto tab_of = [this, id]() { return find_tab_id(id); };
+        ctx_begin();
+        ctx_add(t->pinned ? L"Unpin tab" : L"Pin tab", [this, tab_of]() { toggle_pin_tab(tab_of()); }, false, L"\xE718");
+        ctx_sep();
+        ctx_add(L"Reload tab", [this, tab_of]() { if (WinTab* x = tab_of()) reload_tab(x); }, false, L"\xE72C");
+        ctx_add(L"Duplicate tab", [this, tab_of]() { if (WinTab* x = tab_of()) open_tab(x->url, true, x->isolated, x->tor); }, false, L"\xE8C8");
+        ctx_add(L"Copy link", [this, tab_of]() {
+            WinTab* x = tab_of();
+            if (x && !x->url.empty()) { copy_text_win32(hwnd, x->url); set_toast("Link copied."); }
+        }, false, L"\xE71B");
+        ctx_sep();
+        ctx_add(L"Close tab", [this, tab_of]() { close_tab_guarded(tab_of()); }, false, L"\xE711");
+        ctx_add(L"Close other tabs", [this, tab_of]() { close_other_tabs(tab_of()); });
+        ctx_add(L"Close tabs to the right", [this, tab_of]() { close_tabs_to_the_right(tab_of()); });
+        ctx_show(screen_at);
+    }
+
+    // ==================== READING LIST ====================
+    void save_current_to_reading_list() {
+        if (!cur || cur->url.empty()) return;
+        if (cur->isolated || cur->tor || config.tor_whole_browser) {
+            set_toast("The reading list is not used in Tor and isolated tabs.");
+            return;
+        }
+        switch (reading.add(cur->url, cur->title)) {
+            case ReadingList::AddResult::Added: set_toast("Saved to reading list"); break;
+            case ReadingList::AddResult::Already: set_toast("Already in reading list"); break;
+            case ReadingList::AddResult::Full: set_toast("Reading list is full (500). Remove some items first."); break;
+            case ReadingList::AddResult::Rejected: set_toast("Only web pages (http or https) can go on the reading list."); break;
+        }
+    }
+    void open_reading_list() { open_tab("horeyeus://reading/", true); }
+
+    // ==================== PAGE SCREENSHOT ====================
+    // CapturePreview renders the page itself. The PNG goes to the downloads folder and, when it is not huge, onto the
+    // clipboard. The whole-page shot widens the tab's view to the page height for the capture, then restores it.
+    bool screenshot_busy = false;
+    void screenshot_capture(WinTab* t, const fs::path& dest, RECT before, bool resized) {
+        std::shared_ptr<bool> ia = alive, ta = t->alive;
+        auto fail = [this, ia, ta, t, before, resized](const std::string& why) {
+            if (!*ia) return;
+            if (resized && *ta && t->controller) { t->controller->put_Bounds(before); layout(); }
+            screenshot_busy = false;
+            set_toast(why);
+        };
+        IStream* stream = nullptr;
+        if (!t->webview || FAILED(SHCreateStreamOnFileW(dest.c_str(), STGM_CREATE | STGM_WRITE, &stream)) || !stream) {
+            fail("Screenshot failed: could not write " + to_utf8(dest.wstring()));
+            return;
+        }
+        const HRESULT cp = t->webview->CapturePreview(
+            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, stream,
+            Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+                [this, ia, ta, t, dest, before, resized, stream](HRESULT hr) -> HRESULT {
+                    stream->Commit(STGC_DEFAULT);
+                    stream->Release();
+                    if (!*ia) return S_OK;
+                    if (resized && *ta && t->controller) { t->controller->put_Bounds(before); layout(); }
+                    screenshot_busy = false;
+                    if (FAILED(hr)) { set_toast("Screenshot failed: the page could not be captured."); return S_OK; }
+                    copy_png_file_to_clipboard(hwnd, dest.wstring());  // only pictures up to 8000 px tall
+                    set_toast("Screenshot saved: " + to_utf8(dest.filename().wstring()));
+                    return S_OK;
+                }).Get());
+        if (FAILED(cp)) {
+            stream->Release();
+            fail("Screenshot failed: the page could not be captured.");
+        }
+    }
+    void take_screenshot(bool full) {
+        if (screenshot_busy || !cur || !cur->webview || !cur->controller || cur->goudp_view) return;
+        const std::string url = cur->url;
+        if (port::screenshot_blocked_for(url)) {
+            set_toast("No screenshots of pages that show passwords or passkeys.");
+            return;
+        }
+        std::time_t now = std::time(nullptr);
+        std::tm tmv{};
+        platform::local_time_safe(now, tmv);
+        const fs::path dest = port::unique_download_path(config.download_folder(platform::downloads_dir()), port::screenshot_file_name(url, tmv));
+        WinTab* t = cur;
+        RECT before{};
+        t->controller->get_Bounds(&before);
+        screenshot_busy = true;
+        set_toast(full ? "Taking a screenshot of the whole page..." : "Taking a screenshot...");
+        if (!full) { screenshot_capture(t, dest, before, false); return; }
+        std::shared_ptr<bool> ia = alive, ta = t->alive;
+        const HRESULT hr = t->webview->ExecuteScript(
+            L"Math.max(document.documentElement?document.documentElement.scrollHeight:0,document.body?document.body.scrollHeight:0)",
+            Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                [this, ia, ta, t, dest, before](HRESULT res, LPCWSTR json) -> HRESULT {
+                    if (!*ia) return S_OK;
+                    if (!*ta) { screenshot_busy = false; return S_OK; }
+                    const long page_h = (SUCCEEDED(res) && json) ? std::wcstol(json, nullptr, 10) : 0;
+                    const long view_h = before.bottom - before.top;
+                    const long want = std::min<long>(page_h, 16000);  // beyond this the picture would be cut by the GPU texture limit
+                    if (want <= view_h + 8) { screenshot_capture(t, dest, before, false); return S_OK; }
+                    t->controller->put_Bounds(RECT{before.left, before.top, before.right, before.top + want});
+                    std::thread([this, ia, ta, t, dest, before]() {
+                        Sleep(600);  // let the page lay out at the new size
+                        if (!*ia) return;
+                        post_ui([this, ia, ta, t, dest, before]() {
+                            if (!*ia) return;
+                            if (!*ta) { screenshot_busy = false; return; }
+                            screenshot_capture(t, dest, before, true);
+                        });
+                    }).detach();
+                    return S_OK;
+                }).Get());
+        if (FAILED(hr)) screenshot_capture(t, dest, before, false);
+    }
+
+    // ==================== BOOKMARK ICONS ====================
+    // A bookmarked site's icon is kept as a small PNG (favicon_cache.hpp) for the start page, the bookmarks page and the
+    // bookmarks bar. Same privacy rules as on Linux: only for a bookmarked host, never from Tor or isolated tabs.
+    fs::path icon_root() const { return UserConfig::path_from_utf8(bookmarks.storage_dir()); }
+    std::map<std::string, HICON> bm_icons;  // host -> 16 px icon (nullptr: none), for the bookmarks bar
+    void clear_bm_icons() {
+        for (auto& kv : bm_icons) if (kv.second) DestroyIcon(kv.second);
+        bm_icons.clear();
+    }
+    HICON bm_icon(const std::string& url) {
+        const std::string host = favicon_cache::host_of(url);
+        if (host.empty()) return nullptr;
+        auto it = bm_icons.find(host);
+        if (it != bm_icons.end()) return it->second;
+        std::string png;
+        HICON ic = favicon_cache::read(icon_root(), host, png) ? icon_from_image_bytes(png, px(16)) : nullptr;
+        bm_icons[host] = ic;
+        return ic;
+    }
+    std::set<std::string> bookmark_icon_hosts() const {
+        std::set<std::string> out;
+        const fs::path root = icon_root();
+        for (const auto& b : bookmarks.page_bookmarks()) {
+            const std::string host = favicon_cache::host_of(b.url);
+            if (!host.empty() && favicon_cache::has(root, host)) out.insert(host);
+        }
+        return out;
+    }
+    // Built-in pages are loaded with NavigateToString, so horeyeus://favicon/?host=<h> has no scheme handler here: the
+    // address is swapped for the cached PNG as a data: address. Only plain host names, within a size budget (the page
+    // string may not pass 2 MB); an address left as it was fails to load and the page shows its letter instead.
+    void inline_bookmark_icons(std::string& html) const {
+        static const std::string kMark = "horeyeus://favicon/?host=";
+        const fs::path root = icon_root();
+        size_t at = 0, used = 0;
+        constexpr size_t kBudget = 400 * 1024;
+        while ((at = html.find(kMark, at)) != std::string::npos) {
+            const size_t b = at + kMark.size();
+            size_t e = b;
+            while (e < html.size() && ((html[e] >= 'a' && html[e] <= 'z') || (html[e] >= '0' && html[e] <= '9') || html[e] == '.' || html[e] == '-')) ++e;
+            const std::string host = html.substr(b, e - b);
+            std::string png;
+            if (favicon_cache::valid_host(host) && favicon_cache::read(root, host, png) && png.size() <= 40 * 1024 && used + png.size() * 4 / 3 + 32 <= kBudget) {
+                const std::string uri = "data:image/png;base64," + art::base64(png);
+                html.replace(at, e - at, uri);
+                used += uri.size();
+                at += uri.size();
+            } else {
+                at = e;
+            }
+        }
+    }
+    bool host_is_bookmarked(const std::string& host) const {
+        for (const auto& b : bookmarks.page_bookmarks()) if (favicon_cache::host_of(b.url) == host) return true;
+        return false;
+    }
+    // The tab's own icon (PNG from WebView2) is stored when its site is bookmarked and the stored file is older than a week.
+    void save_bookmark_icon(WinTab* t, const std::string& png) {
+        if (!t || png.empty() || t->tor || t->isolated || t->goudp_view || config.tor_whole_browser) return;
+        const std::string host = favicon_cache::host_of(t->url);
+        if (host.empty() || !host_is_bookmarked(host)) return;
+        const fs::path root = icon_root();
+        if (favicon_cache::fresh(root, host)) return;
+        std::error_code ec;
+        fs::create_directories(favicon_cache::dir_of(root), ec);
+        const fs::path tmp = favicon_cache::temp_path_for(root, host);
+        if (tmp.empty() || !icon_bytes_to_png(png, tmp.wstring()) || !favicon_cache::commit(root, host)) {
+            if (!tmp.empty()) fs::remove(tmp, ec);
+            return;
+        }
+        clear_bm_icons();
+        bmbar_changed();
+    }
+    // After a removal: the icon goes when no other bookmark is on the same host.
+    void forget_bookmark_icon(const std::string& url) {
+        const std::string host = favicon_cache::host_of(url);
+        if (host.empty() || host_is_bookmarked(host)) return;
+        favicon_cache::remove(icon_root(), host);
+        clear_bm_icons();
+    }
+
+    // Icons of bookmarked hosts that have none yet are fetched in the background: at most 3 at a time, each host once per
+    // run, never in whole-browser Tor mode, and as the host's site rule allows (favicon_cache::fetch_host).
+    std::set<std::string> icon_fetch_tried;
+    std::deque<std::string> icon_fetch_queue;
+    int icon_fetch_running = 0;
+    void fetch_missing_bookmark_icons() {
+        if (config.tor_whole_browser) return;
+        const fs::path root = icon_root();
+        const long long now = static_cast<long long>(std::time(nullptr));
+        const favicon_cache::Failures failed = favicon_cache::read_failures(root);
+        for (const auto& b : bookmarks.page_bookmarks()) {
+            const std::string plain = favicon_cache::host_of(b.url);
+            if (plain.empty()) continue;
+            const std::string mode = site_rules.mode_for("www." + plain);  // a rule for www.x.com also covers x.com
+            const std::string host = favicon_cache::fetch_host(b.url, config.tor_whole_browser, mode);
+            if (host.empty() || icon_fetch_tried.count(host) || favicon_cache::has(root, host) || favicon_cache::recently_failed(failed, host, now)) continue;
+            icon_fetch_tried.insert(host);
+            icon_fetch_queue.push_back(host);
+        }
+        pump_icon_fetches();
+    }
+    void pump_icon_fetches() {
+        while (icon_fetch_running < 3 && !icon_fetch_queue.empty()) {
+            const std::string host = icon_fetch_queue.front();
+            icon_fetch_queue.pop_front();
+            ++icon_fetch_running;
+            std::shared_ptr<bool> ia = alive;
+            const std::string ua = build_user_agent();
+            std::thread([this, ia, host, ua]() {
+                favicon_fetch::Result r = favicon_fetch::fetch_icon(host, ua);
+                if (!*ia) return;
+                post_ui([this, ia, host, r]() { if (*ia) finish_icon_fetch(host, r); });
+            }).detach();
+        }
+    }
+    // On the UI thread: a fetched icon is decoded and stored as a small PNG, a failure is remembered. An icon the visited
+    // page already saved is never overwritten.
+    void finish_icon_fetch(const std::string& host, const favicon_fetch::Result& res) {
+        if (icon_fetch_running > 0) --icon_fetch_running;
+        const fs::path root = icon_root();
+        const long long now = static_cast<long long>(std::time(nullptr));
+        if (host_is_bookmarked(host) && !config.tor_whole_browser) {
+            if (res.outcome == favicon_fetch::Outcome::Icon) {
+                if (!favicon_cache::has(root, host)) {
+                    std::error_code ec;
+                    fs::create_directories(favicon_cache::dir_of(root), ec);
+                    const fs::path tmp = favicon_cache::temp_path_for(root, host);
+                    if (!tmp.empty() && icon_bytes_to_png(res.bytes, tmp.wstring()) && favicon_cache::commit(root, host)) {
+                        favicon_cache::clear_failure(root, host);
+                        clear_bm_icons();
+                        bmbar_changed();
+                    } else {
+                        if (!tmp.empty()) fs::remove(tmp, ec);
+                        favicon_cache::note_failure(root, host, now);
+                    }
+                }
+            } else if (res.outcome == favicon_fetch::Outcome::Failed) {
+                favicon_cache::note_failure(root, host, now);
+            }
+        }
+        pump_icon_fetches();
+    }
+    void prune_bookmark_icons() {
+        std::set<std::string> keep;
+        for (const auto& b : bookmarks.page_bookmarks()) {
+            const std::string host = favicon_cache::host_of(b.url);
+            if (!host.empty()) keep.insert(host);
+        }
+        favicon_cache::prune(icon_root(), keep);
+    }
+    // A bookmark was added or removed: the star, the bookmarks bar and the icons follow.
+    void bookmarks_changed() {
+        update_badges();
+        bmbar_changed();
+    }
+
+    // ==================== AI DROP-DOWN PANEL ====================
+    // The AI page in a small window under the toolbar's AI button (ai_panel.hpp): one WebView2 of its own, created the
+    // first time and then only shown and hidden. Closing it never stops an answer (the AI service runs on its own); the
+    // page keeps its state. The panel speaks only the AI bridge; links in it open real tabs.
+    HWND ai_panel_wnd = nullptr;
+    ComPtr<ICoreWebView2Controller> ai_panel_ctrl;
+    ComPtr<ICoreWebView2> ai_panel_view;
+    bool ai_panel_creating = false;
+    bool ai_panel_show_when_ready = false;
+    bool ai_panel_load_pending = false;  // the browser itself is loading the page (NavigationStarting lets it through)
+    size_t ai_panel_page_key = 0;
+    ULONGLONG ai_panel_closed_at = 0;
+
+    size_t ai_panel_key() const { return std::hash<std::string>{}(build_ai_page_html(config, true) + config.ui_language); }
+    bool ai_panel_visible() const { return ai_panel_wnd && IsWindowVisible(ai_panel_wnd); }
+    void close_ai_panel() {
+        ai_panel_show_when_ready = false;
+        if (ai_panel_visible()) { ShowWindow(ai_panel_wnd, SW_HIDE); ai_panel_closed_at = GetTickCount64(); }
+    }
+    void fit_ai_panel_view() {
+        if (!ai_panel_ctrl || !ai_panel_wnd) return;
+        RECT rc{};
+        GetClientRect(ai_panel_wnd, &rc);
+        ai_panel_ctrl->put_Bounds(rc);
+    }
+    void load_ai_panel_page() {
+        if (!ai_panel_view) return;
+        std::string html = finish_builtin_page(build_ai_page_html(config, true), config, false);
+        ai_panel_page_key = ai_panel_key();
+        ai_panel_load_pending = true;
+        ai_panel_view->NavigateToString(to_wide(html).c_str());
+    }
+    // The panel page has its colours, language and scale baked in: loaded again when one of them changed.
+    void refresh_ai_panel_if_stale() {
+        if (!ai_panel_view) return;
+        if (ai_panel_ctrl) ai_panel_ctrl->put_ZoomFactor(std::clamp(config.ui_scale, 0.5, 3.0));
+        if (ai_panel_key() != ai_panel_page_key) load_ai_panel_page();
+    }
+    // A message of the panel page: only the AI bridge ("@internal:<token>:ai_...") from the page the browser loaded.
+    void ai_panel_message(std::string msg, const std::string& source) {
+        const std::string prefix = "@internal:" + config.bridge_token + ":";
+        if (source != "about:blank" || msg.rfind(prefix + "ai_", 0) != 0) return;
+        msg.erase(0, prefix.size());
+        if (msg == "ai_open_tab") {  // "Open in a tab": the drop-down closes and the full page shows
+            close_ai_panel();
+            open_page("horeyeus://ai/");
+            return;
+        }
+        if (!ai_bridge || !ai_panel_view || !ai::AiBridge::wants(msg, "horeyeus://ai/")) return;
+        const std::string js = ai_bridge->handle(std::move(msg));
+        if (!js.empty()) ai_panel_view->ExecuteScript(to_wide(js).c_str(), nullptr);
+    }
+    void setup_ai_panel(ICoreWebView2Controller* ctrl) {
+        ai_panel_ctrl = ctrl;
+        ctrl->get_CoreWebView2(&ai_panel_view);
+        if (!ai_panel_view) return;
+        ICoreWebView2* wv = ai_panel_view.Get();
+        fit_ai_panel_view();
+        ctrl->put_ZoomFactor(std::clamp(config.ui_scale, 0.5, 3.0));
+        ComPtr<ICoreWebView2Settings> st;
+        if (SUCCEEDED(wv->get_Settings(&st)) && st) {
+            ComPtr<ICoreWebView2Settings2> s2;
+            if (SUCCEEDED(st.As(&s2)) && s2) s2->put_UserAgent(to_wide(build_user_agent()).c_str());
+        }
+        wv->AddScriptToExecuteOnDocumentCreated(
+            L"window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m));}}}};", nullptr);
+        std::shared_ptr<bool> ia = alive;
+        EventRegistrationToken token{};
+        wv->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+            [this, ia](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
+                if (!*ia) return S_OK;
+                LPWSTR value = nullptr, source = nullptr;
+                if (SUCCEEDED(args->TryGetWebMessageAsString(&value)) && value) {
+                    args->get_Source(&source);
+                    ai_panel_message(to_utf8(value), source ? to_utf8(source) : std::string());
+                }
+                CoTaskMemFree(value);
+                CoTaskMemFree(source);
+                return S_OK;
+            }).Get(), &token);
+        wv->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [this, ia](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                if (!*ia) return S_OK;
+                LPWSTR raw = nullptr;
+                args->get_Uri(&raw);
+                const std::string u = raw ? to_utf8(raw) : std::string();
+                CoTaskMemFree(raw);
+                if (ai_panel_load_pending && (u == "about:blank" || u.rfind("data:text/html", 0) == 0)) { ai_panel_load_pending = false; return S_OK; }
+                args->put_Cancel(TRUE);
+                if (ai_panel::stays_in_panel(u) || u.rfind("data:text/html", 0) == 0) { load_ai_panel_page(); return S_OK; }  // the page reloading itself
+                if (parse_web_address(u).valid || u.rfind("horeyeus://", 0) == 0) { close_ai_panel(); open_tab(u, true); }  // links go to real tabs
+                return S_OK;
+            }).Get(), &token);
+        wv->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [this, ia](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                args->put_Handled(TRUE);
+                if (!*ia) return S_OK;
+                LPWSTR raw = nullptr;
+                args->get_Uri(&raw);
+                const std::string u = raw ? to_utf8(raw) : std::string();
+                CoTaskMemFree(raw);
+                if (parse_web_address(u).valid || u.rfind("horeyeus://", 0) == 0) { close_ai_panel(); open_tab(u, true); }
+                return S_OK;
+            }).Get(), &token);
+        wv->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
+            [this, ia](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs*) -> HRESULT {
+                if (*ia) load_ai_panel_page();  // the chat itself lives in the AI service: the page asks for it again
+                return S_OK;
+            }).Get(), &token);
+        // Escape (and the AI shortcut again) close the panel while the page has the keyboard focus.
+        ctrl->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+            [this, ia](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                if (!*ia) return S_OK;
+                UINT key = 0;
+                COREWEBVIEW2_KEY_EVENT_KIND kind{};
+                args->get_VirtualKey(&key);
+                args->get_KeyEventKind(&kind);
+                COREWEBVIEW2_PHYSICAL_KEY_STATUS phys{};
+                args->get_PhysicalKeyStatus(&phys);
+                const bool down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+                if (down && key == VK_ESCAPE && !(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
+                    close_ai_panel();
+                    if (hwnd) SetForegroundWindow(hwnd);
+                    args->put_Handled(TRUE);
+                    return S_OK;
+                }
+                if (handle_key(key, phys.ScanCode, phys.IsExtendedKey == TRUE, down)) args->put_Handled(TRUE);
+                return S_OK;
+            }).Get(), &token);
+        load_ai_panel_page();
+        if (ai_panel_show_when_ready) { ai_panel_show_when_ready = false; show_ai_panel(); }
+    }
+    void ensure_ai_panel_view() {
+        if (ai_panel_view || ai_panel_creating || !env || !ai_panel_wnd) return;
+        ai_panel_creating = true;
+        std::shared_ptr<bool> ia = alive;
+        env->CreateCoreWebView2Controller(ai_panel_wnd,
+            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+                [this, ia](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                    if (!*ia) { if (ctrl) ctrl->Close(); return S_OK; }
+                    ai_panel_creating = false;
+                    if (FAILED(hr) || !ctrl) {
+                        ai_panel_show_when_ready = false;
+                        set_toast("The AI panel could not start: opening the AI page instead.");
+                        open_page("horeyeus://ai/");
+                        return S_OK;
+                    }
+                    setup_ai_panel(ctrl);
+                    return S_OK;
+                }).Get());
+    }
+    // Under the AI button; when a narrow toolbar hides it, under the menu button or the address bar.
+    void show_ai_panel() {
+        if (!hwnd || !ai_panel_wnd || !ai_panel_view) return;
+        HWND anchor = nullptr;
+        for (HWND w : {GetDlgItem(hwnd, kIdAiBtn), GetDlgItem(hwnd, kIdMenu), url_edit})
+            if (w && IsWindowVisible(w)) { anchor = w; break; }
+        if (!anchor) return;
+        RECT ar{}, wr{}, cr{};
+        GetWindowRect(anchor, &ar);
+        GetWindowRect(hwnd, &wr);
+        GetClientRect(hwnd, &cr);
+        POINT below{ar.left, ar.bottom};
+        ScreenToClient(hwnd, &below);
+        const ai_panel::Size sz = ai_panel::clamp_size(config.ui_scale, cr.right, cr.bottom, below.y);
+        int x = ar.right - sz.w, y = ar.bottom + px(4);
+        x = std::clamp<int>(x, wr.left + px(8), std::max<int>(wr.left + px(8), wr.right - sz.w - px(8)));
+        refresh_ai_panel_if_stale();
+        SetWindowPos(ai_panel_wnd, HWND_TOPMOST, x, y, sz.w, sz.h, SWP_SHOWWINDOW);
+        fit_ai_panel_view();
+        if (ai_panel_ctrl) {
+            ai_panel_ctrl->put_IsVisible(TRUE);
+            ai_panel_ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        SetForegroundWindow(ai_panel_wnd);
+        ai_panel_closed_at = 0;
+    }
+    void open_ai_panel() {
+        if (!hwnd || !ai_panel_wnd || !env) { open_page("horeyeus://ai/"); return; }
+        if (!ai_panel_view) {  // first use: the view is created, then shown
+            ai_panel_show_when_ready = true;
+            ensure_ai_panel_view();
+            return;
+        }
+        show_ai_panel();
+    }
+    void toggle_ai_panel() {
+        // A click on the AI button while the panel is open first deactivates it (it hides), so that click counts as
+        // "close" and must not open it again.
+        if (ai_panel_visible()) { close_ai_panel(); return; }
+        if (ai_panel_closed_at && GetTickCount64() - ai_panel_closed_at < 250) return;
+        open_ai_panel();
+    }
+
+    // ==================== BOOKMARKS BAR ====================
+    // A row under the toolbar with the bookmarks (icon and title, at most 18 characters). Too many for the width: the
+    // rest sits behind ». Left click opens in this tab, middle click or Ctrl+click in a new tab, right click shows a menu.
+    // Same setting as Linux (bookmarks_bar_enabled); hidden in fullscreen like the toolbar.
+    HWND bmbar = nullptr;
+    int bmbar_hover = -1;  // slot index under the pointer, -2 for »
+    bool bmbar_tracking = false;
+    int bmbar_height() const { return (config.bookmarks_bar_enabled && !is_fullscreen) ? px(30) : 0; }
+    void bmbar_changed() { if (bmbar && IsWindowVisible(bmbar)) InvalidateRect(bmbar, nullptr, FALSE); }
+    void apply_bookmarks_bar() {
+        clear_bm_icons();  // sized for the current UI scale
+        layout();
+        bmbar_changed();
+    }
+    void toggle_bookmarks_bar() {
+        config.bookmarks_bar_enabled = !config.bookmarks_bar_enabled;
+        config.save();
+        apply_bookmarks_bar();
+        set_toast(std::string("BOOKMARKS BAR -> ") + (config.bookmarks_bar_enabled ? "ON" : "OFF"));
+        if (cur && cur->url.rfind("horeyeus://settings", 0) == 0) navigate_tab(cur, "horeyeus://settings/?tab=browsing");  // the switch follows the shortcut
+    }
+    void open_bookmark(const std::string& url, bool new_tab) {
+        const std::string target = normalize_url(url, config);
+        if (new_tab || !cur) open_tab(target, true);
+        else navigate(target);
+    }
+    static std::wstring bm_label(const PageBookmark& b) {
+        std::string t = b.title;
+        if (t.empty()) { t = favicon_cache::host_of(b.url); if (t.empty()) t = b.url; }
+        std::wstring w = to_wide(t);
+        if (w.size() > 18) { w.resize(17); w += L'\x2026'; }
+        return w;
+    }
+    struct BmSlot { RECT r; size_t index; };
+    struct BmLayout { std::vector<BmSlot> slots; RECT more{0, 0, 0, 0}; bool has_more = false; };
+    BmLayout bmbar_layout(HDC dc, int width, int height) const {
+        BmLayout L;
+        const auto& all = bookmarks.page_bookmarks();
+        constexpr size_t kMaxButtons = 60;  // the rest only exist in the » list
+        const int side = px(8), padx = px(8), icon = px(16), icon_gap = px(6), gap = px(2), more_w = px(28);
+        const int top = px(3), bottom = height - px(3);
+        std::vector<int> widths;
+        HGDIOBJ old = SelectObject(dc, menu_font);
+        for (size_t i = 0; i < all.size() && i < kMaxButtons; ++i) {
+            const std::wstring lbl = bm_label(all[i]);
+            SIZE sz{};
+            GetTextExtentPoint32W(dc, lbl.c_str(), static_cast<int>(lbl.size()), &sz);
+            widths.push_back(padx + icon + icon_gap + sz.cx + padx);
+        }
+        SelectObject(dc, old);
+        int total = 0;
+        for (int wv : widths) total += wv + gap;
+        const bool all_fit = widths.size() == all.size() && total <= width - 2 * side;
+        const int limit = all_fit ? width - side : width - side - more_w - gap;
+        int x = side;
+        for (size_t i = 0; i < widths.size(); ++i) {
+            if (x + widths[i] > limit) break;
+            L.slots.push_back(BmSlot{RECT{x, top, x + widths[i], bottom}, i});
+            x += widths[i] + gap;
+        }
+        L.has_more = L.slots.size() < all.size();
+        if (L.has_more) L.more = RECT{width - side - more_w, top, width - side, bottom};
+        return L;
+    }
+    void paint_bmbar(HDC dc, const RECT& rc) {
+        fill_rc(dc, rc, col.bar);
+        fill_rc(dc, RECT{rc.left, rc.bottom - 1, rc.right, rc.bottom}, col.border);
+        const auto& all = bookmarks.page_bookmarks();
+        if (all.empty()) {
+            draw_text_rc(dc, L"Bookmark a page with Ctrl+D and it shows up here", RECT{px(12), rc.top, rc.right - px(12), rc.bottom}, col.muted, menu_font,
+                         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            return;
+        }
+        const BmLayout L = bmbar_layout(dc, rc.right - rc.left, rc.bottom - rc.top);
+        const int rad = std::min(corners::native_radius(config.corner_style, px(24), corner_px()), px(8));
+        for (const BmSlot& s : L.slots) {
+            const PageBookmark& b = all[s.index];
+            if (bmbar_hover == static_cast<int>(s.index)) round_box(dc, s.r, rad, col.card, col.card, 1, col.bar);
+            const int is = px(16), cy = (s.r.top + s.r.bottom) / 2;
+            const RECT ir{s.r.left + px(8), cy - is / 2, s.r.left + px(8) + is, cy - is / 2 + is};
+            if (HICON ic = bm_icon(b.url)) {
+                DrawIconEx(dc, ir.left, ir.top, ic, is, is, 0, nullptr, DI_NORMAL);
+            } else {  // no icon yet: the first letter of the title
+                const std::wstring lbl = bm_label(b);
+                draw_text_rc(dc, lbl.empty() ? std::wstring(L"?") : std::wstring(1, static_cast<wchar_t>(std::towupper(lbl[0]))), ir, col.muted, bold_font,
+                             DT_CENTER | DT_VCENTER);
+            }
+            draw_text_rc(dc, bm_label(b), RECT{ir.right + px(6), s.r.top, s.r.right - px(6), s.r.bottom}, col.fg, menu_font, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        }
+        if (L.has_more) {
+            if (bmbar_hover == -2) round_box(dc, L.more, rad, col.card, col.card, 1, col.bar);
+            draw_text_rc(dc, L"\x00BB", L.more, col.fg, bold_font, DT_CENTER | DT_VCENTER);
+        }
+    }
+    // Slot index (into page_bookmarks()) under the point, -2 for », -1 for nothing.
+    int bmbar_hit(int x, int y) {
+        if (!bmbar) return -1;
+        RECT rc{};
+        GetClientRect(bmbar, &rc);
+        HDC dc = GetDC(bmbar);
+        const BmLayout L = bmbar_layout(dc, rc.right, rc.bottom);
+        ReleaseDC(bmbar, dc);
+        const POINT p{x, y};
+        if (L.has_more && PtInRect(&L.more, p)) return -2;
+        for (const BmSlot& s : L.slots) if (PtInRect(&s.r, p)) return static_cast<int>(s.index);
+        return -1;
+    }
+    void bmbar_mouse_move(int x, int y) {
+        const int hit = bmbar_hit(x, y);
+        if (hit != bmbar_hover) { bmbar_hover = hit; InvalidateRect(bmbar, nullptr, FALSE); }
+    }
+    void bmbar_overflow_menu() {
+        RECT rc{};
+        GetClientRect(bmbar, &rc);
+        HDC dc = GetDC(bmbar);
+        const BmLayout L = bmbar_layout(dc, rc.right, rc.bottom);
+        ReleaseDC(bmbar, dc);
+        const auto& all = bookmarks.page_bookmarks();
+        ctx_begin();
+        for (size_t i = L.slots.size(); i < all.size() && ctx_actions.size() < 80; ++i) {
+            std::wstring name = to_wide(all[i].title.empty() ? all[i].url : all[i].title);
+            if (name.size() > 44) { name.resize(43); name += L'\x2026'; }
+            const std::string url = all[i].url;
+            ctx_add(name, [this, url]() { open_bookmark(url, false); });
+        }
+        if (menu_rows.empty()) return;
+        POINT at{L.more.left, rc.bottom};
+        ClientToScreen(bmbar, &at);
+        ctx_show(at);
+    }
+    // button: 0 left, 1 middle, 2 right
+    void bmbar_click(int button, int x, int y, bool ctrl) {
+        const int hit = bmbar_hit(x, y);
+        const auto& all = bookmarks.page_bookmarks();
+        if (hit == -2) { if (button == 0) bmbar_overflow_menu(); return; }
+        if (hit < 0 || static_cast<size_t>(hit) >= all.size()) return;
+        const std::string url = all[static_cast<size_t>(hit)].url;
+        if (button == 2) {
+            ctx_begin();
+            ctx_add(L"Open in new tab", [this, url]() { open_bookmark(url, true); }, false, L"\xE710");
+            ctx_add(L"Copy link", [this, url]() { copy_text_win32(hwnd, url); set_toast("COPIED LINK: " + url); }, false, L"\xE71B");
+            ctx_add(L"Remove bookmark", [this, url]() {
+                bookmarks.remove_page(url);
+                forget_bookmark_icon(url);
+                bookmarks_changed();
+                if (cur && cur->url.rfind("horeyeus://bookmarks", 0) == 0) navigate_tab(cur, "horeyeus://bookmarks/");
+                set_toast("REMOVED BOOKMARK: " + url);
+            }, false, L"\xE74D");
+            POINT at{x, y};
+            ClientToScreen(bmbar, &at);
+            ctx_show(at);
+            return;
+        }
+        open_bookmark(url, button == 1 || ctrl);
+    }
+
+    // ==================== COMMAND PALETTE ====================
+    // Ctrl+K: one box that finds open tabs, actions, bookmarks and visited pages. The matching and ranking is
+    // command_palette.hpp (no window code, unit-tested); this part builds the rows and the owner-drawn popup.
+    // Prefixes: > actions, @ tabs, * bookmarks, # history. Enter runs, Ctrl+Enter opens a page in a new tab.
+    enum class PaletteKind { Tab, Action, Bookmark, History, Web };
+    struct PaletteRow {
+        PaletteKind kind = PaletteKind::Action;
+        std::string label, detail, shortcut, action;
+        int tab_id = 0;
+        std::function<void()> fn;
+    };
+    HWND palette_wnd = nullptr;
+    HWND palette_edit = nullptr;
+    HBRUSH palette_brush = nullptr;
+    std::vector<PaletteRow> palette_rows;
+    int palette_sel = 0, palette_scroll = 0, palette_hover = -1;
+    bool palette_hint_on = true;
+
+    bool palette_visible() const { return palette_wnd && IsWindowVisible(palette_wnd); }
+    int palette_pad() const { return px(10); }
+    int palette_edit_h() const { return px(38); }
+    int palette_row_h() const { return px(34); }
+    int palette_rows_top() const { return palette_pad() + palette_edit_h() + (palette_hint_on ? px(24) : px(6)); }
+    int palette_visible_rows() const { return std::min<int>(9, std::max<int>(1, static_cast<int>(palette_rows.size()))); }
+    int palette_width() const {
+        RECT cr{};
+        GetClientRect(hwnd, &cr);
+        return std::max(px(240), std::min(px(640), static_cast<int>(cr.right) - px(32)));
+    }
+    RECT palette_row_rect(int slot) const {
+        const int top = palette_rows_top() + slot * palette_row_h();
+        return RECT{palette_pad(), top, palette_width() - palette_pad(), top + palette_row_h()};
+    }
+
+    static std::string palette_pretty_url(const std::string& url) {  // no scheme, no "www.", no trailing slash
+        if (!is_history_web_url(url)) return url;
+        std::string t = suggest_url_key(url);
+        if (!t.empty() && t.back() == '/') t.pop_back();
+        return t.empty() ? url : t;
+    }
+
+    void palette_refill() {
+        if (!palette_edit) return;
+        wchar_t buf[512] = {};
+        GetWindowTextW(palette_edit, buf, 511);
+        const std::string raw = to_utf8(buf);
+        const palette::Query q = palette::parse_query(raw);
+        using palette::Filter;
+        const bool all = q.filter == Filter::All;
+        std::vector<PaletteRow> cand;
+        std::vector<palette::Item> items;
+        auto add = [&](PaletteRow r, int floor = 0) {
+            items.push_back({r.label, r.detail, floor});
+            cand.push_back(std::move(r));
+        };
+        // 1. Open tabs, in tab order.
+        if (all || q.filter == Filter::Tabs) {
+            for (const auto& t : tabs) {
+                PaletteRow r;
+                r.kind = PaletteKind::Tab;
+                r.tab_id = t->id;
+                r.label = !t->title.empty() ? t->title : t->url;
+                r.detail = t->url;
+                add(std::move(r));
+            }
+        }
+        // 2. Actions: the rebindable ones of keybinds.hpp (through run_action, the keybind dispatcher) and a few without a shortcut.
+        if (all || q.filter == Filter::Actions) {
+            auto key_of = [&](const std::string& id) {
+                const auto list = keymap.combos(id);
+                return list.empty() ? std::string() : keybinds::display(list.front());
+            };
+            auto bound = [&](const std::string& id) {
+                const keybinds::Action* a = keybinds::find_action(id);
+                if (!a) return;
+                PaletteRow r;
+                r.kind = PaletteKind::Action;
+                r.label = a->label;
+                r.shortcut = key_of(id);
+                r.action = id;
+                add(std::move(r));
+            };
+            auto extra = [&](const std::string& label, std::function<void()> fn) {
+                PaletteRow r;
+                r.kind = PaletteKind::Action;
+                r.label = label;
+                r.fn = std::move(fn);
+                add(std::move(r));
+            };
+            static const char* kFirst[] = {"new_tab", "new_iso_tab", "reopen_tab", "bookmark", "history", "downloads", "settings",
+                                           "find", "focus_url", "tab_switcher"};
+            for (const char* id : kFirst) bound(id);
+            extra("Bookmarks page", [this]() { open_tab("horeyeus://bookmarks/", true); });
+            extra("Reading list", [this]() { open_reading_list(); });
+            extra("Notes", [this]() { open_tab("horeyeus://notes/", true); });
+            extra("Reader mode", [this]() { toggle_reader_mode(); });
+            extra("Extensions", [this]() { open_tab("horeyeus://extensions/", true); });
+            extra("Clear browsing data", [this]() { open_page("horeyeus://settings/?tab=privacy"); });
+            for (const auto& a : keybinds::actions()) {
+                const std::string id = a.id;
+                if (id == "palette") continue;  // this very window
+                if (std::find(std::begin(kFirst), std::end(kFirst), id) != std::end(kFirst)) continue;
+                bound(id);
+            }
+            extra("Duplicate tab", [this]() { if (cur) open_tab(cur->url, true, cur->isolated, cur->tor); });
+            extra("Share page", [this]() { copy_text_win32(hwnd, cur_url()); set_toast("Link copied: " + cur_url()); });
+            extra("Prowseir AI", [this]() { open_page("horeyeus://ai/"); });
+            extra("Check for updates", [this]() { check_for_updates(); });
+        }
+        // 3. Bookmarks and visited pages: the same sources and ranking as the address bar (suggest_combined), so the
+        // privacy rules apply unchanged.
+        const bool want_marks = all || q.filter == Filter::Bookmarks;
+        const bool want_pages = all || q.filter == Filter::History;
+        if (want_marks || want_pages) {
+            if (q.text.empty()) {
+                std::set<std::string> seen;  // only reachable with a prefix: the newest entries
+                if (want_marks && !all) {
+                    const auto& marks = bookmarks.page_bookmarks();
+                    for (size_t i = marks.size(); i-- > 0 && cand.size() < palette::kMaxResults;) {
+                        if (!is_history_web_url(marks[i].url) || !seen.insert(marks[i].url).second) continue;
+                        PaletteRow r;
+                        r.kind = PaletteKind::Bookmark;
+                        r.label = marks[i].title.empty() ? palette_pretty_url(marks[i].url) : marks[i].title;
+                        r.detail = marks[i].url;
+                        add(std::move(r));
+                    }
+                }
+                if (want_pages && !all) {
+                    const auto& hist = privacy.history();
+                    for (size_t i = hist.size(); i-- > 0 && cand.size() < palette::kMaxResults;) {
+                        if (!is_history_web_url(hist[i]) || !search_query_from_url(hist[i]).empty() || !seen.insert(hist[i]).second) continue;
+                        PaletteRow r;
+                        r.kind = PaletteKind::History;
+                        r.label = palette_pretty_url(hist[i]);
+                        r.detail = hist[i];
+                        add(std::move(r));
+                    }
+                }
+            } else {
+                std::vector<SuggestBookmark> marks;
+                for (const auto& b : bookmarks.page_bookmarks()) marks.push_back(SuggestBookmark{b.url, b.title});
+                for (const Suggestion& s : suggest_combined(privacy.history(), marks, q.text, all ? 16 : 40)) {
+                    PaletteRow r;
+                    if (s.kind == SuggestKind::Bookmark && want_marks) {
+                        r.kind = PaletteKind::Bookmark;
+                        r.label = is_history_web_url(s.label) ? palette_pretty_url(s.label) : s.label;
+                    } else if (s.kind == SuggestKind::Page && want_pages) {
+                        r.kind = PaletteKind::History;
+                        r.label = palette_pretty_url(s.value);
+                    } else {
+                        continue;  // past and recommended searches are not pages
+                    }
+                    r.detail = s.value;
+                    add(std::move(r), 300);  // already ranked by the address-bar rules: keep it listed
+                }
+            }
+        }
+        std::vector<PaletteRow> rows;
+        for (size_t i : palette::rank(items, q.text)) rows.push_back(cand[i]);
+        // 4. The last row always searches the web with what was typed.
+        if (all && !q.text.empty()) {
+            PaletteRow r;
+            r.kind = PaletteKind::Web;
+            r.label = "Search the web for \"" + q.text + "\"";
+            r.detail = q.text;
+            rows.push_back(std::move(r));
+        }
+        palette_rows = std::move(rows);
+        palette_sel = 0;
+        palette_scroll = 0;
+        palette_hover = -1;
+        palette_hint_on = raw.empty();
+        palette_place();
+        if (palette_wnd) InvalidateRect(palette_wnd, nullptr, FALSE);
+    }
+
+    // Size and position: centred over the page area near the top, as many rows as there are (at most nine).
+    void palette_place() {
+        if (!palette_wnd || !hwnd) return;
+        const int w = palette_width();
+        const int h = palette_rows_top() + palette_visible_rows() * palette_row_h() + palette_pad();
+        POINT at{(0), 0};
+        RECT cr{};
+        GetClientRect(hwnd, &cr);
+        at.x = std::max<LONG>(0, (cr.right - w) / 2);
+        at.y = tool_y + home_bar_h() + bmbar_height() + px(14);
+        ClientToScreen(hwnd, &at);
+        SetWindowPos(palette_wnd, HWND_TOPMOST, at.x, at.y, w, h, SWP_NOACTIVATE | (palette_visible() ? 0 : SWP_SHOWWINDOW));
+        const int mr = menu_radius(px(36));
+        SetWindowRgn(palette_wnd, mr > 0 ? CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * mr, 2 * mr) : nullptr, TRUE);
+        if (palette_edit) {
+            const int eh = std::min(url_text_h, palette_edit_h() - 4);
+            MoveWindow(palette_edit, palette_pad() + px(12), palette_pad() + (palette_edit_h() - eh) / 2, w - 2 * palette_pad() - px(24), eh, TRUE);
+        }
+    }
+
+    void toggle_palette() {
+        if (palette_visible()) { close_palette(); return; }
+        if (!hwnd || !palette_wnd || !palette_edit) return;
+        hide_suggestions();
+        hide_menu();
+        close_ai_panel();
+        if (palette_brush) DeleteObject(palette_brush);
+        palette_brush = CreateSolidBrush(col.card);
+        SetWindowTextW(palette_edit, L"");
+        SendMessageW(palette_edit, WM_SETFONT, reinterpret_cast<WPARAM>(url_font), TRUE);
+        palette_hint_on = true;
+        palette_refill();
+        ShowWindow(palette_wnd, SW_SHOW);
+        SetForegroundWindow(palette_wnd);
+        SetFocus(palette_edit);
+        InvalidateRect(palette_wnd, nullptr, FALSE);
+    }
+    void close_palette(bool give_back_focus = true) {
+        if (!palette_visible()) return;
+        ShowWindow(palette_wnd, SW_HIDE);
+        if (give_back_focus && hwnd) SetForegroundWindow(hwnd);
+    }
+    void palette_select(int index) {
+        const int n = static_cast<int>(palette_rows.size());
+        if (n == 0) return;
+        palette_sel = std::clamp(index, 0, n - 1);
+        const int vis = palette_visible_rows();
+        if (palette_sel < palette_scroll) palette_scroll = palette_sel;
+        else if (palette_sel >= palette_scroll + vis) palette_scroll = palette_sel - vis + 1;
+        InvalidateRect(palette_wnd, nullptr, FALSE);
+    }
+    // Runs a row: the palette closes first, the action starts on the next UI turn so focus is settled.
+    void palette_run(size_t index, bool new_tab) {
+        if (index >= palette_rows.size()) return;
+        const PaletteRow r = palette_rows[index];  // a copy: the list is rebuilt when the palette is reused
+        close_palette(true);
+        post_ui([this, r, new_tab]() {
+            switch (r.kind) {
+                case PaletteKind::Tab: if (WinTab* t = find_tab_id(r.tab_id)) select_tab(t); break;
+                case PaletteKind::Action:
+                    if (!r.action.empty()) run_action(r.action);
+                    else if (r.fn) r.fn();
+                    break;
+                case PaletteKind::Bookmark:
+                case PaletteKind::History:
+                    if (new_tab) open_tab(normalize_url(r.detail, config), true);
+                    else navigate_typed(r.detail);
+                    break;
+                case PaletteKind::Web:
+                    if (new_tab) open_tab(normalize_url(r.detail, config), true);
+                    else navigate_typed(r.detail);
+                    break;
+            }
+        });
+    }
+    // Keys of the open palette (message loop, before the browser shortcuts). true = handled here; everything else
+    // (typing, Backspace, ...) reaches the edit.
+    bool palette_key(WPARAM vk) {
+        if (!palette_visible()) return false;
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0, shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const int n = static_cast<int>(palette_rows.size());
+        auto step = [&](int delta) { if (n > 0) palette_select(((palette_sel + delta) % n + n) % n); };  // wraps at both ends
+        if (vk == VK_ESCAPE) { close_palette(); return true; }
+        if (vk == VK_DOWN) { step(1); return true; }
+        if (vk == VK_UP) { step(-1); return true; }
+        if (vk == VK_TAB && !ctrl) { step(shift ? -1 : 1); return true; }
+        if (vk == VK_NEXT) { if (n > 0) palette_select(std::min(n - 1, palette_sel + 9)); return true; }
+        if (vk == VK_PRIOR) { if (n > 0) palette_select(std::max(0, palette_sel - 9)); return true; }
+        if (vk == VK_RETURN) { if (n > 0) palette_run(static_cast<size_t>(palette_sel), ctrl); return true; }
+        return false;
+    }
+    int palette_hit(int x, int y) const {
+        const POINT p{x, y};
+        for (int k = 0; k < palette_visible_rows(); ++k) {
+            const int idx = palette_scroll + k;
+            if (idx >= static_cast<int>(palette_rows.size())) break;
+            const RECT r = palette_row_rect(k);
+            if (PtInRect(&r, p)) return idx;
+        }
+        return -1;
+    }
+    void palette_wheel(int delta) {
+        const int n = static_cast<int>(palette_rows.size()), vis = palette_visible_rows();
+        if (n <= vis) return;
+        palette_scroll = std::clamp(palette_scroll + (delta > 0 ? -3 : 3), 0, n - vis);
+        InvalidateRect(palette_wnd, nullptr, FALSE);
+    }
+    void paint_palette(HDC dc, const RECT& rc) {
+        fill_rc(dc, rc, col.panel);
+        round_box(dc, rc, menu_radius(px(36)), col.panel, col.border, 1, col.panel);
+        const int pad = palette_pad();
+        const RECT eb{pad, pad, rc.right - pad, pad + palette_edit_h()};
+        round_box(dc, eb, ctl_radius(palette_edit_h()), col.card, col.border, 1, col.panel);
+        if (palette_hint_on)
+            draw_text_rc(dc, L"Prefix:  > actions    @ tabs    * bookmarks    # history", RECT{pad + px(6), eb.bottom, rc.right - pad, palette_rows_top()},
+                         col.muted, menu_key_font, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        if (palette_rows.empty()) {
+            draw_text_rc(dc, L"No matches", palette_row_rect(0), col.muted, menu_font, DT_LEFT | DT_VCENTER);
+            return;
+        }
+        for (int k = 0; k < palette_visible_rows(); ++k) {
+            const int idx = palette_scroll + k;
+            if (idx >= static_cast<int>(palette_rows.size())) break;
+            const PaletteRow& r = palette_rows[static_cast<size_t>(idx)];
+            const RECT row = palette_row_rect(k);
+            const bool sel = idx == palette_sel, hov = idx == palette_hover;
+            if (sel || hov) round_box(dc, row, std::min(corners::native_radius(config.corner_style, row.bottom - row.top, corner_px()), px(8)),
+                                      sel ? col.card : mix_color(col.panel, col.card, 0.5), sel ? col.accent : col.card, 1, col.panel);
+            const RECT ir{row.left + px(8), row.top, row.left + px(34), row.bottom};
+            WinTab* tab = r.kind == PaletteKind::Tab ? find_tab_id(r.tab_id) : nullptr;
+            if (tab && tab->favicon && !tab->internal_doc) {
+                const int is = px(16), cy = (row.top + row.bottom) / 2;
+                DrawIconEx(dc, ir.left + px(4), cy - is / 2, tab->favicon, is, is, 0, nullptr, DI_NORMAL);
+            } else {
+                const wchar_t* fluent = r.kind == PaletteKind::Tab ? L"\xE774" : r.kind == PaletteKind::Bookmark ? L"\xE734"
+                                        : r.kind == PaletteKind::History ? L"\xE81C" : r.kind == PaletteKind::Web ? L"\xE721" : L"\xE756";
+                const wchar_t* plain = r.kind == PaletteKind::Bookmark ? L"*" : r.kind == PaletteKind::Web ? L"?" : r.kind == PaletteKind::Action ? L">" : L"o";
+                draw_glyph(dc, fluent, plain, ir, col.muted);
+            }
+            const wchar_t* kind = r.kind == PaletteKind::Tab ? L"Tab" : r.kind == PaletteKind::Action ? L"Action"
+                                  : r.kind == PaletteKind::Bookmark ? L"Bookmark" : r.kind == PaletteKind::History ? L"History" : L"Web";
+            const int kind_w = px(74), mid_w = px(190);
+            RECT kr{row.right - px(8) - kind_w, row.top, row.right - px(8), row.bottom};
+            draw_text_rc(dc, kind, kr, col.muted, menu_key_font, DT_RIGHT | DT_VCENTER);
+            std::wstring mid;
+            if (!r.shortcut.empty()) mid = to_wide(r.shortcut);
+            else if (r.kind == PaletteKind::Tab || r.kind == PaletteKind::Bookmark) mid = to_wide(palette_pretty_url(r.detail));
+            RECT mr{kr.left - px(8) - mid_w, row.top, kr.left - px(8), row.bottom};
+            const bool has_mid = !mid.empty() && (mr.left - ir.right > px(120));
+            if (has_mid) draw_text_rc(dc, mid, mr, col.muted, menu_key_font, DT_RIGHT | DT_VCENTER | DT_END_ELLIPSIS);
+            draw_text_rc(dc, to_wide(r.label), RECT{ir.right, row.top, (has_mid ? mr.left : kr.left) - px(8), row.bottom}, col.fg, menu_font,
+                         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+        }
     }
 
     // ==================== TAB SETUP AND WEBVIEW2 EVENTS ====================
@@ -2844,7 +4170,14 @@ struct BrowserApp::Impl {
         wvp->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
             [this, t, ta](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                 if (!*ta || !t->webview) return S_OK;
-                BOOL ok=FALSE;args->get_IsSuccess(&ok);if(!ok)debuglog::log("load","load failed");t->internal_doc=t->pending_internal_doc && ok;
+                BOOL ok=FALSE;args->get_IsSuccess(&ok);if(!ok)debuglog::log("load","load failed");
+                if(!ok && !t->pending_internal_doc && !t->internal_doc && !t->goudp_view && is_history_web_url(t->url)) {
+                    COREWEBVIEW2_WEB_ERROR_STATUS status=COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                    args->get_WebErrorStatus(&status);
+                    const std::string reason=web_error_text(status);
+                    if(!reason.empty()) {show_load_error(t, reason);return S_OK;}
+                }
+                t->internal_doc=t->pending_internal_doc && ok;
                 t->native_step=false;
                 if(is_web(t))last_web_tab=t->id;
                 if(ok && !t->internal_doc && !t->goudp_view)t->webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
@@ -2872,6 +4205,39 @@ struct BrowserApp::Impl {
         navigate_tab(t, t->url);
     }
 
+    // ==================== LOAD ERROR PAGE ====================
+    // Words the load-error page (builtin_extra_pages.hpp) picks its artwork and text from; same vocabulary as Linux.
+    static std::string web_error_text(COREWEBVIEW2_WEB_ERROR_STATUS st) {
+        switch (st) {
+            case COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT: return "Connection timed out";
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT:
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED:
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS:
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED:
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID: return "The TLS certificate is not valid";
+            case COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED: return "Name not known: the host name could not be resolved";
+            case COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE: return "Server unreachable";
+            case COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED: return "No route: the network is offline";
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT: return "Connection refused";
+            case COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET: return "Connection reset";
+            case COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE: return "Invalid server response";
+            case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED: return "Redirect failed";
+            // UNKNOWN is also what WebView2 reports for an HTTP 4xx/5xx answer: the site's own page has rendered then
+            // (a 404, a Cloudflare challenge) and must stay. Cancelled and aborted loads are not failures either.
+            default: return "";
+        }
+    }
+    // Replaces the failed page with the error page. t->url stays the failing address, so Reload tries it again.
+    void show_load_error(WinTab* t, const std::string& reason) {
+        if (!t || !t->webview) return;
+        std::string html = finish_builtin_page(build_load_error_page_html(config, t->url, reason), config, false);
+        html.insert(0, "<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
+        t->string_nav = true;
+        t->pending_internal_doc = true;
+        t->webview->NavigateToString(to_wide(html).c_str());
+        set_toast("Page did not load: " + reason);
+    }
+
     // ==================== WEBVIEW2 ENGINE STARTUP ====================
     void init_webview() {
         std::wstring user_data = to_wide(privacy.data_dir());
@@ -2884,13 +4250,22 @@ struct BrowserApp::Impl {
                     if (FAILED(hr) || !created_env) { engine_failed(FAILED(hr) ? hr : E_FAIL); return S_OK; }
                     env = created_env;
                     // First run (fresh install, or first launch after updating from a build without reskins).
-                    const std::vector<std::string> reopen = initial_url.empty() ? port::load_open_tabs(config, UserConfig::data_root_dir())
-                                                                                : std::vector<std::string>{};
+                    const std::vector<port::SavedTab> saved = initial_url.empty() ? port::load_open_session(config, UserConfig::data_root_dir())
+                                                                                   : std::vector<port::SavedTab>{};
+                    std::vector<std::string> reopen;
+                    for (const auto& st : saved) reopen.push_back(st.url);
                     if(!config.beta.prompted) open_tab("horeyeus://reskins/", true);
-                    else if(!reopen.empty()) { for (size_t i = 0; i < reopen.size(); ++i) open_tab(reopen[i], i == 0); }  // Reopen last tabs
+                    else if(!reopen.empty()) {  // Reopen last tabs; pinned ones come first and are pinned again
+                        for (size_t i = 0; i < saved.size(); ++i) {
+                            WinTab* nt = open_tab(saved[i].url, i == 0);
+                            if (nt && saved[i].pinned) set_tab_pinned(nt, true, false);
+                        }
+                    }
                     else open_tab(initial_url.empty() ? config.homepage : initial_url, true);
                     // The AI choice is offered once per options revision; it never blocks the first tab.
                     if(ai::needs_onboarding(config.ai_onboarded_version) && !port::opens_page(reopen, "horeyeus://ai")) open_tab("horeyeus://ai/", false);
+                    prune_bookmark_icons();
+                    SetTimer(hwnd, kIconFetchTimer, 6000, nullptr);  // not while the first page is loading
                     return S_OK;
                 }).Get());
         if (FAILED(started)) engine_failed(started);
@@ -3071,9 +4446,14 @@ struct BrowserApp::Impl {
         if (idx >= 0 && static_cast<size_t>(idx) < starts.size()) {
             const size_t cur_i = static_cast<size_t>(idx);
             if (!tab_rearrange_on()) tab_drag.visual = starts[cur_i];  // stays in place; only the pull-out works
-            else tab_drag.visual = tabdrag::clamp_start((vertical ? my : mx) - tab_drag.grab, starts.front(), starts.back() + sizes.back(), sizes[cur_i]);
+            else {
+                // A pinned tab stays among the pinned ones, any other behind them.
+                const auto range = chrome::group_range(pinned_flags(), cur_i);
+                const size_t lo_i = std::min(range.first, starts.size() - 1), hi_i = std::min(range.second, starts.size() - 1);
+                tab_drag.visual = tabdrag::clamp_start((vertical ? my : mx) - tab_drag.grab, starts[lo_i], starts[hi_i] + sizes[hi_i], sizes[cur_i]);
+            }
             if (!tab_drag.out && tab_rearrange_on()) {
-                const size_t target = tabdrag::target_index_visual(starts, sizes, cur_i, tab_drag.visual);
+                const size_t target = pin_clamped_slot(t, tabdrag::target_index_visual(starts, sizes, cur_i, tab_drag.visual));
                 if (target != cur_i) move_tab_animated(cur_i, target);
             }
         }
@@ -3140,7 +4520,7 @@ struct BrowserApp::Impl {
             tab_slots(starts, sizes);
             const int idx = tab_index(nt);
             if (idx >= 0 && static_cast<size_t>(idx) < starts.size())
-                move_tab(static_cast<size_t>(idx), tabdrag::target_index(starts, sizes, static_cast<size_t>(idx), strip_vertical() ? cp.y : cp.x));
+                move_tab(static_cast<size_t>(idx), pin_clamped_slot(nt, tabdrag::target_index(starts, sizes, static_cast<size_t>(idx), strip_vertical() ? cp.y : cp.x)));
         }
         SetForegroundWindow(hwnd);
         return true;
@@ -3184,21 +4564,25 @@ struct BrowserApp::Impl {
             g.hi = std::max(g.lo, width - m.pad - (plus_at() == chrome::PlusAt::End ? plus_w : 0));
             const int avail = g.hi - g.lo;
             const int smallest = px(chrome::tab_min_width(config.tab_min_size, chrome::metrics(config.beta.get(beta::kDensity), tab_place())));
-            chrome::TabFit fit = chrome::tab_fit(tabs.size(), avail, m.gap, smallest, m.tab_max, px(120));
+            // Pinned tabs take a small fixed width each (icon only); the others share what is left.
+            const size_t np = chrome::pinned_count(pinned_flags());
+            const int pinned_w = px(chrome::kPinnedTabW);
+            const int active_min = (cur && cur->pinned) ? 0 : px(120);
+            chrome::TabFit fit = chrome::tab_fit_pinned(tabs.size(), np, avail, m.gap, pinned_w, smallest, m.tab_max, active_min);
             int speakers = 0, speaker_extra = 0;
-            for (const auto& t : tabs) if (t.get() != cur && (t->audible || is_muted(t.get()))) ++speakers;
+            for (const auto& t : tabs) if (!t->pinned && t.get() != cur && (t->audible || is_muted(t.get()))) ++speakers;
             if (speakers > 0 && fit.tab < px(72)) {
                 speaker_extra = px(22);
-                fit = chrome::tab_fit(tabs.size(), avail - speakers * speaker_extra, m.gap, smallest, m.tab_max, px(120));
+                fit = chrome::tab_fit_pinned(tabs.size(), np, avail - speakers * speaker_extra, m.gap, pinned_w, smallest, m.tab_max, active_min);
                 if (fit.tab >= px(72)) speaker_extra = 0;
             }
             int x = g.lo;
             for (size_t i = 0; i < tabs.size() && i < g.tabs.size(); ++i) {
                 const WinTab* t = tabs[i].get();
-                const bool speaker = t != cur && (t->audible || is_muted(t));
-                const int w = (t == cur ? fit.active : fit.tab) + (speaker ? speaker_extra : 0);
+                const bool speaker = !t->pinned && t != cur && (t->audible || is_muted(t));
+                const int w = t->pinned ? pinned_w : (t == cur ? fit.active : fit.tab) + (speaker ? speaker_extra : 0);
                 g.tabs[i] = RECT{x, 0, x + w, height};
-                g.closes[i] = RECT{x + w - close_w, 0, x + w, height};
+                g.closes[i] = t->pinned ? RECT{x + w, 0, x + w, height} : RECT{x + w - close_w, 0, x + w, height};  // pinned: no close button
                 x += w + m.gap;
             }
             const int content = tabs.empty() ? 0 : x - m.gap - g.lo;
@@ -3289,13 +4673,15 @@ struct BrowserApp::Impl {
         const int len = vertical ? r.bottom - r.top : r.right - r.left;
         const std::string& mode = config.tab_close_button;
         const bool only_active = mode == "active" || (!vertical && len < px(112) && !active);
-        const bool may_close = active || !only_active;
-        p.show_close = active || (may_close && (mode == "always" || hovered));
-        p.show_speaker = t->audible || is_muted(t);
+        const bool pinned = t->pinned;  // a pinned tab has no close button (Ctrl+W is guarded too)
+        const bool may_close = !pinned && (active || !only_active);
+        p.show_close = !pinned && (active || (may_close && (mode == "always" || hovered)));
+        p.show_speaker = !pinned && (t->audible || is_muted(t));
         const int close_w = close_rc.right - close_rc.left;
         const int buttons = (p.show_speaker ? px(24) : 0) + (may_close ? close_w : 0);
-        p.show_title = vertical || len - buttons >= px(active ? 72 : 68);
+        p.show_title = vertical || (!pinned && len - buttons >= px(active ? 72 : 68));
         int right = r.right - px(4);
+        if (pinned && vertical) right -= px(24);  // room for the pin mark
         if (may_close) { p.close = close_rc; right = close_rc.left; }
         if (!p.show_close) p.close = RECT{};
         if (p.show_speaker) { p.speaker = RECT{right - px(24), r.top, right, r.bottom}; right -= px(24); }
@@ -3435,6 +4821,17 @@ struct BrowserApp::Impl {
                 const bool hc = hover_tab == static_cast<int>(i) && hover_close && dragged < 0;
                 if (hc) round_box(dc, chip_of(parts.close), ctl_radius(cd), col.border, col.border, 1, pill_bg);
                 draw_glyph(dc, L"\xE8BB", L"\x00D7", parts.close, hc ? fade(col.fg) : text);
+            }
+            if (tab->pinned && vertical)  // pin mark where the close button would be
+                draw_glyph(dc, L"\xE718", L"*", RECT{pill.right - px(28), pill.top, pill.right - px(4), pill.bottom}, col.muted);
+            if (tab->pinned && !vertical && !(parts.icon.right > parts.icon.left)) {  // no icon yet: the first letter stands for the site
+                std::string t1 = tab->title.empty() ? tab->url : tab->title;
+                size_t a = t1.find("://");
+                if (tab->title.empty() && a != std::string::npos) t1 = t1.substr(a + 3);
+                if (t1.rfind("www.", 0) == 0) t1 = t1.substr(4);
+                std::string first;
+                if (!t1.empty()) { first = t1.substr(0, 1); if (first[0] >= 'a' && first[0] <= 'z') first[0] = static_cast<char>(first[0] - 32); }
+                if (!first.empty()) draw_text_rc(dc, to_wide(first), pill, text, bold_font, DT_CENTER | DT_VCENTER);
             }
             if (!parts.show_title) return;
             std::string label = tab->title.empty() ? tab->url : tab->title;
@@ -3657,6 +5054,146 @@ static LRESULT CALLBACK horeyeus_menu_proc(HWND h, UINT msg, WPARAM wp, LPARAM l
     }
 }
 
+// ==================== AI PANEL WINDOW PROC ====================
+// The drop-down under the AI button: a small owned popup that hosts its own WebView2 (see setup_ai_panel).
+static LRESULT CALLBACK horeyeus_aipanel_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (!impl) return DefWindowProcW(h, msg, wp, lp);
+    switch (msg) {
+        case WM_ERASEBKGND: return 1;
+        case WM_SIZE: impl->fit_ai_panel_view(); return 0;
+        case WM_ACTIVATE:
+            if (LOWORD(wp) == WA_INACTIVE) {
+                // WebView2 renders in its own child process window (class Chrome_WidgetWin_*): focus moving there
+                // is still "inside" the panel. Any other window takes the focus away and closes it.
+                wchar_t cls[64] = {};
+                if (lp) GetClassNameW(reinterpret_cast<HWND>(lp), cls, 63);
+                if (std::wstring(cls).rfind(L"Chrome_WidgetWin", 0) != 0) impl->close_ai_panel();
+            }
+            return 0;
+        case WM_CLOSE: impl->close_ai_panel(); return 0;
+        default: return DefWindowProcW(h, msg, wp, lp);
+    }
+}
+
+// ==================== BOOKMARKS BAR WINDOW PROC ====================
+static LRESULT CALLBACK horeyeus_bmbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (!impl) return DefWindowProcW(h, msg, wp, lp);
+    switch (msg) {
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP bmp = CreateCompatibleBitmap(dc, std::max<LONG>(1, rc.right), std::max<LONG>(1, rc.bottom));
+            if (mem && bmp) {
+                HGDIOBJ old = SelectObject(mem, bmp);
+                impl->paint_bmbar(mem, rc);
+                BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old);
+            }
+            if (bmp) DeleteObject(bmp);
+            if (mem) DeleteDC(mem);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_MOUSEMOVE:
+            if (!impl->bmbar_tracking) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+                TrackMouseEvent(&tme);
+                impl->bmbar_tracking = true;
+            }
+            impl->bmbar_mouse_move(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            return 0;
+        case WM_MOUSELEAVE:
+            impl->bmbar_tracking = false;
+            impl->bmbar_hover = -1;
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        case WM_LBUTTONUP: impl->bmbar_click(0, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), (GetKeyState(VK_CONTROL) & 0x8000) != 0); return 0;
+        case WM_MBUTTONUP: impl->bmbar_click(1, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), false); return 0;
+        case WM_RBUTTONUP: impl->bmbar_click(2, GET_X_LPARAM(lp), GET_Y_LPARAM(lp), false); return 0;
+        default: return DefWindowProcW(h, msg, wp, lp);
+    }
+}
+
+// ==================== COMMAND PALETTE WINDOW PROC ====================
+static LRESULT CALLBACK horeyeus_palette_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return TRUE;
+    }
+    if (!impl) return DefWindowProcW(h, msg, wp, lp);
+    switch (msg) {
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc{};
+            GetClientRect(h, &rc);
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP bmp = CreateCompatibleBitmap(dc, std::max<LONG>(1, rc.right), std::max<LONG>(1, rc.bottom));
+            if (mem && bmp) {
+                HGDIOBJ old = SelectObject(mem, bmp);
+                impl->paint_palette(mem, rc);
+                BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, old);
+            }
+            if (bmp) DeleteObject(bmp);
+            if (mem) DeleteDC(mem);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_COMMAND:
+            if (LOWORD(wp) == kIdPaletteEdit && HIWORD(wp) == EN_CHANGE) impl->palette_refill();
+            return 0;
+        case WM_CTLCOLOREDIT: {
+            HDC dc = reinterpret_cast<HDC>(wp);
+            SetTextColor(dc, impl->col.fg);
+            SetBkColor(dc, impl->col.card);
+            if (!impl->palette_brush) impl->palette_brush = CreateSolidBrush(impl->col.card);
+            return reinterpret_cast<LRESULT>(impl->palette_brush);
+        }
+        case WM_ACTIVATE:
+            // A click anywhere else closes it. Focus handed to the palette's own edit is not a deactivation.
+            if (LOWORD(wp) == WA_INACTIVE) impl->close_palette(false);
+            return 0;
+        case WM_MOUSEMOVE: {
+            const int hit = impl->palette_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit != impl->palette_hover) { impl->palette_hover = hit; InvalidateRect(h, nullptr, FALSE); }
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, h, 0};
+            TrackMouseEvent(&tme);
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            impl->palette_hover = -1;
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        case WM_MOUSEWHEEL: impl->palette_wheel(GET_WHEEL_DELTA_WPARAM(wp)); return 0;
+        case WM_LBUTTONUP: {
+            const int hit = impl->palette_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit >= 0) impl->palette_run(static_cast<size_t>(hit), (GetKeyState(VK_CONTROL) & 0x8000) != 0);
+            return 0;
+        }
+        default: return DefWindowProcW(h, msg, wp, lp);
+    }
+}
+
 // ==================== TAB BAR WINDOW PROC ====================
 static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(h, GWLP_USERDATA));
@@ -3768,7 +5305,19 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
             return 0;
         case WM_MBUTTONUP: {
             auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-            if (hit.tab >= 0) impl->close_tab(impl->tabs[static_cast<size_t>(hit.tab)].get());
+            if (hit.tab >= 0) {
+                WinTab* t = impl->tabs[static_cast<size_t>(hit.tab)].get();
+                if (!t->pinned) impl->close_tab(t);  // a pinned tab is not closed by accident
+            }
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit.tab >= 0) {
+                POINT at{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                ClientToScreen(h, &at);
+                impl->show_tab_menu(impl->tabs[static_cast<size_t>(hit.tab)].get(), at);
+            }
             return 0;
         }
         default: return DefWindowProcW(h, msg, wp, lp);
@@ -3976,6 +5525,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_SIZE: impl->hide_suggestions(); impl->layout(); return 0;
         case WM_TIMER:
+            if (wp == kIconFetchTimer) {
+                KillTimer(hwnd, kIconFetchTimer);
+                impl->fetch_missing_bookmark_icons();
+                return 0;
+            }
             if (wp == kEngineTimer) {
                 KillTimer(hwnd, kEngineTimer);
                 if (!impl->engine_ok) impl->engine_failed(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
@@ -4044,7 +5598,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdReload) impl->reload_tab(impl->cur);
             else if (id == kIdHome) impl->navigate(impl->config.homepage);
             else if (id == kIdBookmark) impl->toggle_bookmark();
-            else if (id == kIdAiBtn) impl->open_page("horeyeus://ai/");
+            else if (id == kIdAiBtn) impl->toggle_ai_panel();
             else if (id == kIdPrivacy) impl->navigate("horeyeus://settings/?tab=privacy");
             else if (id == kIdCmdBtn) { if (impl->config.vim_mode_enabled) SetFocus(impl->cmd_edit); }
             else if (id == kIdDl) impl->navigate("horeyeus://downloads/");
@@ -4072,12 +5626,18 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuForum) impl->open_page("horeyeus://forum/");
             else if (id == kIdMenuUpdates) impl->check_for_updates();
             else if (id == kIdMenuReopenTab) impl->reopen_closed_tab();
-            else if (id == kIdMenuCloseTab) { if (impl->cur) impl->close_tab(impl->cur); }
+            else if (id == kIdMenuCloseTab) impl->close_tab_guarded(impl->cur);
+            else if (id == kIdMenuPinTab) impl->toggle_pin_tab(impl->cur);
+            else if (id == kIdMenuSaveReading) impl->save_current_to_reading_list();
+            else if (id == kIdMenuReading) impl->open_reading_list();
+            else if (id == kIdMenuQuickFind) impl->toggle_palette();
+            else if (id == kIdMenuScreenshot) impl->take_screenshot(true);
+            else if (id >= kIdCtxBase && id <= kIdCtxMax) impl->run_ctx_action(id);
             else if (id == kIdMenuDl) impl->open_page("horeyeus://downloads/");
             else if (id == kIdMenuHistory) impl->open_page("horeyeus://history/");
             else if (id == kIdMenuBm) impl->open_page("horeyeus://bookmarks/");
             else if (id == kIdMenuNotes) impl->open_page("horeyeus://notes/");
-            else if (id == kIdMenuAi) impl->open_page("horeyeus://ai/");
+            else if (id == kIdMenuAi) impl->open_ai_panel();
             else if (id == kIdMenuAccount) impl->open_page("horeyeus://settings/?tab=account");
             else if (id == kIdMenuSaveSite) {
                 std::string host = PrivacyManager::extract_site_host(impl->cur_url());
@@ -4154,11 +5714,16 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         }
         case WM_DESTROY: {
-            std::vector<std::string> urls;  // never Tor, isolated or goudp:// app tabs
-            for (const auto& tb : impl->tabs) if (!tb->isolated && !tb->tor && !tb->goudp_view) urls.push_back(tb->url);
-            port::save_open_tabs(impl->config, urls, UserConfig::data_root_dir());
+            std::vector<port::SavedTab> saved;  // never Tor, isolated or goudp:// app tabs; pinned ones are marked
+            for (const auto& tb : impl->tabs) if (!tb->isolated && !tb->tor && !tb->goudp_view) saved.push_back({tb->url, tb->pinned});
+            port::save_open_session(impl->config, saved, UserConfig::data_root_dir());
         }
             *impl->alive = false;
+            KillTimer(hwnd, kIconFetchTimer);
+            impl->close_ai_panel();
+            if (impl->ai_panel_ctrl) { impl->ai_panel_ctrl->Close(); impl->ai_panel_ctrl.Reset(); impl->ai_panel_view.Reset(); }
+            if (impl->palette_visible()) ShowWindow(impl->palette_wnd, SW_HIDE);
+            impl->clear_bm_icons();
             if (impl->tabbar) { KillTimer(impl->tabbar, kTabAnimTimer); KillTimer(impl->tabbar, kTabSlideTimer); }
             if (impl->suggest_wnd) KillTimer(impl->suggest_wnd, kSuggestAnimTimer);
             impl->anim_tab_id = 0; impl->suggest_anim_start = 0;
@@ -4234,6 +5799,24 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     mc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));  // hand
     mc.lpszClassName = L"HoreyeusMenu";
     RegisterClassW(&mc);
+    WNDCLASSW bc{};
+    bc.lpfnWndProc = horeyeus_bmbar_proc;
+    bc.hInstance = wc.hInstance;
+    bc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    bc.lpszClassName = L"HoreyeusBmBar";
+    RegisterClassW(&bc);
+    WNDCLASSW ac{};
+    ac.lpfnWndProc = horeyeus_aipanel_proc;
+    ac.hInstance = wc.hInstance;
+    ac.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    ac.lpszClassName = L"HoreyeusAiPanel";
+    RegisterClassW(&ac);
+    WNDCLASSW pc{};
+    pc.lpfnWndProc = horeyeus_palette_proc;
+    pc.hInstance = wc.hInstance;
+    pc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    pc.lpszClassName = L"HoreyeusPalette";
+    RegisterClassW(&pc);
     impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prowseir // by roman a. s. arco",
                                   WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1340, 860,
                                   nullptr, nullptr, wc.hInstance, impl_.get());
@@ -4246,6 +5829,15 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     if (impl_->suggest_wnd) SetLayeredWindowAttributes(impl_->suggest_wnd, 0, 255, LWA_ALPHA);
     impl_->menu_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, mc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10,
                                       impl_->hwnd, nullptr, wc.hInstance, impl_.get());
+    impl_->bmbar = CreateWindowExW(0, bc.lpszClassName, L"", WS_CHILD, 0, 0, 100, 30, impl_->hwnd,
+                                   reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdBmBar)), wc.hInstance, impl_.get());
+    impl_->ai_panel_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, ac.lpszClassName, L"",
+                                          WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, 0, 0, 10, 10, impl_->hwnd, nullptr, wc.hInstance, impl_.get());
+    impl_->palette_wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, pc.lpszClassName, L"", WS_POPUP | WS_CLIPCHILDREN,
+                                         0, 0, 10, 10, impl_->hwnd, nullptr, wc.hInstance, impl_.get());
+    if (impl_->palette_wnd)
+        impl_->palette_edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 100, 20, impl_->palette_wnd,
+                                              reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdPaletteEdit)), wc.hInstance, nullptr);
     auto mkBtn = [&](int id, const wchar_t* lbl) {
         HWND b = CreateWindowW(L"BUTTON", lbl, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 40, 28,
                                impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), wc.hInstance, nullptr);
@@ -4286,6 +5878,14 @@ void BrowserApp::run() {
         if (msg.message == WM_LBUTTONDOWN && msg.hwnd == impl_->url_edit && GetFocus() != impl_->url_edit) {
             impl_->focus_address();
             continue;
+        }
+        // The command palette takes the list keys first; typing reaches its edit as usual.
+        if (msg.message == WM_KEYDOWN && impl_->palette_visible()) {
+            if (impl_->palette_key(msg.wParam)) continue;
+            if (msg.wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000) && msg.hwnd == impl_->palette_edit) {
+                SendMessageW(msg.hwnd, EM_SETSEL, 0, -1);
+                continue;
+            }
         }
         if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN || msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
             const bool down = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
