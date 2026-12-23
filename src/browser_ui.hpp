@@ -142,7 +142,14 @@ public:
     void handle_vault_message(const std::string& msg);
     // AI companion (ai_service.hpp): the horeyeus://ai page talks to these through the token-checked bridge.
     static void on_ai_btn_clicked(GtkButton* btn, gpointer data);
-    void open_ai_page();
+    void open_ai_page();   // the AI in a normal tab (onboarding, "Open in a tab")
+    // The AI as a drop-down under the toolbar's AI button (ai_panel.hpp). One long-lived web view sits in a popover; it is
+    // not a tab, so the tab strip, session restore, tab switcher and "close tabs" never see it.
+    void toggle_ai_panel();
+    void open_ai_panel();
+    void close_ai_panel();
+    void ensure_ai_panel_view();
+    void refresh_ai_panel_if_stale();
     void handle_ai_message(BrowserTab* sender, std::string msg);
     void push_ai_status(BrowserTab* tab, bool detailed);
     void apply_ai_settings();
@@ -440,6 +447,10 @@ private:
     GtkWidget* share_btn_ = nullptr;
     GtkWidget* passwords_btn_ = nullptr;
     GtkWidget* ai_btn_ = nullptr;
+    std::unique_ptr<BrowserTab> ai_panel_tab_;  // holder of the panel's web view; deliberately not in tabs_
+    GtkWidget* ai_panel_pop_ = nullptr;
+    gint64 ai_panel_closed_us_ = 0;             // when the popover last closed (a click on the AI button right after it means "close")
+    size_t ai_panel_page_key_ = 0;              // what the loaded panel page was built from (theme, scale, language)
     std::string ai_last_page_;  // last web page the user was on before opening the AI tab ("Research this page")
     GtkWidget* settings_btn_ = nullptr;
     GtkWidget* extensions_btn_ = nullptr;

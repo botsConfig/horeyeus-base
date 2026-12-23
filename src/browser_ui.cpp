@@ -15,6 +15,7 @@
 #include "vault.hpp"
 #include "ai_service.hpp"
 #include "ai_bridge.hpp"
+#include "ai_panel.hpp"
 #include "ai_secrets.hpp"
 #include "debug_log.hpp"
 #include "passkeys_libsecret.hpp"
@@ -324,6 +325,8 @@ std::string build_theme_css(const UserConfig& cfg) {
         // Generic popover (touch text bubble, emoji picker): first, so the menu-popover rule below keeps its own look.
         << "popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; }\n"
         << "popover.menu-popover { background-color: " << panel << "; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(8) << "px; }\n"
+        // The AI drop-down: the web view fills the popover, a thin frame keeps its square corners inside the rounded border.
+        << "popover.ai-popover { padding: " << px(5) << "px; }\n"
         // Three-dots menu: one scrollable list of grouped rows (icon, label, shortcut or switch).
         << ".menu-group-lbl { color: " << muted << "; font-size: " << px(12) << "px; font-weight: 600; padding: " << px(10) << "px " << px(10) << "px " << px(4) << "px " << px(10) << "px; }\n"
         << ".menu-row { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; border-radius: " << px(8)
@@ -641,6 +644,10 @@ BrowserApp::~BrowserApp() {
     if (toast_source_id_) g_source_remove(toast_source_id_);
     if (shutdown_timer_id_) g_source_remove(shutdown_timer_id_);
     for (auto& t : tabs_) release_tab_context(t.get());
+    if (ai_panel_tab_) {  // its widgets go with the window; only the web context pieces are ours
+        release_tab_context(ai_panel_tab_.get());
+        ai_panel_tab_.reset();
+    }
     tor_.stop_managed_tor();
     for (const auto& t : tabs_) go_udp_stop(t->udp, t->isolated);
     if (css_provider_) { g_object_unref(css_provider_); css_provider_ = nullptr; }
@@ -1095,6 +1102,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
 
 // ==================== RESKINS AND EXTENSION ACTIONS ====================
 void BrowserApp::reload_beta_pages(bool theme_changed) {
+    refresh_ai_panel_if_stale();
     for (const auto& t : tabs_) {
         if (!t->web_view) continue;
         const std::string& u = t->uri;
@@ -1133,6 +1141,7 @@ void BrowserApp::run_extension_action(const std::string& payload) {
 }
 
 void BrowserApp::reload_reskin_pages(const BrowserTab* skip) {
+    refresh_ai_panel_if_stale();
     for (const auto& t : tabs_) {
         if (!t->web_view || t.get() == skip) continue;
         const std::string& u = t->uri;
@@ -1357,6 +1366,11 @@ void BrowserApp::sync_theme_to_webviews() {
         if (t->udp) continue;
         webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
+    if (ai_panel_tab_ && ai_panel_tab_->web_view) {
+        if (WebKitSettings* st = webkit_web_view_get_settings(ai_panel_tab_->web_view)) webkit_settings_set_user_agent(st, ua.c_str());
+        webkit_web_view_evaluate_javascript(ai_panel_tab_->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+        refresh_ai_panel_if_stale();  // the panel page has its colours baked in
+    }
 }
 
 void BrowserApp::sync_popup_setting_to_webviews() {
@@ -1404,6 +1418,7 @@ void BrowserApp::sync_media_settings_to_webviews() {
         if (t->udp) continue;
         webkit_web_view_evaluate_javascript(t->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
     }
+    if (ai_panel_tab_ && ai_panel_tab_->web_view) apply_media_settings(webkit_web_view_get_settings(ai_panel_tab_->web_view));
 }
 
 // ==================== FULLSCREEN ====================
@@ -1516,6 +1531,7 @@ void BrowserApp::rebuild_user_scripts() {
     if (!ucm_) return;
     std::vector<WebKitUserContentManager*> managers{ucm_};
     for (auto& tab : tabs_) if(tab->content_manager) managers.push_back(tab->content_manager);
+    if (ai_panel_tab_ && ai_panel_tab_->content_manager) managers.push_back(ai_panel_tab_->content_manager);
     for (auto* manager : managers) {
     webkit_user_content_manager_remove_all_scripts(manager);
     // A goudp:// app holds the chat identity: no extension or other script may run beside it.
@@ -2207,7 +2223,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Extensions", "", "layout-grid"), false, [this]() { open_tab("horeyeus://extensions/", true); });
     add(menu_entry("Extensions and themes market"), false, [this]() { open_tab("horeyeus://market/", true); });
     add(menu_entry("Forum"), false, [this]() { open_tab("horeyeus://forum/", true); });
-    add(menu_entry("Prowseir AI", "", "sparkles"), false, [this]() { open_ai_page(); });
+    add(menu_entry("Prowseir AI", key("ai_panel"), "sparkles"), false, [this]() { open_ai_panel(); });
     add(menu_entry("Passkeys", "", "key"), false, [this]() { open_tab("horeyeus://passkeys/", true); });
     if (config_.password_manager_enabled)
         add(menu_entry("Passwords", "", "lock"), false, [this]() { open_tab("horeyeus://passwords/", true); });
@@ -2348,6 +2364,7 @@ void BrowserApp::render_menu_items() {
 // ==================== TAB CONTEXT MENU AND EXTENSION PROMPT ====================
 
 bool BrowserApp::tab_alive(BrowserTab* tab) const {
+    if (tab && tab == ai_panel_tab_.get()) return true;  // the AI panel's holder lives outside tabs_
     for (const auto& t : tabs_) if (t.get() == tab) return true;
     return false;
 }
@@ -2701,6 +2718,10 @@ void BrowserApp::set_window_scale(double scale, bool persist) {
         if (t->web_view) {
             webkit_web_view_set_zoom_level(t->web_view, std::clamp(t->zoom_level * config_.ui_scale, 0.5, 3.0));
         }
+    }
+    if (ai_panel_tab_ && ai_panel_tab_->web_view) {  // the popover is sized again each time it opens
+        webkit_web_view_set_zoom_level(ai_panel_tab_->web_view, std::clamp(config_.ui_scale, 0.5, 3.0));
+        refresh_ai_panel_if_stale();
     }
     update_privacy_control_buttons();
     if (current_tab_ && current_tab_->uri.rfind("horeyeus://home", 0) == 0) {
@@ -4822,7 +4843,7 @@ void BrowserApp::open_pdf_dialog() {
 
 // ---- AI companion ---------------------------------------------------------------------------------------
 void BrowserApp::on_ai_btn_clicked(GtkButton*, gpointer data) {
-    static_cast<BrowserApp*>(data)->open_ai_page();
+    static_cast<BrowserApp*>(data)->toggle_ai_panel();
 }
 
 void BrowserApp::open_ai_page() {
@@ -4831,6 +4852,158 @@ void BrowserApp::open_ai_page() {
         if (t->uri.rfind("horeyeus://ai", 0) == 0) { select_tab(t.get()); return; }
     }
     open_tab("horeyeus://ai/", true);
+}
+
+// ---- AI drop-down panel ---------------------------------------------------------------------------------
+// One web view for the whole session: created the first time the panel opens, then only shown and hidden by its
+// popover. Closing the panel never stops an answer (the AI service runs on its own), and reopening shows the
+// conversation where it was because the page keeps its own state and asks for the status again.
+void BrowserApp::ensure_ai_panel_view() {
+    if (ai_panel_tab_ && ai_panel_tab_->web_view) return;
+    auto tab = std::make_unique<BrowserTab>();
+    tab->uri = ai_panel::kPanelUrl;
+    tab->title = "Prowseir AI";
+    // The same user-content-manager set-up an internal tab gets in rebuild_tab_webview: the "horeyeus" bridge handler,
+    // passkey shim and the user scripts. The shared web context is used (the AI page needs no isolated session).
+    tab->content_manager = webkit_user_content_manager_new();
+    webkit_user_content_manager_register_script_message_handler(tab->content_manager, "horeyeus");
+    horeyeus_signal_connect(tab->content_manager, "script-message-received::horeyeus", reinterpret_cast<GCallback>(on_script_message), this);
+    if (passkeys_) passkeys_->attach(tab->content_manager);
+    ai_panel_tab_ = std::move(tab);
+    rebuild_user_scripts();  // also fills the panel's content manager
+    BrowserTab* holder = ai_panel_tab_.get();
+    holder->web_view = reinterpret_cast<WebKitWebView*>(
+        g_object_new(webkit_web_view_get_type(), "web-context", web_ctx_, "user-content-manager", holder->content_manager, nullptr));
+    WebKitSettings* settings = webkit_web_view_get_settings(holder->web_view);
+    if (settings) {
+        apply_media_settings(settings);
+        webkit_settings_set_user_agent(settings, build_user_agent().c_str());
+        webkit_settings_set_javascript_can_open_windows_automatically(settings, 0);
+    }
+    webkit_web_view_set_zoom_level(holder->web_view, std::clamp(config_.ui_scale, 0.5, 3.0));
+    refuse_tab_drops(reinterpret_cast<GtkWidget*>(holder->web_view));
+
+    // Links never open inside the panel: they go to real tabs (the panel may only show the AI page).
+    horeyeus_signal_connect(holder->web_view, "decide-policy", reinterpret_cast<GCallback>(+[](WebKitWebView*, WebKitPolicyDecision* decision,
+                                                                                               WebKitPolicyDecisionType type, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+        if (type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && type != WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) return 0;
+        auto* nav = reinterpret_cast<WebKitNavigationPolicyDecision*>(decision);
+        WebKitNavigationAction* action = webkit_navigation_policy_decision_get_navigation_action(nav);
+        WebKitURIRequest* req = action ? webkit_navigation_action_get_request(action) : nullptr;
+        const gchar* uri_c = req ? webkit_uri_request_get_uri(req) : nullptr;
+        if (!uri_c) return 0;
+        const std::string uri = uri_c;
+        if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION && ai_panel::stays_in_panel(uri)) return 0;
+        webkit_policy_decision_ignore(decision);
+        if (is_web_uri(uri) || uri.rfind("horeyeus://", 0) == 0) {
+            app->close_ai_panel();
+            app->open_tab(uri, true);
+        }
+        return 1;
+    }), this);
+    horeyeus_signal_connect(holder->web_view, "create", reinterpret_cast<GCallback>(+[](WebKitWebView*, WebKitNavigationAction* action, gpointer d) -> GtkWidget* {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return nullptr;
+        WebKitURIRequest* req = action ? webkit_navigation_action_get_request(action) : nullptr;
+        const gchar* uri_c = req ? webkit_uri_request_get_uri(req) : nullptr;
+        if (uri_c && (is_web_uri(uri_c) || std::string(uri_c).rfind("horeyeus://", 0) == 0)) {
+            app->close_ai_panel();
+            app->open_tab(uri_c, true);
+        }
+        return nullptr;
+    }), this);
+    // Escape (and the AI shortcut again) close the panel even while the page has the keyboard focus.
+    horeyeus_signal_connect(holder->web_view, "key-press-event", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkEvent* event, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+        guint keyval = 0, state = 0;
+        gdk_event_get_keyval(event, &keyval);
+        gdk_event_get_state(event, &state);
+        const bool ctrl = (state & GDK_CONTROL_MASK) != 0, shift = (state & GDK_SHIFT_MASK) != 0;
+        const bool alt = (state & GDK_MOD1_MASK) != 0, super = (state & GDK_SUPER_MASK) != 0;
+        if (keyval == GDK_KEY_Escape && !ctrl && !alt) { app->close_ai_panel(); return 1; }
+        const gchar* raw_name = gdk_keyval_name(keyval);
+        if (app->keymap_.match(ctrl, alt, shift, super, keybinds::key_from_display(raw_name ? raw_name : "")) == "ai_panel") {
+            app->close_ai_panel();
+            return 1;
+        }
+        return 0;
+    }), this);
+    horeyeus_signal_connect(holder->web_view, "load-changed", reinterpret_cast<GCallback>(+[](WebKitWebView* view, WebKitLoadEvent ev, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        if (app->passkeys_) app->passkeys_->on_load_event(view, ev);
+    }), this);
+    horeyeus_signal_connect(holder->web_view, "web-process-terminated", reinterpret_cast<GCallback>(+[](WebKitWebView* view, gint, gpointer d) {
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        (void)d;
+        webkit_web_view_reload(view);  // the chat itself lives in the AI service, the page asks for it again
+    }), this);
+
+    ai_panel_page_key_ = std::hash<std::string>{}(build_ai_page_html(config_, true) + config_.ui_language);
+    webkit_web_view_load_uri(holder->web_view, ai_panel::kPanelUrl);
+}
+
+// The panel page has its colours, language and scale baked in: load it again when one of them changed.
+void BrowserApp::refresh_ai_panel_if_stale() {
+    if (!ai_panel_tab_ || !ai_panel_tab_->web_view) return;
+    const size_t key = std::hash<std::string>{}(build_ai_page_html(config_, true) + config_.ui_language);
+    if (key == ai_panel_page_key_) return;
+    ai_panel_page_key_ = key;
+    webkit_web_view_reload(ai_panel_tab_->web_view);
+}
+
+void BrowserApp::toggle_ai_panel() {
+    // A click on the AI button while the panel is open first dismisses the popover (click outside), so that click
+    // counts as "close" and must not open it again.
+    if (ai_panel_pop_ && gtk_widget_get_visible(ai_panel_pop_)) { close_ai_panel(); return; }
+    if (ai_panel_closed_us_ && g_get_monotonic_time() - ai_panel_closed_us_ < 250 * 1000) return;
+    open_ai_panel();
+}
+
+void BrowserApp::close_ai_panel() {
+    if (ai_panel_pop_ && gtk_widget_get_visible(ai_panel_pop_)) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(ai_panel_pop_));
+}
+
+void BrowserApp::open_ai_panel() {
+    if (!window_) return;
+    // Same context as the AI tab: the page the user was on is what "Research this page" refers to.
+    if (current_tab_ && current_tab_->uri.rfind("http", 0) == 0) ai_last_page_ = current_tab_->uri;
+    ensure_ai_panel_view();
+    if (!ai_panel_tab_ || !ai_panel_tab_->web_view) return;
+    // Under the AI button; when the toolbar is narrow and hides it, under the menu button or the address bar.
+    GtkWidget* anchor = nullptr;
+    for (GtkWidget* w : {ai_btn_, menu_btn_, url_entry_}) {
+        if (w && gtk_widget_is_visible(w)) { anchor = w; break; }
+    }
+    if (!anchor) return;
+    GtkWidget* view = reinterpret_cast<GtkWidget*>(ai_panel_tab_->web_view);
+    if (!ai_panel_pop_) {
+        ai_panel_pop_ = gtk_popover_new(anchor);
+        GtkStyleContext* ctx = gtk_widget_get_style_context(ai_panel_pop_);
+        gtk_style_context_add_class(ctx, "menu-popover");
+        gtk_style_context_add_class(ctx, "ai-popover");
+        gtk_popover_set_position(reinterpret_cast<GtkPopover*>(ai_panel_pop_), GTK_POS_BOTTOM);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(ai_panel_pop_), view);
+        gtk_widget_show(view);
+        horeyeus_signal_connect(ai_panel_pop_, "closed", reinterpret_cast<GCallback>(+[](GtkPopover*, gpointer d) {
+            static_cast<BrowserApp*>(d)->ai_panel_closed_us_ = g_get_monotonic_time();
+        }), this);
+    } else {
+        gtk_popover_set_relative_to(reinterpret_cast<GtkPopover*>(ai_panel_pop_), anchor);
+    }
+    int toolbar_bottom = 0;
+    gint bx = 0, by = 0;
+    if (gtk_widget_translate_coordinates(anchor, window_, 0, gtk_widget_get_allocated_height(anchor), &bx, &by)) toolbar_bottom = by;
+    const ai_panel::Size sz = ai_panel::clamp_size(config_.ui_scale, gtk_widget_get_allocated_width(window_),
+                                                   gtk_widget_get_allocated_height(window_), toolbar_bottom);
+    gtk_widget_set_size_request(view, sz.w, sz.h);
+    ai_panel_closed_us_ = 0;
+    gtk_popover_popup(reinterpret_cast<GtkPopover*>(ai_panel_pop_));
+    gtk_widget_grab_focus(view);
+    push_ai_status(ai_panel_tab_.get(), true);  // the page shows the conversation as it is right now
 }
 
 void BrowserApp::apply_ai_settings() {
@@ -6169,6 +6342,7 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "settings") open_settings("general");
     else if (id == "menu") open_three_dots_menu();
     else if (id == "split") toggle_split_screen();
+    else if (id == "ai_panel") toggle_ai_panel();
     else if (id == "zoom_in") adjust_zoom(0.1, false);
     else if (id == "zoom_out") adjust_zoom(-0.1, false);
     else if (id == "zoom_reset") adjust_zoom(0.0, true);
@@ -6859,7 +7033,7 @@ const char* palette_action_icon(const std::string& id) {
         {"focus_url", "search"}, {"reload", "rotate-cw"}, {"back", "arrow-left"}, {"forward", "arrow-right"},
         {"find", "search"}, {"bookmark", "bookmark"}, {"downloads", "download"}, {"history", "clock"},
         {"mute", "volume-x"}, {"print", "printer"}, {"settings", "sliders"}, {"menu", "ellipsis-vertical"},
-        {"split", "layout-grid"}, {"zoom_in", "zoom-in"}, {"zoom_out", "zoom-in"}, {"zoom_reset", "zoom-in"},
+        {"split", "layout-grid"}, {"ai_panel", "sparkles"}, {"zoom_in", "zoom-in"}, {"zoom_out", "zoom-in"}, {"zoom_reset", "zoom-in"},
         {"fullscreen", "layout-grid"}, {"devtools", "terminal"}};
     auto it = icons.find(id);
     return it == icons.end() ? "terminal" : it->second;
@@ -7303,6 +7477,12 @@ void BrowserApp::on_script_message(WebKitUserContentManager* manager, WebKitJava
     if (msg.size() > 24 * 1024 * 1024) return;
     BrowserTab* sender = nullptr;
     for (auto& tab : app->tabs_) if(tab->content_manager == manager) {sender=tab.get();break;}
+    if (!sender && app->ai_panel_tab_ && app->ai_panel_tab_->content_manager == manager) {
+        // The AI panel speaks only the AI bridge: nothing else it posts is looked at.
+        const std::string ai_prefix = "@internal:" + app->config_.bridge_token + ":ai_";
+        if (msg.rfind(ai_prefix, 0) != 0) return;
+        sender = app->ai_panel_tab_.get();
+    }
     if (!sender || !sender->web_view || sender->udp) return;
     const char* source = webkit_web_view_get_uri(sender->web_view);
     handle_page_message(app, sender, source ? source : "", std::move(msg));
@@ -7428,6 +7608,10 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         bool ok = !cred_id.empty() && cred_id.size() <= 200 && app->passkeys_ && app->passkeys_->remove(cred_id, &err);
         app->show_status_toast(ok ? "PASSKEY DELETED" : ("PASSKEY NOT DELETED: " + (err.empty() ? std::string("unknown error") : err)));
         app->load_uri_in_tab(sender, "horeyeus://passkeys/");
+    } else if (trusted && msg == "ai_open_tab" && source_uri.rfind("horeyeus://ai", 0) == 0) {
+        // "Open in a tab" of the AI panel: close the drop-down and show the full page.
+        app->close_ai_panel();
+        app->open_ai_page();
     } else if (trusted && msg.rfind("ai_", 0) == 0 && source_uri.rfind("horeyeus://ai", 0) == 0) {
         app->handle_ai_message(sender, std::move(msg));
     } else if (trusted && msg.rfind("vault_", 0) == 0 && source_uri.rfind("horeyeus://passwords", 0) == 0) {
@@ -8259,7 +8443,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         return;
     }
     if (host == "ai") {
-        send_html(build_ai_page_html(app->config_));
+        send_html(build_ai_page_html(app->config_, ai_panel::wants_panel_layout(uri)));
         return;
     }
     if (host == "passwords") {

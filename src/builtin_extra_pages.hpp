@@ -576,7 +576,8 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
 // horeyeus://ai/ : the AI companion (chat, onboarding, settings). All state arrives from native code through
 // window.__aiUpdate(status); every model or web string is shown with textContent, never as HTML. Secrets are typed
 // into one password field, posted once to native code and never come back.
-inline std::string build_ai_page_html(const UserConfig& cfg) {
+// panel=true (horeyeus://ai/?panel=1) is the compact layout of the drop-down under the toolbar's AI button (ai_panel.hpp).
+inline std::string build_ai_page_html(const UserConfig& cfg, bool panel = false) {
     const auto pal = cfg.palette();
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -590,6 +591,26 @@ inline std::string build_ai_page_html(const UserConfig& cfg) {
         << ".row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;}"
         << "#msg{flex:1;min-width:200px;}.bar{height:8px;border-radius:4px;background:rgba(127,127,127,.25);overflow:hidden;min-width:140px;flex:1;}"
         << ".bar i{display:block;height:100%;background:currentColor;opacity:.6;}[hidden]{display:none!important;}"
+        // Panel layout: the page is one column that fits the panel (about 420 px). The header is one row, the messages scroll and
+        // the composer and quick buttons stay pinned at the bottom of the chat card.
+        << (panel ? std::string(
+            "html,body{height:100%;overflow:hidden;}body{animation:none;}"
+            ".wrap{display:flex;flex-direction:column;height:100%;box-sizing:border-box;max-width:none;margin:0;padding:8px;}"
+            ".top{flex:0 0 auto;flex-wrap:nowrap;gap:8px;margin-bottom:8px;}.top h1{font-size:15px;}"
+            ".top .eyebrow{display:none;}.top .muted{margin:0;font-size:12px;}"
+            ".brand{gap:8px;min-width:0;}.brand img,.brand svg{width:auto!important;height:28px!important;flex:0 0 auto;}"
+            // No page-level background artwork behind the compact panel (the full page may have a large outline layer).
+            "html::before,body::before,body::after{content:none!important;display:none!important;}"
+            ".actions{flex:0 0 auto;flex-wrap:nowrap;}"
+            "#aichat{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;margin-bottom:0;padding:8px;}"
+            "#aichat #chat{flex:1 1 auto;max-height:none;min-height:0;}"
+            "#aichat>.row2{flex:0 0 auto;margin-top:6px;}#aichat>.row2:last-child{flex-wrap:nowrap;overflow-x:auto;}"
+            "#aichat>.row2:last-child .btn{flex:0 0 auto;white-space:nowrap;}"
+            "#msg{min-width:0;}"
+            "#onboard{flex:0 0 auto;max-height:55%;overflow:auto;margin-bottom:8px;}"
+            "#settings{flex:0 0 auto;max-height:50%;overflow:auto;margin:8px 0 0;}"
+            ".m{max-width:96%;}")
+                 : std::string())
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
@@ -636,7 +657,8 @@ inline std::string build_ai_page_html(const UserConfig& cfg) {
         << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/listening", pal.is_light, 112, 91)
         << "<div><h1>Prowseir AI</h1>"
         << "<div class=\"muted\"><span id=\"mode\"></span> &middot; <span id=\"state\"></span></div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a></div></header>"
+        << (panel ? "<div class=\"actions\"><button type=\"button\" class=\"btn btn-sm\" id=\"opentab\" onclick=\"post('ai_open_tab')\">Open in a tab</button></div></header>"
+                  : "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a></div></header>")
         // onboarding
         << "<section class=\"card\" id=\"onboard\" hidden><h2>Choose how the AI runs</h2>"
         << "<p class=\"muted\">It can research the web, save notes and write Markdown files, only inside its own sandbox folder. "
@@ -647,7 +669,7 @@ inline std::string build_ai_page_html(const UserConfig& cfg) {
         << "<button class=\"btn btn-ghost\" onclick=\"post('ai_onboard_done')\">Not now</button></div>"
         << "<p class=\"muted\" id=\"local-why\"></p></section>"
         // chat
-        << "<section class=\"card\"><div id=\"chat\"></div>"
+        << "<section class=\"card\" id=\"aichat\"><div id=\"chat\"></div>"
         << "<div class=\"row2\" id=\"quota\" hidden><span id=\"q5\"></span><span id=\"qw\"></span><span id=\"qm\"></span></div>"
         << "<div class=\"row2\" id=\"pull\" hidden><div class=\"bar\"><i id=\"pullbar\"></i></div><span id=\"pulltxt\" class=\"muted\"></span>"
         << "<button class=\"btn btn-sm\" onclick=\"post('ai_cancel_download')\">Cancel</button></div>"

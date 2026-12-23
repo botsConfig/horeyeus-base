@@ -34,6 +34,7 @@
 #include "../src/community_pages.hpp"
 #include "../src/command_palette.hpp"
 #include "../src/keybinds.hpp"
+#include "../src/ai_panel.hpp"
 #include "../src/site_modes.hpp"
 #include "../src/tab_drag.hpp"
 #include "../src/tab_colors.hpp"
@@ -4148,6 +4149,44 @@ static int run_ai_page_tests() {
     CHECK(page.find("ai_debug:") != std::string::npos && page.find("ai_download_model") != std::string::npos, "ai page has settings actions");
     CHECK(horeyeus::kAiCompanionAvailable == (horeyeus::normalize_browser_input("about:ai", cfg) == "horeyeus://ai/"), "the ai shortcut exists only where the AI page does");
     CHECK(!horeyeus::UserConfig().debug_logs_enabled, "debug logs are off by default");
+
+    // The drop-down panel variant (?panel=1): compact CSS and the "Open in a tab" control, only there.
+    namespace panel = horeyeus::ai_panel;
+    const std::string compact = horeyeus::build_ai_page_html(cfg, true);
+    CHECK(compact.find("ai_open_tab") != std::string::npos && compact.find("Open in a tab") != std::string::npos,
+          "the panel page has the Open in a tab button");
+    CHECK(compact.find("#aichat{flex:1 1 auto") != std::string::npos && compact.find(".top .eyebrow{display:none;}") != std::string::npos,
+          "the panel page carries the compact layout CSS");
+    CHECK(compact.find("@internal:tok123:") != std::string::npos && compact.find("ai_send:") != std::string::npos,
+          "the panel page keeps the bridge token and the chat");
+    CHECK(page.find("ai_open_tab") == std::string::npos && page.find("#aichat{flex") == std::string::npos &&
+              page.find("horeyeus://home/") != std::string::npos,
+          "the full page is unchanged: no panel button or panel CSS, still has Home");
+    CHECK(compact.find("horeyeus://home/") == std::string::npos, "the panel has no Home link that would navigate it away");
+    CHECK(panel::wants_panel_layout("horeyeus://ai/?panel=1") && panel::wants_panel_layout("horeyeus://ai/?x=2&panel=1#top") &&
+              !panel::wants_panel_layout("horeyeus://ai/") && !panel::wants_panel_layout("horeyeus://ai/?panel=10") &&
+              !panel::wants_panel_layout("horeyeus://ai/#panel=1"),
+          "?panel=1 in the query selects the compact page");
+    CHECK(std::string(panel::kPanelUrl) == "horeyeus://ai/?panel=1" && panel::wants_panel_layout(panel::kPanelUrl),
+          "the panel url asks for the compact page");
+    const panel::Size big = panel::clamp_size(1.0, 1920, 1080, 60);
+    CHECK(big.w == 420 && big.h == 600, "the panel is 420 x 600 in a big window");
+    const panel::Size scaled = panel::clamp_size(1.5, 1920, 1080, 60);
+    CHECK(scaled.w == 630 && scaled.h == 900, "the panel grows with the UI scale");
+    const panel::Size small = panel::clamp_size(1.0, 400, 500, 80);
+    CHECK(small.w == 376 && small.h == 396, "the panel keeps 24 px of room to the window edges and the toolbar");
+    const panel::Size tiny = panel::clamp_size(1.0, 100, 100, 90);
+    CHECK(tiny.w >= 200 && tiny.h >= 200, "the panel never shrinks to nothing");
+    CHECK(panel::clamp_size(std::nan(""), 1280, 800, 50).w == 420 && panel::clamp_size(9.0, 5000, 5000, 0).w == 840,
+          "a bad UI scale is clamped");
+    CHECK(panel::stays_in_panel("horeyeus://ai/?panel=1") && panel::stays_in_panel("horeyeus://ai/") && panel::stays_in_panel("about:blank") &&
+              !panel::stays_in_panel("horeyeus://home/") && !panel::stays_in_panel("https://ollama.com") &&
+              !panel::stays_in_panel("horeyeus://aix/") && !panel::stays_in_panel("javascript:alert(1)"),
+          "the panel view stays on the AI page; every other address goes to a tab");
+    {
+        const auto* act = horeyeus::keybinds::find_action("ai_panel");
+        CHECK(act && !act->defaults.empty() && act->defaults[0] == "ctrl+shift+space", "the AI panel shortcut exists");
+    }
 
     horeyeus::ExtensionsManager em;
     const std::string settings = horeyeus::build_settings_page_html(cfg, em, "privacy");
