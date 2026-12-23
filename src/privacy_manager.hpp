@@ -87,6 +87,10 @@ public:
     // ==================== DIRECTORY AND STATE ACCESSORS ====================
     const std::string& session_dir() const { return session_dir_; }
     const std::string& cache_dir() const { return cache_dir_; }
+    // Website icon database of normal tabs; it goes with the session cache on exit.
+    std::string favicon_dir() const { return cache_dir_ + "/favicons"; }
+    // Path given to isolated and Tor tabs: never created, so their icons stay in memory only.
+    std::string private_favicon_dir() const { return cache_dir_ + "/no-favicons"; }
     const std::string& data_dir() const { return data_dir_; }
     const std::string& cookie_db_path() const { return cookie_db_path_; }
     const std::string& saved_dir() const { return saved_dir_; }

@@ -33,6 +33,7 @@
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
 #include "../src/tab_drag.hpp"
+#include "../src/tab_colors.hpp"
 #include "../src/updater.hpp"
 #include "../src/vault.hpp"
 #include "../src/web_suggest.hpp"
@@ -587,6 +588,20 @@ int main(int argc, char** argv) {
                   "Side strip: tabs stacked, drag runs along y");
             const ch::StripGeom many = ch::strip_geom(40, 800, 44, false, ch::PlusAt::End, m, 44);
             CHECK(many.tabs[0].w == m.tab_min, "Many tabs shrink to the minimum width");
+            const ch::TabFit few = ch::tab_fit(3, 1000, 2, 36, 220, 96), mid = ch::tab_fit(8, 1000, 2, 36, 220, 96);
+            CHECK(few.tab == 220 && few.active == 220, "A few tabs keep the full width");
+            CHECK(mid.tab == (1000 - 14) / 8 && mid.active == mid.tab, "More tabs share the strip evenly");
+            CHECK(ch::tab_fit(8, 700, 2, 36, 220, 96).tab < mid.tab, "A narrower window makes the tabs smaller");
+            const ch::TabFit tight = ch::tab_fit(15, 1000, 2, 36, 220, 96);
+            CHECK(tight.active == 96 && tight.tab < 96 && tight.active + 14 * (tight.tab + 2) <= 1000,
+                  "The active tab stays usable and all tabs still fit");
+            const ch::TabFit full = ch::tab_fit(60, 1000, 2, 36, 220, 96);
+            CHECK(full.tab == 36 && full.active == 96, "Tabs stop at the smallest size");
+            CHECK(ch::tab_fit(0, 1000, 2, 36, 220, 96).tab == 220 && ch::tab_fit(1, 10, 2, 36, 220, 96).active == 96,
+                  "No tabs and a tiny strip are safe");
+            CHECK(ch::tab_min_width("tiny", m) < ch::tab_min_width("small", m) &&
+                      ch::tab_min_width("small", m) < ch::tab_min_width("readable", m) && ch::tab_min_width("readable", m) == m.tab_min,
+                  "Smallest tab size: three steps");
             CHECK(v.tabs[0].contains(v.tabs[0].x + 1, v.tabs[0].y + 1) && !v.tabs[0].contains(v.tabs[1].x + 1, v.tabs[1].y + 1),
                   "Hit test of a tab box");
         }
@@ -927,9 +942,27 @@ int main(int argc, char** argv) {
             {
                 horeyeus::UserConfig wb;
                 CHECK(wb.linux_window_buttons, "Linux window buttons are on by default");
+                CHECK(wb.tab_min_size == "tiny" && wb.tab_close_button == "hover", "Tab size and close button defaults");
+                horeyeus::UserConfig tc;
+                tc.import_config_text("tab_min_size=small\ntab_close_button=always\n");
+                horeyeus::UserConfig tc2;
+                tc2.import_config_text(tc.export_config_text());
+                CHECK(tc2.tab_min_size == "small" && tc2.tab_close_button == "always", "Tab options survive export and import");
+                const std::string tab_ini = (horeyeus::platform::temp_root_dir() / "horeyeus-base-test-tabs.ini").string();
+                tc.save(tab_ini);
+                horeyeus::UserConfig tc3;
+                tc3.load(tab_ini);
+                std::remove(tab_ini.c_str());
+                CHECK(tc3.tab_min_size == "small" && tc3.tab_close_button == "always", "Tab options survive save and load");
+                tc2.import_config_text("tab_min_size=huge\ntab_close_button=\n");
+                CHECK(tc2.tab_min_size == "small" && tc2.tab_close_button == "always", "Invalid tab options are ignored");
 #if defined(__linux__) && !defined(__APPLE__)
                 CHECK(horeyeus::build_settings_page_html(wb, horeyeus::ExtensionsManager()).find("cfg_winbtn") != std::string::npos,
                       "Linux settings offer the window-buttons switch");
+                const std::string tab_page = horeyeus::build_settings_page_html(tc, horeyeus::ExtensionsManager());
+                CHECK(tab_page.find("data-post=\"cfg_tab_min\"") != std::string::npos &&
+                          tab_page.find("data-post=\"cfg_tab_close\"") != std::string::npos,
+                      "Linux settings offer the tab size and close button choices");
 #endif
             }
             {
@@ -1507,6 +1540,38 @@ int main(int argc, char** argv) {
         ucfg.set_theme_by_name("obsidian");
         for (int i = 0; i < 7; ++i) ucfg.cycle_theme();
         CHECK(ucfg.theme_name() == "obsidian", "Cycling 7 times should wrap back to obsidian");
+        // Inactive tabs stand out from the strip in every shipped theme and reskin, on both strip colours.
+        auto check_tabs = [&](const horeyeus::ThemePalette& p, const std::string& name) -> int {  // 1 = a CHECK failed
+            namespace tcol = horeyeus::tabcolors;
+            for (const std::string& strip : {p.bar, p.panel}) {
+                const tcol::TabColors t = tcol::tab_colors(p, strip);
+                CHECK(tcol::contrast_ratio(t.fill, strip) >= 1.2 && tcol::contrast_ratio(t.line, strip) >= 3.0,
+                      "Inactive tab fill and border stand out from the strip: " + name);
+                CHECK(tcol::contrast_ratio(t.active, strip) >= 1.5 && t.active != t.fill && p.accent != t.line,
+                      "Active tab differs from inactive tabs: " + name);
+                CHECK(tcol::contrast_ratio(t.text, t.fill) >= 4.5 && tcol::contrast_ratio(t.accent_text, t.active) >= 4.5,
+                      "Tab titles stay readable: " + name);
+                for (const std::string& dot : {t.dot_iso, t.dot_tor, t.dot_split})
+                    CHECK(tcol::contrast_ratio(dot, t.active) >= 3.0 && tcol::contrast_ratio(dot, t.fill) >= 3.0,
+                          "Status dots are visible on active and inactive tabs: " + name);
+            }
+            return 0;
+        };
+        for (const auto& th : horeyeus::UserConfig::all_themes()) {
+            horeyeus::UserConfig tc;
+            tc.set_theme_by_name(th.first);
+            if (check_tabs(tc.palette(), th.first) != 0) return 1;
+        }
+        for (const auto& preset : horeyeus::beta::presets()) {
+            if (!*preset.theme_code) continue;
+            horeyeus::UserConfig tc;
+            CHECK(tc.import_shared_theme(preset.theme_code), std::string("Reskin colours import: ") + preset.id);
+            if (check_tabs(tc.palette(), preset.id) != 0) return 1;
+        }
+        // Imported palette whose text colour equals the strip: the fallback still gives a visible border.
+        CHECK(horeyeus::tabcolors::contrast_ratio(
+                  horeyeus::tabcolors::step_to_contrast("#777777", "#777777", "#777777", 3.0), "#777777") >= 3.0,
+              "Tab border contrast holds for odd imported palettes");
     }
 
     // ==================== PRIVACY MANAGER ====================
@@ -1520,6 +1585,13 @@ int main(int argc, char** argv) {
               "PrivacyManager should use isolated horeyeus-base session dir");
         std::string cdir = pm.cache_dir();
         { std::ofstream f(fs::path(cdir) / "c.bin"); f << "x"; }
+        // Website icons: the open database survives a cache purge, private tabs get a path that does not exist.
+        fs::create_directories(pm.favicon_dir());
+        pm.purge_cache_now();
+        CHECK(!fs::exists(fs::path(cdir) / "c.bin") && fs::exists(pm.favicon_dir()), "Cache purge keeps only the icon database");
+        CHECK(pm.private_favicon_dir() != pm.favicon_dir() && !fs::exists(pm.private_favicon_dir()),
+              "Isolated and Tor tabs get no icon folder");
+        CHECK(pm.favicon_dir().rfind(cdir, 0) == 0, "The icon database is deleted with the session cache");
 
         CHECK(horeyeus::PrivacyManager::is_tracker_domain("doubleclick.net"), "Should flag doubleclick.net as tracker");
         CHECK(horeyeus::PrivacyManager::is_tracker_domain("analytics.example.org"), "Should flag analytics.* subdomain");
@@ -2101,7 +2173,8 @@ int main(int argc, char** argv) {
             if (!horeyeus::gtk_icons::parse_path(icon.d, c) || c.segs < 2 || !c.inside) all_ok = false;
         }
         CHECK(all_ok, "every embedded toolbar icon path parses inside the 24x24 grid");
-        CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && horeyeus::gtk_icons::find("puzzle") && !horeyeus::gtk_icons::find("nope"),
+        CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && horeyeus::gtk_icons::find("puzzle") &&
+              horeyeus::gtk_icons::find("volume-2") && horeyeus::gtk_icons::find("volume-x") && !horeyeus::gtk_icons::find("nope"),
               "icon table lookup by name");
     }
 
