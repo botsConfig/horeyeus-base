@@ -131,7 +131,7 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
             cfg.home_background_image = static_cast<bool>(out);
             r.toast = cfg.home_background_image ? "Start page picture saved" : "Could not save the picture";
         } else {
-            r.toast = "Not saved: use a PNG, JPEG, WebP or GIF picture under 2 MB";
+            r.toast = "Not saved: the picture is too large or not a PNG, JPEG, WebP or GIF";
             return r;
         }
         cfg.save();
@@ -383,7 +383,20 @@ inline bool host_in_history(const std::string& host, const std::vector<std::stri
     return std::any_of(history.begin(), history.end(), [&](const std::string& u) { return site_modes::host_of_url(u) == host; });
 }
 
+// ==================== ISOLATED TABS ====================
+// Windows: start of the profile names of this process's isolated tabs. All windows share one WebView2 data folder, so
+// a plain counter would put the first isolated tabs of two windows into the same profile, with shared cookies.
+inline std::string new_private_profile_prefix() { return "iso-" + UserConfig::new_bridge_token() + "-"; }
+
+// Whether a new tab is isolated. A pop-up linked to its opener must use the opener's profile, so only that counts.
+inline bool opens_isolated(bool asked, bool isolate_new_tabs, bool linked_popup, bool opener_isolated) {
+    return linked_popup ? opener_isolated : asked || isolate_new_tabs;
+}
+
 // ==================== NATIVE KEY NAMES ====================
+// Windows reports AltGr as Ctrl + right Alt. It types characters on many keyboards ("ó"), so it is never a shortcut.
+inline bool is_altgr(bool ctrl, bool right_alt) { return ctrl && right_alt; }
+
 // Both return the key names keybinds.hpp uses, "" for keys that cannot be part of a shortcut.
 inline std::string key_name_from_windows_vk(unsigned vk) {
     if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk - 'A' + 'a'));

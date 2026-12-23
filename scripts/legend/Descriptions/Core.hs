@@ -81,7 +81,7 @@ symbols =
       , ("UserConfig::download_folder", "Folder for new downloads: the chosen one while it exists, else the system default.")
       , ("UserConfig::new_tab_url", "Address a new tab opens: start page, blank page or home page.")
       , ("UserConfig::home_background_path", "Path of the saved start page picture in the data folder.")
-      , ("UserConfig::valid_background_image", "True for a base64 PNG, JPEG, WebP or GIF data address up to 3 MB.")
+      , ("UserConfig::valid_background_image", "True for a base64 PNG, JPEG, WebP or GIF data address of at most kMaxBackgroundText.")
       , ("UserConfig::load_background_image", "Reads the saved start page picture, or empty if missing or invalid.")
       ] )
   , ( "src/updater.hpp"
@@ -475,6 +475,9 @@ symbols =
       , ("load_open_tabs", "Tabs to reopen at startup, filtered again; empty when the setting is off or Tor covers the browser.")
       , ("apply_setting", "Handles settings messages shared by all ports: shortcuts, site modes, layout, start page, startup.")
       , ("save_recorded_shortcut", "Saves a recorded shortcut if it is safe and returns the text to show.")
+      , ("new_private_profile_prefix", "Random start of the profile names of one Windows process's isolated tabs.")
+      , ("opens_isolated", "Whether a new tab is isolated; a linked pop-up follows its opener only.")
+      , ("is_altgr", "True for Ctrl with the right Alt key: AltGr types characters and is no shortcut.")
       , ("ApiCall", "A market or forum request parsed from a page: endpoint, query and optional body.")
       , ("parse_api_call", "Reads an /__api/ request, checks the bridge token and allowed endpoint, and re-encodes the query.")
       , ("run_api_call", "Sends an API request natively and returns the JSON answer or an error object.")

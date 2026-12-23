@@ -175,11 +175,13 @@ struct WinTab {
     port::TabTrail trail;        // back / forward list including the built-in pages
     ComPtr<ICoreWebView2NewWindowRequestedEventArgs> opener_args;  // pop-up: the page that asked for it is waiting
     ComPtr<ICoreWebView2Deferral> opener_deferral;
-    void finish_opener(ICoreWebView2* view) {
-        if (view && opener_args) opener_args->put_NewWindow(view);
+    // True when the opener took `view` as its new window, so WebView2 loads the address into it itself.
+    bool finish_opener(ICoreWebView2* view) {
+        const bool linked = view && opener_args && SUCCEEDED(opener_args->put_NewWindow(view));
         if (opener_deferral) opener_deferral->Complete();
         opener_args.Reset();
         opener_deferral.Reset();
+        return linked;
     }
 };
 
@@ -458,7 +460,9 @@ struct BrowserApp::Impl {
     std::vector<std::pair<uint64_t, ComPtr<ICoreWebView2DownloadOperation>>> active_downloads;
     WinTab* split = nullptr;      // tab shown in the right half
     int last_web_tab = 0;         // id of the last website tab: target of the start page's extension buttons
+    const std::string profile_prefix = port::new_private_profile_prefix();
     int next_profile = 1;
+    std::wstring new_profile() { return to_wide(profile_prefix + std::to_string(next_profile++)); }
 
     // Runs a script in every open page, never in a goudp:// app.
     void run_on_pages(const std::string& js) {
@@ -1323,6 +1327,20 @@ struct BrowserApp::Impl {
         env->CreateCoreWebView2Controller(hwnd, done);
     }
 
+    // Deletes an isolated tab's private profile once no other tab uses it. Its name is never used again, so the folder
+    // would stay behind. Skipped while downloads run: they may belong to it.
+    void drop_private_profile(WinTab* t) {
+        if (!t->isolated || t->goudp_view || !t->webview || !active_downloads.empty()) return;
+        for (auto& o : tabs) if (o.get() != t && o->isolated && o->profile == t->profile) return;
+        ComPtr<ICoreWebView2_13> view;
+        ComPtr<ICoreWebView2Profile> profile;
+        ComPtr<ICoreWebView2Profile8> deletable;
+        BOOL priv = FALSE;
+        if (SUCCEEDED(t->webview.As(&view)) && view && SUCCEEDED(view->get_Profile(&profile)) && profile &&
+            SUCCEEDED(profile->get_IsInPrivateModeEnabled(&priv)) && priv && SUCCEEDED(profile.As(&deletable)) && deletable)
+            deletable->Delete();
+    }
+
     // Ends the tab's helper: EOF lets it store what is queued (now = kill at once).
     void go_udp_stop(WinTab* t, bool now) {
         if (!t || !t->udp) return;
@@ -1785,9 +1803,10 @@ struct BrowserApp::Impl {
     void apply_site_mode(const std::string& mode, const std::string& url) {
         if (!cur) return;
         if (mode != "iso" && mode != "tor") { navigate(url); return; }
+        drop_private_profile(cur);
         cur->isolated = true;
         cur->tor = mode == "tor";  // stays blocked on this port, never opened directly
-        cur->profile = L"iso" + std::to_wstring(next_profile++);
+        cur->profile = new_profile();
         cur->url = url;
         recreate_view(cur, false);  // the new view opens cur->url
         invalidate_tabbar();
@@ -1908,6 +1927,7 @@ struct BrowserApp::Impl {
     bool handle_key(unsigned vk, unsigned scan, bool extended, bool down) {
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0, alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool right_alt = (GetKeyState(VK_RMENU) & 0x8000) != 0, altgr = port::is_altgr(ctrl, right_alt);
         const bool win = ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
         auto run = [&](const std::string& action) {
             const auto& list = keybinds::actions();
@@ -1919,13 +1939,13 @@ struct BrowserApp::Impl {
         if (!mod.empty()) {
             const std::string pending = tap_pending;
             tap_pending = down && (pending.empty() || pending == mod) && int(ctrl) + int(shift) + int(alt) <= 1 ? mod : "";
-            if (down || pending != mod) return false;
+            if (down || right_alt || pending != mod) return false;  // right Alt: the Ctrl half of AltGr
             if (!kb_recording.empty()) record_shortcut(mod);
             else run(keymap.action_for(mod));
             return false;
         }
         tap_pending.clear();
-        if (!down) return false;
+        if (!down || altgr) return false;  // AltGr types a character
         if (vk == 'F' && ctrl && native_find) { native_find = false; return false; }
         const std::string key = port::key_name_from_windows_vk(vk);
         if (key.empty()) return false;
@@ -1942,6 +1962,7 @@ struct BrowserApp::Impl {
     }
 
     // ==================== PAGE MESSAGE BRIDGE ====================
+    // Split screen: `tab` is the half that sent the message, not always the active tab. Replies load there.
     void handle_message(WinTab* tab, std::string msg, const std::string& source) {
         if(!tab)return;
         if(msg.size()>24*1024*1024)return;
@@ -1951,10 +1972,10 @@ struct BrowserApp::Impl {
         if(trusted)msg.erase(0,prefix.size());
         else if(msg=="open_cmd") {if(config.vim_mode_enabled)SetFocus(cmd_edit);return;}
         else if(msg=="media_fs:enter") {
-            if(config.auto_fullscreen_videos && !tab->internal_doc && cur_url().rfind("horeyeus://",0)!=0) set_fullscreen(true,true);
+            if(tab==cur && config.auto_fullscreen_videos && !tab->internal_doc && cur_url().rfind("horeyeus://",0)!=0) set_fullscreen(true,true);
             return;
         } else if(msg=="media_fs:exit") {
-            if(is_auto_media_fs) set_fullscreen(false,false);
+            if(tab==cur && is_auto_media_fs) set_fullscreen(false,false);
             return;
         } else if(msg.rfind("resources:",0)==0) {
             const auto hosts=port::parse_resource_hosts(msg);
@@ -1966,7 +1987,7 @@ struct BrowserApp::Impl {
         else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && origin_of_win(source)==allowedProj) {}
         else return;
         if(msg=="tor_retry") {set_toast("Tor still blocked: no verified per-view SOCKS routing in this build");return;}
-        if(msg=="tor_direct") {config.tor_whole_browser=false;tab->tor=false;auto target=tab->pending_tor_url;tab->pending_tor_url.clear();if(!target.empty())navigate(target);return;}
+        if(msg=="tor_direct") {config.tor_whole_browser=false;tab->tor=false;auto target=tab->pending_tor_url;tab->pending_tor_url.clear();if(!target.empty())navigate_tab(tab,target);return;}
         if(msg=="devtools" || msg=="cfg_devtools") {if(wv())wv()->OpenDevToolsWindow();return;}
         if(trusted && !page_messages::data_command(msg).empty()) {execute_command(page_messages::data_command(msg));return;}
         if(trusted) {
@@ -1996,10 +2017,10 @@ struct BrowserApp::Impl {
         }
         if(msg=="share_url") {copy_text_win32(hwnd,cur_url());set_toast("SHARE LINK COPIED -> "+cur_url());return;}
         if(msg=="dl_clear_done:") {port::drop_finished_downloads(downloads);downloads_changed();return;}
-        if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate("horeyeus://settings/?tab=privacy");return;}
-        if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate("horeyeus://settings/?tab=privacy");return;}
-        if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate("horeyeus://settings/?tab=privacy");return;}
-        if(msg=="history_clear:") {privacy.clear_history();navigate("horeyeus://history/");return;}
+        if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
+        if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
+        if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
+        if(msg=="history_clear:") {privacy.clear_history();navigate_tab(tab,"horeyeus://history/");return;}
         if(msg=="driftline_local_start" && tab->url.rfind("horeyeus://home",0)==0) {local_chatd_start();return;}
         if(msg=="driftline_local_stop" && tab->url.rfind("horeyeus://home",0)==0) {
             if(local_chatd)local_chatd->stop(false);
@@ -2008,10 +2029,10 @@ struct BrowserApp::Impl {
         }
         if(msg.rfind("account_sync:",0)==0) {
             std::string p=msg.substr(13),u=extract_json_str_win(p,"username"),t=extract_json_str_win(p,"token");
-            if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(tab->internal_doc)navigate("horeyeus://account/");set_toast("Signed in -> @"+u);}
+            if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(tab->internal_doc)navigate_tab(tab,"horeyeus://account/");set_toast("Signed in -> @"+u);}
             return;
         }
-        if(msg=="account_signout:") {account=AccountSession{};clear_account_session(UserConfig::data_root_dir());if(tab->internal_doc)navigate("horeyeus://account/");set_toast("Signed out");return;}
+        if(msg=="account_signout:") {account=AccountSession{};clear_account_session(UserConfig::data_root_dir());if(tab->internal_doc)navigate_tab(tab,"horeyeus://account/");set_toast("Signed out");return;}
         if(trusted && msg.rfind("reskins_install:",0)==0) {
             std::vector<std::string> ids;
             if(!reskin::parse_ids_csv(msg.substr(16),ids)) {set_toast("Unknown reskin selection.");return;}
@@ -2025,11 +2046,11 @@ struct BrowserApp::Impl {
         if(trusted && msg.rfind("reskin_vote:",0)==0) {send_reskin_vote(msg.substr(12));return;}
         if(trusted && msg=="reskins_done") {
             config.beta.prompted=true;config.save();
-            if(cur_url().rfind("horeyeus://reskins",0)==0)navigate(config.homepage);
+            if(tab->url.rfind("horeyeus://reskins",0)==0)navigate_tab(tab,config.homepage);
             return;
         }
-        if(msg.rfind("cfg_auto_update:",0)==0) {config.auto_update_enabled=msg.substr(16)=="1";config.save();navigate("horeyeus://settings/");return;}
-        if(msg.rfind("cfg_strict_trk:",0)==0) {config.strict_tracker_block_on_start=msg.substr(15)=="1";config.save();navigate("horeyeus://settings/?tab=privacy");return;}
+        if(msg.rfind("cfg_auto_update:",0)==0) {config.auto_update_enabled=msg.substr(16)=="1";config.save();navigate_tab(tab,"horeyeus://settings/");return;}
+        if(msg.rfind("cfg_strict_trk:",0)==0) {config.strict_tracker_block_on_start=msg.substr(15)=="1";config.save();navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
         if(msg=="priv_isolate_toggle")execute_command("isolate");
         else if(msg=="priv_new_iso_tab")run_action("new_iso_tab");
         else if(msg=="priv_new_tor_tab")run_action("new_tor_tab");
@@ -2037,10 +2058,10 @@ struct BrowserApp::Impl {
         else if(msg=="priv_js_toggle")execute_command("js");
         else if(msg.rfind("priv_scale:",0)==0)execute_command("scale "+msg.substr(11));
         else if(msg.rfind("cfg_autofs:",0)==0) {
-            config.auto_fullscreen_videos=msg.substr(11)=="1";config.save();sync_theme_to_webview();navigate("horeyeus://settings/");
+            config.auto_fullscreen_videos=msg.substr(11)=="1";config.save();sync_theme_to_webview();navigate_tab(tab,"horeyeus://settings/");
             set_toast(std::string("AUTO FULL-SCREEN VIDEOS -> ")+(config.auto_fullscreen_videos?"ON":"OFF"));return;
         } else if(msg.rfind("cfg_smooth_media:",0)==0) {
-            config.smooth_media_playback=msg.substr(17)=="1";config.save();sync_theme_to_webview();navigate("horeyeus://settings/");
+            config.smooth_media_playback=msg.substr(17)=="1";config.save();sync_theme_to_webview();navigate_tab(tab,"horeyeus://settings/");
             set_toast(std::string("SMOOTH MEDIA PLAYBACK -> ")+(config.smooth_media_playback?"ON":"OFF"));return;
         }
         else if(msg.rfind("cfg_hardware:",0)==0)config.hardware_acceleration=msg.substr(13)=="1";
@@ -2059,13 +2080,13 @@ struct BrowserApp::Impl {
             }
             sync_theme_to_webview();
             // The reskins chooser also sends this; only Settings should jump to its Themes tab.
-            if(cur_url().rfind("horeyeus://settings",0)==0)navigate("horeyeus://settings/?tab=themes");
+            if(tab->url.rfind("horeyeus://settings",0)==0)navigate_tab(tab,"horeyeus://settings/?tab=themes");
         }
         else if(msg.rfind("theme_import:",0)==0 || msg.rfind("theme_install:",0)==0) {
             size_t off=(msg.rfind("theme_install:",0)==0)?14:13;
             if(config.import_shared_theme(msg.substr(off),true)) {
                 sync_theme_to_webview();
-                if(off==13)navigate("horeyeus://settings/?tab=themes");
+                if(off==13)navigate_tab(tab,"horeyeus://settings/?tab=themes");
                 set_toast("Shared theme applied -> "+config.custom_theme_label);
             }
         }
@@ -2078,7 +2099,7 @@ struct BrowserApp::Impl {
         else if(msg.rfind("cfg_import:",0)==0) {config.import_config_text(msg.substr(11));layout();apply_scale();}
         else if(msg.rfind("notes_sync:",0)==0) {if(!save_notes_store_json(msg.substr(11)))set_toast("Notes save failed");}
         else if(msg.rfind("notes_save:",0)==0) {if(handle_notes_save_file_message(msg.substr(11)).empty())set_toast("Note export failed");}
-        else if(msg.rfind("bm_del_page:",0)==0) {bookmarks.remove_page(msg.substr(12));navigate("horeyeus://bookmarks/");}
+        else if(msg.rfind("bm_del_page:",0)==0) {bookmarks.remove_page(msg.substr(12));navigate_tab(tab,"horeyeus://bookmarks/");}
         else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
             bool install=msg.rfind("ext_install:",0)==0;
             auto ext=ExtensionsManager::parse_json_payload(msg.substr(install?12:9));
@@ -2099,9 +2120,9 @@ struct BrowserApp::Impl {
         config.save();
         if(trusted && (msg.rfind("ext_save:",0)==0 || msg.rfind("ext_toggle:",0)==0 || msg.rfind("ext_delete:",0)==0)) {navigate_tab(tab,tab->url);return;}
         // Redraw Settings so the control shows its new value.
-        if(cur_url().rfind("horeyeus://settings",0)==0) {
+        if(tab->url.rfind("horeyeus://settings",0)==0) {
             for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_engage:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
-                if(msg.rfind(key,0)==0) {navigate(cur_url());break;}
+                if(msg.rfind(key,0)==0) {navigate_tab(tab,tab->url);break;}
         }
     }
 
@@ -2161,10 +2182,10 @@ struct BrowserApp::Impl {
         auto owned = std::make_unique<WinTab>();
         owned->id = next_tab_id++;
         owned->url = url;
-        isolated = isolated || tor || config.isolate_tabs;
+        isolated = port::opens_isolated(isolated || tor, config.isolate_tabs, opener && opener_args, opener && opener->isolated);
         owned->isolated = isolated;
         owned->tor = tor;
-        if (isolated) owned->profile = (opener && opener->isolated) ? opener->profile : L"iso" + std::to_wstring(next_profile++);
+        if (isolated) owned->profile = (opener && opener->isolated) ? opener->profile : new_profile();
         if (opener_args && SUCCEEDED(opener_args->GetDeferral(&owned->opener_deferral))) owned->opener_args = opener_args;
         WinTab* t = owned.get();
         tabs.push_back(std::move(owned));
@@ -2202,6 +2223,7 @@ struct BrowserApp::Impl {
         if (was_cur && is_auto_media_fs) set_fullscreen(false, false);
         *t->alive = false;  // late callbacks must not touch this tab
         go_udp_stop(t, false);
+        drop_private_profile(t);
         if (t->controller) t->controller->Close();
         t->webview.Reset();
         t->controller.Reset();
@@ -2403,11 +2425,10 @@ struct BrowserApp::Impl {
                     if (*ta && args) start_download(args);
                     return S_OK;
                 }).Get(), &token);
-        if (t->opener_deferral) {  // WebView2 loads the pop-up's address itself
+        if (t->opener_deferral) {
             t->pending_internal_doc = false;
             apply_js_policy(t);
-            t->finish_opener(wvp);
-            return;
+            if (t->finish_opener(wvp)) return;  // WebView2 loads the pop-up's address itself
         }
         navigate_tab(t, t->url);
     }
@@ -3241,6 +3262,8 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             for (auto& tb : impl->tabs) {
                 impl->go_udp_stop(tb.get(), false);
                 *tb->alive = false;
+                impl->drop_private_profile(tb.get());
+                tb->isolated = false;  // the next tab of the same profile may now be its last
                 if (tb->controller) tb->controller->Close();
                 tb->webview.Reset(); tb->controller.Reset();
             }
@@ -3358,7 +3381,7 @@ void BrowserApp::run() {
                 continue;
             }
             // Without a comctl32 v6 manifest, EDIT controls have no Ctrl+A of their own.
-            if (msg.wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) && (msg.hwnd == impl_->url_edit || msg.hwnd == impl_->cmd_edit)) {
+            if (msg.wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000) && (msg.hwnd == impl_->url_edit || msg.hwnd == impl_->cmd_edit)) {
                 SendMessageW(msg.hwnd, EM_SETSEL, 0, -1);
                 continue;
             }

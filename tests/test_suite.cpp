@@ -35,6 +35,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -420,6 +421,31 @@ int main(int argc, char** argv) {
             CHECK(!horeyeus::UserConfig::valid_background_image("data:image/png;base64,AA\"),url(x)") &&
                       horeyeus::UserConfig::valid_background_image("data:image/png;base64,iVBORw0KGgo="),
                   "Background picture must be plain base64");
+            {
+                // The largest picture must fit both ways it travels: one page message (route_script drops longer ones) and,
+                // on Windows, the whole start page in NavigateToString (2 MB of UTF-16, so 1,048,576 characters).
+                const std::string head = "data:image/jpeg;base64,";
+                const std::string biggest = head + std::string(horeyeus::UserConfig::kMaxBackgroundText - head.size(), 'A');
+                CHECK(horeyeus::UserConfig::valid_background_image(biggest) && !horeyeus::UserConfig::valid_background_image(biggest + "A"),
+                      "Background pictures are limited to kMaxBackgroundText characters");
+                CHECK(horeyeus::page_actions::route_script("t").find("m.length>" + std::to_string(horeyeus::page_actions::kMaxMessageChars) + ")") !=
+                              std::string::npos &&
+                          std::string("cfg_home_bg_image:").size() + biggest.size() <= horeyeus::page_actions::kMaxMessageChars,
+                      "The largest background picture fits one page message");
+                run("cfg_home_bg_image:" + biggest);
+                CHECK(c.home_background_image, "The largest background picture is saved");
+                for (const auto& p : beta::presets()) {
+                    horeyeus::UserConfig look = c;
+                    look.beta.set_installed({p.id});
+                    look.beta.apply_preset(p.id);
+                    const std::string home = horeyeus::finish_builtin_page(
+                        horeyeus::build_home_page_html(horeyeus::BookmarkManager(), look, nullptr, horeyeus::AccountSession{}), look, false);
+                    CHECK(home.find(biggest) != std::string::npos && home.size() + 128 * 1024 <= 1024 * 1024,
+                          std::string("The start page with the largest picture stays under the WebView2 limit: ") + p.id);
+                }
+                run("cfg_home_bg_image:");
+                CHECK(!c.home_background_image, "The background picture can be removed");
+            }
             run("cfg_page_font:serif"); run("cfg_text_size:125"); run("cfg_motion:0");
             const std::string css = horeyeus::page_text_css(c);
             CHECK(css.find("Georgia") != std::string::npos && css.find("zoom:125%") != std::string::npos && css.find("animation:none") != std::string::npos,
@@ -457,7 +483,7 @@ int main(int argc, char** argv) {
             CHECK(!fs::exists(port::open_tabs_path(root)), "Switching it off forgets the saved tabs");
             const std::string settings = horeyeus::build_settings_page_html(c, horeyeus::ExtensionsManager(), "appearance");
             for (const char* want : {"id=\"layout\"", "id=\"start-page\"", "id=\"text-motion\"", "data-post=\"cfg_newtab\"",
-                                     "cfg_restore_tabs", "cfg_search_custom:", "cfg_download_dir:", "cfg_home_bg_image:", "function choose("})
+                                     "cfg_restore_tabs", "cfg_search_custom:", "cfg_download_dir:", "cfg_home_bg_image:", "function choose(", "function shrinkPicture("})
                 CHECK(settings.find(want) != std::string::npos, std::string("Settings page has the control: ") + want);
             fs::remove_all(root, ec);
             set_dev("1");
@@ -647,6 +673,38 @@ int main(int argc, char** argv) {
         CHECK(port::save_recorded_shortcut("reload", "ctrl+t", keys, root).find("removed from \"New tab\"") != std::string::npos &&
                   keys.action_for("ctrl+t") == "reload", "A recorded shortcut moves to the new action");
         CHECK(port::save_recorded_shortcut("reload", "k", keys, root).rfind("Not saved", 0) == 0, "A bare letter is refused as a shortcut");
+        CHECK(port::is_altgr(true, true) && !port::is_altgr(true, false) && !port::is_altgr(false, true),
+              "AltGr (Ctrl with the right Alt key) types a character and is no shortcut");
+        {
+            // Two browser processes share one WebView2 data folder: their isolated tabs must never share a profile name.
+            const std::string a = port::new_private_profile_prefix(), b = port::new_private_profile_prefix();
+            CHECK(a != b && a.rfind("iso", 0) == 0 && a.size() >= 35 && a.size() <= 50 &&
+                      std::all_of(a.begin(), a.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '-'; }),
+                  "Isolated tabs use profile names no other browser process has");
+        }
+        // asked, isolate-new-tabs setting, linked pop-up, its opener is isolated
+        CHECK(!port::opens_isolated(false, true, true, false) && port::opens_isolated(false, false, true, true),
+              "A linked pop-up is isolated exactly when its opener is");
+        CHECK(port::opens_isolated(false, true, false, false) && port::opens_isolated(true, false, false, false) &&
+                  !port::opens_isolated(false, false, false, false), "Other tabs follow the request and the isolate-new-tabs setting");
+        {
+            // Split screen: a page's message is answered in the half that sent it, never in the active tab.
+            const fs::path src = fs::path(__FILE__).parent_path().parent_path() / "src";
+            auto part = [&](const char* file, const char* from, const char* to) {
+                std::ifstream in_file(src / file);
+                const std::string code((std::istreambuf_iterator<char>(in_file)), std::istreambuf_iterator<char>());
+                const size_t a = code.find(from), b = a == std::string::npos ? a : code.find(to, a);
+                return b == std::string::npos ? std::string() : code.substr(a, b - a);
+            };
+            const std::string win = part("browser_ui_windows.cpp", "void handle_message(WinTab* tab", "// ==================== ADDRESS BAR AND ENGINE ERROR");
+            const std::string mac = part("browser_ui_macos.mm", "// ==================== CONTROLLER: PAGE-TO-BROWSER MESSAGES", "// ==================== CONTROLLER: SHORTCUTS");
+            if (fs::exists(src / "browser_ui_windows.cpp")) {
+                CHECK(!win.empty() && !std::regex_search(win, std::regex("[^_a-z]navigate\\(")), "Windows answers page messages in the sending tab");
+                CHECK(!mac.empty() && mac.find("impl->navigate(") == std::string::npos, "macOS answers page messages in the sending view");
+                const std::string strip = part("browser_ui_macos.mm", "- (void)rebuildTabStrip {", "\n}\n");
+                CHECK(strip.find("strip_inline_w") != std::string::npos, "macOS widens the inline tab strip when tabs open or close");
+            }
+        }
 
         const port::ApiCall call = port::parse_api_call("horeyeus://market/__api/extensions?t=tok&q=a%20b&bad-key=1&post=1&body=%7B%7D", "tok");
         CHECK(call.ok && call.endpoint == "extensions" && call.query == "q=a%20b" && call.body == "{}", "API calls are parsed and re-encoded");
