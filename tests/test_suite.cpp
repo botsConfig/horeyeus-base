@@ -1585,6 +1585,13 @@ int main(int argc, char** argv) {
               "PrivacyManager should use isolated horeyeus-base session dir");
         std::string cdir = pm.cache_dir();
         { std::ofstream f(fs::path(cdir) / "c.bin"); f << "x"; }
+        // Website icons: the open database survives a cache purge, private tabs get a path that does not exist.
+        fs::create_directories(pm.favicon_dir());
+        pm.purge_cache_now();
+        CHECK(!fs::exists(fs::path(cdir) / "c.bin") && fs::exists(pm.favicon_dir()), "Cache purge keeps only the icon database");
+        CHECK(pm.private_favicon_dir() != pm.favicon_dir() && !fs::exists(pm.private_favicon_dir()),
+              "Isolated and Tor tabs get no icon folder");
+        CHECK(pm.favicon_dir().rfind(cdir, 0) == 0, "The icon database is deleted with the session cache");
 
         CHECK(horeyeus::PrivacyManager::is_tracker_domain("doubleclick.net"), "Should flag doubleclick.net as tracker");
         CHECK(horeyeus::PrivacyManager::is_tracker_domain("analytics.example.org"), "Should flag analytics.* subdomain");

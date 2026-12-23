@@ -45,6 +45,10 @@ struct BrowserTab {
     GtkWidget* tab_label = nullptr;
     GtkWidget* mute_btn = nullptr;   // speaker icon; shown while the tab plays audio or is muted
     GtkWidget* mute_icon = nullptr;
+    GtkWidget* tab_title_box = nullptr;      // icon and title inside tab_btn
+    GtkWidget* tab_icon = nullptr;           // website icon; hidden while the globe shows
+    GtkWidget* tab_icon_fallback = nullptr;  // globe for pages without an icon
+    std::string icon_host;                   // site the shown icon belongs to ("" = globe)
     GtkWidget* tab_row = nullptr;   // dot, title and close button; its width request is the tab width
     GtkWidget* close_btn = nullptr;
 
@@ -190,6 +194,7 @@ public:
     std::vector<GtkWidget*> homebar_fit_hidden() const;
     // Tabs share the strip width: they shrink with the window and with the number of tabs.
     void fit_tabs_to_window();
+    void update_tab_icon(BrowserTab* tab, bool reset = false);
     int inline_strip_w_ = -1;  // width the in-toolbar tab strip asks for (-1 = not in the toolbar)
     int homebar_fit_tier_ = 0;
     GtkWidget* home_bar_scroll_ = nullptr;  // lets the window get narrower than the bar's minimum width
