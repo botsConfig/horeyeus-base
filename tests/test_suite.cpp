@@ -20,6 +20,7 @@
 #include "../src/passkeys_openssl.hpp"
 #endif
 #include "../src/privacy_manager.hpp"
+#include "../src/reading_list.hpp"
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
 #include "../src/corner_style.hpp"
@@ -1341,6 +1342,124 @@ int main(int argc, char** argv) {
         for (const auto& x : a) if (!x.search && !search_query_from_url(x.value).empty()) no_results_pages = false;
         CHECK(no_results_pages, "address bar: search-result pages shown as searches, not as sites");
         CHECK(suggest_for_address_bar(h, "r", 3).size() == 3, "address bar: limit");
+    }
+
+    // ==================== SCREENSHOT FILE NAMES ====================
+    {
+        std::tm t{};
+        t.tm_year = 126; t.tm_mon = 11; t.tm_mday = 5; t.tm_hour = 9; t.tm_min = 7; t.tm_sec = 3;
+        CHECK(horeyeus::port::screenshot_file_name("https://Sub.Example.com:8443/a/b?q=1", t) == "Prowseir-sub.example.com-20261205-090703.png",
+              "screenshot name: lower-case host, no port or path, local time stamp");
+        CHECK(horeyeus::port::screenshot_file_name("horeyeus://home/", t) == "Prowseir-page-20261205-090703.png", "screenshot name: internal page falls back to \"page\"");
+        CHECK(horeyeus::port::screenshot_file_name("https://[::1]/x", t).find('[') == std::string::npos &&
+              horeyeus::port::screenshot_file_name("https://[::1]/x", t).find(':') == std::string::npos, "screenshot name: no brackets or colons");
+        const std::string odd = horeyeus::port::screenshot_file_name("https://a..b/../../x", t);
+        CHECK(odd.find('/') == std::string::npos && odd.find("..") == std::string::npos, "screenshot name: no path tricks (" + odd + ")");
+        CHECK(horeyeus::port::screenshot_file_name("https://" + std::string(300, 'a') + ".com/", t).size() < 100, "screenshot name: long hosts are cut");
+        CHECK(horeyeus::port::screenshot_blocked_for("horeyeus://passwords/") && horeyeus::port::screenshot_blocked_for("horeyeus://passkeys/") &&
+              !horeyeus::port::screenshot_blocked_for("https://example.com/"), "screenshot: password and passkey pages are blocked");
+        const auto* shot = horeyeus::keybinds::find_action("screenshot");
+        const auto* shot_full = horeyeus::keybinds::find_action("screenshot_full");
+        const auto* later = horeyeus::keybinds::find_action("read_later");
+        CHECK(shot && shot_full && later && shot->defaults[0] == "ctrl+shift+s" && shot_full->defaults[0] == "ctrl+alt+s" && later->defaults[0] == "ctrl+shift+d",
+              "screenshot and read-later actions exist with their default keys");
+    }
+
+    // ==================== READING LIST ====================
+    {
+        using horeyeus::ReadingList;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_reading_list";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().empty(), "reading list: starts empty");
+            CHECK(rl.add("https://example.com/a", "First", 1000) == ReadingList::AddResult::Added, "reading list: add");
+            CHECK(rl.add("https://example.com/a", "Again", 2000) == ReadingList::AddResult::Already && rl.items().size() == 1, "reading list: same URL is not added twice");
+            CHECK(rl.add("javascript:alert(1)", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("file:///etc/passwd", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("horeyeus://home/", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("https://a b.com/", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("https://", "x") == ReadingList::AddResult::Rejected, "reading list: only plain http and https URLs");
+            rl.add("http://example.org/b", "Second\twith\ttabs\nand newline", 3000);
+            CHECK(rl.items().size() == 2 && rl.items()[0].url == "http://example.org/b", "reading list: newest first");
+            CHECK(rl.items()[0].title == "Second with tabs and newline", "reading list: tabs and line breaks in a title become spaces");
+            CHECK(rl.unread_count() == 2 && rl.toggle_read("https://example.com/a") && rl.unread_count() == 1 && rl.items()[1].read, "reading list: toggle read");
+            CHECK(!rl.toggle_read("https://nope.example/") && !rl.remove("https://nope.example/"), "reading list: unknown URL is a no-op");
+            rl.add("https://example.net/", "", 4000);
+            CHECK(rl.items()[0].title == "https://example.net/", "reading list: empty title falls back to the URL");
+        }
+        {
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 3 && rl.items()[2].url == "https://example.com/a" && rl.items()[2].read && rl.items()[2].added == 1000,
+                  "reading list: survives a restart (order, read flag, time)");
+            CHECK(rl.remove("http://example.org/b") && rl.items().size() == 2, "reading list: remove");
+            CHECK(!fs::exists(rl.file_path().string() + ".tmp"), "reading list: no temporary file is left behind");
+        }
+        {   // a damaged file costs the bad lines only
+            std::ofstream(dir / "reading_list.tsv")
+                << "garbage line without tabs\n"
+                << "https://ok.example/one\tGood one\t1700000000\t0\n"
+                << "javascript:alert(1)\tBad scheme\t1700000000\t0\n"
+                << "https://ok.example/two\tBad time\tabc\t0\n"
+                << "https://ok.example/three\tBad flag\t1700000000\t7\n"
+                << "https://ok.example/one\tDuplicate\t1700000001\t1\n"
+                << "https://ok.example/four\tCRLF line\t1700000002\t1\r\n"
+                << "\n";
+            ReadingList rl;
+            rl.init(dir.string());
+            CHECK(rl.items().size() == 2 && rl.items()[0].url == "https://ok.example/one" && rl.items()[1].url == "https://ok.example/four" && rl.items()[1].read,
+                  "reading list: corrupt lines are skipped, the rest is kept");
+        }
+        {   // cap: a full list drops its oldest read item, and refuses when everything is unread
+            ReadingList rl;
+            fs::remove_all(dir, ec);
+            rl.init(dir.string());
+            for (size_t i = 0; i < ReadingList::kMaxItems; ++i) rl.add("https://cap.example/" + std::to_string(i), "t", 100 + static_cast<long long>(i));
+            CHECK(rl.items().size() == ReadingList::kMaxItems, "reading list: holds 500 items");
+            CHECK(rl.add("https://cap.example/extra", "t") == ReadingList::AddResult::Full && rl.items().size() == ReadingList::kMaxItems, "reading list: full of unread items refuses a new one");
+            rl.set_read("https://cap.example/7", true);
+            CHECK(rl.add("https://cap.example/extra", "t") == ReadingList::AddResult::Added && rl.items().size() == ReadingList::kMaxItems && !rl.contains("https://cap.example/7"),
+                  "reading list: a full list drops its oldest read item");
+        }
+        {
+            std::string long_title(1000, 'e');
+            long_title += "\xC3\xA9";
+            CHECK(ReadingList::clean_title(long_title).size() <= ReadingList::kMaxTitle, "reading list: long titles are cut");
+            const std::string cut = ReadingList::clean_title(std::string(299, 'a') + "\xC3\xA9\xC3\xA9");
+            CHECK(cut.size() == 299, "reading list: titles are cut on a character boundary");
+            CHECK(horeyeus::reading_age_text(1000, 990) == "just now" && horeyeus::reading_age_text(10000, 10000 - 60) == "1 minute ago" &&
+                  horeyeus::reading_age_text(1000000, 1000000 - 3 * 86400) == "3 days ago" && horeyeus::reading_age_text(100, 5000) == "just now",
+                  "reading list: age text");
+        }
+        {   // the page
+            horeyeus::UserConfig cfg;
+            ReadingList rl;
+            fs::remove_all(dir, ec);
+            rl.init(dir.string());
+            const std::string empty = horeyeus::build_reading_page_html(rl, cfg, 5000);
+            CHECK(empty.find("Nothing saved yet. Press Ctrl+Shift+D on any page to read it later.") != std::string::npos, "reading page: empty state text");
+            rl.add("https://example.com/a?x=1&y=2", "<script>alert(1)</script> \"quoted\"", 1000);
+            rl.add("https://example.org/b", "Newer unread", 2000);
+            rl.add("https://example.net/c", "Old read", 500);
+            rl.set_read("https://example.net/c", true);
+            const std::string html = horeyeus::build_reading_page_html(rl, cfg, 2000 + 3 * 86400);
+            CHECK(html.find("<script>alert(1)</script>") == std::string::npos && html.find("&lt;script&gt;alert(1)&lt;/script&gt;") != std::string::npos,
+                  "reading page: titles are HTML-escaped");
+            CHECK(html.find("x=1&amp;y=2") != std::string::npos, "reading page: URLs are escaped in attributes");
+            const size_t unread_pos = html.find("Newer unread"), read_pos = html.find("Old read");
+            CHECK(unread_pos != std::string::npos && read_pos != std::string::npos && unread_pos < read_pos, "reading page: unread items come first");
+            CHECK(html.find("added 3 days ago") != std::string::npos && html.find("Mark unread") != std::string::npos && html.find("Mark read") != std::string::npos &&
+                  html.find("reading_toggle:") != std::string::npos && html.find("reading_remove:") != std::string::npos && html.find("reading-search") != std::string::npos,
+                  "reading page: buttons, filter and age text");
+            CHECK(html.find("Nothing saved yet") == std::string::npos, "reading page: no empty text when there are items");
+        }
+        {
+            CHECK(horeyeus::normalize_browser_input("about:reading", horeyeus::UserConfig{}) == "horeyeus://reading/", "about:reading opens the reading list");
+        }
+        fs::remove_all(dir, ec);
     }
 
     // ==================== COMBINED SUGGESTIONS ====================
