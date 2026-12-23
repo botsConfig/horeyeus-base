@@ -14,6 +14,7 @@
 
 namespace horeyeus::page_actions {
 
+// ==================== URL PARSING ====================
 inline std::string url_decode(const std::string& s) {
     std::string out;
     out.reserve(s.size());
@@ -61,6 +62,7 @@ struct ActRequest {
     std::string nonce;
 };
 
+// ==================== ACT REQUEST AND RETURN PAGE ====================
 // Validates a horeyeus://act/ URI against the bridge token. back must be a horeyeus:// page.
 inline ActRequest parse_act(const std::string& uri, const std::string& token) {
     ActRequest r;
@@ -90,6 +92,9 @@ inline std::string return_page(const std::string& back) {
            "<script>location.replace('" + safe + "')</script></body>";
 }
 
+// ==================== ROUTING SCRIPT ====================
+constexpr std::size_t kMaxMessageChars = 1000000;  // longer page messages are dropped by the script below
+
 // Script injected into built-in pages (GTK): reroutes post() through horeyeus://act/ after load.
 inline std::string route_script(const std::string& token) {
     std::string tok;
@@ -99,7 +104,7 @@ inline std::string route_script(const std::string& token) {
            "Q.forEach(function(m){u+='&m='+encodeURIComponent(m);});Q=[];"
            "u+='&n='+Date.now().toString(36)+Math.random().toString(36).slice(2);"
            "u+='&back='+encodeURIComponent(location.href);location.replace(u);}"
-           "function routed(m){m=String(m);if(m.length>1000000)return;Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
+           "function routed(m){m=String(m);if(m.length>" + std::to_string(kMaxMessageChars) + ")return;Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
            "function install(){window.post=routed;}"
            "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install);else install();"
            "window.addEventListener('load',install);})();</script>";

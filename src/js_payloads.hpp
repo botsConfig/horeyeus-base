@@ -1,7 +1,10 @@
 #pragma once
+// JavaScript injected into web pages by every port: boot script (command prompt, privacy shield, media),
+// DOM tracker stripping and cookie clearing. Pure string constants, no logic.
 
 namespace horeyeus {
 
+// ==================== BOOT USER SCRIPT ====================
 // Injected into every frame at document start:
 // 1. Captures ':' outside editable elements to open bottom command prompt
 // 2. Reports observed third-party resource hosts for live privacy shield
@@ -422,6 +425,7 @@ inline constexpr const char* kBootUserScript = R"JS(
 })();
 )JS";
 
+// ==================== TRACKER AND COOKIE SCRIPTS ====================
 inline constexpr const char* kStripDomTrackersScript = R"JS(
 (function() {
   let removed = 0;

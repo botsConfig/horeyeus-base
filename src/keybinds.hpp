@@ -17,6 +17,7 @@
 
 namespace horeyeus::keybinds {
 
+// ==================== ACTION TABLE ====================
 struct Action {
     const char* id;
     const char* label;
@@ -60,6 +61,7 @@ inline const Action* find_action(const std::string& id) {
     return nullptr;
 }
 
+// ==================== KEY NAME HELPERS ====================
 inline std::string lower(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
@@ -87,6 +89,7 @@ inline std::string key_from_display(std::string k) {
     return l;
 }
 
+// ==================== COMBO CANONICAL FORM ====================
 // Canonical form of any combo text ("Ctrl+Shift+T", "ctrl+,", "SHIFT+ctrl+t") or "" when invalid.
 inline std::string canonical(const std::string& text) {
     std::vector<std::string> parts;
@@ -168,6 +171,7 @@ inline std::string display(const std::string& combo) {
     return out;
 }
 
+// ==================== KEYMAP ====================
 class Keymap {
 public:
     // Only actions the user changed are stored; others use their defaults.
@@ -209,6 +213,7 @@ public:
     void reset(const std::string& action) { overrides.erase(action); }
     void reset_all() { overrides.clear(); }
 
+    // ==================== ACTION MATCHING ====================
     // Action bound to a canonical combo, or "".
     std::string action_for(const std::string& combo) const {
         if (combo.empty()) return "";
@@ -235,6 +240,7 @@ public:
         return a;
     }
 
+    // ==================== PERSISTENCE ====================
     std::string serialize() const {
         std::string out = "# HorEYEuS keyboard shortcuts (by roman a. s. arco). action=combo|combo\n";
         for (const auto& [id, list] : overrides) {

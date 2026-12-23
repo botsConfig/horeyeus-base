@@ -17,6 +17,7 @@ constexpr double kStartThresholdPx = 8.0;  // pointer travel with the button hel
 constexpr int kPullOutMarginPx = 40;       // distance off the strip (across its axis) that means "open in a new window"
 constexpr int kSlideMs = 140;              // ease-out slide of a tab into its new slot
 
+// ==================== DRAG GESTURE MATHS ====================
 // True once the pointer moved far enough from where it was pressed to count as a drag.
 inline bool exceeds_threshold(double dx, double dy, double threshold = kStartThresholdPx) {
     return std::hypot(dx, dy) > threshold;
@@ -50,7 +51,7 @@ inline bool outside_window(double x, double y, int width, int height) {
     return x < 0 || y < 0 || x >= width || y >= height;
 }
 
-// ---- Live preview: the dragged tab follows the pointer, neighbours slide into their new slots -------------
+// ==================== LIVE PREVIEW ====================
 // A tab's visual position is its layout slot plus an offset along the strip axis (applied as a CSS margin pair
 // that leaves the strip's total size unchanged). Slots change instantly on a reorder; offsets ease back to 0.
 
@@ -136,7 +137,7 @@ inline std::pair<int, int> offset_margins(int base_start, int base_end, double o
     return {base_start + off, base_end - off};
 }
 
-// ---- Hand-over between windows (GTK drag-and-drop) --------------------------------------------------------
+// ==================== HAND-OVER BETWEEN WINDOWS ====================
 // A tab dragged out of the strip travels as a tiny payload "url\ntitle" of MIME type kTabMime. It carries nothing
 // but the page address and a label: no cookies, no session, no bridge token. The receiving window opens it as a
 // new tab under its own privacy mode. Everything arriving from another process is untrusted, so decode validates.

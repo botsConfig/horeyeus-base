@@ -16,6 +16,7 @@
 
 namespace horeyeus::beta {
 
+// ==================== OPTION AND PRESET DATA ====================
 struct Choice { const char* value; const char* label; const char* hint; };
 struct Option { const char* key; const char* label; std::vector<Choice> choices; };
 struct Preset {
@@ -24,6 +25,13 @@ struct Preset {
     const char* blurb;
     const char* theme_code;  // PTHEME1 share code applied with the preset ("" = keep current theme)
     std::vector<std::pair<const char*, const char*>> values;  // option key -> value
+    int card_radius = 0;     // corners of cards and panels in px (0 = the normal corners)
+    int ctl_radius = 0;      // corners of buttons and fields in px
+
+    std::string value(const std::string& key) const {
+        for (const auto& kv : values) if (key == kv.first) return kv.second;
+        return {};
+    }
 };
 
 // Option keys (stable: persisted in config.ini as beta_<key>=<value>).
@@ -64,11 +72,11 @@ inline const std::vector<Option>& options() {
             {"cockpit", "Cockpit", "Status cluster (privacy, downloads) left, address, nav and menu right"}}},
         {kHome, "Start page layout", {
             {"classic", "Classic", "Current start page"},
-            {"dock", "Docked cards", "Left menu, left-aligned hero, docked extension cards on the right"},
-            {"centered", "Centered", "Centered hero and search, slim extension column"},
-            {"cards", "Action cards", "Search inside a raised panel, extension cards with action pills"},
-            {"hud", "HUD", "Corner registration ticks, monospace labels, instrument-style cards"},
-            {"panels", "Three panels", "Menu panel, centre panel, extension panel with left indicator bars"}}},
+            {"desk", "Desk", "Search and sites side by side, cards below"},
+            {"stage", "Stage", "One column with a contact sheet of sites"},
+            {"shelf", "Shelf", "Greeting beside search, sites on a full-width shelf"},
+            {"board", "Board", "Dense ruled board with a site list"},
+            {"rail", "Rail", "Open page with a tool rail on the right"}}},
         {kDensity, "Density", {
             {"regular", "Regular", "Default spacing"},
             {"compact", "Compact", "Tighter tabs and toolbar"},
@@ -82,30 +90,54 @@ inline const std::vector<Preset>& presets() {
         {"classic", "Classic (no beta)", "The current shipping layout.", "",
          {{kTabStyle, "classic"}, {kTabPosition, "top"}, {kNewTabButton, "end"}, {kNewTabOpens, "end"},
           {kToolbar, "classic"}, {kHome, "classic"}, {kDensity, "regular"}}},
-        {"terracotta", "Terracotta Architect", "Sunlit clay daylight: folder tabs, roomy classic toolbar, docked start-page cards.",
-         "PTHEME1:Terracotta%20Architect|F5ECE2|EDE2D4|FAF4EC|FFFFFF|231A15|6E5D52|DFCBB8|231A15|C65D3B|FFFFFF|6B7A4B|8C6239|B83B28|1",
-         {{kTabStyle, "folder"}, {kTabPosition, "top"}, {kNewTabButton, "end"}, {kNewTabOpens, "next"},
-          {kToolbar, "classic"}, {kHome, "dock"}, {kDensity, "comfortable"}}},
-        {"ultraviolet", "Velvet Ultraviolet", "Matte plum: tabs live inside the toolbar row, underline tabs, minimal toolbar, centred start page.",
-         "PTHEME1:Velvet%20Ultraviolet|161020|110C1A|1B1428|211932|F1ECF8|A89BBF|3A2D54|E2E8F0|9D5CF6|FFFFFF|4ADE80|C4B5FD|F43F5E|0",
-         {{kTabStyle, "underline"}, {kTabPosition, "inline"}, {kNewTabButton, "start"}, {kNewTabOpens, "end"},
-          {kToolbar, "minimal"}, {kHome, "centered"}, {kDensity, "compact"}}},
-        {"sage", "Sage and Brass", "Pine slate with brass: pill tabs along the bottom, centred address, action-card start page.",
-         "PTHEME1:Sage%20and%20Brass|0E1613|131D19|15211C|1A2822|E4EFE9|95AEA2|2D4238|D4A857|C99B49|0E1613|34D399|7BB89E|E05A5A|0",
-         {{kTabStyle, "pill"}, {kTabPosition, "bottom"}, {kNewTabButton, "end"}, {kNewTabOpens, "next"},
-          {kToolbar, "centered"}, {kHome, "cards"}, {kDensity, "comfortable"}}},
-        {"avionics", "Orbital Avionics", "Cockpit slate and amber: bracket HUD tabs, cockpit toolbar, + in the toolbar, HUD start page.",
-         "PTHEME1:Orbital%20Avionics|07090C|0E1116|11151B|151A22|E8EEF5|8D99A8|28313E|E8EEF5|E8A42A|07090C|38D39F|60A5FA|EF4444|0",
-         {{kTabStyle, "bracket"}, {kTabPosition, "top"}, {kNewTabButton, "toolbar"}, {kNewTabOpens, "end"},
-          {kToolbar, "cockpit"}, {kHome, "hud"}, {kDensity, "compact"}}},
-        {"abyss", "Bioluminescent Abyss", "Midnight navy: vertical tab sidebar with indicator bars, split toolbar, three-panel start page.",
-         "PTHEME1:Bioluminescent%20Abyss|040A12|07101C|081322|0C1B2E|E6F6FF|7FA6C2|18445E|38F2FF|22D3EE|040A12|14E3A8|38F2FF|F87171|0",
-         {{kTabStyle, "indicator"}, {kTabPosition, "left"}, {kNewTabButton, "start"}, {kNewTabOpens, "next"},
-          {kToolbar, "split"}, {kHome, "panels"}, {kDensity, "regular"}}},
+        {"atrium", "Green Atrium", "Daylight on pale paper with bottle green: underlined tabs, a centred address and a start page of neat tiles.",
+         "PTHEME1:Green%20Atrium|EFF3EE|E2E9E1|FAFCF9|FFFFFF|16231C|4F6157|C3D0C5|5F7166|1D6B4F|FFFFFF|476A12|1F5F8B|B3261E|1",
+         {{kTabStyle, "underline"}, {kTabPosition, "top"}, {kNewTabButton, "end"}, {kNewTabOpens, "next"},
+          {kToolbar, "centered"}, {kHome, "desk"}, {kDensity, "comfortable"}}, 16, 8},
+        {"darkroom", "Silver Darkroom", "Black, silver and nothing else: tabs share the address row and your top sites sit in a contact sheet.",
+         "PTHEME1:Silver%20Darkroom|0C0C0C|141414|191918|232322|DAD8D4|9D9A94|353432|6F6C67|FFFFFF|0C0C0C|8FCB9B|9DB8D9|FF8A80|0",
+         {{kTabStyle, "indicator"}, {kTabPosition, "inline"}, {kNewTabButton, "toolbar"}, {kNewTabOpens, "end"},
+          {kToolbar, "minimal"}, {kHome, "stage"}, {kDensity, "compact"}}, 4, 4},
+        {"walnut", "Walnut and Moss", "Warm wood and moss: folder tabs along the bottom and your sites lined up on a shelf.",
+         "PTHEME1:Walnut%20and%20Moss|1D1613|261D19|2A211C|342922|F3E9DF|BCA896|4A3B31|8F7A69|B7CC73|1D1613|7FD08F|8FC1D6|FF8F7D|0",
+         {{kTabStyle, "folder"}, {kTabPosition, "bottom"}, {kNewTabButton, "end"}, {kNewTabOpens, "next"},
+          {kToolbar, "split"}, {kHome, "shelf"}, {kDensity, "comfortable"}}, 20, 16},
+        {"switchyard", "Switchyard", "Steel and signal orange: compact bracket tabs, status controls first and a dense start page board.",
+         "PTHEME1:Switchyard|171C1F|1F2629|232B2F|2C363B|EAF0F2|A3B1B7|3C494F|7C8C93|FF8F3A|171C1F|62D39B|74BFF2|FF7F8C|0",
+         {{kTabStyle, "bracket"}, {kTabPosition, "top"}, {kNewTabButton, "start"}, {kNewTabOpens, "end"},
+          {kToolbar, "cockpit"}, {kHome, "board"}, {kDensity, "compact"}}, 2, 2},
+        {"lagoon", "Sandbar Lagoon", "Deep petrol and pale sand: pill tabs down the left, an open start page and a tool rail on the right.",
+         "PTHEME1:Sandbar%20Lagoon|0B2226|0F2C31|12343A|194149|E8F6F5|9CC0C2|2A5860|6FA0A5|F2D6A0|0B2226|6FE0A8|7CCBFF|FF8D85|0",
+         {{kTabStyle, "pill"}, {kTabPosition, "left"}, {kNewTabButton, "start"}, {kNewTabOpens, "next"},
+          {kToolbar, "classic"}, {kHome, "rail"}, {kDensity, "regular"}}, 12, 12},
     };
     return list;
 }
 
+// ==================== REPLACED RESKINS ====================
+// The five reskins of 2.2.5 and older. People who used one get its replacement (same tab placement).
+struct Replaced { const char* old_id; const char* old_name; const char* id; const char* old_home; };
+inline const std::vector<Replaced>& replaced_reskins() {
+    static const std::vector<Replaced> list = {
+        {"terracotta", "Terracotta Architect", "atrium", "dock"},
+        {"ultraviolet", "Velvet Ultraviolet", "darkroom", "centered"},
+        {"sage", "Sage and Brass", "walnut", "cards"},
+        {"avionics", "Orbital Avionics", "switchyard", "hud"},
+        {"abyss", "Bioluminescent Abyss", "lagoon", "panels"},
+    };
+    return list;
+}
+inline const Replaced* find_replaced(const std::string& old_id) {
+    for (const auto& r : replaced_reskins()) if (old_id == r.old_id) return &r;
+    return nullptr;
+}
+// Today's id for a saved or installer-given id (unknown ids come back unchanged).
+inline std::string current_id(const std::string& id) {
+    const Replaced* r = find_replaced(id);
+    return r ? r->id : id;
+}
+
+// ==================== LOOKUPS AND VALIDATION ====================
 inline bool dev_enabled() {
     const char* v = std::getenv("HOREYEUS_DEV");
     return v && std::string(v) == "1";
@@ -119,6 +151,13 @@ inline const Option* find_option(const std::string& key) {
 inline const Preset* find_preset(const std::string& id) {
     for (const auto& p : presets()) if (id == p.id) return &p;
     return nullptr;
+}
+
+// "['classic','atrium',...]" for the scripts of the built-in pages.
+inline std::string preset_ids_js() {
+    std::string out = "[";
+    for (const auto& p : presets()) out += std::string(out.size() > 1 ? "," : "") + "'" + p.id + "'";
+    return out + "]";
 }
 
 // PTHEME1 colours a reskin ships with ("" for Original / unknown ids).
@@ -145,15 +184,18 @@ inline bool valid_vote_id(const std::string& v) {
     return true;
 }
 
+// ==================== PERSISTED LAYOUT STATE ====================
 // Persisted state. Lives inside UserConfig as `beta`.
 struct Layout {
-    std::string preset = "classic";  // preset id, or "custom" after hand-mixing (dev only)
+    std::string preset = "classic";  // preset id, or "custom" after hand-mixing (Settings -> Layout)
     std::vector<std::pair<std::string, std::string>> values;  // stored choices (validated)
     std::vector<std::string> installed = {"classic"};  // reskins the user chose to install
     bool prompted = false;           // first-run / post-update chooser already shown
     bool vote_consent = false;       // user opted in to an anonymous vote
     std::string vote_id;             // random 32-hex id so a re-vote replaces the old one
-    std::string voted;               // last vote sent ("" = never), e.g. "abyss|abyss,sage,classic"
+    std::string voted;               // last vote sent ("" = never), e.g. "lagoon|lagoon,walnut,classic"
+    std::string replaced_theme;      // name of the old reskin's colours when this load moved to a new reskin
+    bool skip_stored_options = false;  // the options in this file belong to a replaced reskin
 
     bool is_installed(const std::string& id) const {
         if (id == "classic") return true;
@@ -164,13 +206,20 @@ struct Layout {
     // classic when the active reskin is no longer installed.
     void set_installed(const std::vector<std::string>& ids) {
         installed = {"classic"};
-        for (const auto& id : ids) if (id != "classic" && find_preset(id) && !is_installed(id)) installed.push_back(id);
+        for (const auto& saved : ids) {
+            const std::string id = current_id(saved);
+            if (id != "classic" && find_preset(id) && !is_installed(id)) installed.push_back(id);
+        }
         if (preset != "custom" && !is_installed(preset)) apply_preset("classic");
     }
     static std::vector<std::string> split_csv(const std::string& csv) {
         std::vector<std::string> out; std::string cur;
         for (char c : csv + ",") { if (c == ',') { if (!cur.empty()) out.push_back(cur); cur.clear(); } else if (c != ' ') cur.push_back(c); }
         return out;
+    }
+    // The active reskin's data, or nullptr for Original and hand-mixed layouts.
+    const Preset* active_preset() const {
+        return (active() && preset != "classic") ? find_preset(preset) : nullptr;
     }
     std::string installed_csv() const {
         std::string out;
@@ -182,15 +231,16 @@ struct Layout {
         for (const auto& kv : values) if (kv.first == key) return kv.second;
         return default_value(key);
     }
-    // Effective value: dev mode -> any stored mix; users -> the active installed reskin's values.
+    // Effective value: the user's own mix (Settings -> Layout), or the active installed reskin's values.
+    // Developer mode shows any stored values, also of reskins that are not installed.
     std::string get(const std::string& key) const {
-        if (dev_enabled()) return stored(key);
-        if (preset != "custom" && is_installed(preset)) return stored(key);
+        if (dev_enabled() || preset == "custom") return stored(key);
+        if (is_installed(preset)) return stored(key);
         return default_value(key);
     }
     bool active() const {
-        if (dev_enabled()) return preset != "classic";
-        return preset != "classic" && preset != "custom" && is_installed(preset);
+        if (dev_enabled() || preset == "custom") return preset != "classic";
+        return preset != "classic" && is_installed(preset);
     }
 
     bool set(const std::string& key, const std::string& value) {
@@ -211,22 +261,43 @@ struct Layout {
         preset = p->id;
         return p->theme_code;
     }
+    // Call before reading a config text: forgets what an earlier text said about replaced reskins.
+    void begin_import() { replaced_theme.clear(); skip_stored_options = false; }
     // config.ini round-trip: beta_preset=<id>, beta_<key>=<value>
     bool import_kv(const std::string& k, const std::string& v) {
         if (k == "beta_reskins_installed") { set_installed(split_csv(v)); return true; }
         if (k == "beta_reskins_prompted") { prompted = (v == "1"); return true; }
         if (k == "beta_vote_consent") { vote_consent = (v == "1"); return true; }
         if (k == "beta_vote_id") { if (valid_vote_id(v)) vote_id = v; return true; }
-        if (k == "beta_voted") { voted = v.substr(0, 200); return true; }
+        if (k == "beta_voted") {
+            // A vote for a reskin that no longer exists does not count for its replacement: let people vote again.
+            voted = v.substr(0, 200);
+            std::string ids = voted;
+            for (char& c : ids) if (c == '|') c = ',';
+            for (const auto& id : split_csv(ids)) if (find_replaced(id)) voted.clear();
+            return true;
+        }
         if (k == "beta_preset") {
-            if (v == "custom" || find_preset(v)) preset = v;
+            skip_stored_options = false;
+            if (const Replaced* r = find_replaced(v)) {
+                // The options stored next to an old id describe the old reskin: use the new one's own.
+                values.clear();
+                for (const auto& kv : find_preset(r->id)->values) values.emplace_back(kv.first, kv.second);
+                preset = r->id;
+                replaced_theme = r->old_name;
+                skip_stored_options = true;
+            } else if (v == "custom" || find_preset(v)) {
+                preset = v;
+            }
             return true;
         }
         if (k.rfind("beta_", 0) != 0) return false;
         const std::string key = k.substr(5);
-        if (!valid_value(key, v)) return true;
-        for (auto& kv : values) if (kv.first == key) { kv.second = v; return true; }
-        values.emplace_back(key, v);
+        std::string value = v;
+        if (key == kHome) for (const auto& r : replaced_reskins()) if (value == r.old_home) value = find_preset(r.id)->value(kHome);
+        if (skip_stored_options || !valid_value(key, value)) return true;
+        for (auto& kv : values) if (kv.first == key) { kv.second = value; return true; }
+        values.emplace_back(key, value);
         return true;
     }
     std::string export_text() const {
@@ -240,7 +311,7 @@ struct Layout {
         return out;
     }
     // Installer hand-off. The installers write <data_dir>/reskins.seed:
-    //   installed=classic,terracotta,abyss   active=abyss   vote=0|1
+    //   installed=classic,atrium,lagoon   active=lagoon   vote=0|1
     // The browser consumes it once at startup (then deletes it) and skips the first-run chooser.
     // Returns the theme code of the activated reskin ("" if none) so the caller can import it.
     std::string consume_seed_text(const std::string& text) {
@@ -255,7 +326,7 @@ struct Layout {
             if (eq == std::string::npos) continue;
             const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
             if (k == "installed") ids = split_csv(v);
-            else if (k == "active") active_id = v;
+            else if (k == "active") active_id = current_id(v);
             else if (k == "vote") vote = (v == "1");
         }
         set_installed(ids);

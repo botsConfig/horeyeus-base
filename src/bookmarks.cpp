@@ -1,3 +1,4 @@
+// Implements BookmarkManager: tab-separated bookmark storage and editing.
 #include "bookmarks.hpp"
 #include "platform.hpp"
 
@@ -14,6 +15,7 @@ namespace horeyeus {
 
 namespace {
 
+// ==================== TSV HELPERS ====================
 std::vector<std::string> split_tsv(const std::string& line) {
     std::vector<std::string> cols;
     size_t start = 0;
@@ -50,6 +52,7 @@ std::string BookmarkManager::now_timestamp() {
     return ss.str();
 }
 
+// ==================== LOAD AND SAVE ====================
 bool BookmarkManager::init(const std::string& custom_dir) {
     pages_.clear();
     if (!custom_dir.empty()) {
@@ -90,6 +93,7 @@ void BookmarkManager::save_pages() const {
     }
 }
 
+// ==================== BOOKMARK EDITS ====================
 bool BookmarkManager::add_or_update_page(const std::string& url, const std::string& title) {
     if (url.empty()) return false;
     for (auto& b : pages_) {

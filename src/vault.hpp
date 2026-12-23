@@ -30,6 +30,7 @@
 
 namespace horeyeus {
 
+// ==================== VAULT ENTRY ====================
 struct VaultEntry {
     std::string id;
     std::string host;  // exact host, lower case, no scheme/port/path
@@ -37,8 +38,10 @@ struct VaultEntry {
     std::string password;
 };
 
+// ==================== VAULT ====================
 class Vault {
 public:
+    // ==================== LIMITS AND STATIC HELPERS ====================
     static constexpr size_t kMinMasterChars = 8;
     static constexpr uint32_t kIterations = 600000;
     static constexpr size_t kMaxEntries = 5000;
@@ -83,6 +86,7 @@ public:
         return u.valid ? u.host : std::string();
     }
 
+    // ==================== STATE AND SWITCH ====================
     bool exists() const {
         std::error_code ec;
         return std::filesystem::exists(path_, ec);
@@ -97,6 +101,7 @@ public:
     }
     bool enabled() const { return enabled_; }
 
+    // ==================== MASTER PASSWORD AND LOCKING ====================
     // All mutating calls return "" on success, otherwise a message for the user.
     std::string create(std::string master) {
         const Wiper w{master};
@@ -148,6 +153,7 @@ public:
         salt_.clear();
     }
 
+    // ==================== ENTRIES ====================
     // False when locked or the file cannot be decrypted (never treat that as "empty").
     bool load(std::vector<VaultEntry>& out) const {
         wipe(out);
@@ -238,6 +244,7 @@ public:
     }
 
 private:
+    // ==================== PRIVATE HELPERS ====================
     struct Wiper {
         std::string& s;
         ~Wiper() { wipe(s); }
@@ -270,6 +277,7 @@ private:
         return file.size() >= 36 + 16 && std::equal(kMagic, kMagic + 8, file.begin());
     }
 
+    // ==================== FILE FORMAT AND ATOMIC WRITE ====================
     bool read_file(passkeys::Bytes& out) const {
         std::error_code ec;
         const auto size = std::filesystem::file_size(path_, ec);
@@ -365,6 +373,7 @@ private:
     }
 };
 
+// ==================== FILL SCRIPT ====================
 // Fill script for a user-initiated "Fill password" action; run it in an isolated script world. The page
 // location is checked again inside the page, so a navigation in between cannot receive the values.
 inline std::string build_vault_fill_script(const std::string& host, const std::string& username,

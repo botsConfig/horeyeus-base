@@ -1,10 +1,12 @@
 #pragma once
+// Declares the page bookmark record and BookmarkManager.
 
 #include <string>
 #include <vector>
 
 namespace horeyeus {
 
+// ==================== BOOKMARK TYPES ====================
 struct PageBookmark {
     std::string url;
     std::string title;
