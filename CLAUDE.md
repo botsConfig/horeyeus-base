@@ -4,6 +4,12 @@
 Brand `by roman a. s. arco`. Precedence: source code > this file > LAUNCH_TODO.md. Edit THIS file, never the generated ones
 (`tools/ai-launcher/ai.py --sync` regenerates them; the launcher does it on every start).
 
+## This repository: Linux-only beta (overrides everything below)
+- Fork of `botsConfig/horeyeus-base` (remote `upstream`, fetch only). This repo is `botsConfig/prowseir-linux-beta`, remote `origin`, branch `main`.
+- Only the Linux port matters: do not port changes to `browser_ui_macos.mm` or `browser_ui_windows.cpp`, and do not wait for macOS or Windows builds. Leave those files as they are, so merges from `upstream/main` stay easy.
+- Builds are GitHub pre-releases with tags `beta-X.Y.Z-N`. Never create `v*` tags here and never run `scripts/installers/publish_update.sh`: that feeds the public auto-updater.
+- Take over new work from the main browser with `git fetch upstream && git merge upstream/main`.
+
 ## Where things live (verified 2026-12-16)
 | What | Path | Notes |
 |---|---|---|
