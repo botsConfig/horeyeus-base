@@ -47,6 +47,7 @@ inline const std::vector<Action>& actions() {
         {"settings", "Settings", {"ctrl+comma"}},
         {"menu", "Open menu", {"alt+m"}},
         {"split", "Split screen", {"ctrl+backslash"}},
+        {"ai_panel", "Open Prowseir AI", {"ctrl+shift+space"}},
         {"zoom_in", "Zoom in", {"ctrl+plus", "ctrl+equal"}},
         {"zoom_out", "Zoom out", {"ctrl+minus"}},
         {"zoom_reset", "Reset zoom", {"ctrl+0"}},
