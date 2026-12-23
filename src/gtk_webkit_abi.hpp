@@ -596,6 +596,10 @@ void webkit_website_data_unref(WebKitWebsiteData* data);
 WebKitWebContext* webkit_web_context_new_with_website_data_manager(WebKitWebsiteDataManager* manager);
 void webkit_web_context_set_cache_model(WebKitWebContext* context, WebKitCacheModel cache_model);
 void webkit_web_context_clear_cache(WebKitWebContext* context);
+struct WebKitFaviconDatabase;
+void webkit_web_context_set_favicon_database_directory(WebKitWebContext* context, const gchar* path);
+WebKitFaviconDatabase* webkit_web_context_get_favicon_database(WebKitWebContext* context);
+void webkit_favicon_database_clear(WebKitFaviconDatabase* database);
 WebKitCookieManager* webkit_web_context_get_cookie_manager(WebKitWebContext* context);
 void webkit_web_context_register_uri_scheme(WebKitWebContext* context,
                                             const gchar* scheme,
@@ -793,6 +797,13 @@ GtkWidget* gtk_offscreen_window_new(void);
 gint cairo_image_surface_get_width(cairo_surface_t* surface);
 gint cairo_image_surface_get_height(cairo_surface_t* surface);
 void cairo_surface_destroy(cairo_surface_t* surface);
+void cairo_surface_set_device_scale(cairo_surface_t* surface, double x_scale, double y_scale);
+cairo_surface_t* webkit_web_view_get_favicon(WebKitWebView* web_view);  // owned by the caller
+struct GtkImage;
+void gtk_image_set_from_surface(GtkImage* image, cairo_surface_t* surface);
+void gtk_image_clear(GtkImage* image);
+gint gtk_widget_get_scale_factor(GtkWidget* widget);
+void gtk_widget_set_visible(GtkWidget* widget, gboolean visible);
 constexpr gint GDK_INTERP_BILINEAR = 2;
 constexpr gint WEBKIT_SNAPSHOT_REGION_VISIBLE = 0;
 constexpr gint WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT = 1;
