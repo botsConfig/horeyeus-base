@@ -1,4 +1,6 @@
 #pragma once
+// Builds the HTML of the built-in horeyeus:// pages: start page (classic and reskin layouts), bookmarks,
+// settings, reskin chooser and first-run onboarding. Shared by all three ports (GTK, macOS, Windows).
 
 #include "bookmarks.hpp"
 #include "builtin_extra_pages.hpp"
@@ -8,6 +10,7 @@
 #include "site_modes.hpp"
 #include "extensions_manager.hpp"
 #include "history_suggest.hpp"
+#include "home_layouts.hpp"
 #include "notes_page.hpp"
 #include "navigation.hpp"
 #include "page_style.hpp"
@@ -24,6 +27,7 @@
 
 namespace horeyeus {
 
+// ==================== HTML HELPERS AND LOGO ART ====================
 inline std::string html_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 16);
@@ -145,7 +149,8 @@ inline std::string build_creator_arch_svg(const std::string& fg_color = "#FFFFFF
     return svg.str();
 }
 
-// ===== Reskins: chooser page (horeyeus://reskins/) + mini wireframe previews =====
+// ==================== RESKIN CHOOSER PREVIEWS ====================
+// Reskins: chooser page (horeyeus://reskins/) + mini wireframe previews
 inline std::string reskin_display_name(const std::string& id) {
     if (id == "classic") return "Original";
     if (const beta::Preset* p = beta::find_preset(id)) return p->name;
@@ -227,11 +232,6 @@ inline const char* reskin_preview_css() {
 .rp-rail{flex:none;width:14px;background:var(--p-bar);border:1px solid var(--p-border)}
 .rp-cen{align-items:center;text-align:center}.rp-cen .rp-h,.rp-cen .rp-m,.rp-cen .rp-sb{margin-left:auto;margin-right:auto}
 .rp-bar{display:flex;gap:3px;padding:0 0 2px;flex:none}.rp-bar i{display:block;width:16px;height:5px;border-radius:5px;background:var(--p-border)}.rp-bar i.on{background:var(--p-accent)}
-.hm-hud .rp-pg>div.rp-col{border:1px dashed var(--p-border);padding:3px}
-.hm-hud .rp-cd{background:transparent}
-.hm-hud .rp-tk{position:absolute;width:5px;height:5px;border:0 solid var(--p-accent)}
-.hm-panels .rp-pg{gap:3px;padding:3px}.hm-panels .rp-pg>div{background:var(--p-panel);border:1px solid var(--p-border);padding:4px}
-.hm-panels .rp-cd{border-left:2px solid var(--p-accent)}
 )CSS";
 }
 
@@ -244,12 +244,7 @@ inline std::string reskin_preview_html(const beta::Preset& p) {
     const ThemePalette pal = reskin_palette(p);
     const std::string ts = val(beta::kTabStyle), pos = val(beta::kTabPosition), nt = val(beta::kNewTabButton);
     const std::string tb = val(beta::kToolbar), hm = val(beta::kHome);
-    int rad = 4, pr = 4;
-    if (id == "terracotta") { rad = 10; pr = 10; }
-    else if (id == "ultraviolet") { rad = 6; pr = 6; }
-    else if (id == "sage") { rad = 8; pr = 14; }
-    else if (id == "abyss") { rad = 8; pr = 16; }
-    else if (id == "avionics") { rad = 4; pr = 4; }
+    const int rad = p.card_radius > 0 ? p.card_radius : 4, pr = p.card_radius > 0 ? p.ctl_radius : 4;
     const int pr_px = std::min(pr / 2, 6);
     const std::string plus = "<b class=\"rp-plus\"></b>";
     std::string tabs;
@@ -273,18 +268,30 @@ inline std::string reskin_preview_html(const beta::Preset& p) {
     const std::string cards2 = "<div style=\"display:flex;gap:3px;flex:1\"><i class=\"rp-cd\" style=\"flex:1\"></i><i class=\"rp-cd\" style=\"flex:1\"></i></div>";
     const std::string stack3 = "<i class=\"rp-cd\" style=\"height:15px\"></i><i class=\"rp-cd\" style=\"height:15px\"></i><i class=\"rp-cd\" style=\"height:15px\"></i>";
     std::string page;
-    if (hm == "dock") {
-        page = "<i class=\"rp-rail\"></i><div class=\"rp-col\" style=\"flex:1\">" + hero + "<i class=\"rp-sb\" style=\"margin-top:3px\"></i>" + cards2 + "</div><div class=\"rp-col\" style=\"width:34%\">" + stack3 + "</div>";
-    } else if (hm == "centered") {
-        page = "<i class=\"rp-rail\" style=\"width:8px\"></i><div class=\"rp-col rp-cen\" style=\"flex:1\"><i class=\"rp-h w\" style=\"margin-top:8px\"></i><i class=\"rp-m\" style=\"width:60%\"></i><i class=\"rp-sb\" style=\"width:72%;margin-top:4px\"></i></div><div class=\"rp-col\" style=\"width:20%\">" + stack3 + "</div>";
-    } else if (hm == "cards") {
-        page = "<div class=\"rp-col\" style=\"flex:1\"><div class=\"rp-bar\"><i class=\"on\"></i><i></i><i></i><i></i></div><div class=\"rp-cd rp-col\" style=\"padding:5px;flex:1\">" + hero + "<i class=\"rp-sb\" style=\"margin-top:3px\"></i></div></div><div class=\"rp-col\" style=\"width:36%\">" + stack3 + "</div>";
-    } else if (hm == "hud") {
-        page = "<i class=\"rp-rail\"></i><div class=\"rp-col\" style=\"flex:1\">" + hero + "<i class=\"rp-sb\" style=\"margin-top:3px\"></i>" + cards2 + "</div><div class=\"rp-col\" style=\"width:34%\">" + stack3 + "</div>"
-               "<i class=\"rp-tk\" style=\"left:2px;top:2px;border-left-width:1px;border-top-width:1px\"></i><i class=\"rp-tk\" style=\"right:2px;top:2px;border-right-width:1px;border-top-width:1px\"></i>"
-               "<i class=\"rp-tk\" style=\"left:2px;bottom:2px;border-left-width:1px;border-bottom-width:1px\"></i><i class=\"rp-tk\" style=\"right:2px;bottom:2px;border-right-width:1px;border-bottom-width:1px\"></i>";
-    } else if (hm == "panels") {
-        page = "<div class=\"rp-col\" style=\"width:24%\"><i class=\"rp-m\"></i><i class=\"rp-m\"></i><i class=\"rp-m\"></i></div><div class=\"rp-col\" style=\"flex:1\">" + hero + "<i class=\"rp-sb\" style=\"margin-top:3px\"></i></div><div class=\"rp-col\" style=\"width:30%\"><i class=\"rp-cd\" style=\"height:13px\"></i><i class=\"rp-cd\" style=\"height:13px\"></i></div>";
+    const std::string dots = "<div style=\"display:flex;gap:3px;justify-content:center;flex-wrap:wrap\">" + d + d + d + d + "</div>";
+    const std::string sites4 = [] {
+        std::string o = "<div style=\"display:grid;grid-template-columns:repeat(4,1fr);gap:2px\">";
+        for (int i = 0; i < 8; ++i) o += "<i class=\"rp-cd\" style=\"height:12px\"></i>";
+        return o + "</div>";
+    }();
+    const std::string cards3 = "<div style=\"display:flex;gap:3px;flex:1\"><i class=\"rp-cd\" style=\"flex:1\"></i><i class=\"rp-cd\" style=\"flex:1\"></i><i class=\"rp-cd\" style=\"flex:1\"></i></div>";
+    const std::string search = "<i class=\"rp-sb\"></i>";
+    if (hm == "desk") {
+        page = "<div class=\"rp-col\" style=\"flex:1\"><div style=\"display:flex;gap:3px\"><div class=\"rp-cd rp-col\" style=\"flex:2;padding:6px 4px\"><i class=\"rp-h\"></i>" + search +
+               "</div><div class=\"rp-cd\" style=\"flex:1;padding:6px 3px\">" + dots + "</div></div><i class=\"rp-cd\" style=\"height:12px\"></i>" + cards3 + "</div>";
+    } else if (hm == "stage") {
+        page = "<div class=\"rp-col\" style=\"width:64%;margin:0 auto\"><i class=\"rp-h\" style=\"margin-top:14px\"></i>" + search + sites4 +
+               "<i class=\"rp-m\" style=\"margin-top:4px\"></i><i class=\"rp-m\"></i></div>";
+    } else if (hm == "shelf") {
+        page = "<div class=\"rp-col\" style=\"flex:1\"><div style=\"display:flex;gap:6px;align-items:center;margin-top:8px\"><i class=\"rp-h\" style=\"flex:2;width:auto\"></i><i class=\"rp-sb\" style=\"flex:3\"></i></div>"
+               "<div class=\"rp-cd\" style=\"padding:6px 3px;border-bottom-width:3px;margin-top:4px\">" + dots + "</div>" + cards3 + "</div>";
+    } else if (hm == "board") {
+        page = "<div class=\"rp-col\" style=\"flex:1\"><i class=\"rp-m\" style=\"width:30%\"></i>" + search +
+               "<div style=\"display:flex;gap:1px;flex:1\"><div class=\"rp-cd rp-col\" style=\"width:26%;padding:4px\"><i class=\"rp-m\"></i><i class=\"rp-m\"></i><i class=\"rp-m\"></i><i class=\"rp-m\"></i></div>"
+               "<div style=\"flex:1;display:grid;grid-template-columns:1fr 1fr;gap:1px\"><i class=\"rp-cd\" style=\"grid-column:1/-1\"></i><i class=\"rp-cd\"></i><i class=\"rp-cd\"></i></div></div></div>";
+    } else if (hm == "rail") {
+        page = "<div class=\"rp-col\" style=\"flex:1;padding:14px 8px 0\"><i class=\"rp-h\"></i>" + search + dots +
+               "</div><div class=\"rp-col\" style=\"width:32%;padding:4px;background:var(--p-bar);border-left:1px solid var(--p-border)\">" + stack3 + "</div>";
     } else {
         page = "<div class=\"rp-col\" style=\"flex:1\"><i class=\"rp-h\" style=\"margin-top:5px\"></i><i class=\"rp-m\"></i><i class=\"rp-m s\"></i><i class=\"rp-sb\" style=\"margin:3px 0\"></i>" + cards2 + "</div>";
     }
@@ -311,12 +318,13 @@ inline std::string reskin_strip_html(const beta::Preset& p) {
     return o + "</div>";
 }
 
-// Name of the last favourite from beta.voted ("abyss|abyss,sage,classic" -> "abyss").
+// Name of the last favourite from beta.voted ("lagoon|lagoon,walnut,classic" -> "lagoon").
 inline std::string reskin_last_favourite(const UserConfig& cfg) {
     const std::string& v = cfg.beta.voted;
     return v.substr(0, v.find('|'));
 }
 
+// ==================== ONBOARDING PAGE ====================
 // First-run onboarding: four skippable steps (welcome, look, search engine, privacy).
 // Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps).
 // Same bridge calls and first-run flag (beta.prompted, set by reskins_install / reskins_done) as the old chooser.
@@ -462,6 +470,7 @@ show(1);
     return o.str();
 }
 
+// ==================== RESKINS PAGE ====================
 inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run) {
     if (first_run) return build_onboarding_page_html(cfg);  // the first-run chooser is now the 4-step onboarding
     const ThemePalette pal = cfg.palette();
@@ -544,11 +553,8 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
     if (first_run) o << "<button type=\"button\" class=\"btn\" id=\"keep\">Keep the original</button>";
     else o << "<a class=\"btn\" href=\"horeyeus://settings/?tab=reskins\">Back to settings</a>";
     o << "<span id=\"status\" role=\"status\" aria-live=\"polite\"></span></div></form>"
-#if defined(__APPLE__) || defined(_WIN32)
-      << "<p class=\"note\">Tab and toolbar arrangements are Linux-only for now; colours, start page and extension looks apply everywhere.</p>"
-#endif
       << "</main><script>"
-      << "const IDS=['classic','terracotta','ultraviolet','sage','avionics','abyss'];const FIRST=" << (first_run ? "true" : "false") << ";"
+      << "const IDS=" << beta::preset_ids_js() << ";const FIRST=" << (first_run ? "true" : "false") << ";"
       << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
       << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
       << R"JS(
@@ -594,16 +600,19 @@ if(location.hash==='#vote')openVote();else{try{history.scrollRestoration='manual
     return o.str();
 }
 
+// ==================== TOR BLOCKED PAGE AND START PAGE SCRIPT ====================
 inline std::string build_tor_blocked_page_html(const UserConfig& cfg) {
-    std::string h = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Tor blocked</title><style>";
-    h += page_base_css(cfg.palette());
-    h += "</style></head><body><main class=\"page\" style=\"max-width:640px\"><div class=\"card\"><h2>Tor is not reachable</h2>"
-         "<p class=\"muted\">This address was not opened, so nothing left your computer outside Tor. Retry Tor, or choose a direct (clearnet) connection on purpose.</p>"
-         "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"post('tor_retry')\">Retry Tor</button>"
-         "<button type=\"button\" class=\"btn btn-danger\" onclick=\"post('tor_direct')\">Open directly (clearnet)</button></div></div></main>"
-         "<script>function post(m){window.webkit.messageHandlers.horeyeus.postMessage(" +
-         ExtensionsManager::js_string_literal("@internal:" + cfg.bridge_token + ":") + "+m)}</script></body></html>";
-    return h;
+    std::ostringstream o;
+    o << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+      << "<title>Tor blocked // Prowseir</title><style>" << page_base_css(cfg.palette()) << "</style></head><body>"
+      << "<main class=\"page\"><header class=\"page-head\"><div><h1>Tor blocked</h1><p>Fail-closed: nothing was sent.</p></div></header>"
+      << "<div class=\"card\"><p>The requested address has not been opened because Tor is not available. "
+      << "Restore Tor and retry, or choose to open it over a normal (clearnet) connection.</p>"
+      << "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"post('tor_retry')\">Retry Tor</button>"
+      << "<button type=\"button\" class=\"btn\" onclick=\"post('tor_direct')\">Open directly (clearnet)</button></div></div></main>"
+      << "<script>function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage("
+      << ExtensionsManager::js_string_literal("@internal:" + cfg.bridge_token + ":") << "+m)}catch(_){}}</script></body></html>";
+    return o.str();
 }
 
 inline const char* home_page_script_body() {
@@ -622,17 +631,19 @@ function searchTarget(raw){
  const authority=low.split(/[/?#]/)[0];
  const match=authority.match(/^(localhost|127\.0\.0\.1|\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::([0-9]{1,5}))?$/i);
  if(match&&!/[\s<>"'\\]/.test(q)&&(!match[2]||(+match[2]>0&&+match[2]<=65535))&&validSearchHost(match[1])){const local=['localhost','127.0.0.1','[::1]'].includes(match[1]);return (local?'http://':'https://')+q;}
- return (map[engine]||map.ddg)+encodeURIComponent(q).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+ const words=encodeURIComponent(q).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+ if(engine==='custom'&&typeof CUSTOM_SEARCH==='string'&&CUSTOM_SEARCH)return CUSTOM_SEARCH.replace('%s',words);
+ return (map[engine]||map.ddg)+words;
 }
 function validSearchHost(host){if(host==='localhost')return true;if(host.startsWith('[')){try{return host.includes(':')&&new URL('https://'+host).hostname.length>0;}catch(_){return false;}}return host.length<=253&&host.split('.').every(label=>label.length>0&&label.length<=63&&!label.startsWith('-')&&!label.endsWith('-'));}
-function goSearch(){const target=searchTarget(document.getElementById('q').value);if(target)location.href=target;return false;}
+function goSearch(){const q=document.getElementById('q');const target=q?searchTarget(q.value):'';if(target)location.href=target;return false;}
 function filterBookmarks(){const query=document.getElementById('bookmark-filter').value.trim().toLocaleLowerCase();let visible=0;document.querySelectorAll('[data-bookmark]').forEach(row=>{row.hidden=!row.textContent.toLocaleLowerCase().includes(query);if(!row.hidden)visible++;});document.getElementById('bookmark-count').textContent=visible+' shown';document.getElementById('no-matches').hidden=visible!==0;}
-document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;const el=e.target;if(el.closest&&el.closest('input,textarea,select,[contenteditable="true"],button,a'))return;if(e.key==='/'){e.preventDefault();document.getElementById('q').focus();}});
+document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;const el=e.target;if(el.closest&&el.closest('input,textarea,select,[contenteditable="true"],button,a'))return;if(e.key==='/'){const q=document.getElementById('q');if(q){e.preventDefault();q.focus();}}});
 )HOME";
 }
 
 
-// ===== Start page search suggestions =====
+// ==================== START PAGE SEARCH SUGGESTIONS ====================
 // The ranking rule is documented once in history_suggest.hpp ("ONE RULE") and mirrored in
 // home_suggest_script() below. Data is embedded at build time (nothing is fetched while typing).
 inline std::string home_suggest_data_json(const BookmarkManager& bm, const PrivacyManager* pm) {
@@ -781,80 +792,6 @@ input.addEventListener('keydown',e=>{
 )SUGG";
 }
 
-// ===== Developer beta start page layouts (dock / centered / cards / hud / panels) =====
-inline std::string beta_icon_svg(const std::string& name, int px = 18, const std::string& cls = "i") {
-    static const std::vector<std::pair<const char*, const char*>> kPaths = {
-        {"eye", "<path d=\"M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>"},
-        {"lock", "<rect x=\"5\" y=\"11\" width=\"14\" height=\"10\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/>"},
-        {"book", "<path d=\"M3 5.5C5.5 4 9 4 12 6c3-2 6.5-2 9-.5V19c-2.5-1.5-6-1.5-9 .5-3-2-6.5-2-9-.5z\"/><path d=\"M12 6v13.5\"/>"},
-        {"palette", "<path d=\"M12 3a9 9 0 1 0 0 18c1.4 0 2-1 1.5-2.2-.6-1.4.3-2.8 1.8-2.8H18a3 3 0 0 0 3-3C21 6.5 17 3 12 3z\"/><circle cx=\"7.5\" cy=\"11\" r=\"1\"/><circle cx=\"10\" cy=\"7.5\" r=\"1\"/><circle cx=\"14.5\" cy=\"7.5\" r=\"1\"/>"},
-        {"shield", "<path d=\"M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z\"/><path d=\"M9 12l2 2 4-4\"/>"},
-        {"star", "<path d=\"M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.3l1.1-6.2L3 9.7l6.2-.9z\"/>"},
-        {"bolt", "<path d=\"M13 2L4 14h7l-1 8 9-12h-7z\"/>"},
-        {"grid", "<rect x=\"4\" y=\"4\" width=\"7\" height=\"7\"/><rect x=\"13\" y=\"4\" width=\"7\" height=\"7\"/><rect x=\"4\" y=\"13\" width=\"7\" height=\"7\"/><rect x=\"13\" y=\"13\" width=\"7\" height=\"7\"/>"},
-        {"home", "<path d=\"M3 11l9-8 9 8\"/><path d=\"M5 10v10h14V10\"/>"},
-        {"download", "<path d=\"M12 3v12\"/><path d=\"M7 11l5 5 5-5\"/><path d=\"M4 20h16\"/>"},
-        {"history", "<path d=\"M3 12a9 9 0 1 0 3-6.7\"/><path d=\"M3 4v5h5\"/><path d=\"M12 8v5l3 2\"/>"},
-        {"bookmark", "<path d=\"M6 3h12v18l-6-4-6 4z\"/>"},
-        {"note", "<path d=\"M6 3h9l4 4v14H6z\"/><path d=\"M9 12h7M9 16h7\"/>"},
-        {"user", "<circle cx=\"12\" cy=\"8\" r=\"4\"/><path d=\"M4 21c1-4.5 4-6 8-6s7 1.5 8 6\"/>"},
-        {"puzzle", "<path d=\"M5 8h5V6a2 2 0 1 1 4 0v2h5v5h-2a2 2 0 1 0 0 4h2v3H5z\"/>"},
-        {"gear", "<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1\"/>"},
-        {"plus", "<path d=\"M12 5v14M5 12h14\"/>"},
-    };
-    for (const auto& [k, v] : kPaths) {
-        if (name == k) {
-            return "<svg class=\"" + cls + "\" width=\"" + std::to_string(px) + "\" height=\"" + std::to_string(px) +
-                   "\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" focusable=\"false\">" + v + "</svg>";
-        }
-    }
-    return {};
-}
-
-inline std::string beta_home_nav_html(const AccountSession& acc, size_t hist_cnt) {
-    struct Item { const char* num; const char* icon; const char* href; std::string label; };
-    const std::vector<Item> items = {
-        {"01", "home", "horeyeus://home/", "Start page"},
-        {"02", "download", "horeyeus://downloads/", "Downloads"},
-        {"03", "history", "horeyeus://history/", "History (" + std::to_string(hist_cnt) + ")"},
-        {"04", "bookmark", "horeyeus://bookmarks/", "Bookmarks"},
-        {"05", "note", "horeyeus://notes/", "Notes &amp; mindmap"},
-        {"06", "user", "horeyeus://account/", acc.is_signed_in() ? ("@" + html_escape(acc.username)) : std::string("Project account")},
-        {"07", "puzzle", "horeyeus://extensions/", "Extensions"},
-        {"08", "gear", "horeyeus://settings/", "Settings"},
-    };
-    std::ostringstream o;
-    o << "<nav aria-label=\"Workspace\">";
-    for (size_t i = 0; i < items.size(); ++i) {
-        o << "<a" << (i == 0 ? " aria-current=\"page\"" : "") << " href=\"" << items[i].href << "\"><span class=\"n\">" << items[i].num
-          << "</span>" << beta_icon_svg(items[i].icon, 18, "i ic") << "<span class=\"t\">" << items[i].label << "</span></a>";
-    }
-    o << "</nav>";
-    return o.str();
-}
-
-inline std::string beta_home_brand_html(const std::string& edition = "Base &middot; free &middot; no AI") {
-    return "<a class=\"brand\" href=\"horeyeus://home/\" aria-label=\"Prowseir home\">" + build_horeyeus_mark_svg(44) +
-           "<div class=\"bt\">Prowseir<span class=\"edition\">" + edition + "</span></div></a>";
-}
-
-inline std::string beta_home_rail_note_html(const AccountSession& acc, size_t saved_sites_cnt, const std::string& fg) {
-    std::ostringstream o;
-    o << "<div class=\"rail-note\"><strong><i class=\"status-dot\" aria-hidden=\"true\"></i>100% free &amp; built-in privacy.</strong>"
-      << "Choose what works for you in Settings. Saved sites (" << saved_sites_cnt
-      << ").<a class=\"signin\" href=\"horeyeus://account/\">"
-      << (acc.is_signed_in() ? ("Signed in as @" + html_escape(acc.username) + " &rarr;") : std::string("Sign in to your account &rarr;"))
-      << "</a>" << build_creator_arch_svg(fg) << "</div>";
-    return o.str();
-}
-
-
-// Driftline: the goudp:// encrypted chat. A start-page button opens this panel; "Open chat" follows a
-// real link (each port opens goudp:// only from a user's click) and the Android app is linked below.
-inline std::string driftline_button_html() {
-    return "<button type=\"button\" class=\"theme-link\" onclick=\"showDriftline()\" aria-haspopup=\"dialog\">Driftline chat</button>";
-}
-
 inline std::string driftline_panel_html() {
     return R"DLP(<div id="driftline" class="dlp" role="dialog" aria-modal="true" aria-labelledby="dlp-title" hidden onclick="if(event.target===this)hideDriftline()">
 <form class="dlp-card" onsubmit="return openDriftline()">
@@ -911,280 +848,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.getElemen
 </script>)DLP";
 }
 
-inline std::string beta_home_topline_html(const UserConfig& cfg, const AccountSession& acc, const std::string& eyebrow) {
-    std::ostringstream o;
-    o << "<header class=\"topline\"><span class=\"eyebrow\">" << eyebrow << "</span><div class=\"toplinks\">"
-      << "<a class=\"theme-link\" href=\"horeyeus://settings/?tab=reskins\">Reskin: " << html_escape(reskin_display_name(cfg.beta.preset)) << " &middot; Switch</a>"
-      << "<a class=\"theme-link\" href=\"horeyeus://account/\">"
-      << (acc.is_signed_in() ? ("@" + html_escape(acc.username) + " &middot; Karma " + std::to_string(acc.karma)) : std::string("Sign in / account"))
-      << "</a><a class=\"theme-link\" href=\"horeyeus://settings/?tab=themes\">Theme / " << html_escape(cfg.theme_display_label()) << "</a>"
-      << driftline_button_html() << "</div></header>";
-    return o.str();
-}
-
-inline std::string beta_home_hero_html(const std::string& layout) {
-    std::ostringstream o;
-    o << "<section class=\"hero\" aria-labelledby=\"welcome\"><span class=\"eyebrow\">Your space on the web</span>"
-      << "<h1 id=\"welcome\">The web looks<br><span>good on you.</span></h1>"
-      << "<p>Find your favorite places, gather your ideas, and make every day a little more colorful.</p></section>";
-    (void)layout;
-    return o.str();
-}
-
-inline std::string beta_home_search_html(const UserConfig& cfg) {
-    std::ostringstream o;
-    o << "<section class=\"search\" aria-label=\"Web search\"><div class=\"search-panel\"><form class=\"search-box\" onsubmit=\"return goSearch();\">"
-      << "<label class=\"sr-only\" for=\"q\">Search the web or enter a web address</label>"
-      << "<span class=\"s-ic\">" << "<svg class=\"i\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M16 16l5 5\"/></svg>" << "</span>"
-      << "<input id=\"q\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Search or enter a web address\">"
-      << "<button class=\"go\" type=\"submit\">Go &rarr;</button>" << home_suggest_markup(cfg.suggestion_animation_enabled) << "</form><div class=\"engines\"><span class=\"eng-l\">Search with</span>";
-    for (const auto& [key, label] : std::vector<std::pair<std::string, std::string>>{
-             {"ddg", "DuckDuckGo"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
-             {"brave", "Brave"}, {"startpage", "Startpage"}}) {
-        const bool active = cfg.search_engine == key || (key == "wikipedia" && cfg.search_engine == "wiki");
-        o << "<button type=\"button\" class=\"pill" << (active ? " active" : "") << "\" data-eng=\"" << key
-          << "\" aria-pressed=\"" << (active ? "true" : "false") << "\" onclick=\"setEngine('" << key << "')\">" << label << "</button>";
-    }
-    o << "</div></div><p class=\"search-hint\"><kbd>/</kbd> Focus search &nbsp; &middot; &nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>";
-    return o.str();
-}
-
-inline std::string beta_home_workspace_html() {
-    return "<div class=\"section-head\"><h2>Make room for your ideas</h2><span class=\"count\">Built in</span></div>"
-           "<section class=\"workspace-grid\" aria-label=\"Workspace tools\">"
-           "<a class=\"workspace-card\" href=\"horeyeus://notes/\"><span class=\"number\">01 / Think it through</span><h3>Connect the dots.</h3><p>Notes, images, and red-string connections on an infinite canvas. Keep it local or export your board.</p><span class=\"cta\">Open notes &amp; mindmap &rarr;</span></a>"
-           "<a class=\"workspace-card\" href=\"horeyeus://extensions/\"><span class=\"number\">02 / Make it yours</span><h3>Your browser, your tools.</h3><p>Manage your extensions and choose which websites they run on.</p><span class=\"cta\">Manage extensions &rarr;</span></a></section>";
-}
-
-inline std::string beta_home_library_html(const BookmarkManager& bm, const UserConfig& cfg) {
-    std::ostringstream out;
-    out << "<div class=\"section-head\"><h2>Saved for later</h2><a href=\"horeyeus://bookmarks/\">Open library &rarr;</a></div>"
-        << "<section class=\"library\" aria-label=\"Saved bookmarks\"><div class=\"library-tools\"><label class=\"sr-only\" for=\"bookmark-filter\">Filter bookmarks by title or address</label>"
-        << "<input id=\"bookmark-filter\" type=\"search\" placeholder=\"Find a bookmark by title or address\" oninput=\"filterBookmarks()\" onkeydown=\"if(event.key==='Escape'){this.value='';filterBookmarks();}\">"
-        << "<span class=\"count\" id=\"bookmark-count\" role=\"status\" aria-live=\"polite\">" << bm.page_bookmarks().size() << " saved</span></div>";
-    size_t index = 0;
-    for (const auto& page : bm.page_bookmarks()) {
-        const auto target = normalize_browser_input(page.url, cfg);
-        std::ostringstream num;
-        num << std::setw(2) << std::setfill('0') << ++index;
-        out << "<a data-bookmark class=\"bookmark-row\" href=\"" << html_escape(target) << "\"><span class=\"bookmark-mark\">" << num.str()
-            << "</span><span class=\"bookmark-copy\"><span class=\"bookmark-title\">" << html_escape(page.title.empty() ? page.url : page.title)
-            << "</span><span class=\"bookmark-url\">" << html_escape(page.url) << "</span></span><span class=\"arrow\" aria-hidden=\"true\">&nearr;</span></a>";
-    }
-    out << "<p class=\"empty\" id=\"no-matches\"" << (index ? " hidden" : "") << ">"
-        << (index ? "No matching bookmarks. Try another title or address." : "Your library starts here. Press Ctrl+D on a page to save your first bookmark.")
-        << "</p></section>";
-    return out.str();
-}
-
-inline std::string beta_home_shortcuts_html() {
-    return "<div class=\"shortcuts\" aria-label=\"Keyboard shortcuts\"><span><kbd>Ctrl+L</kbd> Address bar</span>"
-           "<span><kbd>Ctrl+D</kbd> Save page</span><span><kbd>Ctrl+F</kbd> Find in page</span>"
-           "<span><kbd>Ctrl+J</kbd> Downloads</span><span><kbd>Ctrl+H</kbd> History</span>"
-           "<span><kbd>Ctrl+M</kbd> Mute tab</span><a href=\"horeyeus://settings/\"><kbd>Ctrl+,</kbd> Settings &rarr;</a></div>";
-}
-
-inline std::string beta_home_footer_html() {
-    return "<footer><span>Prowseir &middot; 100% free desktop browser &middot; no built-in AI</span>"
-           "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer>";
-}
-
-// Extension dock: one card per installed extension (all text escaped; ids only in data- attributes).
-inline std::string beta_home_dock_html(const std::vector<HoreyeusExtension>* exts, const std::string& title) {
-    std::ostringstream o;
-    o << "<div class=\"dock-head\"><h2>" << title << "</h2><a href=\"horeyeus://extensions/\">Manage</a></div><div class=\"dock-list\">";
-    if (!exts || exts->empty()) {
-        o << "<a class=\"xc xc-empty\" href=\"horeyeus://extensions/\"><div class=\"xi\">" << beta_icon_svg("plus", 26)
-          << "</div><div class=\"xb\"><h3>Add extensions</h3><p>Nothing installed yet. Open the extension manager.</p></div></a>";
-    } else {
-        for (const auto& e : *exts) {
-            std::string sub = e.dock_subtitle;
-            if (sub.empty()) {
-                sub = ExtensionsManager::printable_ascii_or_utf8(e.description, 38);
-                if (ExtensionsManager::printable_ascii_or_utf8(e.description, 100000).size() > sub.size()) sub += "...";
-            }
-            const std::string name = e.name.empty() ? e.id : e.name;
-            o << "<article class=\"xc" << (e.enabled ? " on" : " off") << "\" data-ext-card><div class=\"xi\" aria-hidden=\"true\">";
-            const std::string icon = beta_icon_svg(e.dock_icon, 26);
-            if (!icon.empty()) {
-                o << icon;
-            } else {
-                std::string first;
-                if (!name.empty()) {
-                    size_t n = 1;
-                    while (n < name.size() && (static_cast<unsigned char>(name[n]) & 0xC0) == 0x80) ++n;
-                    first = name.substr(0, n);
-                }
-                o << "<span class=\"xl\">" << html_escape(first) << "</span>";
-            }
-            o << "</div><div class=\"xb\"><h3>" << html_escape(name) << "</h3><p>" << html_escape(sub) << "</p></div>"
-              << "<button type=\"button\" class=\"sw\" role=\"switch\" aria-checked=\"" << (e.enabled ? "true" : "false")
-              << "\" aria-label=\"" << (e.enabled ? "Disable " : "Enable ") << html_escape(name) << "\" data-ext-toggle data-ext-id=\"" << html_escape(e.id)
-              << "\"><i></i></button><div class=\"xa\">";
-            for (const auto& [aid, label] : e.dock_actions) {
-                o << "<button type=\"button\" class=\"ac\" data-ext-action=\"" << html_escape(aid) << "\" data-ext-id=\"" << html_escape(e.id) << "\""
-                  << (e.enabled ? "" : " disabled") << ">" << html_escape(label) << "</button>";
-            }
-            o << "</div><a class=\"xm\" href=\"horeyeus://extensions/\" aria-label=\"Manage " << html_escape(name) << "\">Manage</a></article>";
-        }
-    }
-    o << "</div><p class=\"dock-note\">Actions run on your most recent website tab.</p>";
-    return o.str();
-}
-
-inline const char* beta_home_dock_script() {
-    return R"JS(
-document.addEventListener('click',function(e){const t=e.target&&e.target.closest?e.target.closest('[data-ext-toggle],[data-ext-action]'):null;if(!t||t.disabled)return;const id=t.dataset.extId||'';if(!/^[a-z0-9_-]{1,64}$/.test(id))return;
-if(t.hasAttribute('data-ext-toggle')){post('ext_toggle:'+id);setTimeout(function(){location.reload();},180);return;}
-const act=t.dataset.extAction||'';if(!/^[a-z0-9_-]{1,24}$/.test(act))return;post('ext_action:'+id+':'+act);});
-(function(){try{history.scrollRestoration='manual';}catch(_){}
-function top0(){var n=null;try{n=performance.getEntriesByType('navigation')[0];}catch(_){}if(n&&n.type==='reload')return;scrollTo(0,0);}
-top0();addEventListener('load',top0);addEventListener('pageshow',top0);})();
-)JS";
-}
-
-inline const char* beta_home_css_base() {
-    return R"CSS(
-*{box-sizing:border-box}html{overflow-anchor:none;scroll-behavior:auto}body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--f);font-size:14px;line-height:1.5;font-variant-numeric:tabular-nums;overflow-anchor:none}
-a{color:inherit;text-decoration:none}button,input{font:inherit}button{color:inherit;cursor:pointer}button:disabled{cursor:not-allowed;opacity:.45}
-:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-svg.i{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-kbd{font:12px var(--fm);border:1px solid var(--border);padding:1px 5px;border-radius:calc(var(--r)/3);color:var(--fg)}
-.eyebrow{font:12px var(--f);color:var(--muted)}
-.brand{display:flex;gap:11px;align-items:center;letter-spacing:2px;font-size:14px;font-weight:800}.brand svg,.brand img{flex:none}.edition{display:block;font:12px var(--fm);letter-spacing:1.2px;color:var(--muted);margin-top:2px}
-nav{display:grid;gap:4px}nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;font-size:13px;border:1px solid transparent;border-radius:var(--r)}nav a:hover{border-color:var(--border)}
-nav .n{font:12px var(--fm);color:var(--muted);min-width:20px}nav .ic{flex:none}
-.rail-note{font-size:12px;color:var(--muted)}.rail-note strong{color:var(--fg);display:block;margin-bottom:6px}.status-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ok);margin-right:7px}.rail-note .signin{display:block;margin-top:10px;font:12px var(--fm);color:var(--accent)}.creator-arch{display:block;width:150px;height:auto;margin-top:16px}
-.topline{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}.toplinks{display:flex;gap:8px;flex-wrap:wrap}.theme-link{font:12px var(--fm);color:var(--muted);border:1px solid var(--border);padding:6px 10px;border-radius:var(--r)}.theme-link:hover{color:var(--fg);border-color:var(--accent)}
-.hero h1{font-weight:600;line-height:1.1;margin:14px 0 16px}.hero h1 span{color:var(--accent)}.hero p{font-size:14px;color:var(--muted);max-width:570px;margin:0}
-.search-box{display:flex;gap:8px;align-items:center}.search-box input{min-width:0;flex:1;background:var(--bg);border:1px solid var(--border);color:var(--fg);padding:15px 16px;font-size:15px;border-radius:var(--r)}.s-ic{display:none}
-.go{padding:12px 24px;background:var(--accent);color:var(--accent-fg);border:1px solid var(--accent);font-weight:700;border-radius:var(--r)}
-.engines{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px}.eng-l{font:12px var(--fm);color:var(--muted);padding:4px 7px}.pill{background:transparent;border:1px solid var(--border);padding:6px 11px;font-size:12px;color:var(--muted);border-radius:var(--r)}.pill:hover{color:var(--fg);border-color:var(--accent)}.pill.active{color:var(--accent);border-color:var(--accent)}
-.search-hint{font:12px var(--fm);color:var(--muted);margin:10px 0 24px}
-.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 0 12px}.section-head h2{font-size:14px;margin:0;font-weight:600}.section-head a,.count{font:12px var(--fm);color:var(--muted)}.section-head a:hover{color:var(--accent)}
-.workspace-grid{display:grid;grid-template-columns:1.3fr 1fr;gap:12px}.workspace-card{border:1px solid var(--border);background:var(--panel);padding:20px;display:block;min-width:0;border-radius:var(--r)}.workspace-card:hover{border-color:var(--accent)}.workspace-card .number{font:12px var(--fm);color:var(--accent)}.workspace-card h3{font-size:18px;margin:14px 0 8px;letter-spacing:-.3px}.workspace-card p{font-size:12px;color:var(--muted);margin:0;max-width:340px}.workspace-card .cta{display:block;margin-top:18px;font:12px var(--fm);color:var(--accent)}
-.library{border:1px solid var(--border);border-radius:var(--r);overflow:hidden}.library-tools{padding:12px;background:var(--panel);display:flex;gap:12px;align-items:center}.library-tools input{min-width:0;flex:1;background:var(--bg);color:var(--fg);border:1px solid var(--border);padding:9px 12px;font-size:12px;border-radius:calc(var(--r)/1.5)}
-.bookmark-row{display:flex;align-items:center;gap:14px;padding:13px 16px;border-top:1px solid var(--border);min-width:0}.bookmark-row:hover{background:var(--panel)}.bookmark-row[hidden]{display:none}.bookmark-mark{font:12px var(--fm);color:var(--muted);width:22px;flex-shrink:0}.bookmark-copy{min-width:0;flex:1}.bookmark-title{font-size:13px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bookmark-url{font:12px var(--fm);color:var(--muted);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.arrow{color:var(--accent);font-size:17px}.empty{margin:0;padding:22px 16px;color:var(--muted);font-size:12px;border-top:1px solid var(--border)}.empty[hidden]{display:none}
-.shortcuts{margin:26px 0;display:flex;flex-wrap:wrap;gap:10px 20px;font-size:12px;color:var(--muted)}
-footer{border-top:1px solid var(--border);padding:18px 0 4px;font:12px var(--fm);color:var(--muted);display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap}
-.dock-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 12px}.dock-head h2{margin:0;font-size:13px;font-weight:600;color:var(--muted)}.dock-head a{font:12px var(--fm);color:var(--accent)}.dock-head a:hover{text-decoration:underline}
-.dock-list{display:grid;gap:12px}.dock-note{font-size:12px;color:var(--muted);margin:12px 0 0}
-.xc{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"i b s" "a a a" "m m m";gap:6px 12px;align-items:center;padding:14px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r);min-width:0}
-.xc.xc-empty{grid-template-areas:"i b b";}.xc.xc-empty:hover{border-color:var(--accent)}
-.xi{grid-area:i;width:40px;height:40px;display:grid;place-items:center;color:var(--accent);border:1px solid var(--border);border-radius:var(--r)}.xl{font:700 18px var(--f);text-transform:uppercase}
-.xb{grid-area:b;min-width:0}.xb h3{margin:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.xb p{margin:2px 0 0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.xa{grid-area:a;display:flex;flex-wrap:wrap;gap:6px}.xa:empty{display:none}.ac{background:transparent;border:1px solid var(--border);padding:5px 11px;font-size:12px;border-radius:var(--r)}.ac:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
-.xm{grid-area:m;font:12px var(--fm);color:var(--muted)}.xm:hover{color:var(--accent)}
-.sw{grid-area:s;position:relative;width:38px;height:22px;padding:0;border:1px solid var(--strong);background:var(--bg);border-radius:11px}.sw i{position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--muted)}.sw[aria-checked=true]{background:var(--accent);border-color:var(--accent)}.sw[aria-checked=true] i{left:19px;background:var(--accent-fg)}
-.xc.off .xi,.xc.off .xb{opacity:.7}
-@media(max-width:760px){.workspace-grid{grid-template-columns:1fr}.hero h1{letter-spacing:-1px}.go{padding:12px 15px}.search-box input{padding:12px;font-size:13px}.search-hint{line-height:1.9}}
-)CSS";
-}
-
-inline const char* beta_home_css_dock() {
-    return R"CSS(
-:root{--r:10px;--f:var(--font);--fm:'DejaVu Sans Mono',monospace}
-.shell{display:grid;grid-template-columns:230px minmax(0,1fr) 310px;min-height:100vh;max-width:1640px;margin:auto}
-.rail{padding:30px 20px;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:30px;background:var(--bar)}
-nav a{font-size:14px;padding:11px 12px}nav a .ic{display:none}nav a[aria-current]{background:var(--panel);color:var(--accent);border-color:var(--border)}nav a:hover{background:var(--panel)}
-.rail-note{margin-top:auto;padding-top:16px;border-top:1px solid var(--border)}
-main{min-width:0;padding:28px clamp(22px,4vw,60px)}.topline{padding-bottom:16px;border-bottom:1px solid var(--border)}
-.hero{padding:56px 0 26px;max-width:760px}.hero h1{font-size:clamp(36px,4.6vw,60px);letter-spacing:-2px}
-.search-panel{max-width:720px}.search-box{gap:0}.search-box input{border-radius:999px 0 0 999px;border-right:0;padding:16px 22px;font-size:16px;border-color:var(--strong)}.go{border-radius:0 999px 999px 0;padding:16px 30px}.engines .pill{border-radius:999px;border-color:transparent}.engines .pill.active{border-color:var(--accent)}
-.dock{padding:30px 22px;border-left:1px solid var(--border);background:var(--bar)}
-.xc{box-shadow:none}
-@media(max-width:1100px){.shell{grid-template-columns:210px minmax(0,1fr)}.dock{grid-column:1/-1;border-left:0;border-top:1px solid var(--border)}.dock-list{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}}
-@media(max-width:760px){.shell{grid-template-columns:1fr}.rail{padding:16px 20px;border-right:0;border-bottom:1px solid var(--border);gap:14px}.rail nav{display:flex;flex-wrap:wrap;gap:4px}.rail nav a{padding:6px 8px;font-size:12px}.rail nav .n,.rail-note{display:none}main{padding:20px}.hero{padding:30px 0 20px}.dock{padding:20px}}
-)CSS";
-}
-
-inline const char* beta_home_css_centered() {
-    return R"CSS(
-:root{--r:6px;--f:var(--font);--fm:'DejaVu Sans Mono',monospace}
-.shell{display:grid;grid-template-columns:86px minmax(0,1fr) 280px;min-height:100vh;max-width:1640px;margin:auto}
-.rail{padding:18px 8px;border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:22px;background:var(--bar)}
-.rail .brand .bt,.rail .rail-note{display:none}.rail nav{width:100%}
-nav a{flex-direction:column;gap:3px;padding:9px 2px;font-size:12px;text-align:center;border-radius:var(--r)}nav a .n{display:none}nav a .t{display:block;line-height:1.2}nav a[aria-current]{background:var(--panel);color:var(--accent)}nav a:hover{background:var(--panel);border-color:transparent}
-main{min-width:0;padding:22px clamp(20px,4vw,56px);display:flex;flex-direction:column}.topline{padding-bottom:14px}
-.hero{text-align:center;padding:64px 0 20px;max-width:760px;margin:0 auto}.hero h1{font-size:clamp(34px,4.4vw,54px);letter-spacing:-1.5px}.hero p{margin:0 auto}
-.search,.main-col{width:100%;max-width:700px;margin:0 auto}.search-panel{padding:0}.search-box input{padding:16px 18px}.engines{justify-content:center}.search-hint{text-align:center}
-.workspace-grid,.library,.section-head,.shortcuts{width:100%;max-width:900px;margin-left:auto;margin-right:auto}.workspace-card{background:transparent}.library-tools{background:transparent}
-footer{margin-top:auto;width:100%;max-width:900px;margin-left:auto;margin-right:auto}
-.dock{padding:22px 18px;border-left:1px solid var(--border);background:var(--bar)}
-.xc{grid-template-columns:auto minmax(0,1fr) auto;padding:10px 12px;background:transparent;gap:4px 10px}.xi{width:32px;height:32px;border:0}.xi svg{width:22px;height:22px}.xb h3{font-size:13px}.xb p{font-size:12px}.ac{padding:3px 9px;font-size:12px}
-.dock-list{gap:8px}
-@media(max-width:1100px){.shell{grid-template-columns:86px minmax(0,1fr)}.dock{grid-column:1/-1;border-left:0;border-top:1px solid var(--border)}.dock-list{grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}}
-@media(max-width:760px){.shell{grid-template-columns:1fr}.rail{flex-direction:row;flex-wrap:wrap;justify-content:center;padding:10px;border-right:0;border-bottom:1px solid var(--border)}.rail nav{display:flex;flex-wrap:wrap;justify-content:center}.rail nav a{flex-direction:row;padding:6px 8px;font-size:12px}.rail nav a .ic{display:none}main{padding:16px}.hero{padding:34px 0 16px}}
-)CSS";
-}
-
-inline const char* beta_home_css_cards() {
-    return R"CSS(
-:root{--r:18px;--f:var(--font);--fm:'DejaVu Sans Mono',monospace}
-.bar{display:flex;align-items:center;gap:26px;padding:14px clamp(18px,4vw,48px);border-bottom:2px solid var(--strong);background:var(--bar);flex-wrap:wrap}
-.bar nav{display:flex;flex-wrap:wrap;gap:2px;flex:1}.bar nav a{padding:8px 13px;border-radius:999px;font-size:13px}.bar nav a .n,.bar nav a .ic{display:none}.bar nav a[aria-current]{background:var(--accent);color:var(--accent-fg)}.bar nav a:hover{border-color:var(--strong)}
-.page{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:28px;max-width:1500px;margin:auto;padding:30px clamp(18px,4vw,48px) 12px}
-.main-col{min-width:0}.topline{margin-bottom:18px}
-.hero-panel{background:var(--panel);border:1px solid var(--strong);border-radius:var(--r);padding:34px clamp(20px,3vw,40px) 26px;box-shadow:0 5px 0 var(--border)}
-.hero{padding:0 0 20px}.hero h1{font-size:clamp(30px,3.8vw,48px);letter-spacing:-1.2px}.hero-panel .search-hint{margin:12px 0 0}
-.search-box{background:var(--bg);border:1px solid var(--strong);border-radius:999px;padding:6px 6px 6px 18px}.search-box input{border:0;background:transparent;padding:10px 6px}.search-box input:focus-visible{outline:0}.search-box:focus-within{outline:2px solid var(--accent);outline-offset:2px}.s-ic{display:grid;place-items:center;color:var(--muted)}.go{border-radius:999px;padding:11px 26px}
-.engines .pill{border-radius:999px}
-.workspace-card{border-radius:var(--r);border-color:var(--strong);padding:24px}.library{border-color:var(--strong)}.library-tools{background:var(--panel)}
-.dock-col{min-width:0}.dock-head h2{color:var(--fg)}
-.dock-list{gap:16px}.xc{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"b i" "s i" "a a" "m m";padding:20px;border:1px solid var(--strong);border-radius:var(--r);box-shadow:0 4px 0 var(--border);gap:8px 14px}
-.xc .xi{width:72px;height:72px;border:0;color:var(--accent)}.xc .xi svg{width:64px;height:64px;stroke-width:1.1}.xc .xl{font-size:44px;font-weight:300}.xb h3{font-size:16px;white-space:normal}.xb p{white-space:normal}
-.xc .sw{justify-self:start}.xc.xc-empty{grid-template-areas:"b i"}.ac{border-radius:999px;border-color:var(--strong)}
-.page-foot{max-width:1500px;margin:auto;padding:0 clamp(18px,4vw,48px) 26px}.page-foot .rail-note{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 24px;align-items:center;border:1px solid var(--border);border-radius:var(--r);padding:16px 20px;margin-top:16px}.page-foot .creator-arch{margin:0;grid-row:1/3;grid-column:2}
-@media(max-width:1000px){.page{grid-template-columns:1fr}.dock-list{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}}
-@media(max-width:760px){.bar{gap:10px}.page{padding-top:16px}.hero-panel{padding:20px 16px}.page-foot .rail-note{grid-template-columns:1fr}.page-foot .creator-arch{grid-row:auto;grid-column:auto}}
-)CSS";
-}
-
-inline const char* beta_home_css_hud() {
-    return R"CSS(
-:root{--r:4px;--f:'DejaVu Sans Mono','JetBrains Mono',monospace;--fm:'DejaVu Sans Mono','JetBrains Mono',monospace}
-.shell{display:grid;grid-template-columns:200px minmax(0,1fr) 320px;gap:0;min-height:100vh;max-width:1700px;margin:auto}
-.rail{padding:22px 0;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:24px;background:var(--bg)}.rail .brand{padding:0 18px}
-nav{gap:0}nav a{padding:10px 18px;font-size:12px;border:0;border-left:2px solid transparent;border-radius:0}nav a .ic{display:none}nav a[aria-current]{background:var(--bar);border-left-color:var(--accent);color:var(--accent)}nav a:hover{background:var(--bar)}
-.rail-note{margin-top:auto;padding:16px 18px 0;border-top:1px solid var(--border);font-size:12px}.rail-note strong{font-size:12px}
-.reg{position:relative}.reg::before{content:"";position:absolute;inset:8px;pointer-events:none;opacity:.35;
-background:linear-gradient(var(--accent),var(--accent)) top left/10px 1px no-repeat,linear-gradient(var(--accent),var(--accent)) top left/1px 10px no-repeat,
-linear-gradient(var(--accent),var(--accent)) top right/10px 1px no-repeat,linear-gradient(var(--accent),var(--accent)) top right/1px 10px no-repeat,
-linear-gradient(var(--accent),var(--accent)) bottom left/10px 1px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom left/1px 10px no-repeat,
-linear-gradient(var(--accent),var(--accent)) bottom right/10px 1px no-repeat,linear-gradient(var(--accent),var(--accent)) bottom right/1px 10px no-repeat}
-main{min-width:0;padding:26px clamp(22px,3.5vw,54px);background:var(--bg)}.topline{padding-bottom:14px;border-bottom:1px solid var(--border)}
-.hero{padding:40px 0 22px;max-width:760px}.hero h1{font-size:clamp(24px,3vw,38px);font-weight:500;letter-spacing:-.5px}.hero p{font-size:13px}
-.search-box input{padding:14px;font-size:14px;background:var(--bar)}.go{padding:14px 24px;font-size:12px}.pill{padding:6px 10px;font-size:12px}
-.workspace-card,.library,.theme-link,.xc,.pill,.ac,kbd{border-radius:var(--r)}.workspace-card{background:var(--bar)}.workspace-card h3{font-size:16px}
-.dock{padding:26px 22px;border-left:1px solid var(--border);background:var(--bg)}.dock-head{padding-bottom:10px;border-bottom:1px solid var(--border)}
-.xc{background:var(--bar);padding:14px}.xi{border-radius:var(--r);width:36px;height:36px}.xb h3{font-size:13px}.xb p{font-size:12px}
-.sw{border-radius:var(--r);width:40px;height:20px}.sw i{border-radius:2px;top:2px;left:2px;width:14px;height:14px}.sw[aria-checked=true] i{left:22px}
-@media(max-width:1100px){.shell{grid-template-columns:180px minmax(0,1fr)}.dock{grid-column:1/-1;border-left:0;border-top:1px solid var(--border)}.dock-list{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}}
-@media(max-width:760px){.shell{grid-template-columns:1fr}.rail{padding:14px 0;border-right:0;border-bottom:1px solid var(--border);gap:12px}.rail nav{display:flex;flex-wrap:wrap}.rail nav a{padding:6px 12px;border-left:0}.rail nav .n,.rail-note{display:none}main{padding:18px}.dock{padding:18px}}
-)CSS";
-}
-
-inline const char* beta_home_css_panels() {
-    return R"CSS(
-:root{--r:4px;--f:var(--font);--fm:'DejaVu Sans Mono',monospace}
-body{padding:12px}.shell{display:grid;grid-template-columns:250px minmax(0,1fr) 320px;gap:12px;min-height:calc(100vh - 24px);max-width:1700px;margin:auto}
-.panel{background:var(--bar);border:1px solid var(--border);border-radius:var(--r);min-width:0;display:flex;flex-direction:column}
-.p-nav{padding:22px 14px;gap:22px}.p-nav .brand{justify-content:center;flex-direction:column;text-align:center;gap:8px}.p-nav .brand svg{width:64px;height:64px}
-nav a{padding:10px 12px;border-radius:0;border-left:3px solid transparent;font-size:14px}nav a .n{font-size:12px;min-width:18px}nav a .ic{color:var(--accent)}nav a[aria-current]{background:var(--panel);border-left-color:var(--accent);color:var(--fg)}nav a:hover{background:var(--panel)}
-.p-nav .rail-note{margin-top:auto;padding-top:14px;border-top:1px solid var(--border)}
-.p-centre{padding:24px clamp(18px,3vw,40px);background:var(--panel)}.topline{padding-bottom:14px;border-bottom:1px solid var(--border)}
-.hero{text-align:center;padding:48px 0 18px;max-width:700px;margin:0 auto}.hero h1{font-size:clamp(30px,3.6vw,46px);letter-spacing:-1px}.hero p{margin:0 auto}
-.search{max-width:680px;margin:0 auto;width:100%}.search-panel{border:1px solid var(--strong);padding:8px;border-radius:var(--r);background:var(--bar)}.search-box input{border-radius:2px;padding:14px}.go{border-radius:2px}.engines{justify-content:center}.search-hint{text-align:center}
-.workspace-card{background:var(--bar)}.library-tools{background:var(--bar)}
-.p-ext{padding:20px 16px}.dock-head h2{color:var(--fg)}
-.xc{background:var(--panel);position:relative;padding:14px 14px 14px 18px;border-radius:var(--r)}.xc.on::before{content:"";position:absolute;left:0;top:-1px;bottom:-1px;width:3px;background:var(--accent);border-radius:var(--r) 0 0 var(--r)}.xc.off::before{content:"";position:absolute;left:0;top:-1px;bottom:-1px;width:3px;background:var(--border);border-radius:var(--r) 0 0 var(--r)}
-.xi{border-radius:var(--r)}.sw{border-radius:4px}.sw i{border-radius:2px}
-@media(max-width:1150px){.shell{grid-template-columns:230px minmax(0,1fr)}.p-ext{grid-column:1/-1}.dock-list{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}}
-@media(max-width:760px){body{padding:8px}.shell{grid-template-columns:1fr}.p-nav{padding:14px}.p-nav .brand{flex-direction:row}.p-nav .brand svg{width:40px;height:40px}.p-nav nav{display:flex;flex-wrap:wrap;gap:4px}.p-nav nav a{padding:6px 8px;font-size:12px;border-left:0}.p-nav nav .n,.p-nav nav .ic,.p-nav .rail-note{display:none}.p-centre{padding:16px}.hero{padding:28px 0 14px}}
-)CSS";
-}
-
+// ==================== HOME PROGRESS CARD ====================
 // Home progress card (streak ring, week ring, badge ring, badge chips). Local stats only.
 inline const char* home_progress_css() {
     return R"CSS(
@@ -1292,78 +956,54 @@ inline size_t home_enabled_ext_count(const std::vector<HoreyeusExtension>* exts)
     return n;
 }
 
-inline std::string build_beta_home_html(const std::string& layout,
-                                        const BookmarkManager& bm,
-                                        const UserConfig& cfg,
-                                        const PrivacyManager* pm,
-                                        const AccountSession& acc,
-                                        const std::vector<HoreyeusExtension>* exts,
-                                        const EngagementStats* eng = nullptr) {
-    const auto pal = cfg.palette();
-    const size_t saved_sites_cnt = pm ? pm->saved_sites().size() : 0;
-    const size_t hist_cnt = pm ? pm->history().size() : 0;
-    std::ostringstream out;
-    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Workspace</title><style>"
-        << page_vars_css(pal)
-        << beta_home_css_base() << page_motion_css();
-    if (layout == "dock") out << beta_home_css_dock();
-    else if (layout == "centered") out << beta_home_css_centered();
-    else if (layout == "cards") out << beta_home_css_cards();
-    else if (layout == "hud") out << beta_home_css_hud();
-    else out << beta_home_css_panels();
-    out << R"CSS(
-body{background-image:radial-gradient(880px 420px at 78% 12%,color-mix(in srgb,var(--info) 20%,transparent),transparent 65%),radial-gradient(640px 320px at 14% 0%,color-mix(in srgb,var(--accent) 11%,transparent),transparent 60%)}
-.hero h1{font-weight:700;letter-spacing:-.05em}.hero .eyebrow{color:var(--accent)}
-.workspace-card{border-radius:16px;transition:border-color .2s ease,transform .2s ease}
-.workspace-card:hover{transform:translateY(-3px)}.library{border-radius:16px;overflow:hidden}
-.creator-arch{width:112px;opacity:.75}
-.dlp-card{border-radius:20px}.dlp-card input,.dlp-row button{border-radius:10px}
-@media(prefers-reduced-motion:reduce){.workspace-card{transition:none}.workspace-card:hover{transform:none}}
-)CSS";
-    out << home_suggest_css();
-    out << home_progress_css();
-    out << "</style><script>"
-        << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
-        << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
-        << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
-        << "const WEB_SUG=" << ((cfg.web_suggestions_enabled && !cfg.tor_whole_browser) ? "true" : "false") << ";"
-        << home_page_script_body() << beta_home_dock_script() << home_suggest_script()
-        << "</script></head><body class=\"layout-" << layout << "\">";
-
-    const std::string brand = beta_home_brand_html();
-    const std::string nav = beta_home_nav_html(acc, hist_cnt);
-    const std::string note = beta_home_rail_note_html(acc, saved_sites_cnt, pal.fg);
-    const std::string hero = beta_home_hero_html(layout);
-    const std::string search = beta_home_search_html(cfg);
-    const std::string prog = (eng && cfg.engagement_badges_enabled) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string();
-    const std::string body_tail = prog + beta_home_workspace_html() + beta_home_library_html(bm, cfg) + beta_home_shortcuts_html();
-
-    if (layout == "dock") {
-        out << "<div class=\"shell\"><aside class=\"rail\">" << brand << nav << note << "</aside><main>"
-            << beta_home_topline_html(cfg, acc, "Prowseir // Workspace") << hero << search << body_tail << beta_home_footer_html()
-            << "</main><aside class=\"dock\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Extensions") << "</aside></div>";
-    } else if (layout == "centered") {
-        out << "<div class=\"shell\"><aside class=\"rail\">" << brand << nav << "</aside><main>"
-            << beta_home_topline_html(cfg, acc, "Prowseir // Workspace") << hero << search << body_tail << beta_home_footer_html()
-            << "</main><aside class=\"dock\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Extensions") << "</aside></div>";
-    } else if (layout == "cards") {
-        out << "<header class=\"bar\">" << brand << nav << "</header><div class=\"page\"><div class=\"main-col\">"
-            << beta_home_topline_html(cfg, acc, "Prowseir // Workspace") << "<div class=\"hero-panel\">" << hero << search << "</div>" << body_tail
-            << "</div><aside class=\"dock-col\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Your extensions") << "</aside></div>"
-            << "<div class=\"page-foot\">" << note << beta_home_footer_html() << "</div>";
-    } else if (layout == "hud") {
-        out << "<div class=\"shell\"><aside class=\"rail\">" << brand << nav << note << "</aside><main class=\"reg\">"
-            << beta_home_topline_html(cfg, acc, "Sys // Prowseir // Workspace") << hero << search << body_tail << beta_home_footer_html()
-            << "</main><aside class=\"dock reg\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Instruments") << "</aside></div>";
-    } else {
-        out << "<div class=\"shell\"><aside class=\"panel p-nav\">" << brand << nav << note << "</aside><main class=\"panel p-centre\">"
-            << beta_home_topline_html(cfg, acc, "Prowseir // Workspace") << hero << search << body_tail << beta_home_footer_html()
-            << "</main><aside class=\"panel p-ext\" aria-label=\"Extensions\">" << beta_home_dock_html(exts, "Extensions") << "</aside></div>";
+// Start page background: a colour or the saved picture (Settings -> Start page), over the theme colour.
+inline std::string home_background_css(const UserConfig& cfg) {
+    std::string css;
+    if (!cfg.home_background.empty()) css += "body{background:" + cfg.home_background + "}";
+    if (cfg.home_background_image) {
+        const std::string img = UserConfig::load_background_image(UserConfig::home_background_path());
+        if (!img.empty())
+            css += "body{background:var(--bg) url(\"" + img + "\") center/cover fixed no-repeat}"
+                   ".hero h1,.hint,.home-foot,.tile-label{text-shadow:0 1px 3px color-mix(in srgb,var(--bg) 80%,transparent)}";
     }
-    out << driftline_panel_html() << "</body></html>";
-    return out.str();
+    return css;
+}
+
+// Extensions card of the reskins' start pages: a switch and the extension's own buttons per row.
+inline std::string home_extensions_card_html(const std::vector<HoreyeusExtension>* exts, bool open) {
+    std::ostringstream o;
+    o << "<details class=\"card home-ext\"" << (open ? " open" : "") << "><summary>Extensions</summary>";
+    if (!exts || exts->empty()) {
+        o << "<div class=\"row\"><div><span class=\"row-title\">No extensions yet</span><span class=\"row-desc\">Add tools that change how websites look and work.</span></div>"
+             "<a class=\"btn\" href=\"horeyeus://extensions/\">Add extensions</a></div></details>";
+        return o.str();
+    }
+    for (const auto& e : *exts) {
+        std::string sub = e.dock_subtitle;
+        if (sub.empty()) {
+            sub = ExtensionsManager::printable_ascii_or_utf8(e.description, 60);
+            if (ExtensionsManager::printable_ascii_or_utf8(e.description, 100000).size() > sub.size()) sub += "...";
+        }
+        const std::string name = html_escape(e.name.empty() ? e.id : e.name), id = html_escape(e.id);
+        o << "<div class=\"row\"><div><span class=\"row-title\">" << name << "</span><span class=\"row-desc\">" << html_escape(sub)
+          << "</span></div><div class=\"row-ctl\">";
+        for (const auto& [aid, label] : e.dock_actions) {
+            o << "<button type=\"button\" class=\"btn btn-sm\" data-ext-action=\"" << html_escape(aid) << "\" data-ext-id=\"" << id << "\""
+              << (e.enabled ? "" : " disabled") << ">" << html_escape(label) << "</button>";
+        }
+        o << "<label class=\"switch\"><span class=\"sr-only\">Enable " << name << "</span><input type=\"checkbox\" role=\"switch\" data-ext-toggle data-ext-id=\"" << id
+          << "\"" << (e.enabled ? " checked" : "") << "><span class=\"track\"></span></label></div></div>";
+    }
+    o << "<div class=\"row\"><span class=\"row-desc\">Actions run on your most recent website tab.</span><a class=\"btn btn-sm\" href=\"horeyeus://extensions/\">Manage extensions</a></div></details>";
+    return o.str();
+}
+
+inline const char* home_extensions_script() {
+    return R"JS(
+document.addEventListener('click',function(e){const t=e.target&&e.target.closest?e.target.closest('[data-ext-toggle],[data-ext-action]'):null;if(!t||t.disabled)return;const id=t.dataset.extId||'';if(!/^[a-z0-9_-]{1,64}$/.test(id))return;
+if(t.hasAttribute('data-ext-toggle')){post('ext_toggle:'+id);setTimeout(function(){location.reload();},180);return;}
+const act=t.dataset.extAction||'';if(!/^[a-z0-9_-]{1,24}$/.test(act))return;post('ext_action:'+id+':'+act);});
+)JS";
 }
 
 inline std::string build_home_page_html(const BookmarkManager& bm,
@@ -1372,10 +1012,10 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
                                         const AccountSession& acc = AccountSession(),
                                         const std::vector<HoreyeusExtension>* exts = nullptr,
                                         const EngagementStats* eng = nullptr) {
-    {
-        const std::string beta_home = cfg.beta.get(beta::kHome);
-        if (beta_home != "classic") return build_beta_home_html(beta_home, bm, cfg, pm, acc, exts, eng);
-    }
+    // Start page layout of the reskin ("" for the classic page).
+    const std::string layout_css = home_layout_css(cfg.beta.get(beta::kHome));
+    const std::string layout = layout_css.empty() ? std::string() : cfg.beta.get(beta::kHome);
+    const char* card_open = layout == "stage" ? "" : " open";  // the one-column page starts with quiet, closed cards
     const auto pal = cfg.palette();
     const size_t hist_cnt = pm ? pm->history().size() : 0;
     std::ostringstream out;
@@ -1416,23 +1056,27 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 @media(max-width:640px){.home-top,.home-main,.home-foot{padding-left:16px;padding-right:16px}.hero h1{font-size:28px}}
 @media (prefers-reduced-motion:no-preference){.eng-menu{animation:eng-in var(--ease-pop) ease-out}@keyframes eng-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}.eng-opt,.go,.eng-badge{transition:background-color var(--ease-hover) ease-out,color var(--ease-hover) ease-out,filter var(--ease-hover) ease-out}}
 )HOME"
-        << home_suggest_css() << home_progress_css() << "</style><script>"
+        << home_suggest_css() << home_progress_css() << layout_css << home_background_css(cfg) << "</style><script>"
         << "let engine=" << ExtensionsManager::js_string_literal(cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine) << ";"
+        << "const CUSTOM_SEARCH=" << ExtensionsManager::js_string_literal(UserConfig::valid_custom_search_url(cfg.custom_search_url) ? cfg.custom_search_url : std::string()) << ";"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
-        << "const WEB_SUG=" << ((cfg.web_suggestions_enabled && !cfg.tor_whole_browser) ? "true" : "false") << ";"
-        << home_page_script_body() << home_suggest_script()
+        << "const WEB_SUG=" << ((cfg.web_suggestions_enabled && !cfg.tor_whole_browser && cfg.search_engine != "custom") ? "true" : "false") << ";"
+        << home_page_script_body() << home_suggest_script() << (layout.empty() ? "" : home_extensions_script())
         << R"HOME(
 function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
 document.addEventListener('click',e=>{const d=document.getElementById('eng');if(d&&d.open&&!d.contains(e.target))d.open=false;});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.getElementById('eng');if(d&&d.open){d.open=false;document.getElementById('q').focus();}}});
-</script></head><body><div class="home"><header class="home-top"><a class="home-brand" href="horeyeus://home/" aria-label="Prowseir home">)HOME"
+</script></head>)HOME"
+        << (layout.empty() ? std::string("<body>") : "<body class=\"hl layout-" + layout + "\">")
+        << R"HOME(<div class="home"><header class="home-top"><a class="home-brand" href="horeyeus://home/" aria-label="Prowseir home">)HOME"
         << build_horeyeus_mark_svg(32)
         << R"HOME(<span>Prowseir</span></a><nav class="home-nav" aria-label="Workspace"><a class="btn btn-ghost btn-sm" href="horeyeus://bookmarks/">Bookmarks</a><a class="btn btn-ghost btn-sm" href="horeyeus://history/">History</a><a class="btn btn-ghost btn-sm" href="horeyeus://downloads/">Downloads</a><a class="btn btn-ghost btn-sm" href="horeyeus://account/">)HOME"
         << (acc.is_signed_in() ? ("@" + html_escape(acc.username)) : std::string("Sign in"))
         << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://settings/">Settings</a></nav></header>
-<main class="home-main"><section class="hero" aria-labelledby="greet">)HOME";
-    {
+<main class="home-main"><section class="hero" )HOME"
+        << (cfg.home_show_greeting ? "aria-labelledby=\"greet\">" : "aria-label=\"Search\">");
+    if (cfg.home_show_greeting) {
         std::time_t now = std::time(nullptr);
         std::tm lt{};
 #if defined(_WIN32)
@@ -1447,10 +1091,12 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
     const std::string cur_engine = cfg.search_engine == "wiki" ? "wikipedia" : cfg.search_engine;
     const std::vector<std::pair<std::string, std::string>> engines = {
         {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"}};
-    for (const auto& [k, l] : engines) if (k == cur_engine) engine_label = l;
+    std::vector<std::pair<std::string, std::string>> engine_list = engines;
+    if (UserConfig::valid_custom_search_url(cfg.custom_search_url)) engine_list.push_back({"custom", "Custom"});
+    for (const auto& [k, l] : engine_list) if (k == cur_engine) engine_label = l;
     out << "<form class=\"searchpill\" role=\"search\" onsubmit=\"return goSearch();\">"
         << "<details class=\"eng\" id=\"eng\"><summary class=\"eng-badge\" id=\"eng-badge\" aria-label=\"Search engine\">" << engine_label << "</summary><div class=\"eng-menu\" role=\"group\" aria-label=\"Search with\">";
-    for (const auto& [key, label] : engines) {
+    for (const auto& [key, label] : engine_list) {
         const bool active = cur_engine == key;
         out << "<button type=\"button\" class=\"eng-opt" << (active ? " active" : "") << "\" data-eng=\"" << key
             << "\" aria-pressed=\"" << (active ? "true" : "false") << "\" onclick=\"pickEngine('" << key << "','" << label << "')\">" << label << "</button>";
@@ -1462,7 +1108,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
         << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p></section>";
 
     // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).
-    {
+    if (cfg.home_show_sites) {
         std::ostringstream tiles;
         size_t n = 0;
         std::vector<std::string> seen;
@@ -1491,19 +1137,27 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
         if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << "</nav>";
     }
 
-    out << ((eng && cfg.engagement_badges_enabled) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string()) << "<div class=\"home-cards\">"
-        << "<details class=\"card\" open><summary>Workspace tools</summary>"
+    const std::string progress = ((eng && cfg.engagement_badges_enabled) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
+    std::ostringstream cards;
+    if (cfg.home_show_tools) cards
+        << "<details class=\"card\"" << card_open << "><summary>Workspace tools</summary>"
         << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><div><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, images and red-string connections on an infinite canvas.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://bookmarks/\"><div><span class=\"row-title\">Bookmarks</span><span class=\"row-desc\">" << bm.page_bookmarks().size() << " saved pages</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://history/\"><div><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << " pages this session</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://downloads/\"><div><span class=\"row-title\">Downloads</span><span class=\"row-desc\">Files saved from this session.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
-        << "</details>"
-        << "<details class=\"card\" open><summary>Driftline</summary>"
+        << "</details>";
+    if (cfg.home_show_driftline) cards
+        << "<details class=\"card\"" << card_open << "><summary>Driftline</summary>"
         << "<div class=\"row\"><div><span class=\"row-title\">Private chat</span><span class=\"row-desc\">End-to-end encrypted conversations over goudp://. Paste a chat address, find a friend or run your own server.</span></div>"
         << "<div class=\"row-ctl\"><button type=\"button\" class=\"btn btn-primary\" onclick=\"showDriftline()\" aria-haspopup=\"dialog\">Driftline chat</button></div></div>"
         << "<div class=\"row\"><div><span class=\"row-title\">Learn more</span><span class=\"row-desc\">Hosted servers, the Android app and docs.</span></div>"
         << "<div class=\"row-ctl\"><a class=\"btn\" href=\"https://horeyeus.com/#dl-hub\">horeyeus.com</a></div></div>"
-        << "</details></div></main>"
+        << "</details>";
+    if (!layout.empty()) cards << home_extensions_card_html(exts, *card_open != 0);
+    // The reskins place the progress card among the other cards; the classic page keeps it above them.
+    if (layout.empty()) out << progress;
+    if (!cards.str().empty()) out << "<div class=\"home-cards\">" << (layout.empty() ? std::string() : progress) << cards.str() << "</div>";
+    out << "</main>"
         << "<footer class=\"home-foot\"><span>Prowseir &middot; Free desktop browser &middot; no built-in AI</span>"
         << build_creator_arch_svg(pal.fg)
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></div>"
@@ -1511,6 +1165,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
     return out.str();
 }
 
+// ==================== BOOKMARKS PAGE ====================
 inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const UserConfig& cfg) {
     const auto pal = cfg.palette();
     std::ostringstream out;
@@ -1551,6 +1206,7 @@ function updateLibrary(){const q=document.getElementById('library-search').value
     return out.str();
 }
 
+// ==================== SETTINGS PANES FOR THEMES AND RESKINS ====================
 inline const char* beta_settings_css() {
     return R"CSS(
 .bt-intro{margin:0 0 12px}
@@ -1634,9 +1290,6 @@ inline std::string build_reskins_settings_pane_html(const UserConfig& cfg) {
     std::ostringstream o;
     o << "<div class=\"card\" id=\"reskins\" data-keywords=\"reskins skins layout tabs toolbar start page original\"><h2>Reskins</h2>"
       << "<p class=\"muted bt-intro\">Each reskin is a complete look: colours, tab style and placement, toolbar and start page.</p>"
-#if defined(__APPLE__) || defined(_WIN32)
-      << "<p class=\"muted bt-intro\">Tab and toolbar arrangements are Linux-only for now; colours, start page and extension looks apply everywhere.</p>"
-#endif
       << "<div class=\"skin-grid\" role=\"group\" aria-label=\"Installed reskins\">";
     for (const auto& p : beta::presets()) {
         const std::string id = p.id;
@@ -1658,6 +1311,7 @@ inline std::string build_reskins_settings_pane_html(const UserConfig& cfg) {
     return o.str();
 }
 
+// ==================== SETTINGS PAGE HELPERS ====================
 // Old tab ids (and the new section ids) -> the section that shows them.
 inline std::string settings_section_for_tab(const std::string& tab) {
     if (tab == "general" || tab == "appearance" || tab == "privacy" || tab == "browsing" || tab == "account" ||
@@ -1670,7 +1324,8 @@ inline std::string settings_section_for_tab(const std::string& tab) {
     return "general";
 }
 
-// ---- Settings page building blocks (all text is plain English; ui_i18n translates it at load) ----
+// ==================== SETTINGS BUILDING BLOCKS ====================
+// Settings page building blocks (all text is plain English; ui_i18n translates it at load)
 inline std::string settings_row(const std::string& title, const std::string& desc, const std::string& keywords, const std::string& ctl) {
     return "<div class=\"row\" data-keywords=\"" + html_escape(keywords) + "\"><div><span class=\"row-title\">" + title + "</span>" +
            (desc.empty() ? std::string() : "<span class=\"row-desc\">" + desc + "</span>") + "</div><div class=\"row-ctl\">" + ctl + "</div></div>";
@@ -1734,6 +1389,58 @@ inline const char* settings_page_css() {
 )CSS";
 }
 
+// ==================== SETTINGS PAGE BUILDER ====================
+// A drop-down posting "<msg>:<value>"; reload=true redraws the page after the change.
+inline std::string settings_choice(const std::string& msg, const std::string& current,
+                                   const std::vector<std::pair<std::string, std::string>>& options, const std::string& label,
+                                   bool reload = false) {
+    std::string o = "<select class=\"ctl-mid\" data-post=\"" + msg + "\"" + (reload ? " data-reload=\"1\"" : "") +
+                    " aria-label=\"" + html_escape(label) + "\" onchange=\"choose(this)\">";
+    for (const auto& [v, l] : options)
+        o += "<option value=\"" + html_escape(v) + "\"" + (v == current ? " selected" : "") + ">" + html_escape(l) + "</option>";
+    return o + "</select>";
+}
+
+// Appearance -> Layout, Start page, Text and motion.
+inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
+    std::ostringstream o;
+    o << "<div class=\"card\" id=\"layout\" data-keywords=\"layout tabs toolbar tab position density new tab button\"><h2>Layout</h2>"
+      << "<p class=\"muted\">Mix your own layout. Changing one makes it a custom mix; pick a reskin above to go back to one.</p>";
+    for (const auto& opt : beta::options()) {
+        if (std::string(opt.key) == beta::kHome) continue;  // the start page arrangement belongs to the reskins
+        std::vector<std::pair<std::string, std::string>> choices;
+        for (const auto& ch : opt.choices) choices.push_back({std::string(opt.key) + "=" + ch.value, ch.label});
+        o << settings_row(opt.label, "", std::string("layout ") + opt.label,
+                          settings_choice("cfg_beta", std::string(opt.key) + "=" + cfg.beta.get(opt.key), choices, opt.label, true));
+    }
+    o << "</div><div class=\"card\" id=\"start-page\" data-keywords=\"start page home greeting sites tools driftline background picture\"><h2>Start page</h2>"
+      << settings_row("Greeting", "", "greeting hello start page", settings_switch("cfg_home_show:greeting", cfg.home_show_greeting, "Show the greeting"))
+      << settings_row("Top sites", "Your bookmarks and recent sites", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"))
+      << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
+      << settings_row("Driftline", "", "driftline chat start page", settings_switch("cfg_home_show:driftline", cfg.home_show_driftline, "Show Driftline"))
+      << settings_row("Background colour", "Replaces the theme colour behind the start page", "background colour color start page",
+                      "<input id=\"cfg-home-bg\" type=\"color\" aria-label=\"Start page background colour\" value=\"" +
+                          html_escape(cfg.home_background.empty() ? cfg.palette().bg : cfg.home_background) + "\">"
+                          "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_home_bg:'+document.getElementById('cfg-home-bg').value)\">Use colour</button>"
+                          "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"post('cfg_home_bg:')\">Theme colour</button>")
+      << settings_row("Background picture", cfg.home_background_image ? "A picture is set" : "PNG, JPEG, WebP or GIF. Large pictures are made smaller. It stays on this computer.",
+                      "background picture image photo wallpaper start page",
+                      std::string("<label class=\"btn file-btn\">Choose picture<input type=\"file\" accept=\"image/png,image/jpeg,image/webp,image/gif\" onchange=\"homeBgImage(this)\"></label>") +
+                          (cfg.home_background_image ? "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"post('cfg_home_bg_image:');setTimeout(()=>location.reload(),150)\">Remove</button>" : ""))
+      << "</div><div class=\"card\" id=\"text-motion\" data-keywords=\"font text size animations motion reduce\"><h2>Text and motion</h2>"
+      << settings_row("Page font", "Font of the built-in pages", "font typeface serif mono",
+                      settings_choice("cfg_page_font", cfg.page_font,
+                                      {{"default", "Prowseir (Inter)"}, {"system", "System"}, {"serif", "Serif"}, {"mono", "Monospace"}, {"rounded", "Rounded"}},
+                                      "Page font", true))
+      << settings_row("Text size", "Size of text on the built-in pages", "text size bigger smaller zoom",
+                      settings_choice("cfg_text_size", std::to_string(cfg.page_text_size),
+                                      {{"90", "90%"}, {"100", "100%"}, {"110", "110%"}, {"125", "125%"}, {"150", "150%"}}, "Text size", true))
+      << settings_row("Animations", "Fades and slides on the built-in pages", "animations motion reduce transitions",
+                      settings_switch("cfg_motion", cfg.page_animations, "Animations"))
+      << "</div>";
+    return o.str();
+}
+
 inline std::string build_settings_page_html(const UserConfig& cfg,
                                             const ExtensionsManager& exts,
                                             const std::string& initial_tab = "general",
@@ -1758,6 +1465,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
     std::string active_title = "General";
     for (const auto& n : nav) if (active_sec == n.id) active_title = n.label;
 
+    // ==================== SETTINGS PAGE HEAD AND SCRIPT ====================
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         << "<title>Prowseir // Settings, Privacy, Account &amp; Extensions</title><style>"
@@ -1772,6 +1480,21 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "function post(m){try{sessionStorage.setItem('hy_sec',JSON.stringify({s:CUR_SEC,t:Date.now()}));}catch(_){}try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function toggle(el){if(el.dataset.msg){post(el.dataset.msg);if(el.dataset.reload!=='0')setTimeout(()=>location.reload(),150);}else{post(el.dataset.post+':'+(el.checked?'1':'0'));flashSaved();}}"
         << "let HY_SAVED_T=0;function flashSaved(){const t=document.getElementById('hy-saved');if(!t)return;t.hidden=false;clearTimeout(HY_SAVED_T);HY_SAVED_T=setTimeout(()=>{t.hidden=true;},1600);}"
+        << "function choose(el){post(el.dataset.post+':'+el.value);if(el.dataset.reload==='1')setTimeout(()=>location.reload(),150);else flashSaved();}"
+        // Start page picture: small ones are kept as they are, larger ones are redrawn as a JPEG that fits. The port redraws
+        // this page once the picture is saved.
+        << "const PICTURE_MAX=" << UserConfig::kMaxBackgroundText << ",PICTURE_BACK=" << ExtensionsManager::js_string_literal(cfg.palette().bg) << ";"
+        << "function shrinkPicture(img){const w=img.naturalWidth,h=img.naturalHeight;if(!w||!h)return '';"
+           "const c=document.createElement('canvas'),x=c.getContext('2d');let k=Math.min(1,2560/Math.max(w,h));"
+           "for(let i=0;i<10;i++,k*=.75){c.width=Math.max(1,Math.round(w*k));c.height=Math.max(1,Math.round(h*k));"
+           "x.fillStyle=PICTURE_BACK;x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);"
+           "for(const q of [.88,.75,.6]){const u=c.toDataURL('image/jpeg',q);if(u.startsWith('data:image/jpeg;base64,')&&u.length<=PICTURE_MAX)return u;}}return '';}"
+        << "function homeBgImage(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;inp.value='';"
+           "const bad=()=>alert('This picture could not be used. Pick a PNG, JPEG, WebP or GIF under 40 MB.');"
+           "if(f.size>40*1024*1024){bad();return;}"
+           "const r=new FileReader();r.onerror=bad;r.onload=()=>{const u=String(r.result||'');"
+           "if(u.length<=PICTURE_MAX&&/^data:image\\/(png|jpeg|webp|gif);base64,./.test(u)){post('cfg_home_bg_image:'+u);return;}"
+           "const img=new Image();img.onerror=bad;img.onload=()=>{const s=shrinkPicture(img);if(s)post('cfg_home_bg_image:'+s);else bad();};img.src=u;};r.readAsDataURL(f);}"
         << "const EXT_LIST = " << exts.export_all_json() << ";"
         << "const ACTIVE_THEME_SHARE = " << ExtensionsManager::js_string_literal(cfg.export_theme_share_code()) << ";"
         << "const ACTIVE_PTHEME_TEXT = " << ExtensionsManager::js_string_literal(cfg.export_ptheme_text()) << ";"
@@ -1790,7 +1513,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "function saveCustomTheme(){const nm=(document.getElementById('ct-name').value.trim()||'Custom Shared').replace(/[|]/g,' ');const code=['PTHEME1:'+encodeURIComponent(nm),document.getElementById('ct-bg').value.slice(1),document.getElementById('ct-bar').value.slice(1),document.getElementById('ct-fg').value.slice(1),document.getElementById('ct-acc').value.slice(1),document.getElementById('ct-ok').value.slice(1),document.getElementById('ct-danger').value.slice(1),document.getElementById('ct-border').value.slice(1)].join('|');post('theme_import:'+code);}"
         << "function shareThemeToStore(){location.href=STORE_URL+(STORE_URL.includes('?')?'&':'?')+'share_theme='+encodeURIComponent(ACTIVE_THEME_SHARE);}"
         << (beta::dev_enabled() ? "function betaSet(k,v){post('cfg_beta:'+k+'='+v);setTimeout(()=>location.reload(),150);}function betaPreset(id){post('cfg_beta_preset:'+id);setTimeout(()=>location.reload(),150);}" : "")
-        << "document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('[data-reskin-use]'):null;if(!b||b.disabled)return;const id=b.dataset.reskinUse||'';if(!['classic','terracotta','ultraviolet','sage','avionics','abyss'].includes(id))return;post('reskin_switch:'+id);setTimeout(()=>location.reload(),150);});"
+        << "document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('[data-reskin-use]'):null;if(!b||b.disabled)return;const id=b.dataset.reskinUse||'';if(!" << beta::preset_ids_js() << ".includes(id))return;post('reskin_switch:'+id);setTimeout(()=>location.reload(),150);});"
         << "function downloadConfigIni(){"
         << "  post('cfg_export');"
         << "  const txt=document.getElementById('cfg-export-box').value;"
@@ -1880,13 +1603,15 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<p class=\"nores\" id=\"no-results\" hidden>No settings match your search.</p>"
         << "<div id=\"hy-saved\" class=\"toast\" role=\"status\" aria-live=\"polite\" hidden><span class=\"tick\" aria-hidden=\"true\">&#10003;</span><span>Saved</span></div>";
 
-    // ===== General =====
+    // ==================== GENERAL ====================
     out << sec_open("general", "General")
         << "<div class=\"card\"><h2>Search and startup</h2>";
     {
         std::string seg = "<div class=\"segmented\" role=\"group\" aria-label=\"Search engine\">";
         for (const auto& [ek, el] : std::vector<std::pair<std::string, std::string>>{
-                 {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"}}) {
+                 {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
+                 {"custom", "Custom"}}) {
+            if (ek == "custom" && !UserConfig::valid_custom_search_url(cfg.custom_search_url)) continue;
             const bool on = cfg.search_engine == ek || (ek == "wikipedia" && cfg.search_engine == "wiki");
             seg += "<button type=\"button\"" + std::string(on ? " class=\"on\"" : "") + " aria-pressed=\"" + (on ? "true" : "false") +
                    "\" onclick=\"post('cfg_engine:" + ek + "');setTimeout(()=>location.reload(),120);\">" + el + "</button>";
@@ -1897,11 +1622,22 @@ document.addEventListener('DOMContentLoaded',()=>{
                             "homepage startup start page url",
                             "<input id=\"cfg-home\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.homepage) + "\" aria-label=\"Home page address\">"
                             "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_homepage:'+document.getElementById('cfg-home').value);flashSaved()\">Save</button>")
+            << settings_row("Custom search", "Your own search address: https, with %s where the words go", "custom search engine url address own",
+                            "<input id=\"cfg-search\" class=\"ctl-wide\" type=\"url\" placeholder=\"https://example.com/search?q=%s\" value=\"" +
+                                html_escape(cfg.custom_search_url) + "\" aria-label=\"Custom search address\">"
+                                "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_search_custom:'+document.getElementById('cfg-search').value);setTimeout(()=>location.reload(),150)\">Save and use</button>")
+            << settings_row("New tabs open", "What a new tab shows", "new tab page blank start homepage",
+                            settings_choice("cfg_newtab", cfg.new_tab_page, {{"home", "Start page"}, {"homepage", "Home page"}, {"blank", "Blank page"}}, "New tabs open"))
+            << settings_row("Reopen last tabs", "Open the tabs of your last session at startup. Tor and isolated tabs never reopen.",
+                            "restore reopen session tabs startup continue", settings_switch("cfg_restore_tabs", cfg.restore_tabs, "Reopen last tabs"))
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>");
     }
     out << "</div><div class=\"card\"><h2>Downloads and history</h2>"
         << settings_row("Downloads", "See saved files and progress (Ctrl+J)", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
+        << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
+                        "<input id=\"cfg-dl-dir\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" + html_escape(cfg.download_dir) +
+                            "\" aria-label=\"Download folder\"><button type=\"button\" class=\"btn\" onclick=\"post('cfg_download_dir:'+document.getElementById('cfg-dl-dir').value)\">Save</button>")
         << settings_row("History", "Browse or clear this session&rsquo;s history (Ctrl+H)", "history clear session", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
         << settings_row("Share the current page", "Copy the address of the page you are viewing", "share url link copy", "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">Share current URL</button>")
         << "</div><div class=\"card\"><h2>Updates</h2>"
@@ -1911,7 +1647,7 @@ document.addEventListener('DOMContentLoaded',()=>{
                             "<button type=\"button\" class=\"btn\" onclick=\"post('check_updates')\">Check for updates now</button>")
         << "</div></section>";
 
-    // ===== Appearance =====
+    // ==================== APPEARANCE ====================
     out << sec_open("appearance", "Appearance")
         << "<div class=\"card\" id=\"themes\" data-keywords=\"theme colours colors dark light palette preview\"><h2>Theme</h2>"
         << "<p class=\"muted\">Click a theme to apply it live. Hover to preview it here.</p>"
@@ -1950,7 +1686,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         const bool on = (cfg.corner_style == ck);
         out << "<a" << (on ? " class=\"on\" aria-current=\"true\"" : "") << " href=\"horeyeus://settings/?tab=themes&amp;corners=" << ck << "#corners\">" << html_escape(cl) << "</a>";
     }
-    out << "</div></div><div class=\"card\"><h2>Display</h2>"
+    out << "</div></div>" << build_layout_settings_cards_html(cfg) << "<div class=\"card\"><h2>Display</h2>"
         << "<div class=\"row\" data-keywords=\"window scale size ui zoom interface\"><div><span class=\"row-title\">Window scale (" << static_cast<int>(std::round(cfg.ui_scale * 100.0)) << "%)</span>"
         << "<span class=\"row-desc\">Size of the browser interface, 75% to 200%</span></div><div class=\"row-ctl\"><div class=\"segmented\" role=\"group\" aria-label=\"Window scale\">";
     for (int spct : {75, 85, 100, 125, 150, 175, 200}) {
@@ -1996,7 +1732,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<label class=\"btn file-btn\">Load .ptheme<input type=\"file\" accept=\".ptheme,.txt,.json\" onchange=\"loadPthemeFile(this)\"></label></div></div>"
         << "</section>";
 
-    // ===== Privacy and security =====
+    // ==================== PRIVACY AND SECURITY ====================
     out << sec_open("privacy", "Privacy and security")
         << "<div class=\"card\"><h2>Tracking protection</h2>"
         << settings_row("Strict third-party tracker blocking", "Turn on ITP and block third-party cookies every time the browser starts (off by default)",
@@ -2048,7 +1784,7 @@ document.addEventListener('DOMContentLoaded',()=>{
     }
     out << build_saved_sites_settings_section(pm) << "</section>";
 
-    // ===== Tabs and browsing =====
+    // ==================== TABS AND BROWSING ====================
     out << sec_open("browsing", "Tabs and browsing")
         << "<div class=\"card\"><h2>Tabs and windows</h2>"
         << settings_row("Allow pop-up windows", "Let websites open native pop-up windows (window.open and target=_blank)", "popups pop-up windows blocker",
@@ -2076,7 +1812,7 @@ document.addEventListener('DOMContentLoaded',()=>{
                         "<button type=\"button\" class=\"btn btn-primary\" onclick=\"post('devtools')\">Open developer tools</button>")
         << "</div></section>";
 
-    // ===== Account and sync =====
+    // ==================== ACCOUNT AND SYNC ====================
     out << sec_open("account", "Account and sync") << "<div class=\"card\" data-keywords=\"account sign in sync forum karma\"><h2>Prowseir account</h2>";
     if (acc.is_signed_in()) {
         out << "<div class=\"row\"><div><span class=\"row-title\">Signed in as @" << html_escape(acc.username) << "</span>"
@@ -2091,7 +1827,7 @@ document.addEventListener('DOMContentLoaded',()=>{
     }
     out << "</div></section>";
 
-    // ===== Extensions =====
+    // ==================== EXTENSIONS ====================
     out << sec_open("extensions", "Extensions")
         << "<div class=\"card\" data-keywords=\"extensions themes market store forum docs\"><h2>Extensions and themes</h2>"
         << "<p class=\"muted\">Add useful tools and choose where they can run. You can change your choices whenever you like.</p>"
@@ -2160,7 +1896,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<label class=\"btn file-btn\">Import .pext file<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label></div>"
         << "</details></section>";
 
-    // ===== Shortcuts =====
+    // ==================== SHORTCUTS ====================
     {
         keybinds::Keymap km;
         km.load(UserConfig::data_root_dir());
@@ -2186,7 +1922,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         out << "</div></section>";
     }
 
-    // ===== Advanced =====
+    // ==================== ADVANCED ====================
     out << sec_open("advanced", "Advanced")
         << "<div class=\"card\"><h2>Performance</h2>"
         << settings_row("GPU hardware acceleration", "Force WebKit GPU compositing and the DMA-BUF renderer on every page (applies to new tabs and the next launch). Off by default",

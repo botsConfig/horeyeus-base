@@ -1,3 +1,5 @@
+// horeyeus-launcher: checks the update manifest, downloads and verifies a newer package, then starts the newest browser.
+// Windows shortcuts start this instead of the browser; on other systems the browser hands over to it.
 #include "config.hpp"
 #include "platform.hpp"
 #include "updater.hpp"
@@ -25,6 +27,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// ==================== HELP TEXT ====================
 void print_help() {
     std::cout << "Prowseir Auto-Updating Launcher v" << horeyeus::updater::kHorEyeUsVersion << " (by roman a. s. arco)\n"
               << "Usage: horeyeus-launcher [options] [--] [url_or_browser_args...]\n\n"
@@ -37,6 +40,7 @@ void print_help() {
               << "  --help               Show this help text\n";
 }
 
+// ==================== BACKGROUND DOWNLOAD ====================
 #if !defined(_WIN32)
 // Downloads in a detached process and waits for it up to budget_ms. A slower download goes on while
 // the browser starts, and the next start applies it: startup never hangs on a slow server.
@@ -66,6 +70,7 @@ void download_within(const std::string& url, const fs::path& dest, int budget_ms
 }
 #endif
 
+// ==================== STARTING THE BROWSER ====================
 int launch_binary(const fs::path& bin_path, const std::vector<std::string>& pass_args) {
 #if defined(_WIN32)
     ::_putenv_s(horeyeus::updater::kLaunchedMarker, "1");
@@ -106,6 +111,7 @@ int launch_binary(const fs::path& bin_path, const std::vector<std::string>& pass
 
 } // namespace
 
+// ==================== LAUNCHER ENTRY ====================
 int main(int argc, char* argv[]) {
     horeyeus::migrate_legacy_data_dir();  // carry pre-rename user data forward before anything reads it
     bool check_only = false;

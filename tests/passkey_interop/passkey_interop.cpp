@@ -26,6 +26,7 @@ using namespace horeyeus::passkeys;
 
 namespace {
 
+// ==================== SCRIPTED PROMPT ====================
 class ScriptedPrompt final : public PromptUi {
 public:
     ScriptedPrompt(std::string pin, size_t pick) : pin_(std::move(pin)), pick_(pick) {}
@@ -67,6 +68,7 @@ private:
     size_t pick_;
 };
 
+// ==================== COMMAND-LINE HELPERS ====================
 int usage() {
     std::cerr << "usage: passkey_interop --op create|get --origin <url> --store <name> --pin <pin> "
                  "[--pick n] [--timeout ms] [--reset] < publicKey.json\n";
@@ -81,6 +83,7 @@ bool safe_store_name(const std::string& s) {
 
 }  // namespace
 
+// ==================== MAIN ====================
 int main(int argc, char** argv) {
     std::string op, origin, store_name, pin;
     size_t pick = 0;

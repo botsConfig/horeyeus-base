@@ -16,6 +16,7 @@
 
 namespace horeyeus::corners {
 
+// ==================== STYLE LIST ====================
 inline const std::vector<std::pair<std::string, std::string>>& styles() {
     static const std::vector<std::pair<std::string, std::string>> k = {
         {"square", "Square"},
@@ -43,6 +44,7 @@ inline std::string style_from_uri(const std::string& uri) {
     return is_style(v) ? v : "";
 }
 
+// ==================== PAGE CSS ====================
 // Stylesheet for the built-in pages ("" for theme).
 inline std::string page_css(const std::string& style) {
     if (style == "square") return "*,*::before,*::after{border-radius:0!important}";
@@ -50,6 +52,8 @@ inline std::string page_css(const std::string& style) {
     static const char* kBoxes =
         "button,input,select,textarea,.btn,[class*=\"btn\"],[class*=\"card\"],[class*=\"pill\"],[class*=\"badge\"],"
         "[class*=\"chip\"],[class*=\"tile\"],.swatch,kbd";
+    // Boxes that only hold other things, or hold a list that opens outside them: a cut would clip their content.
+    static const char* kNoCut = ".searchpill,.home-cards,.tiles{clip-path:none!important;background-image:none!important}";
     if (style == "round") {
         return std::string(kBoxes) + ",[class*=\"panel\"],[class*=\"box\"],section,fieldset,pre,img,"
                "[class*=\"tab-\"],.tab{border-radius:10px!important}"
@@ -72,7 +76,7 @@ inline std::string page_css(const std::string& style) {
                "linear-gradient(to top right,transparent 50%,var(--hx-line) 50%,var(--hx-line) calc(50% + 1.2px),transparent calc(50% + 1.2px))!important;"
                "background-size:var(--hx-cut) var(--hx-cut)!important;background-repeat:no-repeat!important;"
                "background-origin:border-box!important;"
-               "background-position:top left,top right,bottom right,bottom left!important}";
+               "background-position:top left,top right,bottom right,bottom left!important}" + kNoCut;
     }
     return "";
 }
@@ -89,8 +93,11 @@ inline std::string apply_to_page(const std::string& html, const std::string& sty
     return html + tag;
 }
 
+// ==================== NATIVE FRAME AND TOOLBAR ====================
 // GTK3 browser-frame rules, appended after the theme/reskin CSS so they win ("" for theme).
-inline std::string gtk_css(const std::string& style, double ui_scale) {
+// reskin_radius: corner size of the active reskin's controls, or -1. own_tab_shape: the chosen tab look draws
+// its own shape (pill, folder, bracket ...), so "round" leaves the tabs alone.
+inline std::string gtk_css(const std::string& style, double ui_scale, int reskin_radius = -1, bool own_tab_shape = false) {
     if (!is_style(style) || style == "theme") return "";
     const double sc = std::clamp(ui_scale, 0.75, 2.0);
     auto px = [sc](int base) { return std::max(1, static_cast<int>(std::round(base * sc))); };
@@ -98,24 +105,27 @@ inline std::string gtk_css(const std::string& style, double ui_scale) {
     if (style == "round") r = px(8);
     else if (style == "angle-s") r = px(2);
     else if (style == "angle-l") r = px(4);
-    std::string css = "button, entry, popover, popover.menu-popover, scrollbar slider, .panel-summary, .theme-pill, #sec-badge, "
-                      ".tab-item, .tab-item.tab-active, .tab-item.tab-split, .tab-item.tab-iso, .tab-item.tab-tor, .tab-close "
-                      "{ border-radius: " + std::to_string(r) + "px; }\n";
+    std::string css = std::string("button, entry, popover, popover.menu-popover, scrollbar slider, .panel-summary, .theme-pill, #sec-badge") +
+                      std::string(style == "round" && own_tab_shape ? "" :
+                      ", .tab-item, .tab-item.tab-active, .tab-item.tab-split, .tab-item.tab-iso, .tab-item.tab-tor, .tab-close") +
+                      " { border-radius: " + std::to_string(r) + "px; }\n";
     // Toolbar controls next to the address bar: rectangles (square), ellipses/pills (round), tight corners
     // (angled). Named explicitly so reskin rules cannot override them; their sizes are left untouched.
-    const std::string bar_r = (style == "round") ? "999px" : (std::to_string(r) + "px");
+    if (style == "round" && reskin_radius >= 0) r = px(reskin_radius);
+    const std::string bar_r = (style == "round" && reskin_radius < 0) ? "999px" : (std::to_string(r) + "px");
     css += ".plain-btn, .icon-btn, #downloads-btn, #share-btn, #menu-btn, #privacy-btn, #sec-badge, #url-entry, "
            "#downloads-btn.dl-active, #privacy-btn.panel-active { border-radius: " + bar_r + "; }\n";
     return css;
 }
 
 // Corner radius for the native toolbar controls of the macOS and Windows ports (address bar row), for a control
-// `height` px tall. Those ports have no theme stylesheet, so "theme" and "round" both give full pills/circles;
-// only an explicit square or angled choice changes them.
-inline int native_radius(const std::string& style, int height) {
+// `height` px tall. "round" gives full pills and circles, or the active reskin's own
+// control corners (reskin_radius, -1 = none); a square or angled choice always wins.
+inline int native_radius(const std::string& style, int height, int reskin_radius = -1) {
     if (style == "square") return 0;
     if (style == "angle-s") return std::max(1, height / 14);
     if (style == "angle-l") return std::max(2, height / 7);
+    if (reskin_radius >= 0) return std::min(reskin_radius, height / 2);
     return std::max(1, height / 2);
 }
 

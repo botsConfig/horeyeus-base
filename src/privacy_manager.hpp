@@ -1,4 +1,5 @@
 #pragma once
+// Declares PrivacyManager: session directories, tracker and cookie cleanup, history and per-site saved data.
 
 #include <atomic>
 #include <functional>
@@ -14,6 +15,7 @@ struct WebKitWebView;
 
 namespace horeyeus {
 
+// ==================== PRIVACY STATS ====================
 struct PrivacyStats {
     size_t observed_trackers = 0;
     size_t cookie_count = 0;
@@ -21,6 +23,7 @@ struct PrivacyStats {
     bool tracker_blocking_active = false;
 };
 
+// ==================== PRIVACY MANAGER ====================
 class PrivacyManager {
 public:
     PrivacyManager();
@@ -81,6 +84,7 @@ public:
     // Guaranteed cleanup called on close / exit: ALWAYS deletes all cache and temp runtime session files!
     void shutdown_and_delete_cache();
 
+    // ==================== DIRECTORY AND STATE ACCESSORS ====================
     const std::string& session_dir() const { return session_dir_; }
     const std::string& cache_dir() const { return cache_dir_; }
     const std::string& data_dir() const { return data_dir_; }

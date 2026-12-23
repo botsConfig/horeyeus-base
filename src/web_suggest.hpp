@@ -146,9 +146,10 @@ inline std::vector<std::string> parse_opensearch_suggestions(const std::string& 
 }
 
 // Whether typed text may be sent to the search provider. `tor_active`: Tor routing of the tab the text is
-// typed in (whole-browser Tor is read from the config). Tor mode on: never.
+// typed in (whole-browser Tor is read from the config). Tor mode on: never. Custom search address: never, it
+// has no known suggestion service and the text must not go to another company.
 inline bool web_suggest_wanted(const UserConfig& cfg, const std::string& typed, bool tor_active = false) {
-    if (!cfg.web_suggestions_enabled || cfg.tor_whole_browser || tor_active) return false;
+    if (!cfg.web_suggestions_enabled || cfg.tor_whole_browser || tor_active || cfg.search_engine == "custom") return false;
     const std::string t = suggest_normalize(typed);
     if (t.size() < 2 || t.size() > 256) return false;
     for (const char* p : {"horeyeus://", "goudp://", "go://", "file:", "about:", "?w", "?s", "?b"}) {

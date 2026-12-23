@@ -1,4 +1,5 @@
 #pragma once
+// Small cross-platform OS helpers: data and temp dirs, atomic file writes, env vars, download saving.
 
 #include <cctype>
 #include <cstdlib>
@@ -22,6 +23,7 @@
 
 namespace horeyeus::platform {
 
+// ==================== FILES AND PROCESS ====================
 inline void atomic_replace_file(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec) {
 #if defined(_WIN32)
     if (!MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -53,6 +55,7 @@ inline std::filesystem::path temp_root_dir() {
 #endif
 }
 
+// ==================== DATA AND TEMP DIRECTORIES ====================
 inline std::string user_data_dir(const std::string& app_name) {
 #if defined(_WIN32)
     const char* local_app = std::getenv("LOCALAPPDATA");
@@ -110,6 +113,7 @@ inline std::filesystem::path executable_dir() {
     return std::filesystem::current_path(ec);
 }
 
+// ==================== TIME AND ENVIRONMENT ====================
 inline void local_time_safe(std::time_t t, std::tm& out) {
 #if defined(_WIN32)
     localtime_s(&out, &t);
@@ -138,6 +142,7 @@ inline const char* os_name() {
 #endif
 }
 
+// ==================== DOWNLOADS AND ENCODING ====================
 inline std::filesystem::path downloads_dir() {
 #if defined(_WIN32)
     const char* profile = std::getenv("USERPROFILE");
