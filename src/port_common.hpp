@@ -337,6 +337,30 @@ inline std::filesystem::path unique_download_path(const std::filesystem::path& d
     return dest;
 }
 
+// File name of a page screenshot: Prowseir-<host>-YYYYMMDD-HHMMSS.png. The host is cut down to [a-z0-9.-] so
+// nothing odd (slashes, brackets, "..") can reach the file system; pages without a web host become "page".
+inline std::string screenshot_file_name(const std::string& page_url, const std::tm& when) {
+    std::string host;
+    for (char c : site_modes::host_of_url(page_url)) {
+        const unsigned char u = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(c)));
+        if ((u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '.' || u == '-') host.push_back(static_cast<char>(u));
+    }
+    while (!host.empty() && (host.front() == '.' || host.front() == '-')) host.erase(host.begin());
+    while (!host.empty() && (host.back() == '.' || host.back() == '-')) host.pop_back();
+    while (host.find("..") != std::string::npos) host.erase(host.find(".."), 1);
+    if (host.size() > 60) host.resize(60);
+    if (host.empty()) host = "page";
+    char stamp[32] = "00000000-000000";
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &when);
+    return "Prowseir-" + host + "-" + stamp + ".png";
+}
+
+// Pages that show secrets or private data must never be written to a picture file.
+inline bool screenshot_blocked_for(const std::string& page_url) {
+    return page_url.rfind("horeyeus://passwords", 0) == 0 || page_url.rfind("horeyeus://passkeys", 0) == 0 ||
+           page_url.rfind("horeyeus://act", 0) == 0;
+}
+
 // "Clear finished": running downloads stay in the list.
 inline void drop_finished_downloads(std::vector<DownloadItemInfo>& list) {
     list.erase(std::remove_if(list.begin(), list.end(), [](const DownloadItemInfo& d) { return d.status != "downloading"; }), list.end());

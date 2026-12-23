@@ -559,6 +559,7 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
                        UserConfig& config)
     : privacy_(privacy), bookmarks_(bookmarks), config_(config) {
     config_.bridge_token = UserConfig::new_bridge_token();
+    reading_.init(bookmarks_.storage_dir());
     active_tor_proxy_uri_ = "socks5://127.0.0.1:" + std::to_string(config_.tor_socks_port);
     account_ = load_account_session(UserConfig::data_root_dir());
     app_alive_flag() = std::make_shared<std::atomic<bool>>(true);
@@ -933,7 +934,7 @@ void BrowserApp::reload_beta_pages(bool theme_changed) {
         } else if (u.rfind("horeyeus://home", 0) == 0 ||
                    (theme_changed && (u.rfind("horeyeus://bookmarks", 0) == 0 || u.rfind("horeyeus://downloads", 0) == 0 ||
                                       u.rfind("horeyeus://history", 0) == 0 || u.rfind("horeyeus://account", 0) == 0 ||
-                                      u.rfind("horeyeus://extensions", 0) == 0))) {
+                                      u.rfind("horeyeus://extensions", 0) == 0 || u.rfind("horeyeus://reading", 0) == 0))) {
             webkit_web_view_reload(t->web_view);
         }
     }
@@ -967,7 +968,7 @@ void BrowserApp::reload_reskin_pages(const BrowserTab* skip) {
         if (!t->web_view || t.get() == skip) continue;
         const std::string& u = t->uri;
         for (const char* p : {"horeyeus://home", "horeyeus://settings", "horeyeus://reskins", "horeyeus://extensions",
-                              "horeyeus://bookmarks", "horeyeus://downloads", "horeyeus://history", "horeyeus://account"}) {
+                              "horeyeus://bookmarks", "horeyeus://downloads", "horeyeus://history", "horeyeus://account", "horeyeus://reading"}) {
             if (u.rfind(p, 0) == 0) { webkit_web_view_reload(t->web_view); break; }
         }
     }
@@ -1555,6 +1556,73 @@ void BrowserApp::print_current_page() {
     webkit_web_view_evaluate_javascript(current_tab_->web_view, "try{window.print();}catch(_){}", -1, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
+// ==================== PAGE SCREENSHOT ====================
+// WebKit renders the snapshot itself, so it works for pages that are scrolled or partly off screen. The picture goes
+// to the downloads folder as a PNG and, when it is not huge, onto the clipboard. The address is copied up front, so a
+// tab that is closed while WebKit renders only makes the snapshot fail (shown as a toast), never touches freed memory.
+void BrowserApp::take_screenshot(bool full) {
+    if (!current_tab_ || !current_tab_->web_view || current_tab_->udp) return;
+    const std::string url = current_tab_->uri;
+    if (port::screenshot_blocked_for(url)) {
+        show_status_toast("No screenshots of pages that show passwords or passkeys.");
+        return;
+    }
+    struct Shot { BrowserApp* app; std::string url; };
+    show_status_toast(full ? "Taking a screenshot of the whole page..." : "Taking a screenshot...", 2500);
+    webkit_web_view_get_snapshot(
+        current_tab_->web_view, full ? WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT : WEBKIT_SNAPSHOT_REGION_VISIBLE,
+        WEBKIT_SNAPSHOT_OPTIONS_NONE, nullptr,
+        +[](GObject* src, GAsyncResult* res, gpointer d) {
+            std::unique_ptr<Shot> shot(static_cast<Shot*>(d));
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            BrowserApp* app = shot->app;
+            GError* err = nullptr;
+            cairo_surface_t* surf = webkit_web_view_get_snapshot_finish(reinterpret_cast<WebKitWebView*>(src), res, &err);
+            if (err) g_error_free(err);
+            if (!surf) { app->show_status_toast("Screenshot failed: the page could not be captured."); return; }
+            const int w = cairo_image_surface_get_width(surf), h = cairo_image_surface_get_height(surf);
+            if (w <= 0 || h <= 0 || h > 32000) {
+                cairo_surface_destroy(surf);
+                app->show_status_toast(h > 32000 ? "Screenshot failed: the page is too tall. Use the visible-page screenshot." : "Screenshot failed: the page is empty.");
+                return;
+            }
+            std::time_t now = std::time(nullptr);
+            std::tm tmv{};
+            platform::local_time_safe(now, tmv);
+            const fs::path dest = port::unique_download_path(app->config_.download_folder(platform::downloads_dir()),
+                                                             port::screenshot_file_name(shot->url, tmv));
+            const bool saved = cairo_surface_write_to_png(surf, dest.string().c_str()) == 0;
+            if (saved && h <= 8000) {
+                // The pixbuf is a full copy of the picture, so very tall pages stay file-only.
+                if (GdkPixbuf* pb = gdk_pixbuf_get_from_surface(surf, 0, 0, w, h)) {
+                    if (GtkClipboard* cb = gtk_clipboard_get(gdk_atom_intern("CLIPBOARD", 0))) gtk_clipboard_set_image(cb, pb);
+                    g_object_unref(pb);
+                }
+            }
+            cairo_surface_destroy(surf);
+            if (saved) app->show_status_toast("Screenshot saved: " + dest.filename().string());
+            else app->show_status_toast("Screenshot failed: could not write " + dest.string());
+        },
+        new Shot{this, url});
+}
+
+// ==================== READING LIST ====================
+void BrowserApp::save_current_to_reading_list() {
+    if (!current_tab_ || current_tab_->uri.empty()) return;
+    if (current_tab_->isolated || current_tab_->tor_enabled || config_.tor_whole_browser) {
+        show_status_toast("The reading list is not used in Tor and isolated tabs.");
+        return;
+    }
+    switch (reading_.add(current_tab_->uri, current_tab_->title)) {
+        case ReadingList::AddResult::Added: show_status_toast("Saved to reading list"); break;
+        case ReadingList::AddResult::Already: show_status_toast("Already in reading list"); break;
+        case ReadingList::AddResult::Full: show_status_toast("Reading list is full (500). Remove some items first."); break;
+        case ReadingList::AddResult::Rejected: show_status_toast("Only web pages (http or https) can go on the reading list."); break;
+    }
+}
+
+void BrowserApp::open_reading_list() { open_tab("horeyeus://reading/", true); }
+
 // ==================== DOWNLOADS BUTTON, ACCOUNT SYNC AND UPDATE CHECK ====================
 void BrowserApp::update_downloads_button() {
     if (!downloads_btn_) return;
@@ -1854,12 +1922,14 @@ void BrowserApp::rebuild_three_dots_menu() {
         site_saved, [this]() { toggle_save_current_site(); });
     const bool is_reader = current_tab_ && current_tab_->reader_mode;
     add(menu_entry("Reader mode", "", "book-open", "s"), is_reader, [this]() { toggle_reader_mode(); });
+    add(menu_entry("Save to reading list", key("read_later"), "list-plus"), false, [this]() { save_current_to_reading_list(); });
     add(menu_entry("Find in page", key("find"), "search"), false, [this]() { open_find_bar(); });
     add(menu_entry("Full screen", "F11"), false, [this]() { toggle_browser_fullscreen(); });
     add(menu_entry("Zoom in", key("zoom_in"), "zoom-in"), false, [this]() { adjust_zoom(0.1, false); });
     add(menu_entry("Zoom out", key("zoom_out")), false, [this]() { adjust_zoom(-0.1, false); });
     add(menu_entry("Reset zoom", key("zoom_reset")), false, [this]() { adjust_zoom(0.0, true); });
     add(menu_entry("Print or save as PDF", key("print"), "printer"), false, [this]() { print_current_page(); });
+    add(menu_entry("Screenshot\xE2\x80\xA6", key("screenshot_full"), "camera"), false, [this]() { take_screenshot(true); });
     add(menu_entry("Share page\xE2\x80\xA6", "", "share"), false, [this]() { share_current_url(); });
     if (config_.password_manager_enabled) {
         // Password fill is user-initiated only; several accounts for this host get one item each.
@@ -1879,6 +1949,7 @@ void BrowserApp::rebuild_three_dots_menu() {
 
     cat("Library");
     add(menu_entry("Bookmarks", "", "bookmark"), false, [this]() { open_tab("horeyeus://bookmarks/", true); });
+    add(menu_entry("Reading list", "", "book-open"), false, [this]() { open_reading_list(); });
     add(menu_entry("History", key("history"), "clock"), false, [this]() { open_history_page(); });
     add(menu_entry("Downloads", key("downloads"), "download"), false, [this]() { open_downloads_page(); });
     add(menu_entry("Notes", "", "file-text"), false, [this]() { open_tab("horeyeus://notes/", true); });
@@ -2339,6 +2410,7 @@ void BrowserApp::set_theme(const std::string& name) {
     for (const auto& t : tabs_) {
         if (t->uri.rfind("horeyeus://home", 0) == 0 ||
             t->uri.rfind("horeyeus://bookmarks", 0) == 0 ||
+            t->uri.rfind("horeyeus://reading", 0) == 0 ||
             t->uri.rfind("horeyeus://downloads", 0) == 0 ||
             t->uri.rfind("horeyeus://history", 0) == 0 ||
             t->uri.rfind("horeyeus://account", 0) == 0 ||
@@ -5281,6 +5353,9 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "history") open_history_page();
     else if (id == "mute") toggle_mute_current_tab();
     else if (id == "print") print_current_page();
+    else if (id == "screenshot") take_screenshot(false);
+    else if (id == "screenshot_full") take_screenshot(true);
+    else if (id == "read_later") save_current_to_reading_list();
     else if (id == "settings") open_settings("general");
     else if (id == "menu") open_three_dots_menu();
     else if (id == "split") toggle_split_screen();
@@ -6534,6 +6609,17 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->load_uri_in_tab(app->current_tab_, "horeyeus://bookmarks/");
         }
         app->show_status_toast("DELETED BOOKMARK: " + url);
+    } else if (trusted && msg.rfind("reading_", 0) == 0 && source_uri.rfind("horeyeus://reading", 0) == 0) {
+        // Reading-list buttons: only the internal page, through the privileged bridge, may change the list.
+        const size_t colon = msg.find(':');
+        const std::string verb = colon == std::string::npos ? msg : msg.substr(0, colon);
+        const std::string url = colon == std::string::npos ? std::string() : msg.substr(colon + 1);
+        bool changed = false;
+        if (url.size() > ReadingList::kMaxUrl) return;
+        if (verb == "reading_toggle") changed = app->reading_.toggle_read(url);
+        else if (verb == "reading_remove") changed = app->reading_.remove(url);
+        else if (verb == "reading_open") app->reading_.set_read(url, true);  // the link itself navigates; no reload
+        if (changed && sender->uri.rfind("horeyeus://reading", 0) == 0) app->load_uri_in_tab(sender, "horeyeus://reading/");
     } else if (msg.rfind("resources:", 0) == 0) {
         const std::vector<std::string> hosts = port::parse_resource_hosts(msg);
         if (!hosts.empty()) {
@@ -6903,6 +6989,10 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "bookmarks") {
         send_html(build_bookmarks_page_html(app->bookmarks_, app->config_));
+        return;
+    }
+    if (host == "reading") {
+        send_html(build_reading_page_html(app->reading_, app->config_));
         return;
     }
     if (host == "downloads") {

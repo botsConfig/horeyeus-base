@@ -3,6 +3,7 @@
 // Linux (GTK/WebKitGTK) has the full class here; macOS and Windows get a small class with a hidden Impl.
 
 #include "bookmarks.hpp"
+#include "reading_list.hpp"
 #include "config.hpp"
 #include "extensions_manager.hpp"
 #include "history_suggest.hpp"
@@ -120,6 +121,8 @@ public:
     void duplicate_current_tab();
     void toggle_reader_mode();
     void print_current_page();
+    // Page screenshot as a PNG in the downloads folder (and on the clipboard); `full` = whole page, not the visible part.
+    void take_screenshot(bool full);
     void fill_password(const std::string& entry_id);
     void open_password_menu();
     void toggle_password_manager();
@@ -178,6 +181,9 @@ public:
     void toggle_bookmark_current_page();
     void update_bookmark_button();
     void export_bookmarks();
+    // Reading list (read later): saves the current page; never from Tor or isolated tabs.
+    void save_current_to_reading_list();
+    void open_reading_list();
 
     // Privacy & Theme Sidebar
     void toggle_privacy_panel();
@@ -315,6 +321,7 @@ private:
 
     PrivacyManager& privacy_;
     BookmarkManager& bookmarks_;
+    ReadingList reading_;  // stored next to the bookmarks file
     UserConfig& config_;
     ExtensionsManager extensions_;
     TorManager tor_;

@@ -430,6 +430,7 @@ void gtk_widget_set_margin_top(GtkWidget* widget, gint margin);
 void gtk_widget_set_margin_bottom(GtkWidget* widget, gint margin);
 GtkClipboard* gtk_clipboard_get(GdkAtom selection);
 void gtk_clipboard_set_text(GtkClipboard* clipboard, const gchar* text, gint len);
+void gtk_clipboard_set_image(GtkClipboard* clipboard, GdkPixbuf* pixbuf);
 
 // ==================== SOUP 3 ====================
 struct SoupCookie;
