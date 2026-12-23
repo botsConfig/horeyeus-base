@@ -41,27 +41,49 @@ inline bool reopenable_url(const std::string& u) {
 inline std::string open_tabs_path(const std::string& data_root) {
     return (std::filesystem::path(data_root) / "open-tabs.txt").string();
 }
-// Saves the addresses (callers leave out Tor and isolated tabs). Off, or nothing to keep: the file goes away.
-inline void save_open_tabs(const UserConfig& cfg, const std::vector<std::string>& urls, const std::string& data_root) {
+// One tab of the saved session. A pinned tab is written as "pin <address>"; a line with just an address (every file
+// written before pinned tabs existed) is an ordinary tab, so old files still load and old builds skip pinned lines.
+struct SavedTab {
+    std::string url;
+    bool pinned = false;
+};
+// Saves the tabs (callers leave out Tor and isolated tabs). Off, or nothing to keep: the file goes away.
+inline void save_open_session(const UserConfig& cfg, const std::vector<SavedTab>& tabs, const std::string& data_root) {
     std::error_code ec;
     const std::string path = open_tabs_path(data_root);
-    std::vector<std::string> keep;
+    std::vector<SavedTab> keep;
     if (cfg.restore_tabs && !cfg.tor_whole_browser)
-        for (const auto& u : urls) if (reopenable_url(u) && keep.size() < 100) keep.push_back(u);
+        for (const auto& t : tabs) if (reopenable_url(t.url) && keep.size() < 100) keep.push_back(t);
     if (keep.empty()) { std::filesystem::remove(path, ec); return; }
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    for (const auto& u : keep) out << u << "\n";
+    for (const auto& t : keep) out << (t.pinned ? "pin " : "") << t.url << "\n";
 }
-// Addresses to open at startup ("" list = start normally). Read once: the file is kept until the next save.
-inline std::vector<std::string> load_open_tabs(const UserConfig& cfg, const std::string& data_root) {
-    std::vector<std::string> out;
-    if (!cfg.restore_tabs || cfg.tor_whole_browser) return out;
+inline void save_open_tabs(const UserConfig& cfg, const std::vector<std::string>& urls, const std::string& data_root) {
+    std::vector<SavedTab> tabs;
+    for (const auto& u : urls) tabs.push_back({u, false});
+    save_open_session(cfg, tabs, data_root);
+}
+// Tabs to open at startup (empty = start normally), pinned ones first so they form the group at the strip's start.
+// Read once: the file is kept until the next save.
+inline std::vector<SavedTab> load_open_session(const UserConfig& cfg, const std::string& data_root) {
+    std::vector<SavedTab> pinned, plain;
+    if (!cfg.restore_tabs || cfg.tor_whole_browser) return pinned;
     std::ifstream in(open_tabs_path(data_root), std::ios::binary);
     std::string line;
-    while (std::getline(in, line) && out.size() < 100) {
+    while (std::getline(in, line) && pinned.size() + plain.size() < 100) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (reopenable_url(line)) out.push_back(line);
+        const bool pin = line.rfind("pin ", 0) == 0;
+        if (pin) line.erase(0, 4);
+        if (!reopenable_url(line)) continue;
+        (pin ? pinned : plain).push_back({line, pin});
     }
+    pinned.insert(pinned.end(), plain.begin(), plain.end());
+    return pinned;
+}
+// Addresses to open at startup ("" list = start normally).
+inline std::vector<std::string> load_open_tabs(const UserConfig& cfg, const std::string& data_root) {
+    std::vector<std::string> out;
+    for (const auto& t : load_open_session(cfg, data_root)) out.push_back(t.url);
     return out;
 }
 

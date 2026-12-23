@@ -284,6 +284,12 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "px; padding: 0px; min-width: " << px(24) << "px; min-height: " << px(34) << "px; }\n"
         << ".tab-item.tab-active .tab-mute { color: " << fg << "; }\n"
         << ".tab-mute:hover { background-color: " << tc.line << "; color: " << fg << "; }\n"
+        // Pinned tab: icon only in a horizontal strip (fit_tabs_to_window gives it a fixed width), so the title padding goes.
+        // In the side strip the title stays and a small pin marker takes the close button's place.
+        << ".tab-item.tab-pinned .tab-btn { padding-left: " << px(2) << "px; padding-right: " << px(2) << "px; min-width: 0px; }\n"
+        << ".tab-item.tab-pinned .tab-dot { margin: 0px 0px 0px " << px(2) << "px; }\n"
+        << ".tab-pin { color: " << accent << "; background-color: transparent; background-image: none; border: none; padding: 0px " << px(4)
+        << "px; min-height: " << px(34) << "px; }\n"
         << "#home-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         // Bookmarks bar: a thin row under the toolbar, same background and bottom border as the toolbar.
         << "#bookmarks-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(2) << "px " << px(8)
@@ -733,6 +739,11 @@ void BrowserApp::fit_tabs_to_window() {
 
     chrome::TabFit fit;
     int speakers = 0, speaker_extra = 0;
+    // Pinned tabs have a fixed small width and are left out of the width share.
+    size_t n_pinned = 0;
+    for (const auto& t : tabs_) if (t->pinned) ++n_pinned;
+    const int pinned_w = px(chrome::kPinnedTabW);
+    const bool active_pinned = current_tab_ && current_tab_->pinned;
     if (!vertical) {
         int avail = gtk_widget_get_allocated_width(tab_scroll_);
         if (place == chrome::Place::Inline) {
@@ -761,13 +772,15 @@ void BrowserApp::fit_tabs_to_window() {
             avail -= std::max(px(36), static_cast<int>(gtk_widget_get_allocated_width(new_tab_btn_))) + 6;
         const chrome::Metrics m = chrome::metrics(config_.beta.get(beta::kDensity), place);
         const int smallest = px(chrome::tab_min_width(config_.tab_min_size, m));
-        fit = chrome::tab_fit(tabs_.size(), avail, 2, smallest, px(m.tab_max), px(120));
+        const int active_min = active_pinned ? 0 : px(120);  // a pinned active tab needs no extra room from the others
+        fit = chrome::tab_fit_pinned(tabs_.size(), n_pinned, avail, 2, pinned_w, smallest, px(m.tab_max), active_min);
         // A speaker button does not fit on a very small tab: such a tab gets extra room, taken evenly from the others.
         for (const auto& t : tabs_)
-            if (t.get() != current_tab_ && t->mute_btn && gtk_widget_get_visible(t->mute_btn)) ++speakers;
+            if (!t->pinned && t.get() != current_tab_ && t->mute_btn && gtk_widget_get_visible(t->mute_btn)) ++speakers;
         if (speakers > 0 && fit.tab < px(72)) {
             speaker_extra = px(22);
-            fit = chrome::tab_fit(tabs_.size(), avail - speakers * speaker_extra, 2, smallest, px(m.tab_max), px(120));
+            fit = chrome::tab_fit_pinned(tabs_.size(), n_pinned, avail - speakers * speaker_extra, 2, pinned_w, smallest, px(m.tab_max),
+                                         active_min);
             if (fit.tab >= px(72)) speaker_extra = 0;
         }
         // In the toolbar the strip asks for exactly the room its tabs need (at most its share), so the address bar
@@ -775,8 +788,9 @@ void BrowserApp::fit_tabs_to_window() {
         auto* sw = reinterpret_cast<GtkScrolledWindow*>(tab_scroll_);
         int need = -1;
         if (place == chrome::Place::Inline) {
-            const int count = static_cast<int>(tabs_.size());
-            need = std::min(strip_w, (strip_w - avail) + fit.active + (count - 1) * (fit.tab + 2) + speakers * speaker_extra);
+            const int count = static_cast<int>(tabs_.size() - n_pinned);
+            const int unpinned_w = count == 0 ? 0 : active_pinned ? count * (fit.tab + 2) : fit.active + (count - 1) * (fit.tab + 2);
+            need = std::min(strip_w, (strip_w - avail) + static_cast<int>(n_pinned) * (pinned_w + 2) + unpinned_w + speakers * speaker_extra);
         }
         if (need != inline_strip_w_) {
             inline_strip_w_ = need;
@@ -791,6 +805,35 @@ void BrowserApp::fit_tabs_to_window() {
     for (const auto& t : tabs_) {
         if (!t->tab_box || !t->tab_row || !t->close_btn) continue;
         const bool active = t.get() == current_tab_;
+        if (t->pinned) {
+            // Pinned: no close button. Horizontal strip: only the website icon (no title, no speaker), fixed width.
+            // Side strip: the title stays and the pin marker shows.
+            gtk_widget_hide(t->close_btn);
+            if (t->pin_icon) gtk_widget_set_visible(t->pin_icon, vertical);
+            if (vertical) {
+                gtk_widget_show(t->tab_label);
+                gtk_widget_set_halign(t->tab_title_box, GTK_ALIGN_FILL);
+                gint cur_w = -1, cur_h = -1;
+                gtk_widget_get_size_request(t->tab_row, &cur_w, &cur_h);
+                if (cur_w != -1) gtk_widget_set_size_request(t->tab_row, -1, -1);
+            } else {
+                gtk_widget_hide(t->tab_label);
+                if (t->mute_btn) gtk_widget_hide(t->mute_btn);
+                gtk_widget_set_halign(t->tab_title_box, GTK_ALIGN_CENTER);
+                GtkStyleContext* ctx = gtk_widget_get_style_context(t->tab_box);
+                const guint state = gtk_style_context_get_state(ctx);
+                GtkBorder margin{0, 0, 0, 0}, border{0, 0, 0, 0}, padding{0, 0, 0, 0};
+                gtk_style_context_get_margin(ctx, state, &margin);
+                gtk_style_context_get_border(ctx, state, &border);
+                gtk_style_context_get_padding(ctx, state, &padding);
+                const int pw = std::max(1, pinned_w - margin.left - margin.right - border.left - border.right - padding.left - padding.right);
+                gint cur_w = -1, cur_h = -1;
+                gtk_widget_get_size_request(t->tab_row, &cur_w, &cur_h);
+                if (cur_w != pw) gtk_widget_set_size_request(t->tab_row, pw, -1);
+            }
+            continue;
+        }
+        if (t->pin_icon) gtk_widget_hide(t->pin_icon);
         if (active || !only_active) gtk_widget_show(t->close_btn);
         else gtk_widget_hide(t->close_btn);
         // Too narrow for a few letters next to the speaker and close button: only the website icon stays, centred.
@@ -1645,6 +1688,73 @@ void BrowserApp::duplicate_current_tab() {
     open_tab(current_tab_->uri, true, current_tab_->isolated, current_tab_->tor_enabled);
 }
 
+// ==================== PINNED TABS ====================
+std::vector<bool> BrowserApp::pinned_flags() const {
+    std::vector<bool> flags;
+    flags.reserve(tabs_.size());
+    for (const auto& t : tabs_) flags.push_back(t->pinned);
+    return flags;
+}
+
+size_t BrowserApp::pin_clamped_slot(BrowserTab* tab, size_t target) const {
+    for (size_t i = 0; i < tabs_.size(); ++i)
+        if (tabs_[i].get() == tab) return chrome::clamp_drop_slot(pinned_flags(), i, target);
+    return target;
+}
+
+// Pinning moves the tab to the end of the pinned group, unpinning to the start of the others. The flag is set first,
+// so the move (which keeps every tab inside its own group) accepts the new slot.
+void BrowserApp::set_tab_pinned(BrowserTab* tab, bool pinned, bool announce) {
+    if (!tab_alive(tab) || tab->pinned == pinned) return;
+    size_t cur = tabs_.size();
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { cur = i; break; }
+    if (cur >= tabs_.size()) return;
+    const size_t slot = chrome::pin_slot(pinned_flags(), cur);
+    tab->pinned = pinned;
+    tab_move_to_index(tab, slot, true);
+    update_tab_label(tab);
+    update_tab_styles();
+    update_tab_audio(tab);  // the speaker button comes back on unpin; this also refits the strip
+    if (announce) show_status_toast(pinned ? "TAB PINNED" : "TAB UNPINNED", 2500);
+}
+
+void BrowserApp::toggle_pin_tab(BrowserTab* tab) {
+    if (tab) set_tab_pinned(tab, !tab->pinned, true);
+}
+
+// Ctrl+W: a pinned tab is never closed by accident. It hands over to the next unpinned tab, or does nothing.
+void BrowserApp::close_current_tab_guarded() {
+    if (!current_tab_) return;
+    if (!current_tab_->pinned) { close_tab(current_tab_); return; }
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].get() != current_tab_) continue;
+        if (const auto next = chrome::next_unpinned(pinned_flags(), i)) select_tab(tabs_[*next].get());
+        else show_status_toast("Pinned tab: unpin it first to close it.", 3000);
+        return;
+    }
+}
+
+void BrowserApp::close_other_tabs(BrowserTab* keep) {
+    if (!tab_alive(keep)) return;
+    size_t cur = tabs_.size();
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == keep) { cur = i; break; }
+    if (cur >= tabs_.size()) return;
+    std::vector<BrowserTab*> doomed;  // collect first: closing changes tabs_
+    for (size_t i : chrome::close_others_slots(pinned_flags(), cur)) doomed.push_back(tabs_[i].get());
+    select_tab(keep);
+    for (BrowserTab* t : doomed) if (tab_alive(t)) close_tab(t);
+}
+
+void BrowserApp::close_tabs_to_the_right(BrowserTab* from) {
+    if (!tab_alive(from)) return;
+    size_t cur = tabs_.size();
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == from) { cur = i; break; }
+    if (cur >= tabs_.size()) return;
+    std::vector<BrowserTab*> doomed;
+    for (size_t i : chrome::close_right_slots(pinned_flags(), cur)) doomed.push_back(tabs_[i].get());
+    for (BrowserTab* t : doomed) if (tab_alive(t)) close_tab(t);
+}
+
 void BrowserApp::toggle_reader_mode() {
     if (!current_tab_ || !current_tab_->web_view) return;
     if (current_tab_->uri.rfind("horeyeus://", 0) == 0) {
@@ -2020,7 +2130,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Split screen", key("split"), "layout-grid", "s"), split_tab_ != nullptr, [this]() { toggle_split_screen(); });
     const bool is_muted = current_tab_ && current_tab_->muted;
     add(menu_entry("Mute tab", key("mute"), "", "s"), is_muted, [this]() { toggle_mute_current_tab(); });
-    add(menu_entry("Close tab", key("close_tab"), "x"), false, [this]() { close_tab(current_tab_); });
+    add(menu_entry("Close tab", key("close_tab"), "x"), false, [this]() { close_current_tab_guarded(); });
 
     cat("Page");
     if (config_.beta.get(beta::kToolbar) == "minimal" || homebar_fit_tier_ > 0) {
@@ -2310,6 +2420,7 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
     const std::string host = PrivacyManager::extract_site_host(tab->uri);
     const std::string domain = host.empty() ? "" : site_modes::base_domain(host);
 
+    item(menu, tab->pinned ? "Unpin tab" : "Pin tab", [](BrowserApp* app, BrowserTab* t) { app->toggle_pin_tab(t); });
     item(menu, "Rename tab...", [](BrowserApp* app, BrowserTab* t) { app->rename_tab(t); });
     if (!tab->custom_title.empty())
         item(menu, "Use the page title again", [](BrowserApp* app, BrowserTab* t) { t->custom_title.clear(); app->update_tab_label(t); });
@@ -2357,8 +2468,19 @@ void BrowserApp::show_tab_menu(BrowserTab* tab, GdkEvent* event) {
         }
     }
     sep(menu);
+    item(menu, "Reload tab", [](BrowserApp* app, BrowserTab* t) {
+        if (t->web_view) { app->go_step_view_ = t->web_view; webkit_web_view_reload(t->web_view); }
+    });
     item(menu, "Duplicate tab", [](BrowserApp* app, BrowserTab* t) { app->select_tab(t); app->duplicate_current_tab(); });
+    item(menu, "Copy link", [](BrowserApp* app, BrowserTab* t) {
+        if (t->uri.empty()) return;
+        app->copy_text_to_clipboard(t->uri);
+        app->show_status_toast("Link copied.", 2000);
+    });
+    sep(menu);
     item(menu, "Close tab", [](BrowserApp* app, BrowserTab* t) { app->close_tab(t); });
+    item(menu, "Close other tabs", [](BrowserApp* app, BrowserTab* t) { app->close_other_tabs(t); });
+    item(menu, "Close tabs to the right", [](BrowserApp* app, BrowserTab* t) { app->close_tabs_to_the_right(t); });
     gtk_widget_show_all(menu);
     gtk_menu_attach_to_widget(reinterpret_cast<GtkMenu*>(menu), tab->tab_btn, nullptr);
     gtk_menu_popup_at_pointer(reinterpret_cast<GtkMenu*>(menu), event);
@@ -2832,11 +2954,16 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     apply_theme_css();
     build_window();
 
-    const std::vector<std::string> reopen = port::load_open_tabs(config_, UserConfig::data_root_dir());
+    const std::vector<port::SavedTab> session = port::load_open_session(config_, UserConfig::data_root_dir());
+    std::vector<std::string> reopen;
+    for (const auto& st : session) reopen.push_back(st.url);
     if (!initial_url.empty()) {
         open_tab(initial_url, true);
     } else if (!reopen.empty()) {  // Settings -> Reopen last tabs
-        for (size_t i = 0; i < reopen.size(); ++i) open_tab(reopen[i], i == 0);
+        for (size_t i = 0; i < reopen.size(); ++i) {
+            BrowserTab* t = open_tab(reopen[i], i == 0);
+            if (t && session[i].pinned) set_tab_pinned(t, true, false);
+        }
     } else if (!privacy_.restored_tabs().empty()) {
         bool first = true;
         for (const auto& u : privacy_.restored_tabs()) {
@@ -3610,8 +3737,15 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
         gtk_container_add(reinterpret_cast<GtkContainer*>(tab->close_btn), cx);
     }
     gtk_widget_set_tooltip_text(tab->close_btn, "Close tab");
+    // Pin marker for a pinned tab in the side strip; shown by fit_tabs_to_window().
+    tab->pin_icon = gtk_icons::make("pin", false, 18);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab->pin_icon), "tab-pin");
+    gtk_style_context_add_class(gtk_widget_get_style_context(tab->pin_icon), "icon-sm");
+    gtk_widget_set_valign(tab->pin_icon, GTK_ALIGN_CENTER);
+    gtk_widget_set_no_show_all(tab->pin_icon, 1);
 
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->tab_btn, 1, 1, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->pin_icon, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->mute_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row), tab->close_btn, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_strip_), tab->tab_box, 0, 0, 0);
@@ -3651,6 +3785,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
             if (tabs_[i].get() == current_tab_) { insert_at = i + 1; break; }
         }
     }
+    insert_at = chrome::new_tab_slot(pinned_flags(), insert_at);  // new tabs open after the pinned group
     if (insert_at < tabs_.size()) {
         tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(insert_at), std::move(tab));
         gtk_box_reorder_child(reinterpret_cast<GtkBox*>(tab_strip_), raw->tab_box, static_cast<gint>(insert_at));
@@ -3671,7 +3806,8 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
             struct Close { BrowserApp* app; BrowserTab* tab; std::shared_ptr<std::atomic<bool>> alive; };
             g_idle_add(+[](gpointer p) -> gboolean {
                 std::unique_ptr<Close> c(static_cast<Close*>(p));
-                if (c->alive && c->alive->load() && c->app->tab_alive(c->tab)) c->app->close_tab(c->tab);
+                // A pinned tab ignores a middle click: it is too easy to hit by accident.
+                if (c->alive && c->alive->load() && c->app->tab_alive(c->tab) && !c->tab->pinned) c->app->close_tab(c->tab);
                 return 0;
             }, new Close{tc->app, tc->tab, app_alive_flag()});
             return 1;
@@ -3731,7 +3867,7 @@ BrowserTab* BrowserApp::open_tab(const std::string& url,
     g_signal_connect_data(raw->close_btn, "clicked",
                           reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
                               auto* td = static_cast<TabCbData*>(d);
-                              td->app->close_tab(td->tab);
+                              if (!td->tab->pinned) td->app->close_tab(td->tab);
                           }),
                           cls, +[](gpointer d, void*) { delete static_cast<TabCbData*>(d); }, 0);
 
@@ -3822,6 +3958,8 @@ void BrowserApp::update_tab_label(BrowserTab* tab) {
     std::string base = !tab->custom_title.empty() ? tab->custom_title : (tab->title.empty() ? "New Tab" : tab->title);
     if (config_.beta.get(beta::kTabStyle) == "bracket") base = ascii_upper(base);
     gtk_label_set_text(reinterpret_cast<GtkLabel*>(tab->tab_label), (prefix + base).c_str());
+    // A pinned tab shows only its icon in a horizontal strip, so the title moves to the tooltip.
+    if (tab->tab_btn) gtk_widget_set_tooltip_text(tab->tab_btn, tab->pinned ? (prefix + base).c_str() : nullptr);
 }
 
 // Speaker button: shown while the tab plays audio, and on a muted tab so it can be unmuted there.
@@ -3979,7 +4117,8 @@ void BrowserApp::tab_drag_reorder() {
     if (!tab_drag_.tab || tab_drag_.starts.size() != tabs_.size()) return;
     for (size_t i = 0; i < tabs_.size(); ++i) {
         if (tabs_[i].get() != tab_drag_.tab) continue;
-        const size_t target = tabdrag::target_index_visual(tab_drag_.starts, tab_drag_.sizes, i, tab_drag_.visual_start);
+        const size_t target = pin_clamped_slot(tab_drag_.tab,
+            tabdrag::target_index_visual(tab_drag_.starts, tab_drag_.sizes, i, tab_drag_.visual_start));
         if (target != i) tab_drag_move_to(target);
         return;
     }
@@ -4050,8 +4189,11 @@ void BrowserApp::tab_drag_follow(double along) {
     size_t di = tabs_.size();
     for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { di = i; break; }
     if (di >= tabs_.size() || tab_drag_.starts.empty()) return;
-    tab_drag_.visual_start = tabdrag::clamp_start(along - tab_drag_.grab, tab_drag_.starts.front(),
-                                                  tab_drag_.starts.back() + tab_drag_.sizes.back(), tab_drag_.sizes[di]);
+    // The tab is drawn only within its own group: pinned tabs at the start, the others behind them.
+    const auto range = chrome::group_range(pinned_flags(), di);
+    const size_t lo = std::min(range.first, tab_drag_.starts.size() - 1), hi = std::min(range.second, tab_drag_.starts.size() - 1);
+    tab_drag_.visual_start = tabdrag::clamp_start(along - tab_drag_.grab, tab_drag_.starts[lo],
+                                                  tab_drag_.starts[hi] + tab_drag_.sizes[hi], tab_drag_.sizes[di]);
 }
 
 // Moves the dragged tab to slot `target` in tabs_ and in the strip. The slots change at once; every tab whose slot
@@ -4060,6 +4202,7 @@ void BrowserApp::tab_drag_follow(double along) {
 void BrowserApp::tab_drag_move_to(size_t target) {
     BrowserTab* tab = tab_drag_.tab;
     if (!tab || target >= tabs_.size()) return;
+    target = pin_clamped_slot(tab, target);
     size_t cur = tabs_.size();
     for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { cur = i; break; }
     if (cur >= tabs_.size() || cur == target) return;
@@ -4474,6 +4617,7 @@ bool BrowserApp::tab_layout(std::vector<int>& starts, std::vector<int>& sizes) c
 // Moves `tab` to slot `target` in tabs_ and in the strip. With `animate`, every tab whose slot changed (the moved
 // one included) starts at its old place and eases into the new one.
 void BrowserApp::tab_move_to_index(BrowserTab* tab, size_t target, bool animate) {
+    target = pin_clamped_slot(tab, target);  // a drop never crosses the border of the pinned group
     size_t cur = tabs_.size();
     for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { cur = i; break; }
     if (cur >= tabs_.size() || target >= tabs_.size() || cur == target) return;
@@ -4547,6 +4691,8 @@ void BrowserApp::update_tab_styles() {
         else gtk_style_context_remove_class(sc, "tab-active");
         if (t.get() == split_tab_) gtk_style_context_add_class(sc, "tab-split");
         else gtk_style_context_remove_class(sc, "tab-split");
+        if (t->pinned) gtk_style_context_add_class(sc, "tab-pinned");
+        else gtk_style_context_remove_class(sc, "tab-pinned");
         if (t->tor_enabled || config_.tor_whole_browser) {
             gtk_style_context_add_class(sc, "tab-tor");
             gtk_style_context_remove_class(sc, "tab-iso");
@@ -5858,7 +6004,7 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true, false);
     else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
     else if (id == "reopen_tab") reopen_closed_tab();
-    else if (id == "close_tab") close_tab(current_tab_);
+    else if (id == "close_tab") close_current_tab_guarded();
     else if (id == "next_tab") cycle_tab(1);
     else if (id == "prev_tab") cycle_tab(-1);
     else if (id == "focus_url") {
@@ -5875,6 +6021,7 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "history") open_history_page();
     else if (id == "bookmarks_bar") toggle_bookmarks_bar();
     else if (id == "mute") toggle_mute_current_tab();
+    else if (id == "pin_tab") toggle_pin_tab(current_tab_);
     else if (id == "print") print_current_page();
     else if (id == "screenshot") take_screenshot(false);
     else if (id == "screenshot_full") take_screenshot(true);
@@ -6052,9 +6199,9 @@ void BrowserApp::open_tab_switcher() {
 void BrowserApp::on_window_destroy(GtkWidget*, gpointer data) {
     auto* app = static_cast<BrowserApp*>(data);
     {
-        std::vector<std::string> urls;  // never Tor or isolated tabs
-        for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) urls.push_back(t->uri);
-        port::save_open_tabs(app->config_, urls, UserConfig::data_root_dir());
+        std::vector<port::SavedTab> saved;  // never Tor or isolated tabs
+        for (const auto& t : app->tabs_) if (!t->isolated && !t->tor_enabled && !t->udp) saved.push_back({t->uri, t->pinned});
+        port::save_open_session(app->config_, saved, UserConfig::data_root_dir());
     }
     if (app_alive_flag()) app_alive_flag()->store(false);
     if(app->toast_source_id_) {g_source_remove(app->toast_source_id_);app->toast_source_id_=0;}

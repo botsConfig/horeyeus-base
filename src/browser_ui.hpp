@@ -53,6 +53,7 @@ struct BrowserTab {
     std::string icon_host;                   // site the shown icon belongs to ("" = globe)
     GtkWidget* tab_row = nullptr;   // dot, title and close button; its width request is the tab width
     GtkWidget* close_btn = nullptr;
+    GtkWidget* pin_icon = nullptr;  // small pin marker; shown on a pinned tab in the side strip, where the title stays
 
     WebKitUserContentManager* content_manager = nullptr;
     std::string pending_tor_url;
@@ -63,6 +64,7 @@ struct BrowserTab {
     bool isolated = false;
     bool tor_enabled = false;
     bool muted = false;
+    bool pinned = false;            // sits in the pinned group at the start of the strip; compact, not closed by accident
     bool reader_mode = false;
     std::string custom_title;       // set from the tab's right-click menu ("" = page title)
     GdkPixbuf* thumb = nullptr;     // last preview for the tab switcher
@@ -119,6 +121,14 @@ public:
     void toggle_save_current_site();
     void toggle_mute_current_tab();
     void toggle_mute_tab(BrowserTab* tab);
+    // Pinned tabs: a group at the start of the strip (see chrome::pin_slot and friends in chrome_layout.hpp).
+    void toggle_pin_tab(BrowserTab* tab);
+    void set_tab_pinned(BrowserTab* tab, bool pinned, bool announce);
+    size_t pin_clamped_slot(BrowserTab* tab, size_t target) const;  // keeps a slot inside the tab's own group
+    void close_current_tab_guarded();                         // Ctrl+W: a pinned tab hands over to the next unpinned one
+    void close_other_tabs(BrowserTab* keep);                  // never pinned tabs
+    void close_tabs_to_the_right(BrowserTab* from);           // never pinned tabs
+    std::vector<bool> pinned_flags() const;                   // by slot
     void duplicate_current_tab();
     void toggle_reader_mode();
     void print_current_page();
