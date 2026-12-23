@@ -74,7 +74,24 @@ static int run_passkey_tests();
     } while (0)
 
 // ==================== TEST MAIN ====================
+// Code under test saves to the default profile path, so point that at a throwaway folder: a test run must never
+// touch the settings of the person who runs it.
+static fs::path use_throwaway_profile() {
+    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus-test-profile";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+#if defined(_WIN32)
+    _putenv_s("LOCALAPPDATA", dir.string().c_str());
+#elif defined(__APPLE__)
+    setenv("HOME", dir.string().c_str(), 1);
+#else
+    setenv("XDG_DATA_HOME", dir.string().c_str(), 1);
+#endif
+    return dir;
+}
+
 int main(int argc, char** argv) {
+    const fs::path test_profile = use_throwaway_profile();
     if (argc == 3 && std::string(argv[1]) == "--emit-html") {
         fs::path output = argv[2];
         fs::create_directories(output);
@@ -108,6 +125,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     std::error_code ec;
+
+    CHECK(horeyeus::UserConfig().config_path().rfind(test_profile.string(), 0) == 0, "tests never write to the real profile");
 
     // ==================== CONFIG, URL ENCODING AND SEARCH ROUTING ====================
     // 1. Config persistence, URL encoding & search engine routing
