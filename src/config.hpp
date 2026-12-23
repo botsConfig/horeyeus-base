@@ -197,6 +197,12 @@ struct UserConfig {
     // Tabs on Linux: they shrink with the window
     std::string tab_min_size = "tiny";       // tiny | small | readable: how far tabs shrink before the strip scrolls
     std::string tab_close_button = "hover";  // hover | always | active: which tabs show the close button
+    std::string tab_drag_mode = "animated";  // animated | instant | off: dragging a tab along the strip rearranges the tabs
+    bool set_tab_drag_mode(const std::string& v) {
+        if (v != "animated" && v != "instant" && v != "off") return false;
+        tab_drag_mode = v;
+        return true;
+    }
     bool set_tab_min_size(const std::string& v) {
         if (v != "tiny" && v != "small" && v != "readable") return false;
         tab_min_size = v;
@@ -788,6 +794,8 @@ struct UserConfig {
                 set_tab_min_size(v);
             } else if (k == "tab_close_button") {
                 set_tab_close_button(v);
+            } else if (k == "tab_drag_mode") {
+                set_tab_drag_mode(v);
             } else if (k == "auto_update_enabled") {
                 auto_update_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "update_manifest_url" && !v.empty()) {
@@ -859,6 +867,7 @@ struct UserConfig {
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
             << "tab_min_size=" << tab_min_size << "\n"
             << "tab_close_button=" << tab_close_button << "\n"
+            << "tab_drag_mode=" << tab_drag_mode << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
@@ -936,6 +945,7 @@ struct UserConfig {
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
             << "tab_min_size=" << tab_min_size << "\n"
             << "tab_close_button=" << tab_close_button << "\n"
+            << "tab_drag_mode=" << tab_drag_mode << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
