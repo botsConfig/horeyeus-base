@@ -737,7 +737,7 @@ const ICON={
  page:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
  bookmark:'<path d="M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.3l1.1-6.2L3 9.7l6.2-.9z"/>',
  rec:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>'};
-function shown(e){return (e.t==='page'||e.t==='bookmark')&&/^https?:\/\//i.test(e.l)?e.l.replace(/^https?:\/\/(www\.)?/i,'').replace(/\/$/,''):e.l;}
+function shown(e){const web=/^https?:\/\//i.test(e.v||'');if(e.t==='page'&&web)return e.v;if(e.t==='bookmark'&&web&&e.l!==e.v)return e.l+'  \u2014  '+e.v;return e.l;}
 let rows=[],active=-1;
 function close(){box.classList.remove('open');input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;}
 function mark(){box.querySelectorAll('.hy-sg').forEach((li,i)=>{const on=i===active;li.classList.toggle('active',on);li.setAttribute('aria-selected',String(on));if(on){input.setAttribute('aria-activedescendant',li.id);li.scrollIntoView({block:'nearest'});}});if(active<0)input.removeAttribute('aria-activedescendant');}

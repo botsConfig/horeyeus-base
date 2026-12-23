@@ -5833,12 +5833,11 @@ void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows, bool anim
     for (size_t i = 0; i < rows.size(); ++i) {
         const Suggestion& s = rows[i];
         url_suggest_values_.push_back(s.value);
-        // Visited pages and untitled bookmarks show the address without scheme, "www." and a trailing slash.
+        // Visited pages show their full link; a titled bookmark shows its title followed by the full link.
         std::string text = s.label;
-        if ((s.kind == SuggestKind::Page || s.kind == SuggestKind::Bookmark) && is_history_web_url(text)) {
-            text = suggest_url_key(text);
-            if (!text.empty() && text.back() == '/') text.pop_back();
-        }
+        if (s.kind == SuggestKind::Page && is_history_web_url(s.value)) text = s.value;
+        else if (s.kind == SuggestKind::Bookmark && is_history_web_url(s.value) && s.label != s.value)
+            text = s.label + "  \xE2\x80\x94  " + s.value;
         const char* icon = s.kind == SuggestKind::Past ? "clock" : s.kind == SuggestKind::Page ? "globe"
                            : s.kind == SuggestKind::Bookmark ? "star" : "search";
         const char* kind = s.kind == SuggestKind::Past ? "Past search" : s.kind == SuggestKind::Page ? "Page"
