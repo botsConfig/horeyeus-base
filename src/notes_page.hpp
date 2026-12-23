@@ -2,6 +2,7 @@
 // Built-in Notes board page (horeyeus://notes/): on-disk store helpers and the HTML/JS page builder.
 
 #include "config.hpp"
+#include "page_art.hpp"
 #include "page_style.hpp"
 #include "platform.hpp"
 
@@ -248,6 +249,7 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
 #stage-empty{position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;text-align:center;pointer-events:none;color:var(--muted)}
 #stage-empty>div{padding:16px 24px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
 #stage-empty strong{display:block;font-size:16px;font-weight:600;color:var(--fg)}
+#stage-empty .art{width:144px;height:auto;margin:0 auto 8px;display:block}
 #toast{position:absolute;bottom:64px;left:50%;transform:translateX(-50%);z-index:60;padding:10px 16px;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:var(--float);font-weight:500;opacity:0;pointer-events:none;transition:opacity .18s ease-out}
 #toast.show{opacity:1}
 #marquee{position:absolute;display:none;z-index:25;pointer-events:none;border:1px solid var(--accent);border-radius:4px;background:color-mix(in srgb,var(--accent) 12%,transparent)}
@@ -399,7 +401,7 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
         <button id="btn-origin" class="btn icon" type="button" title="Back to the centre (0)" aria-label="Back to the centre"><svg class="ic"><use href="#i-center"/></svg></button>
       </div>
     </div>
-    <div id="stage-empty" hidden><div><strong>This board is empty</strong>Double-click anywhere to add a note, or pick a tool above.</div></div>
+    <div id="stage-empty" hidden><div>)N8" << art::img("mascot/inspired", p.is_light, 144, 117) << R"N8(<strong>This board is empty</strong>Double-click anywhere to add a note, or pick a tool above.</div></div>
     <div id="hud-bottom">Double-click to add a note. Drag to move around. Scroll to zoom.<span id="cursor-xy" hidden></span></div>
     <div id="minimap-wrap"><canvas id="minimap" width="170" height="112" aria-label="Overview map"></canvas></div>
     <div id="toast" role="status" aria-live="polite"></div>

@@ -486,6 +486,32 @@ int main(int argc, char** argv) {
                 run("cfg_home_bg_image:");
                 CHECK(!c.home_background_image, "The background picture can be removed");
             }
+            // Start page artwork: a scene name from the list, drawn for the light or dark theme.
+            run("cfg_home_art:orbit");
+            CHECK(c.home_art == "orbit", "A start page scene is stored");
+            run("cfg_home_art:../x");
+            CHECK(c.home_art == "orbit", "A scene name outside the list is not stored");
+            {
+                horeyeus::UserConfig dark = c, light = c;
+                dark.set_theme_by_name("obsidian");
+                light.set_theme_by_name("light");
+                const std::string dark_css = horeyeus::home_background_css(dark);
+                const std::string light_css = horeyeus::home_background_css(light);
+                CHECK(dark_css.find("data:image/svg+xml") != std::string::npos && light_css.find("data:image/svg+xml") != std::string::npos &&
+                          dark_css != light_css,
+                      "The start page scene is drawn for the current light or dark theme");
+            }
+            run("cfg_home_art:sunrise");
+            run("cfg_home_bg_image:data:image/png;base64,iVBORw0KGgo=");
+            CHECK(c.home_art.empty(), "Saving a start page picture clears the scene artwork");
+            run("cfg_home_bg_image:");
+            run("cfg_home_art:sunrise");
+            run("cfg_home_art:");
+            CHECK(c.home_art.empty(), "An empty start page artwork value clears the scene");
+            for (const char* name : {"mascot/welcome", "mascot/listening", "badge/sun", "badge/star", "drift/chat", "drift/welcome", "deco/sparkle",
+                                     "empty/messages", "error/disconnected", "privacy/identity", "welcome/protect"})
+                CHECK(!horeyeus::art::img(name, false, 64, 64).empty(), std::string("Artwork resolves: ") + name);
+            CHECK(!horeyeus::art::icon("archive").empty() && !horeyeus::art::icon("storage").empty(), "Inline icons resolve");
             run("cfg_page_font:serif"); run("cfg_text_size:125"); run("cfg_motion:0");
             const std::string css = horeyeus::page_text_css(c);
             CHECK(css.find("Georgia") != std::string::npos && css.find("zoom:125%") != std::string::npos && css.find("animation:none") != std::string::npos,
@@ -562,6 +588,12 @@ int main(int argc, char** argv) {
                   "Load error page picks the not-found artwork and escapes the URL");
             const std::string le_js = horeyeus::build_load_error_page_html(uc, "javascript:alert(1)", "Error resolving host");
             CHECK(le_js.find("Try again") == std::string::npos, "Load error page has no retry link for javascript: URLs");
+            const std::string le_missing = horeyeus::build_load_error_page_html(uc, "https://a.example/missing", "no such prowseir page");
+            CHECK(le_missing.find("There is no such page") != std::string::npos && le_missing.find("Try again") == std::string::npos,
+                  "Missing Prowseir page shows its heading and no retry link");
+            const std::string le_refused = horeyeus::build_load_error_page_html(uc, "https://a.example/", "Connection refused");
+            CHECK(le_refused.find("The site refused the connection") != std::string::npos,
+                  "Connection refused reason gives the refused-connection heading");
             const std::string tb = horeyeus::build_tor_blocked_page_html(uc);
             CHECK(tb.find("post('tor_retry')") != std::string::npos && tb.find("post('tor_direct')") != std::string::npos &&
                       tb.find("@internal:tok123:") != std::string::npos && tb.find("--accent") != std::string::npos,
@@ -1550,7 +1582,7 @@ int main(int argc, char** argv) {
             fs::remove_all(dir, ec);
             rl.init(dir.string());
             const std::string empty = horeyeus::build_reading_page_html(rl, cfg, 5000);
-            CHECK(empty.find("Nothing saved yet. Press Ctrl+Shift+D on any page to read it later.") != std::string::npos, "reading page: empty state text");
+            CHECK(empty.find("<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press Ctrl+Shift+D on any page to read it later.</p>") != std::string::npos, "reading page: empty state text");
             rl.add("https://example.com/a?x=1&y=2", "<script>alert(1)</script> \"quoted\"", 1000);
             rl.add("https://example.org/b", "Newer unread", 2000);
             rl.add("https://example.net/c", "Old read", 500);

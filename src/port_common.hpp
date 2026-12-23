@@ -158,9 +158,23 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
             std::ofstream out(UserConfig::home_background_path(), std::ios::binary | std::ios::trunc);
             out << v;
             cfg.home_background_image = static_cast<bool>(out);
+            if (cfg.home_background_image) cfg.home_art.clear();  // a saved picture replaces the scene artwork
             r.toast = cfg.home_background_image ? "Start page picture saved" : "Could not save the picture";
         } else {
             r.toast = "Not saved: the picture is too large or not a PNG, JPEG, WebP or GIF";
+            return r;
+        }
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_art:")) {
+        const std::string v = msg.substr(13);
+        if (v.empty()) {
+            cfg.home_art.clear();
+            r.toast = "Start page artwork removed";
+        } else if (UserConfig::valid_home_art(v)) {
+            cfg.home_art = v;
+            r.toast = "Start page artwork set";
+        } else {
             return r;
         }
         cfg.save();

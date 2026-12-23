@@ -8156,7 +8156,7 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         send_html(build_settings_page_html(app->config_, app->extensions_, tab, &app->privacy_, app->account_, true));
         return;
     }
-    send_html("<h1>Unknown horeyeus:// page</h1>");
+    send_html(build_load_error_page_html(app->config_, uri, "not known: there is no such Prowseir page"));
 }
 
 } // namespace horeyeus

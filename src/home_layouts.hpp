@@ -17,6 +17,7 @@ inline std::string home_layout_css(const std::string& layout) {
 .hl .home-ext .row{flex-wrap:wrap}
 .hl .tiles{margin:0;max-width:none}
 .hl .searchpill{max-width:none;margin-left:0;margin-right:0}
+.hl .hero-art{margin:0 0 8px;grid-column:1/-1}.layout-board .hero-art{display:none}.layout-desk .hero-art{width:104px}
 )CSS";
     static const char* kDesk = R"CSS(
 .layout-desk{--home-w:1264px}
