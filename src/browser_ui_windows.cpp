@@ -24,7 +24,9 @@
 #include "builtin_pages.hpp"
 #include "extensions_manager.hpp"
 #include "js_payloads.hpp"
+#include "community_pages.hpp"
 #include "page_messages.hpp"
+#include "port_common.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
@@ -116,6 +118,16 @@ constexpr int kIdMenuLanguage = 2027;
 constexpr int kIdMenuBeta = 2028;        // Developer beta layouts
 constexpr int kIdMenuSiteModes = 2029;
 constexpr int kIdMenuExtSettings = 2030; // Extensions (.pext)
+constexpr int kIdMenuIsoTab = 2031;
+constexpr int kIdMenuTorTab = 2032;
+constexpr int kIdMenuSwitcher = 2033;
+constexpr int kIdMenuSplit = 2034;
+constexpr int kIdMenuMute = 2035;
+constexpr int kIdMenuReader = 2036;
+constexpr int kIdMenuFind = 2037;
+constexpr int kIdMenuMarket = 2038;
+constexpr int kIdMenuForum = 2039;
+constexpr int kIdMenuUpdates = 2040;
 constexpr int kIdMenuChooseReskins = 2099;
 constexpr int kIdExtToggleBase = 2300;   // + row in Impl::ext_menu_ids (Extensions popup)
 constexpr int kIdExtToggleMax = 2399;
@@ -124,9 +136,12 @@ constexpr int kIdMenuReskinBase = 2100;  // + index into beta::presets()
 constexpr UINT kMsgToast = WM_APP + 11;
 constexpr UINT_PTR kEngineTimer = 1;
 constexpr UINT kEngineTimeoutMs = 20000;
+constexpr UINT kMsgAction = WM_APP + 16;    // WPARAM: index into keybinds::actions() (runs outside the page's own handler)
+constexpr UINT kMsgApiReply = WM_APP + 17;  // LPARAM: ApiReply* (heap, owned by the receiver)
 constexpr UINT kMsgVoteDone = WM_APP + 12;  // LPARAM: VoteDone* (heap, owned by the receiver)
 
 // ==================== TAB AND CHROME TYPES ====================
+struct ApiReply { int tab_id; std::string request_id; std::string json; };  // market / forum answer for a page
 struct VoteDone { bool ok = false; std::string err; std::string previous; };
 
 // One WebView2 per tab. Event handlers capture the WinTab* plus its `alive` flag; the flag is
@@ -148,6 +163,21 @@ struct WinTab {
     std::shared_ptr<GoUdpProcess> udp;
     uint64_t udp_serial = 0;     // matches helper lines to the session that sent them
     bool udp_failed = false;
+    bool isolated = false;       // private WebView2 profile of its own, gone when the tab closes
+    std::wstring profile;        // name of that profile; a pop-up shares its opener's
+    bool tor = false;            // Tor tab: websites stay blocked (no verified per-view routing on this port)
+    bool reader = false;
+    bool string_nav = false;     // the browser itself is loading a built-in page into the view
+    bool native_step = false;    // the engine is running a back / forward step between two websites
+    port::TabTrail trail;        // back / forward list including the built-in pages
+    ComPtr<ICoreWebView2NewWindowRequestedEventArgs> opener_args;  // pop-up: the page that asked for it is waiting
+    ComPtr<ICoreWebView2Deferral> opener_deferral;
+    void finish_opener(ICoreWebView2* view) {
+        if (view && opener_args) opener_args->put_NewWindow(view);
+        if (opener_deferral) opener_deferral->Complete();
+        opener_args.Reset();
+        opener_deferral.Reset();
+    }
 };
 
 struct Chrome {
@@ -263,7 +293,6 @@ HFONT make_ui_font(int height, int weight) {
 constexpr UINT kMsgLocalChatd = WM_APP + 15; // LPARAM: GoUdpLineMsg* from the local chatd (tab_id unused)
 constexpr UINT kMsgGoUdp = WM_APP + 14;     // LPARAM: GoUdpLineMsg* (heap, owned by the receiver)
 struct GoUdpLineMsg { int tab_id; uint64_t serial; std::string line; bool eof; };
-constexpr UINT kMsgCloseTab = WM_APP + 13;  // WPARAM: WinTab::id (deferred close from inside a tab's own handler)
 
 
 std::wstring to_wide(const std::string& s) {
@@ -405,6 +434,23 @@ struct BrowserApp::Impl {
     DWORD saved_style = 0;
     WINDOWPLACEMENT saved_placement{sizeof(WINDOWPLACEMENT)};
 
+    keybinds::Keymap keymap;
+    site_modes::Rules site_rules;
+    std::string kb_recording;     // action whose new shortcut is being recorded
+    std::string tap_pending;      // single modifier pressed on its own ("shift_r"), runs on release
+    bool native_find = false;     // let the next Ctrl+F through to WebView2's own find bar
+    uint64_t next_download_id = 1;
+    std::vector<std::pair<uint64_t, ComPtr<ICoreWebView2DownloadOperation>>> active_downloads;
+    WinTab* split = nullptr;      // tab shown in the right half
+    int last_web_tab = 0;         // id of the last website tab: target of the start page's extension buttons
+    int next_profile = 1;
+
+    // Runs a script in every open page, never in a goudp:// app.
+    void run_on_pages(const std::string& js) {
+        const std::wstring code = to_wide(js);
+        for (auto& t : tabs) if (t->webview && !t->goudp_view) t->webview->ExecuteScript(code.c_str(), nullptr);
+    }
+
     ICoreWebView2* wv() const { return cur ? cur->webview.Get() : nullptr; }
     // The active tab's view when it shows a page, never a goudp:// app: browser scripts must not reach an app.
     ICoreWebView2* page_wv() const { return (cur && !cur->goudp_view) ? cur->webview.Get() : nullptr; }
@@ -419,6 +465,8 @@ struct BrowserApp::Impl {
         if (ui_i18n::consume_language_seed(config, UserConfig::data_root_dir())) config.save();
         account = load_account_session(UserConfig::data_root_dir());
         extensions.init(config.extensions_dir());
+        keymap.load(UserConfig::data_root_dir());
+        site_rules.load(UserConfig::data_root_dir());
     }
 
     std::string build_user_agent() const {
@@ -705,26 +753,34 @@ struct BrowserApp::Impl {
             h.column = column;
             menu_rows.push_back(h);
         };
-        auto add = [&](const std::wstring& l, bool on, int cmd, const wchar_t* icon = L"", const wchar_t* keys = L"") {
+        auto add = [&](const std::wstring& l, bool on, int cmd, const wchar_t* icon = L"", const std::wstring& shortcut = std::wstring()) {
             MenuItem m;
             m.label = l;
             m.active = on;
             m.cmd = cmd;
             m.icon = icon;
-            m.keys = keys;
+            m.keys = shortcut;
             m.column = column;
             menu_rows.push_back(m);
         };
         // Same groups, order and sentence-case labels as the Linux menu. Left out because this port has no action for
-        // them: New isolated tab, New Tor tab, Tab switcher, Duplicate tab, Split screen, Mute tab, Reader mode, Find in
-        // page, Market, Forum, Passkeys, Passwords, Open PDF, Isolate every new tab (WebView2 has one profile), Privacy
-        // panel, Check for updates. The two columns replace Linux's scrolling list so the popup fits a laptop screen.
+        // them: Duplicate tab, Passkeys, Passwords, Open PDF, Isolate every new tab, Privacy panel. The two columns
+        // replace Linux's scrolling list so the popup fits a laptop screen. Shortcuts show the user's current keys.
+        auto keys = [&](const char* action) -> std::wstring {
+            const auto list = keymap.combos(action);
+            return list.empty() ? std::wstring() : to_wide(keybinds::display(list.front()));
+        };
         group(L"New", 0);
-        add(L"New tab", false, kIdMenuNewTab, L"\xE710", L"Ctrl+T");
-        add(L"Reopen closed tab", false, kIdMenuReopenTab, L"\xE72C", L"Ctrl+Shift+T");
+        add(L"New tab", false, kIdMenuNewTab, L"\xE710", keys("new_tab"));
+        add(L"New isolated tab", false, kIdMenuIsoTab, L"\xE72E", keys("new_iso_tab"));
+        add(L"New Tor tab", false, kIdMenuTorTab, L"\xE774", keys("new_tor_tab"));
+        add(L"Reopen closed tab", false, kIdMenuReopenTab, L"\xE72C", keys("reopen_tab"));
 
         group(L"Tabs", 0);
-        add(L"Close tab", false, kIdMenuCloseTab, L"\xE711", L"Ctrl+W");
+        add(L"Tab switcher", false, kIdMenuSwitcher, L"\xE7C4", keys("tab_switcher"));
+        add(L"Split screen", split != nullptr, kIdMenuSplit, L"\xE745", keys("split"));
+        add(L"Mute tab", is_muted(cur), kIdMenuMute, L"\xE74F", keys("mute"));
+        add(L"Close tab", false, kIdMenuCloseTab, L"\xE711", keys("close_tab"));
 
         group(L"Page", 0);
         // Buttons a narrow window hides from the bar stay one click away here.
@@ -733,10 +789,12 @@ struct BrowserApp::Impl {
             else if (id == kIdHome) add(L"Home", false, kIdHome, L"\xE80F");
         }
         const std::string host = PrivacyManager::extract_site_host(cur_url());
-        add(L"Bookmark this page", bookmarks.is_bookmarked(cur_url()), kIdBookmark, L"\xE734", L"Ctrl+D");
+        add(L"Bookmark this page", bookmarks.is_bookmarked(cur_url()), kIdBookmark, L"\xE734", keys("bookmark"));
         const bool saved = !host.empty() && privacy.is_site_saved(host);
         add(host.empty() ? std::wstring(L"Save site data (open a site first)") : L"Always save data for " + to_wide(host),
             saved, kIdMenuSaveSite, L"\xE72E");
+        add(L"Reader mode", cur && cur->reader, kIdMenuReader, L"\xE736");
+        add(L"Find in page", false, kIdMenuFind, L"\xE721", keys("find"));
         add(L"Zoom in", false, kIdMenuZoomIn, L"\xE8A3");
         add(L"Zoom out", false, kIdMenuZoomOut);
         add(L"Reset zoom", false, kIdMenuZoomReset);
@@ -749,6 +807,8 @@ struct BrowserApp::Impl {
         add(L"Downloads", false, kIdMenuDl, L"\xE896");
         add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
         add(L"Extensions", false, kIdMenuExts, L"\xE80A");
+        add(L"Market", false, kIdMenuMarket, L"\xE719");
+        add(L"Forum", false, kIdMenuForum, L"\xE8F2");
         add(account.is_signed_in() ? L"Account (@" + to_wide(account.username) + L")" : std::wstring(L"Account (sign in)"), false, kIdMenuAccount);
 
         group(L"Privacy", 1);
@@ -784,7 +844,8 @@ struct BrowserApp::Impl {
         add(L"Keyboard shortcuts", false, kIdMenuShortcuts);
         add(L"Documentation", false, kIdMenuDocs, L"\xE897");
         add(L"Contact and support", false, kIdMenuContact);
-        add(L"Developer tools", false, kIdMenuDevtools, L"\xE756", L"F12");
+        add(L"Check for updates", false, kIdMenuUpdates, L"\xE895");
+        add(L"Developer tools", false, kIdMenuDevtools, L"\xE756", keys("devtools"));
         add(L"About Prowseir " + to_wide(updater::kHorEyeUsVersion), false, kIdMenuAbout);
     }
 
@@ -954,6 +1015,20 @@ struct BrowserApp::Impl {
         layout();
     }
 
+    // Page area: the active tab fills it, or shares it with the split tab (not in full screen).
+    void place_pages(const RECT& area) {
+        const bool two = split && split != cur && !is_fullscreen;
+        const LONG mid = (area.left + area.right) / 2;
+        for (auto& t : tabs) {
+            if (!t->controller) continue;
+            RECT r = area;
+            if (two && t.get() == split) r.left = mid + px(2);
+            else if (two) r.right = mid - px(2);
+            t->controller->put_IsVisible((t.get() == cur || (two && t.get() == split)) ? TRUE : FALSE);
+            t->controller->put_Bounds(r);
+        }
+    }
+
     void layout() {
         if (!hwnd) return;
         RECT rc{};
@@ -969,7 +1044,7 @@ struct BrowserApp::Impl {
         ShowWindow(GetDlgItem(hwnd, kIdRunCmd), show_cmd);
         if (is_fullscreen) {
             RECT wrc{0, 0, w, h};
-            for (auto& t : tabs) if (t->controller) t->controller->put_Bounds(wrc);
+            place_pages(wrc);
             return;
         }
         {
@@ -1004,7 +1079,7 @@ struct BrowserApp::Impl {
 
         int web_h = std::max(100, h - top_h - bot_h);
         RECT wrc{0, top_h, w, top_h + web_h};
-        for (auto& t : tabs) if (t->controller) t->controller->put_Bounds(wrc);
+        place_pages(wrc);
         if (engine_lbl) MoveWindow(engine_lbl, px(24), top_h + px(24), std::max(100, w - 2 * px(24)), std::max(40, web_h - 2 * px(24)), TRUE);
         MoveWindow(toast_lbl, 6, h - bot_h + 2, w - 12, 18, TRUE);
         MoveWindow(cmd_edit, 4, h - 28, w - 66, 24, TRUE);
@@ -1045,13 +1120,15 @@ struct BrowserApp::Impl {
         std::string u = raw=="horeyeus://tor-blocked/"?raw:normalize_url(raw, config);
         t->pending_internal_doc = u.rfind("horeyeus://",0)==0;
         t->internal_doc = t->internal_doc && t->pending_internal_doc;
-        if(config.tor_whole_browser && !t->pending_internal_doc) {
+        if((config.tor_whole_browser || t->tor) && !t->pending_internal_doc) {
             t->pending_tor_url=u;
             set_toast("Tor blocked (fail-closed): this WebView2 build has no verified per-view SOCKS routing.");
             if (t->webview) t->webview->Stop();
             u="horeyeus://tor-blocked/";t->pending_internal_doc=true;
         }
         t->url = u;
+        t->reader = false;
+        if (t->pending_internal_doc || is_goudp_url(u)) t->trail.visit(u);  // websites are added once they are really shown
         if (t == cur) { SetWindowTextW(url_edit, to_wide(u).c_str()); update_badges(); }
         invalidate_tabbar();
         if (!t->webview) return;  // controller still being created: setup_tab navigates to t->url
@@ -1081,6 +1158,8 @@ struct BrowserApp::Impl {
             }
             if(u=="horeyeus://tor-blocked/") html=build_tor_blocked_page_html(config);
             else if (u.find("horeyeus://bookmarks") == 0) html = build_bookmarks_page_html(bookmarks, config);
+            else if (u.find("horeyeus://market") == 0) html = build_market_page_html(config);
+            else if (u.find("horeyeus://forum") == 0) html = build_forum_page_html(config, account);
             else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config);
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
@@ -1102,10 +1181,11 @@ struct BrowserApp::Impl {
                 html = build_settings_page_html(config, extensions, tab, &privacy, account);
             } else {
                 const EngagementStats eng_stats = engagement_open_home(config);
-                html = build_home_page_html(bookmarks, config, &privacy, account, nullptr, &eng_stats);
+                html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats);
             }
             html = ui_i18n::localize(corners::apply_to_page(html, config.corner_style), config.ui_language, lang_page);
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
+            t->string_nav = true;
             t->webview->NavigateToString(to_wide(html).c_str());
         } else {
             t->webview->Navigate(to_wide(u).c_str());
@@ -1126,15 +1206,31 @@ struct BrowserApp::Impl {
         t->pending_goudp = false;
         std::shared_ptr<bool> ta = t->alive;
         std::shared_ptr<bool> ia = alive;
-        env->CreateCoreWebView2Controller(
-            hwnd,
-            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+        create_controller(t, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                 [this, t, ta, ia](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
                     if (FAILED(chr) || !ctrl) return S_OK;
                     if (!*ia || !*ta) { ctrl->Close(); return S_OK; }
                     setup_tab(t, ctrl);
                     return S_OK;
                 }).Get());
+    }
+
+    // Isolated tabs get a private WebView2 profile of their own. When the runtime cannot do that, the tab must not open
+    // the website in the shared profile as if it were isolated: it shows the start page instead.
+    void create_controller(WinTab* t, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler* done) {
+        if (t->isolated && !t->goudp_view) {
+            ComPtr<ICoreWebView2Environment10> e10;
+            ComPtr<ICoreWebView2ControllerOptions> opt;
+            if (SUCCEEDED(env.As(&e10)) && e10 && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opt)) && opt &&
+                SUCCEEDED(opt->put_ProfileName(t->profile.c_str())) && SUCCEEDED(opt->put_IsInPrivateModeEnabled(TRUE)) &&
+                SUCCEEDED(e10->CreateCoreWebView2ControllerWithOptions(hwnd, opt.Get(), done)))
+                return;
+            t->isolated = false;
+            t->url = "horeyeus://home/";
+            t->finish_opener(nullptr);
+            set_toast("Isolated tabs need a newer WebView2 Runtime. Update Microsoft Edge WebView2 and try again.");
+        }
+        env->CreateCoreWebView2Controller(hwnd, done);
     }
 
     // Ends the tab's helper: EOF lets it store what is queued (now = kill at once).
@@ -1238,15 +1334,19 @@ struct BrowserApp::Impl {
     // Addresses of the open web tabs, for "save browsing data" (none while Tor mode is on, same as Linux).
     std::vector<std::string> open_urls() const {
         std::vector<std::string> urls;
-        for (const auto& t : tabs) if (!config.tor_whole_browser && !t->goudp_view && !t->url.empty()) urls.push_back(t->url);
+        for (const auto& t : tabs) if (!config.tor_whole_browser && !t->goudp_view && !t->isolated && !t->tor && !t->url.empty()) urls.push_back(t->url);
         return urls;
     }
 
-    // Deletes all cookies, or only those of known tracker domains.
+    // Deletes all cookies, or only those of known tracker domains, in every profile an open tab uses.
     void clear_cookies(bool trackers_only) {
+        for (auto& t : tabs) if (t->webview && !t->goudp_view) clear_cookies_of(t->webview.Get(), trackers_only);
+    }
+
+    void clear_cookies_of(ICoreWebView2* view, bool trackers_only) {
         ComPtr<ICoreWebView2_2> w2;
         ComPtr<ICoreWebView2CookieManager> jar;
-        if (!page_wv() || FAILED(page_wv()->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&jar)) || !jar) return;
+        if (FAILED(view->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&jar)) || !jar) return;
         if (!trackers_only) { jar->DeleteAllCookies(); return; }
         jar->GetCookies(L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
             [jar](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
@@ -1272,17 +1372,16 @@ struct BrowserApp::Impl {
         if (cmd == "q" || cmd == "quit") DestroyWindow(hwnd);
         else if (cmd == "s") privacy.save_all_browsing_data(open_urls(), [this](const std::string& st) { set_toast(st); });
         else if (cmd == "rt") {
-            if (page_wv()) page_wv()->ExecuteScript(to_wide(kStripDomTrackersScript).c_str(), nullptr);
+            run_on_pages(kStripDomTrackersScript);
             clear_cookies(true);
             privacy.remove_trackers({}, [this](const std::string& st) { set_toast(st); });
         } else if (cmd == "rc") {
-            if (page_wv()) page_wv()->ExecuteScript(to_wide(kClearDocCookiesScript).c_str(), nullptr);
+            run_on_pages(kClearDocCookiesScript);
             clear_cookies(false);  // the page script above cannot see HttpOnly cookies
             privacy.remove_all_cookies({}, [this](const std::string& st) { set_toast(st); });
         } else if (cmd == "isolate" || cmd == "iso") {
             config.isolate_tabs = !config.isolate_tabs;
-            config.isolate_tabs=false;
-            set_toast("ISO unavailable: this WebView2 build uses one profile; isolation has not been enabled.");
+            set_toast(config.isolate_tabs ? "TAB ISOLATION ON (new tabs get a private profile of their own)" : "TAB ISOLATION OFF");
         } else if (cmd == "tor") {
             config.tor_whole_browser = !config.tor_whole_browser;
             if(config.tor_whole_browser)navigate(cur_url());
@@ -1333,8 +1432,13 @@ struct BrowserApp::Impl {
         }
         else if (cmd == "devtools") {if(wv())wv()->OpenDevToolsWindow();}
         else if (cmd == "cleantrack") {config.strip_tracking_params=!config.strip_tracking_params;config.save();}
-        else if (cmd.rfind("tortab",0)==0) {config.tor_whole_browser=true;set_toast("Tor blocked (fail-closed): SOCKS routing unavailable");}
-        else if (cmd.rfind("tiso",0)==0) set_toast("ISO unavailable: no independent WebView2 profile");
+        else if (cmd == "tortab" || cmd.rfind("tortab ",0)==0) open_tab(cmd.size()>7?normalize_url(cmd.substr(7),config):"horeyeus://home/",true,true,true);
+        else if (cmd == "tiso" || cmd.rfind("tiso ",0)==0) open_tab(cmd.size()>5?normalize_url(cmd.substr(5),config):"horeyeus://home/",true,true);
+        else if (cmd == "popups") {config.allow_popups=!config.allow_popups;config.save();set_toast(config.allow_popups?"Pop-up windows allowed":"Pop-up windows blocked");}
+        else if (cmd == "split") toggle_split();
+        else if (cmd == "reader") toggle_reader_mode();
+        else if (cmd == "mute") toggle_mute();
+        else if (cmd == "update") check_for_updates();
         else if (!cmd.empty()) navigate(cmd);
     }
 
@@ -1356,7 +1460,7 @@ struct BrowserApp::Impl {
             return;
         }
         const std::string code = config.beta.apply_preset(id);
-        if (!code.empty()) config.import_shared_theme(code, true);
+        if (!code.empty() && config.theme_follows_reskin) config.import_shared_theme(code, true);  // keep colours the user picked
         if (id == "classic" && reskin::theme_is_reskin_theme(config)) config.set_theme_by_name("obsidian");
         config.save();
         sync_theme_to_webview();
@@ -1401,6 +1505,351 @@ struct BrowserApp::Impl {
         if (cur_url().rfind("horeyeus://reskins", 0) == 0 || cur_url().rfind("horeyeus://settings", 0) == 0) navigate(cur_url());
     }
 
+    // ==================== TAB TOOLS: READER, MUTE, SPLIT, BACK / FORWARD ====================
+    static bool is_web(const WinTab* t) { return t && t->webview && !t->goudp_view && !t->internal_doc && parse_web_address(t->url).valid; }
+
+    void toggle_reader_mode() {
+        if (!is_web(cur)) { set_toast("Reader mode works on websites."); return; }
+        cur->reader = !cur->reader;
+        cur->webview->ExecuteScript(to_wide(port::reader_mode_script(config.palette(), cur->reader)).c_str(), nullptr);
+        set_toast(cur->reader ? "Reader mode on" : "Reader mode off");
+    }
+
+    static bool is_muted(const WinTab* t) {
+        ComPtr<ICoreWebView2_8> w8;
+        BOOL on = FALSE;
+        return t && t->webview && SUCCEEDED(t->webview.As(&w8)) && w8 && SUCCEEDED(w8->get_IsMuted(&on)) && on;
+    }
+
+    void toggle_mute() {
+        ComPtr<ICoreWebView2_8> w8;
+        if (!cur || !cur->webview || FAILED(cur->webview.As(&w8)) || !w8) return;
+        const bool on = !is_muted(cur);
+        w8->put_IsMuted(on ? TRUE : FALSE);
+        set_toast(on ? "Tab muted" : "Tab sound on");
+    }
+
+    void toggle_split() {
+        if (split) {
+            split = nullptr;
+            layout();
+            set_toast("Split screen off");
+            return;
+        }
+        if (!cur) return;
+        const int i = tab_index(cur);
+        WinTab* second = nullptr;
+        if (tabs.size() > 1) second = tabs[static_cast<size_t>(i + 1 < static_cast<int>(tabs.size()) ? i + 1 : i - 1)].get();
+        else second = open_tab("horeyeus://home/", false);
+        split = second;
+        layout();
+        set_toast("Split screen on. Click the second tab to leave it.");
+    }
+
+    // Built-in pages are not in WebView2's own history, so the tab keeps the list; a step between two websites still uses
+    // the engine (it restores the scroll position and form contents).
+    void go_step(WinTab* t, int step) {
+        if (!t || !t->webview) return;
+        const std::string from = t->url, to = t->trail.move(step);
+        BOOL can = FALSE;
+        if (step < 0) t->webview->get_CanGoBack(&can);
+        else t->webview->get_CanGoForward(&can);
+        const bool web_step = is_web(t) && (to.empty() || parse_web_address(to).valid);
+        if (web_step && can) {
+            t->native_step = true;
+            if (step < 0) t->webview->GoBack();
+            else t->webview->GoForward();
+        } else if (!to.empty()) {
+            t->native_step = true;
+            navigate_tab(t, to);
+        }
+    }
+
+    void reload_tab(WinTab* t) {
+        if (!t || !t->webview) return;
+        if (is_web(t)) t->webview->Reload();
+        else navigate_tab(t, t->url);  // built-in pages are rebuilt, goudp:// apps restart
+    }
+
+    // ==================== EXTENSION ACTIONS, UPDATE CHECK, MARKET AND FORUM DATA ====================
+    void run_extension_action(const std::string& payload) {
+        const port::ExtAction act = port::find_ext_action(payload, extensions.all());
+        if (!act.ext) {
+            if (!act.error.empty()) set_toast(act.error);
+            return;
+        }
+        const std::string name = act.ext->name;
+        WinTab* target = is_web(cur) ? cur : find_tab_id(last_web_tab);
+        if (!is_web(target)) { set_toast("Open a website first: " + name + " works on web pages"); return; }
+        if (target != cur) select_tab(target);
+        target->webview->ExecuteScript(to_wide(act.script).c_str(), nullptr);
+        set_toast(name + ": " + act.label);
+    }
+
+    void check_for_updates() {
+        set_toast("Checking for Prowseir updates...");
+        std::thread([target = hwnd, manifest = config.update_manifest_url]() {
+            auto* text = new std::string(port::run_update_check(manifest));
+            if (!PostMessageW(target, kMsgToast, 0, reinterpret_cast<LPARAM>(text))) delete text;  // window gone
+        }).detach();
+    }
+
+    // "<request id>:<horeyeus://api/__api/...>" from the market or forum page.
+    void answer_api_call(WinTab* t, const std::string& payload) {
+        const size_t colon = payload.find(':');
+        if (colon == std::string::npos || colon > 9 || payload.find_first_not_of("0123456789") != colon) return;
+        const port::ApiCall call = port::parse_api_call(payload.substr(colon + 1), config.bridge_token);
+        const bool tor = config.tor_whole_browser;  // no verified Tor route on this port: refuse instead of going direct
+        std::thread([target = hwnd, tab_id = t->id, id = payload.substr(0, colon), call, tor, origin = account.api_origin, token = account.token,
+                     theme = config.theme_name(), root = UserConfig::data_root_dir()]() {
+            auto* reply = new ApiReply{tab_id, id, tor ? community::error_json("Tor mode is on and this build cannot route it through Tor.")
+                                                       : port::run_api_call(call, origin, token, theme, "", root)};
+            if (!PostMessageW(target, kMsgApiReply, 0, reinterpret_cast<LPARAM>(reply))) delete reply;
+        }).detach();
+    }
+
+    void on_api_reply(const ApiReply& r) {
+        WinTab* t = find_tab_id(r.tab_id);
+        if (!t || !t->webview || !t->internal_doc) return;  // the page is gone
+        t->webview->ExecuteScript(to_wide("window.__hyApiReply&&window.__hyApiReply(" + r.request_id + "," +
+                                          ExtensionsManager::js_string_literal(r.json) + ")").c_str(), nullptr);
+    }
+
+    // ==================== DOWNLOADS ====================
+    DownloadItemInfo* find_download(uint64_t id) {
+        for (auto& d : downloads) if (d.id == id) return &d;
+        return nullptr;
+    }
+
+    void downloads_changed() {
+        layout();  // the toolbar button shows once a download exists
+        for (auto& t : tabs) if (t->internal_doc && t->url.rfind("horeyeus://downloads", 0) == 0) navigate_tab(t.get(), t->url);
+    }
+
+    void start_download(ICoreWebView2DownloadStartingEventArgs* args) {
+        ComPtr<ICoreWebView2DownloadOperation> op;
+        if (FAILED(args->get_DownloadOperation(&op)) || !op) return;
+        LPWSTR uri = nullptr, path = nullptr;
+        op->get_Uri(&uri);
+        args->get_ResultFilePath(&path);
+        const std::string suggested = path ? to_utf8(path) : "";
+        const std::filesystem::path dest = port::unique_download_path(platform::downloads_dir(), suggested.substr(suggested.find_last_of("\\/") + 1));
+        DownloadItemInfo item;
+        item.id = next_download_id++;
+        item.url = uri ? to_utf8(uri) : "";
+        item.filename = dest.filename().string();
+        item.dest_path = dest.string();
+        CoTaskMemFree(uri);
+        CoTaskMemFree(path);
+        args->put_ResultFilePath(to_wide(item.dest_path).c_str());
+        args->put_Handled(TRUE);  // the browser has its own downloads page
+        downloads.push_back(item);
+        active_downloads.emplace_back(item.id, op);
+        const uint64_t id = item.id;
+        std::shared_ptr<bool> ia = alive;
+        EventRegistrationToken token{};
+        op->add_BytesReceivedChanged(Callback<ICoreWebView2BytesReceivedChangedEventHandler>(
+            [this, ia, id](ICoreWebView2DownloadOperation* o, IUnknown*) -> HRESULT {
+                DownloadItemInfo* d = *ia ? find_download(id) : nullptr;
+                INT64 got = 0, total = 0;
+                if (!d || !o || FAILED(o->get_BytesReceived(&got))) return S_OK;
+                o->get_TotalBytesToReceive(&total);
+                d->bytes = static_cast<uint64_t>(std::max<INT64>(0, got));
+                d->progress = total > 0 ? std::clamp(static_cast<double>(got) / static_cast<double>(total), 0.0, 1.0) : 0.0;
+                return S_OK;
+            }).Get(), &token);
+        op->add_StateChanged(Callback<ICoreWebView2StateChangedEventHandler>(
+            [this, ia, id](ICoreWebView2DownloadOperation* o, IUnknown*) -> HRESULT {
+                DownloadItemInfo* d = *ia ? find_download(id) : nullptr;
+                COREWEBVIEW2_DOWNLOAD_STATE state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                if (!d || !o || FAILED(o->get_State(&state)) || state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS) return S_OK;
+                if (d->status == "downloading") {
+                    const bool ok = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                    d->status = ok ? "completed" : "failed: interrupted";
+                    if (ok) d->progress = 1.0;
+                    set_toast((ok ? "Downloaded: " : "Download failed: ") + d->dest_path);
+                }
+                active_downloads.erase(std::remove_if(active_downloads.begin(), active_downloads.end(),
+                                                      [&](const auto& a) { return a.first == id; }), active_downloads.end());
+                downloads_changed();
+                return S_OK;
+            }).Get(), &token);
+        downloads_changed();
+        set_toast("Downloading to your Downloads folder...");
+    }
+
+    void cancel_download(const std::string& id) {
+        ComPtr<ICoreWebView2DownloadOperation> op;
+        for (auto& a : active_downloads) if (std::to_string(a.first) == id) {
+            op = a.second;
+            if (DownloadItemInfo* d = find_download(a.first)) d->status = "canceled";  // the state change keeps this
+        }
+        if (op) op->Cancel();
+        downloads_changed();
+    }
+
+    // ==================== ADDRESSES TYPED BY THE USER ====================
+    // A site's saved mode (isolated / Tor / standard) decides how it opens; a site never visited before and without a
+    // rule is asked about first. Links, history and bookmarks never ask (same rules as Linux).
+    void apply_site_mode(const std::string& mode, const std::string& url) {
+        if (!cur) return;
+        if (mode != "iso" && mode != "tor") { navigate(url); return; }
+        cur->isolated = true;
+        cur->tor = mode == "tor";  // stays blocked on this port, never opened directly
+        cur->profile = L"iso" + std::to_wstring(next_profile++);
+        cur->url = url;
+        recreate_view(cur, false);  // the new view opens cur->url
+        invalidate_tabbar();
+    }
+
+    void navigate_typed(const std::string& raw) {
+        const std::string url = normalize_url(raw, config);
+        const std::string host = is_goudp_url(url) ? std::string() : site_modes::host_of_url(url);
+        if (host.empty() || config.tor_whole_browser) { navigate(raw); return; }
+        const std::string mode = site_rules.mode_for(host);
+        if (!mode.empty()) { apply_site_mode(mode, url); return; }
+        if (!site_rules.ask || port::host_in_history(host, privacy.history())) { navigate(raw); return; }
+        HMENU m = CreatePopupMenu();
+        AppendMenuW(m, MF_STRING | MF_DISABLED, 0, to_wide("How should " + host + " open?").c_str());
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, 1, L"&Standard");
+        AppendMenuW(m, MF_STRING, 2, L"&Isolated");
+        AppendMenuW(m, MF_STRING, 3, L"&Tor");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, 4, L"Standard, and do not ask about new sites again");
+        POINT at{url_outer.left, url_outer.bottom};
+        ClientToScreen(hwnd, &at);
+        const int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, at.x, at.y, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        if (pick <= 0) return;
+        const std::string chosen = pick == 2 ? "iso" : pick == 3 ? "tor" : "std";
+        if (pick == 4) site_rules.ask = false;
+        site_rules.set(host, chosen);
+        site_rules.save(UserConfig::data_root_dir());
+        apply_site_mode(chosen, url);
+    }
+
+    // ==================== SHORTCUTS ====================
+    void show_tab_switcher() {
+        HMENU m = CreatePopupMenu();
+        for (size_t i = 0; i < tabs.size(); ++i) {
+            std::wstring label = to_wide(tabs[i]->title.empty() ? tabs[i]->url : tabs[i]->title);
+            if (label.size() > 70) label = label.substr(0, 70) + L"\x2026";
+            for (size_t p = 0; (p = label.find(L'&', p)) != std::wstring::npos; p += 2) label.insert(p, L"&");
+            AppendMenuW(m, MF_STRING | (tabs[i].get() == cur ? MF_CHECKED : 0), i + 1, label.c_str());
+        }
+        RECT rc{};
+        GetWindowRect(hwnd, &rc);
+        const int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_CENTERALIGN | TPM_VCENTERALIGN, (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, 0, hwnd, nullptr);
+        DestroyMenu(m);
+        if (pick > 0 && static_cast<size_t>(pick) <= tabs.size()) select_tab(tabs[static_cast<size_t>(pick) - 1].get());
+    }
+
+    // WebView2 has a find bar of its own: hand it one Ctrl+F.
+    void open_find() {
+        if (!cur || !cur->controller) return;
+        cur->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        native_find = true;
+        INPUT in[4] = {};
+        const WORD vk[4] = {VK_CONTROL, 'F', 'F', VK_CONTROL};
+        for (int i = 0; i < 4; ++i) {
+            in[i].type = INPUT_KEYBOARD;
+            in[i].ki.wVk = vk[i];
+            in[i].ki.dwFlags = i >= 2 ? KEYEVENTF_KEYUP : 0;
+        }
+        SendInput(4, in, sizeof(INPUT));
+    }
+
+    void set_zoom(double delta) {
+        config.default_zoom = delta == 0 ? 1.0 : std::clamp(config.default_zoom + delta, 0.5, 2.5);
+        config.save();
+        apply_scale();
+        set_toast("Zoom " + std::to_string(static_cast<int>(std::lround(config.default_zoom * 100))) + "%");
+    }
+
+    void run_action(const std::string& id) {
+        if (id == "tab_switcher") show_tab_switcher();
+        else if (id == "new_tab") open_tab("horeyeus://home/", true);
+        else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true);
+        else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
+        else if (id == "reopen_tab") reopen_closed_tab();
+        else if (id == "close_tab") close_tab(cur);
+        else if (id == "next_tab") next_tab(1);
+        else if (id == "prev_tab") next_tab(-1);
+        else if (id == "focus_url") focus_address();
+        else if (id == "reload") reload_tab(cur);
+        else if (id == "back") go_step(cur, -1);
+        else if (id == "forward") go_step(cur, 1);
+        else if (id == "find") open_find();
+        else if (id == "bookmark") toggle_bookmark();
+        else if (id == "downloads") open_page("horeyeus://downloads/");
+        else if (id == "history") open_page("horeyeus://history/");
+        else if (id == "mute") toggle_mute();
+        else if (id == "print") { if (wv()) wv()->ExecuteScript(L"window.print()", nullptr); }
+        else if (id == "settings") open_page("horeyeus://settings/");
+        else if (id == "menu") show_menu();
+        else if (id == "split") toggle_split();
+        else if (id == "zoom_in") set_zoom(0.1);
+        else if (id == "zoom_out") set_zoom(-0.1);
+        else if (id == "zoom_reset") set_zoom(0);
+        else if (id == "fullscreen") {
+            const bool was_auto = is_auto_media_fs;
+            set_fullscreen(!is_fullscreen, false);
+            if (was_auto) leave_page_fullscreen();
+        }
+        else if (id == "devtools") { if (page_wv()) page_wv()->OpenDevToolsWindow(); }
+    }
+
+    void leave_page_fullscreen() {
+        if (page_wv()) page_wv()->ExecuteScript(L"try{if(window.__horeyeusExitMediaFs)window.__horeyeusExitMediaFs();}catch(_){}", nullptr);
+    }
+
+    void record_shortcut(const std::string& combo) {
+        const std::string action = kb_recording;
+        kb_recording.clear();
+        const std::string note = port::save_recorded_shortcut(action, combo, keymap, UserConfig::data_root_dir());
+        if (!note.empty()) set_toast(note);
+        if (cur_url().rfind("horeyeus://settings", 0) == 0) navigate(cur_url());
+    }
+
+    // Every key press in the window or in a page. True = used up. The action itself runs from the message queue, never
+    // inside the page's own key handler (closing a tab there would free the handler that is running).
+    bool handle_key(unsigned vk, unsigned scan, bool extended, bool down) {
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0, alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool win = ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
+        auto run = [&](const std::string& action) {
+            const auto& list = keybinds::actions();
+            for (size_t i = 0; i < list.size(); ++i) if (action == list[i].id) PostMessageW(hwnd, kMsgAction, i, 0);
+        };
+        std::string mod;  // a single modifier pressed and released on its own is a shortcut too ("Right Shift")
+        if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) mod = scan == 0x36 ? "shift_r" : "shift_l";
+        else if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) mod = extended ? "control_r" : "control_l";
+        if (!mod.empty()) {
+            const std::string pending = tap_pending;
+            tap_pending = down && (pending.empty() || pending == mod) && int(ctrl) + int(shift) + int(alt) <= 1 ? mod : "";
+            if (down || pending != mod) return false;
+            if (!kb_recording.empty()) record_shortcut(mod);
+            else run(keymap.action_for(mod));
+            return false;
+        }
+        tap_pending.clear();
+        if (!down) return false;
+        if (vk == 'F' && ctrl && native_find) { native_find = false; return false; }
+        const std::string key = port::key_name_from_windows_vk(vk);
+        if (key.empty()) return false;
+        if (!kb_recording.empty()) {
+            if (key == "escape") { kb_recording.clear(); set_toast("Shortcut not changed."); return true; }
+            record_shortcut(std::string(ctrl ? "ctrl+" : "") + (alt ? "alt+" : "") + (shift ? "shift+" : "") + (win ? "super+" : "") + key);
+            return true;
+        }
+        if (key == "escape" && is_auto_media_fs) { set_fullscreen(false, false); leave_page_fullscreen(); return true; }
+        const std::string action = keymap.match(ctrl, alt, shift, win, key);
+        if (action.empty()) return false;
+        run(action);
+        return true;
+    }
+
     // ==================== PAGE MESSAGE BRIDGE ====================
     void handle_message(WinTab* tab, std::string msg, const std::string& source) {
         if(!tab)return;
@@ -1417,20 +1866,40 @@ struct BrowserApp::Impl {
             if(is_auto_media_fs) set_fullscreen(false,false);
             return;
         } else if(msg.rfind("resources:",0)==0) {
-            std::vector<std::string> hosts;std::istringstream ss(msg.substr(10));std::string h;
-            while(std::getline(ss,h,','))if(!h.empty())hosts.push_back(h);
-            privacy.observe_third_party_hosts(hosts);return;
+            const auto hosts=port::parse_resource_hosts(msg);
+            if(!hosts.empty()) {privacy.observe_third_party_hosts(hosts);update_badges();}
+            return;
         }
         else if(msg.rfind("ext_install:",0)==0 && msg.size()<=1024*1024 && source.rfind("https://",0)==0) {}
         else if(msg.rfind("theme_install:",0)==0 && msg.size()<=65536 && source.rfind("https://",0)==0) {}
         else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && origin_of_win(source)==allowedProj) {}
         else return;
         if(msg=="tor_retry") {set_toast("Tor still blocked: no verified per-view SOCKS routing in this build");return;}
-        if(msg=="tor_direct") {config.tor_whole_browser=false;auto target=tab->pending_tor_url;tab->pending_tor_url.clear();if(!target.empty())navigate(target);return;}
+        if(msg=="tor_direct") {config.tor_whole_browser=false;tab->tor=false;auto target=tab->pending_tor_url;tab->pending_tor_url.clear();if(!target.empty())navigate(target);return;}
         if(msg=="devtools" || msg=="cfg_devtools") {if(wv())wv()->OpenDevToolsWindow();return;}
         if(trusted && !page_messages::data_command(msg).empty()) {execute_command(page_messages::data_command(msg));return;}
+        if(trusted) {
+            const port::SettingResult set=port::apply_setting(msg,config,keymap,site_rules,UserConfig::data_root_dir());
+            if(set.handled) {navigate_tab(tab,tab->url);if(!set.toast.empty())set_toast(set.toast);return;}
+            if(msg.rfind("api_call:",0)==0) {answer_api_call(tab,msg.substr(9));return;}
+            if(msg.rfind("ext_action:",0)==0) {run_extension_action(msg.substr(11));return;}
+            if(msg.rfind("dl_cancel:",0)==0) {cancel_download(msg.substr(10));return;}
+            if(msg.rfind("kb_record:",0)==0) {
+                if(const auto* a=keybinds::find_action(msg.substr(10))) {
+                    kb_recording=a->id;
+                    set_toast(std::string("Press the new shortcut for \"")+a->label+"\" (Esc cancels). A quick tap on a single Shift or Ctrl also works.");
+                }
+                return;
+            }
+        }
+        if(msg=="check_updates") {check_for_updates();return;}
+        if(msg=="split_toggle") {toggle_split();return;}
+        if(msg=="bm_export") {
+            const std::string path=port::export_bookmarks_file(bookmarks);
+            set_toast(path.empty()?std::string("Bookmark export failed"):"Bookmarks exported: "+path);return;
+        }
         if(msg=="share_url") {copy_text_win32(hwnd,cur_url());set_toast("SHARE LINK COPIED -> "+cur_url());return;}
-        if(msg=="dl_clear_done:") {downloads.clear();layout();navigate("horeyeus://downloads/");return;}
+        if(msg=="dl_clear_done:") {port::drop_finished_downloads(downloads);downloads_changed();return;}
         if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate("horeyeus://settings/?tab=privacy");return;}
         if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate("horeyeus://settings/?tab=privacy");return;}
         if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate("horeyeus://settings/?tab=privacy");return;}
@@ -1465,8 +1934,10 @@ struct BrowserApp::Impl {
         }
         if(msg.rfind("cfg_auto_update:",0)==0) {config.auto_update_enabled=msg.substr(16)=="1";config.save();navigate("horeyeus://settings/");return;}
         if(msg.rfind("cfg_strict_trk:",0)==0) {config.strict_tracker_block_on_start=msg.substr(15)=="1";config.save();navigate("horeyeus://settings/?tab=privacy");return;}
-        if(msg=="priv_isolate_toggle" || msg=="priv_new_iso_tab")execute_command("isolate");
-        else if(msg=="priv_tor_browser_toggle" || msg=="priv_new_tor_tab")execute_command("tor");
+        if(msg=="priv_isolate_toggle")execute_command("isolate");
+        else if(msg=="priv_new_iso_tab")run_action("new_iso_tab");
+        else if(msg=="priv_new_tor_tab")run_action("new_tor_tab");
+        else if(msg=="priv_tor_browser_toggle")execute_command("tor");
         else if(msg=="priv_js_toggle")execute_command("js");
         else if(msg.rfind("priv_scale:",0)==0)execute_command("scale "+msg.substr(11));
         else if(msg.rfind("cfg_autofs:",0)==0) {
@@ -1526,10 +1997,11 @@ struct BrowserApp::Impl {
             }
             auto saved=extensions.install_or_update(ext);
             if(saved.id.empty()) {set_toast("Extension save failed");return;}
-            if(page_wv())page_wv()->ExecuteScript(to_wide(ExtensionsManager::build_live_apply_script(saved)).c_str(),nullptr);
-        } else if(msg.rfind("ext_toggle:",0)==0) {auto id=msg.substr(11);if(auto* ex=extensions.find(id))extensions.set_enabled(id,!ex->enabled);}
-        else if(msg.rfind("ext_delete:",0)==0)extensions.remove(msg.substr(11));
+            run_on_pages(ExtensionsManager::build_live_apply_script(saved));
+        } else if(msg.rfind("ext_toggle:",0)==0) {auto id=msg.substr(11);if(auto* ex=extensions.find(id)) {extensions.set_enabled(id,!ex->enabled);if(auto* up=extensions.find(id))run_on_pages(ExtensionsManager::build_live_apply_script(*up));}}
+        else if(msg.rfind("ext_delete:",0)==0) {extensions.remove(msg.substr(11));run_on_pages(ExtensionsManager::build_live_remove_script(msg.substr(11)));}
         config.save();
+        if(trusted && (msg.rfind("ext_save:",0)==0 || msg.rfind("ext_toggle:",0)==0 || msg.rfind("ext_delete:",0)==0)) {navigate_tab(tab,tab->url);return;}
         // Redraw Settings so the control shows its new value.
         if(cur_url().rfind("horeyeus://settings",0)==0) {
             for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_engage:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
@@ -1573,7 +2045,7 @@ struct BrowserApp::Impl {
         if (!t) return;
         if (is_auto_media_fs && t != cur) set_fullscreen(false, false);
         cur = t;
-        for (auto& o : tabs) if (o->controller) o->controller->put_IsVisible(o.get() == t ? TRUE : FALSE);
+        if (t == split) split = nullptr;  // showing the right half's own tab ends split screen
         SetWindowTextW(url_edit, to_wide(t->url).c_str());
         layout();
         if (t->controller) t->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -1587,22 +2059,27 @@ struct BrowserApp::Impl {
         select_tab(tabs[static_cast<size_t>((tab_index(cur) + dir + n) % n)].get());
     }
 
-    WinTab* open_tab(const std::string& url, bool switch_to = true) {
+    WinTab* open_tab(const std::string& url, bool switch_to = true, bool isolated = false, bool tor = false, WinTab* opener = nullptr,
+                     ICoreWebView2NewWindowRequestedEventArgs* opener_args = nullptr) {
         if (!env || !hwnd) return nullptr;
         auto owned = std::make_unique<WinTab>();
         owned->id = next_tab_id++;
         owned->url = url;
+        isolated = isolated || tor || config.isolate_tabs;
+        owned->isolated = isolated;
+        owned->tor = tor;
+        if (isolated) owned->profile = (opener && opener->isolated) ? opener->profile : L"iso" + std::to_wstring(next_profile++);
+        if (opener_args && SUCCEEDED(opener_args->GetDeferral(&owned->opener_deferral))) owned->opener_args = opener_args;
         WinTab* t = owned.get();
         tabs.push_back(std::move(owned));
         if (switch_to || !cur) select_tab(t);
         else invalidate_tabbar();
         std::shared_ptr<bool> ta = t->alive;
         std::shared_ptr<bool> ia = alive;
-        env->CreateCoreWebView2Controller(
-            hwnd,
-            Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+        create_controller(t, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                 [this, t, ta, ia](HRESULT chr, ICoreWebView2Controller* ctrl) -> HRESULT {
                     if (!*ia) { if (ctrl) ctrl->Close(); return S_OK; }  // window went away meanwhile
+                    if ((FAILED(chr) || !ctrl) && *ta) t->finish_opener(nullptr);
                     if (FAILED(chr) || !ctrl) { if (!engine_ok) engine_failed(FAILED(chr) ? chr : E_FAIL); return S_OK; }
                     if (!engine_ok) {
                         engine_ok = true;
@@ -1619,7 +2096,9 @@ struct BrowserApp::Impl {
     void close_tab(WinTab* t) {
         int idx = tab_index(t);
         if (idx < 0) return;
-        if (!t->url.empty() && t->url != "horeyeus://tor-blocked/") {
+        if (t == split) split = nullptr;
+        t->finish_opener(nullptr);
+        if (!t->url.empty() && !t->isolated && !t->tor && !config.tor_whole_browser && t->url != "horeyeus://tor-blocked/") {
             closed_tabs.push_back(t->url);
             if (closed_tabs.size() > 30) closed_tabs.erase(closed_tabs.begin());
         }
@@ -1667,7 +2146,6 @@ struct BrowserApp::Impl {
         if (!t->webview) return;
         std::shared_ptr<bool> ta = t->alive;
         ICoreWebView2* wvp = t->webview.Get();
-        ctrl->put_IsVisible(t == cur ? TRUE : FALSE);
         ctrl->put_ZoomFactor(config.ui_scale * config.default_zoom);
         layout();
         ComPtr<ICoreWebView2Settings> st;
@@ -1711,7 +2189,7 @@ struct BrowserApp::Impl {
                     CoTaskMemFree(value);
                     return S_OK;
                 }
-                if (t != cur) return S_OK;  // ignore background tabs
+                if (t != cur && t != split) return S_OK;  // ignore background tabs
                 LPWSTR value=nullptr,source=nullptr;
                 if(SUCCEEDED(args->TryGetWebMessageAsString(&value)) && value) {
                     args->get_Source(&source);handle_message(t,to_utf8(value),source?to_utf8(source):"");
@@ -1733,10 +2211,19 @@ struct BrowserApp::Impl {
                     return S_OK;
                 }
                 t->internal_doc=false;
-                if(t->pending_internal_doc && (u=="about:blank" || u.rfind("data:text/html",0)==0))return S_OK;
+                if(u=="about:blank" || u.rfind("data:text/html",0)==0) {
+                    if(t->string_nav && t->pending_internal_doc) {t->string_nav=false;return S_OK;}
+                    // Not started by the browser: the page reloads itself, or a back / forward gesture reached the empty
+                    // entry a built-in page leaves in WebView2's history. Both show the page again, newly built.
+                    if(t->pending_internal_doc) {args->put_Cancel(TRUE);navigate_tab(t,t->url);return S_OK;}
+                    for(int step : {-1,1}) if(t->trail.peek(step).rfind("horeyeus://",0)==0) {
+                        args->put_Cancel(TRUE);const std::string to=t->trail.move(step);navigate_tab(t,to);return S_OK;
+                    }
+                    if(u=="about:blank")return S_OK;  // an empty pop-up its opener fills
+                }
                 t->pending_internal_doc=false;
                 if(u.rfind("horeyeus://",0)==0) {args->put_Cancel(TRUE);navigate_tab(t,u);return S_OK;}
-                if(!parse_web_address(u).valid || config.tor_whole_browser) {args->put_Cancel(TRUE);return S_OK;}
+                if(!parse_web_address(u).valid || config.tor_whole_browser || t->tor) {args->put_Cancel(TRUE);return S_OK;}
                 t->url=u;apply_js_policy(t);
                 if(t==cur){set_address(u);update_badges();}
                 invalidate_tabbar();
@@ -1745,7 +2232,17 @@ struct BrowserApp::Impl {
         wvp->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
             [this, t, ta](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
                 args->put_Handled(TRUE);
-                if(*ta && !t->goudp_view && config.allow_popups) {LPWSTR raw=nullptr;args->get_Uri(&raw);if(raw)open_tab(to_utf8(raw),true);CoTaskMemFree(raw);}
+                if(!*ta || t->goudp_view)return S_OK;
+                LPWSTR raw=nullptr;args->get_Uri(&raw);const std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
+                BOOL user=FALSE;args->get_IsUserInitiated(&user);
+                if(!config.allow_popups && !user) {set_toast("Pop-up blocked (allow pop-up windows in Settings)");return S_OK;}
+                if(is_goudp_url(u) || u.rfind("horeyeus://",0)==0) {  // apps only on a click, built-in pages only from built-in pages
+                    if(user && (is_goudp_url(u) || t->internal_doc))open_tab(u,true,t->isolated,t->tor);
+                    return S_OK;
+                }
+                // The new tab stays linked to this page (sign-in windows need that) and shares its profile.
+                if(t->internal_doc)open_tab(u,true,t->isolated,t->tor,t);
+                else open_tab(u.empty()?"about:blank":u,true,t->isolated,t->tor,t,args);
                 return S_OK;
             }).Get(),&token);
         wvp->add_DocumentTitleChanged(Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
@@ -1765,6 +2262,8 @@ struct BrowserApp::Impl {
                     std::string u = to_utf8(src);
                     if (u != "about:blank" && parse_web_address(u).valid) {
                         t->url = u;
+                        if (t->native_step) t->trail.correct(u);
+                        else t->trail.visit(u);
                         if (t == cur) { set_address(u); update_badges(); }
                     }
                 }
@@ -1777,56 +2276,43 @@ struct BrowserApp::Impl {
                 return S_OK;
             }).Get(),&token);
         ctrl->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
-            [this, t, ta](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+            [this, ta](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
                 if (!*ta) return S_OK;
                 UINT key=0;COREWEBVIEW2_KEY_EVENT_KIND kind{};args->get_VirtualKey(&key);args->get_KeyEventKind(&kind);
-                if(kind!=COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN) return S_OK;
-                const bool ctrl_down = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-                const bool shift_down = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-                ICoreWebView2* w = t->webview.Get();
-                if(key==VK_F11) {
-                    bool was_auto=is_auto_media_fs;
-                    set_fullscreen(!is_fullscreen,false);
-                    if(was_auto && w)w->ExecuteScript(L"try{if(window.__horeyeusExitMediaFs)window.__horeyeusExitMediaFs();}catch(_){}",nullptr);
-                    args->put_Handled(TRUE);
-                } else if(key==VK_ESCAPE && is_auto_media_fs) {
-                    set_fullscreen(false,false);
-                    if(w)w->ExecuteScript(L"try{if(window.__horeyeusExitMediaFs)window.__horeyeusExitMediaFs();}catch(_){}",nullptr);
-                    args->put_Handled(TRUE);
-                } else if(key==VK_F12 && w) {
-                    w->OpenDevToolsWindow();
-                    args->put_Handled(TRUE);
-                } else if(ctrl_down && key=='T') {
-                    if(shift_down)reopen_closed_tab();else open_tab("horeyeus://home/",true);
-                    args->put_Handled(TRUE);
-                } else if(ctrl_down && key=='W') {
-                    PostMessageW(hwnd,kMsgCloseTab,static_cast<WPARAM>(t->id),0);  // deferred: we are inside this tab's handler
-                    args->put_Handled(TRUE);
-                } else if(ctrl_down && key==VK_TAB) {
-                    next_tab(shift_down?-1:1);
-                    args->put_Handled(TRUE);
-                } else if(ctrl_down && key=='L') {
-                    focus_address();
-                    args->put_Handled(TRUE);
-                } else if(ctrl_down && key=='D') {
-                    toggle_bookmark();
-                    args->put_Handled(TRUE);
-                }
+                COREWEBVIEW2_PHYSICAL_KEY_STATUS phys{};args->get_PhysicalKeyStatus(&phys);
+                const bool down=kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || kind==COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+                if(handle_key(key,phys.ScanCode,phys.IsExtendedKey==TRUE,down))args->put_Handled(TRUE);
                 return S_OK;
             }).Get(),&token);
         wvp->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
             [this, t, ta](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
                 if (!*ta || !t->webview) return S_OK;
                 BOOL ok=FALSE;args->get_IsSuccess(&ok);t->internal_doc=t->pending_internal_doc && ok;
+                t->native_step=false;
+                if(is_web(t))last_web_tab=t->id;
                 if(ok && !t->internal_doc && !t->goudp_view)t->webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
                 if(ok && !t->goudp_view)t->webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
                 // History (address-bar recommendations, horeyeus://history): visited web pages, never with Tor.
-                if(ok && !t->goudp_view && !t->internal_doc && !config.tor_whole_browser && is_history_web_url(t->url))
+                const bool private_tab=t->isolated || t->tor || config.tor_whole_browser;
+                if(ok && !t->goudp_view && !t->internal_doc && !private_tab && is_history_web_url(t->url))
                     privacy.record_history(t->url);
-                if(ok && !t->goudp_view && !t->internal_doc && !config.tor_whole_browser)engagement_note_page(config, t->url);
+                if(ok && !t->goudp_view && !t->internal_doc && !private_tab)engagement_note_page(config, t->url);
                 if(t==cur)update_badges();
                 return S_OK;
             }).Get(),&token);
+        ComPtr<ICoreWebView2_4> w4;
+        if (!t->goudp_view && SUCCEEDED(t->webview.As(&w4)) && w4)
+            w4->add_DownloadStarting(Callback<ICoreWebView2DownloadStartingEventHandler>(
+                [this, ta](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) -> HRESULT {
+                    if (*ta && args) start_download(args);
+                    return S_OK;
+                }).Get(), &token);
+        if (t->opener_deferral) {  // WebView2 loads the pop-up's address itself
+            t->pending_internal_doc = false;
+            apply_js_policy(t);
+            t->finish_opener(wvp);
+            return;
+        }
         navigate_tab(t, t->url);
     }
 
@@ -1934,7 +2420,8 @@ struct BrowserApp::Impl {
     // The dragged tab was let go outside this window's strip (screen position `at`).
     void tab_drop_outside(WinTab* t, POINT at) {
         if (tab_index(t) < 0) return;
-        if (config.tor_whole_browser) { set_toast("Tor tabs stay in this window."); return; }
+        if (config.tor_whole_browser || t->tor) { set_toast("Tor tabs stay in this window."); return; }
+        if (t->isolated) { set_toast("Isolated tabs stay in this window."); return; }
         // Only the address and a label travel: no cookies, no session, no bridge token (see tab_drag.hpp).
         const std::string payload = tabdrag::encode_payload(t->url, t->title);
         if (payload.empty()) { set_toast("This tab stays in this window."); return; }
@@ -2025,9 +2512,10 @@ struct BrowserApp::Impl {
             if (active)  // 2px accent indicator along the bottom of the active pill
                 fill_rc(dc, RECT{pill.left + px(12), pill.bottom - px(2), pill.right - px(12), pill.bottom}, col.accent);
             int text_left = pill.left + px(12);
-            if (config.tor_whole_browser) {  // 6px status dot: every tab runs under Tor mode
+            const bool tor_dot = config.tor_whole_browser || tabs[i]->tor;
+            if (tor_dot || tabs[i]->isolated) {  // 6px status dot, same rule as Linux: Tor first, else isolated
                 const int d = px(6), cy = (pill.top + pill.bottom) / 2;
-                round_box(dc, RECT{text_left, cy - d / 2, text_left + d, cy - d / 2 + d}, d / 2, col.tor, col.tor, 1, pill_bg);
+                round_box(dc, RECT{text_left, cy - d / 2, text_left + d, cy - d / 2 + d}, d / 2, tor_dot ? col.tor : col.info, tor_dot ? col.tor : col.info, 1, pill_bg);
                 text_left += d + px(8);
             }
             RECT c = g.closes[i];
@@ -2371,7 +2859,7 @@ static LRESULT CALLBACK horeyeus_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM l
         if (msg == WM_KEYDOWN && wp == VK_RETURN) {
             wchar_t b[2048] = {};
             GetWindowTextW(h, b, 2047);
-            impl->navigate(to_utf8(b));
+            impl->navigate_typed(to_utf8(b));
             if (impl->cur && impl->cur->controller) impl->cur->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             return 0;
         }
@@ -2455,10 +2943,6 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             SetBkColor(dc, impl->col.bar);
             return reinterpret_cast<LRESULT>(impl->br_bar);
         }
-        case kMsgCloseTab: {
-            if (WinTab* t = impl->find_tab_id(static_cast<int>(wp))) impl->close_tab(t);
-            return 0;
-        }
         case WM_COPYDATA: {  // a tab dragged here from another Prowseir window; everything in it is untrusted
             const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
             if (!cds || cds->dwData != kTabCopyData || !cds->lpData || !*impl->alive) return 0;
@@ -2467,14 +2951,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
         case WM_COMMAND: {
             int id = LOWORD(wp);
             if (id == kIdUrl && HIWORD(wp) == EN_CHANGE) { impl->update_suggestions(); return 0; }
-            if (impl->cur && impl->cur->goudp_view && (id == kIdBack || id == kIdFwd || id == kIdReload)) {
-                // An app's WebView2 has no history of its own: reload restarts it, back leaves it.
-                if (id == kIdReload) impl->navigate_tab(impl->cur, impl->cur->url);
-                else if (id == kIdBack) impl->navigate_tab(impl->cur, "horeyeus://home/");
-            }
-            else if (id == kIdBack && impl->wv()) impl->wv()->GoBack();
-            else if (id == kIdFwd && impl->wv()) impl->wv()->GoForward();
-            else if (id == kIdReload && impl->wv()) impl->wv()->Reload();
+            if (impl->cur && impl->cur->goudp_view && id == kIdBack && impl->cur->trail.peek(-1).empty())
+                impl->navigate_tab(impl->cur, "horeyeus://home/");  // leaves the app
+            else if (id == kIdBack) impl->go_step(impl->cur, -1);
+            else if (id == kIdFwd) impl->go_step(impl->cur, 1);
+            else if (id == kIdReload) impl->reload_tab(impl->cur);
             else if (id == kIdHome) impl->navigate(impl->config.homepage);
             else if (id == kIdBookmark) impl->toggle_bookmark();
             else if (id == kIdPrivacy) impl->navigate("horeyeus://settings/?tab=privacy");
@@ -2491,7 +2972,17 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 else if (GetTickCount64() - impl->menu_closed_at > 250) impl->show_menu(true);
             }
             else if (id >= kIdExtToggleBase && id <= kIdExtToggleMax) impl->toggle_extension_row(id - kIdExtToggleBase);
-            else if (id == kIdMenuNewTab) impl->open_tab("horeyeus://home/", true);
+            else if (id == kIdMenuNewTab) impl->run_action("new_tab");
+            else if (id == kIdMenuIsoTab) impl->run_action("new_iso_tab");
+            else if (id == kIdMenuTorTab) impl->run_action("new_tor_tab");
+            else if (id == kIdMenuSwitcher) impl->show_tab_switcher();
+            else if (id == kIdMenuSplit) impl->toggle_split();
+            else if (id == kIdMenuMute) impl->toggle_mute();
+            else if (id == kIdMenuReader) impl->toggle_reader_mode();
+            else if (id == kIdMenuFind) impl->open_find();
+            else if (id == kIdMenuMarket) impl->open_page("horeyeus://market/");
+            else if (id == kIdMenuForum) impl->open_page("horeyeus://forum/");
+            else if (id == kIdMenuUpdates) impl->check_for_updates();
             else if (id == kIdMenuReopenTab) impl->reopen_closed_tab();
             else if (id == kIdMenuCloseTab) { if (impl->cur) impl->close_tab(impl->cur); }
             else if (id == kIdMenuDl) impl->open_page("horeyeus://downloads/");
@@ -2505,13 +2996,8 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 else if (impl->privacy.is_site_saved(host)) { impl->privacy.remove_saved_site(host); impl->set_toast("REMOVED SAVED SITE DATA: " + host); }
                 else { impl->privacy.save_site_data(host, "{}"); impl->set_toast("SAVED SITE DATA FOR: " + host); }
             }
-            else if (id == kIdMenuZoomIn || id == kIdMenuZoomOut || id == kIdMenuZoomReset) {
-                impl->config.default_zoom = id == kIdMenuZoomReset ? 1.0
-                    : std::clamp(impl->config.default_zoom + (id == kIdMenuZoomIn ? 0.1 : -0.1), 0.5, 2.5);
-                impl->config.save();
-                impl->apply_scale();
-                impl->set_toast("Zoom " + std::to_string(static_cast<int>(std::lround(impl->config.default_zoom * 100))) + "%");
-            }
+            else if (id == kIdMenuZoomIn || id == kIdMenuZoomOut || id == kIdMenuZoomReset)
+                impl->set_zoom(id == kIdMenuZoomIn ? 0.1 : id == kIdMenuZoomOut ? -0.1 : 0.0);
             else if (id == kIdMenuPrint && impl->wv()) impl->wv()->ExecuteScript(L"window.print()", nullptr);
                         else if (id == kIdMenuTor) impl->execute_command("tor");
             else if (id == kIdMenuJs) impl->execute_command("js");
@@ -2538,6 +3024,14 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id >= kIdMenuReskinBase && id < kIdMenuReskinBase + static_cast<int>(beta::presets().size()))
                 impl->switch_reskin(beta::presets()[static_cast<size_t>(id - kIdMenuReskinBase)].id);
             else if (id == kIdRunCmd) { wchar_t b[512]={}; GetWindowTextW(impl->cmd_edit, b, 511); SetWindowTextW(impl->cmd_edit, L""); impl->execute_command(to_utf8(b)); }
+            return 0;
+        }
+        case kMsgAction:
+            if (*impl->alive && wp < keybinds::actions().size()) impl->run_action(keybinds::actions()[wp].id);
+            return 0;
+        case kMsgApiReply: {
+            std::unique_ptr<ApiReply> reply(reinterpret_cast<ApiReply*>(lp));
+            if (reply && *impl->alive) impl->on_api_reply(*reply);
             return 0;
         }
         case kMsgVoteDone: {
@@ -2670,6 +3164,10 @@ void BrowserApp::run() {
             impl_->focus_address();
             continue;
         }
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN || msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
+            const bool down = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
+            if (impl_->handle_key(static_cast<unsigned>(msg.wParam), (msg.lParam >> 16) & 0xFF, (msg.lParam & (1 << 24)) != 0, down)) continue;
+        }
         if (msg.message == WM_KEYDOWN) {
             // The address bar handles its own Enter (subclass); the single-line command edit ignores it.
             if (msg.wParam == VK_RETURN && msg.hwnd == impl_->cmd_edit) {
@@ -2677,7 +3175,6 @@ void BrowserApp::run() {
                 SendMessageW(impl_->hwnd, WM_COMMAND, kIdRunCmd, 0);
                 continue;
             }
-            if (msg.wParam == 'L' && (GetKeyState(VK_CONTROL) & 0x8000)) { impl_->focus_address(); continue; }
             // Without a comctl32 v6 manifest, EDIT controls have no Ctrl+A of their own.
             if (msg.wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000) && (msg.hwnd == impl_->url_edit || msg.hwnd == impl_->cmd_edit)) {
                 SendMessageW(msg.hwnd, EM_SETSEL, 0, -1);

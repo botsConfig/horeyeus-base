@@ -18,7 +18,7 @@ inline const std::vector<Message>& all() {
     static const std::vector<Message> list = {
         // Search, startup, appearance
         {"cfg_engine:", kAll}, {"cfg_homepage:", kAll}, {"cfg_theme:", kAll}, {"cfg_zoom:", kAll}, {"priv_scale:", kAll},
-        {"theme_import:", kAll}, {"cfg_auto_update:", kAll}, {"check_updates", kLinux | kMac}, {"share_url", kAll},
+        {"theme_import:", kAll}, {"cfg_auto_update:", kAll}, {"check_updates", kAll}, {"share_url", kAll},
         {"cfg_engage:", kAll}, {"cfg_beta:", kLinux}, {"cfg_beta_preset:", kLinux},
         {"reskins_install:", kAll}, {"reskin_switch:", kAll}, {"reskin_vote:", kAll}, {"reskins_done", kAll},
         // Privacy and saved data
@@ -27,18 +27,19 @@ inline const std::vector<Message>& all() {
         {"tor_retry", kAll}, {"tor_direct", kAll},
         {"save_all_session", kAll}, {"remove_trackers", kAll}, {"clear_cookies", kAll}, {"purge_cache", kAll},
         {"site_save:", kAll}, {"site_remove:", kAll}, {"site_clear_all:", kAll}, {"history_clear:", kAll},
-        {"site_ask:", kLinux | kMac}, {"site_mode_set:", kLinux | kMac}, {"site_mode_del:", kLinux | kMac},
+        {"site_ask:", kAll}, {"site_mode_set:", kAll}, {"site_mode_del:", kAll},
         // Tabs, media, tools
-        {"cfg_popups:", kAll}, {"split_toggle", kLinux | kMac}, {"cfg_smooth_media:", kAll}, {"cfg_autofs:", kAll},
+        {"cfg_popups:", kAll}, {"split_toggle", kAll}, {"cfg_smooth_media:", kAll}, {"cfg_autofs:", kAll},
         {"cfg_vim_mode:", kAll}, {"cfg_hardware:", kAll}, {"devtools", kAll},
-        {"kb_record:", kLinux | kMac}, {"kb_del:", kLinux | kMac}, {"kb_reset:", kLinux | kMac}, {"kb_reset_all", kLinux | kMac},
+        {"kb_record:", kAll}, {"kb_del:", kAll}, {"kb_reset:", kAll}, {"kb_reset_all", kAll},
         // Downloads, bookmarks, notes
-        {"dl_clear_done:", kAll}, {"dl_cancel:", kLinux | kMac}, {"bm_del_page:", kAll}, {"bm_export", kLinux | kMac},
+        {"dl_clear_done:", kAll}, {"dl_cancel:", kAll}, {"bm_del_page:", kAll}, {"bm_export", kAll},
         {"notes_sync:", kAll}, {"notes_save:", kAll},
         // Account, extensions, config
         {"account_sync:", kAll}, {"account_signout:", kAll},
-        {"ext_install:", kAll}, {"ext_save:", kAll}, {"ext_toggle:", kAll}, {"ext_delete:", kAll}, {"ext_action:", kLinux | kMac},
-        {"cfg_store_url:", kLinux | kMac}, {"cfg_forum_url:", kLinux | kMac}, {"cfg_export", kAll}, {"cfg_import:", kAll},
+        {"ext_install:", kAll}, {"ext_save:", kAll}, {"ext_toggle:", kAll}, {"ext_delete:", kAll}, {"ext_action:", kAll},
+        {"cfg_store_url:", kAll}, {"cfg_forum_url:", kAll}, {"cfg_export", kAll}, {"cfg_import:", kAll},
+        {"api_call:", kWindows},  // market / forum data where the page itself cannot fetch it
         // Driftline server on this computer
         {"driftline_local_start", kAll}, {"driftline_local_stop", kAll},
         // Passkeys (no store on Windows yet) and the password vault (Linux only)
