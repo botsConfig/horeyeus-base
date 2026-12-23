@@ -15,6 +15,9 @@ namespace horeyeus::tabdrag {
 
 constexpr double kStartThresholdPx = 8.0;  // pointer travel with the button held before a press becomes a drag
 constexpr int kPullOutMarginPx = 40;       // distance off the strip (across its axis) that means "open in a new window"
+constexpr int kSideOutMarginPx = 96;       // distance past the window's end along the strip that still rearranges tabs
+constexpr int kScrollEdgePx = 32;          // zone at each end of a scrolled strip where a drag scrolls it
+constexpr double kScrollMaxPxPerMs = 0.9;  // scroll speed at the very edge and beyond
 constexpr int kSlideMs = 140;              // ease-out slide of a tab into its new slot
 
 // ==================== DRAG GESTURE MATHS ====================
@@ -49,6 +52,23 @@ inline bool pulled_out(double cross, int extent, int margin = kPullOutMarginPx) 
 // True when a point (window coordinates) lies outside the window's client area.
 inline bool outside_window(double x, double y, int width, int height) {
     return x < 0 || y < 0 || x >= width || y >= height;
+}
+
+// True when a drag left the window (window coordinates along / across the strip's axis). Along the axis the pointer may
+// overshoot by `side_margin`, so a quick sideways drag to the first or last slot does not end the rearranging.
+inline bool left_window(double along, double across, int len_along, int len_across, int side_margin = kSideOutMarginPx) {
+    return across < 0 || across >= len_across || along < -static_cast<double>(side_margin) ||
+           along > static_cast<double>(len_along) + side_margin;
+}
+
+// Speed (px per ms, negative = towards the start) at which a scrolled strip of visible length `len` moves while a tab
+// is held at `pos` (measured from the visible start): 0 in the middle, rising towards the ends.
+inline double edge_scroll_speed(double pos, int len) {
+    if (len <= 0) return 0.0;
+    const double edge = std::min(static_cast<double>(kScrollEdgePx), len / 4.0);
+    if (pos < edge) return -kScrollMaxPxPerMs * std::min(1.0, (edge - pos) / edge);
+    if (pos > len - edge) return kScrollMaxPxPerMs * std::min(1.0, (pos - (len - edge)) / edge);
+    return 0.0;
 }
 
 // ==================== LIVE PREVIEW ====================

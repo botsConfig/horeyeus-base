@@ -891,6 +891,15 @@ void gtk_widget_get_pointer(GtkWidget* widget, gint* x, gint* y);
 gboolean gtk_widget_get_realized(GtkWidget* widget);
 GtkOrientation gtk_orientable_get_orientation(GtkOrientable* orientable);
 void gtk_window_move(GtkWindow* window, gint x, gint y);
+struct GtkAdjustment;
+GtkAdjustment* gtk_scrolled_window_get_hadjustment(GtkScrolledWindow* sw);
+GtkAdjustment* gtk_scrolled_window_get_vadjustment(GtkScrolledWindow* sw);
+double gtk_adjustment_get_value(GtkAdjustment* adjustment);
+void gtk_adjustment_set_value(GtkAdjustment* adjustment, double value);
+double gtk_adjustment_get_lower(GtkAdjustment* adjustment);
+double gtk_adjustment_get_upper(GtkAdjustment* adjustment);
+double gtk_adjustment_get_page_size(GtkAdjustment* adjustment);
+void gtk_container_propagate_draw(GtkContainer* container, GtkWidget* child, cairo_t* cr);
 const gchar* gtk_label_get_text(GtkLabel* label);
 
 // ==================== TAB DRAG BETWEEN WINDOWS (GTK DRAG-AND-DROP) ====================
@@ -917,6 +926,8 @@ void gtk_drag_dest_set(GtkWidget* widget, guint flags, const GtkTargetEntry* tar
 void gtk_drag_get_data(GtkWidget* widget, GdkDragContext* context, GdkAtom target, guint time);
 void gtk_drag_finish(GdkDragContext* context, gboolean success, gboolean del, guint time);
 GtkWidget* gtk_drag_get_source_widget(GdkDragContext* context);
+GList* gdk_drag_context_list_targets(GdkDragContext* context);
+void gdk_drag_status(GdkDragContext* context, guint action, guint time);
 void gtk_selection_data_set(GtkSelectionData* selection_data, GdkAtom type, gint format, const unsigned char* data, gint length);
 GdkAtom gtk_selection_data_get_target(const GtkSelectionData* selection_data);
 const unsigned char* gtk_selection_data_get_data(const GtkSelectionData* selection_data);

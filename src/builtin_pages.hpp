@@ -1813,7 +1813,10 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         settings_choice("cfg_tab_min", cfg.tab_min_size, {{"tiny", "Tiny"}, {"small", "A few letters"}, {"readable", "Readable title"}}, "Smallest tab size"))
         << settings_row("Close button on tabs", "Small tabs show it only on the active tab. A middle click closes any tab.",
                         "tab close button x hover middle click",
-                        settings_choice("cfg_tab_close", cfg.tab_close_button, {{"hover", "When pointing at a tab"}, {"always", "On every tab"}, {"active", "Only on the active tab"}}, "Close button on tabs"));
+                        settings_choice("cfg_tab_close", cfg.tab_close_button, {{"hover", "When pointing at a tab"}, {"always", "On every tab"}, {"active", "Only on the active tab"}}, "Close button on tabs"))
+        << settings_row("Rearrange tabs by dragging", "Drag a tab left or right and the other tabs make room as you go. Off keeps every tab in its place; you can still pull a tab out into its own window.",
+                        "tab drag move reorder rearrange order animation slide",
+                        settings_choice("cfg_tab_drag", cfg.tab_drag_mode, {{"animated", "Animated"}, {"instant", "No animation"}, {"off", "Off"}}, "Rearrange tabs by dragging"));
 #endif
     out << "</div><div class=\"card\"><h2>Media</h2>"
         << settings_row("Smooth media playback", "GPU video compositing, MediaSource, WebAudio, WebGL, accelerated canvas and smooth scrolling", "media video smooth playback gpu mse webgl",

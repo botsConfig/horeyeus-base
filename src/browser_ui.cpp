@@ -2728,6 +2728,18 @@ void BrowserApp::build_window() {
     tab_row_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     tab_strip_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(tab_row_), tab_strip_, 0, 0, 0);
+    // A box paints its children in order, so a dragged tab would slide under the tabs after it: paint it last.
+    g_signal_connect_data(tab_strip_, "draw", reinterpret_cast<GCallback>(+[](GtkWidget* strip, cairo_t* cr, gpointer d) -> gboolean {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app->tab_on_top_ || app->tab_slides_.empty()) return 0;
+        GtkWidget* top = nullptr;
+        for (const auto& t : app->tabs_) {
+            if (t.get() == app->tab_on_top_) top = t->tab_box;
+            else gtk_container_propagate_draw(reinterpret_cast<GtkContainer*>(strip), t->tab_box, cr);
+        }
+        if (top) gtk_container_propagate_draw(reinterpret_cast<GtkContainer*>(strip), top, cr);
+        return 1;
+    }), this, nullptr, 0);
 
     new_tab_btn_ = gtk_button_new();
     gtk_style_context_add_class(gtk_widget_get_style_context(new_tab_btn_), "icon-btn");
@@ -3280,6 +3292,7 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     }), this);
     horeyeus_signal_connect(tab->web_view, "notify::estimated-load-progress",
                             reinterpret_cast<GCallback>(on_progress_notify), this);
+    refuse_tab_drops(reinterpret_cast<GtkWidget*>(tab->web_view));
     horeyeus_signal_connect(tab->web_view, "decide-policy", reinterpret_cast<GCallback>(on_decide_policy), this);
     horeyeus_signal_connect(tab->web_view, "permission-request", reinterpret_cast<GCallback>(on_goudp_permission_request), nullptr);
     horeyeus_signal_connect(tab->web_view, "create", reinterpret_cast<GCallback>(on_create_popup), this);
@@ -3654,26 +3667,32 @@ void BrowserApp::select_tab(BrowserTab* tab) {
 }
 
 // ==================== TAB DRAG (REORDER AND PULL OUT) ====================
-// Press on a tab and move past 8px: a floating copy follows the pointer, the real tab is dimmed, and it takes
-// the slot of any neighbour whose midpoint the pointer crosses (tabs_ and the strip stay in step). Letting go
-// more than 40px off the strip, or outside the window, opens the tab in a new window. Single clicks are untouched.
+// Press on a tab and move past 8px: the tab follows the pointer along the strip, over its neighbours, and takes the
+// slot of any neighbour it covers by half (tabs_ and the strip stay in step). At the ends of an overflowing strip it
+// scrolls. Letting go more than 40px off the strip, or outside the window, opens the tab in a new window. Overshooting
+// the window sideways (up to kSideOutMarginPx) keeps rearranging. Single clicks are untouched.
+// Settings -> tab_drag_mode: "instant" skips the slides, "off" leaves only the pull-out.
+bool BrowserApp::tab_slides_on() const { return config_.tab_drag_mode == "animated" && animations_enabled(); }
+
 bool BrowserApp::tab_drag_pointer(BrowserTab* tab, GdkEvent* event, TabPointer& out) const {
     if (!tab || !tab->tab_btn || !tab->tab_box || !tab_strip_ || !window_) return false;
     // Every frame comes from gtk_widget_get_pointer (GTK resolves the pointer against each widget's own allocation),
     // never from the raw event coordinates, which are relative to the event's GdkWindow, not to the tab button.
     if (!gtk_widget_get_realized(tab_strip_) || !gtk_widget_get_realized(tab->tab_box) || !gtk_widget_get_realized(window_))
         return false;
-    gint sx = 0, sy = 0, bx = 0, by = 0, wnx = 0, wny = 0;
+    gint sx = 0, sy = 0, bx = 0, by = 0, wnx = 0, wny = 0, vx = 0, vy = 0;
     gtk_widget_get_pointer(tab_strip_, &sx, &sy);
     gtk_widget_get_pointer(tab->tab_box, &bx, &by);
     gtk_widget_get_pointer(window_, &wnx, &wny);
+    gtk_widget_get_pointer(tab_scroll_, &vx, &vy);
     out.vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
     out.along = out.vertical ? sy : sx;
     out.across = out.vertical ? sx : sy;
     out.box_x = bx;
     out.box_y = by;
-    out.outside_window = tabdrag::outside_window(wnx, wny, gtk_widget_get_allocated_width(window_),
-                                                 gtk_widget_get_allocated_height(window_));
+    out.view = out.vertical ? vy : vx;
+    const int win_w = gtk_widget_get_allocated_width(window_), win_h = gtk_widget_get_allocated_height(window_);
+    out.outside_window = out.vertical ? tabdrag::left_window(wny, wnx, win_h, win_w) : tabdrag::left_window(wnx, wny, win_w, win_h);
     out.have_root = gdk_event_get_root_coords(event, &out.root_x, &out.root_y) != 0;
     return true;
 }
@@ -3706,27 +3725,58 @@ gboolean BrowserApp::tab_drag_motion(BrowserTab* tab, GdkEvent* event) {
     }
     TabPointer p;
     if (!tab_drag_pointer(tab, event, p)) return 0;
+    const bool rearrange = config_.tab_drag_mode != "off";
+    const int extent = p.vertical ? gtk_widget_get_allocated_width(tab_strip_) : gtk_widget_get_allocated_height(tab_strip_);
+    const bool out = p.outside_window || tabdrag::pulled_out(p.across, extent);
     if (!tab_drag_.active) {
         if (!tabdrag::exceeds_threshold(p.along - tab_drag_.press_x, p.across - tab_drag_.press_y)) return 0;
+        if (!rearrange && !out) return 0;  // rearranging is off: still a click until the tab is pulled out
         tab_drag_.active = true;
         gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-dragging");
-        tab_drag_begin_visual(tab, p);
+        if (rearrange) tab_drag_begin_visual(tab, p);
     }
-    tab_drag_follow(p);
-    const int extent = p.vertical ? gtk_widget_get_allocated_width(tab_strip_) : gtk_widget_get_allocated_height(tab_strip_);
-    tab_drag_.out = p.outside_window || tabdrag::pulled_out(p.across, extent);
+    tab_drag_.along = p.along;
+    tab_drag_.view = p.view;
+    if (rearrange) tab_drag_follow(p.along);
+    tab_drag_.out = out;
     // Pointer left the strip: the press becomes a real drag-and-drop that another window can accept (see below).
     // A tab that cannot travel (Tor, or an address other windows may not open) keeps the plain release behaviour.
     if (tab_drag_.out && tab_drag_handover(tab, event)) return 1;
-    if (!tab_drag_.out && tab_drag_.starts.size() == tabs_.size()) {
-        size_t dragged = tabs_.size();
-        for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { dragged = i; break; }
-        if (dragged < tabs_.size()) {
-            const size_t target = tabdrag::target_index_visual(tab_drag_.starts, tab_drag_.sizes, dragged, tab_drag_.visual_start);
-            if (target != dragged) tab_drag_move_to(target);
-        }
-    }
+    if (rearrange && !tab_drag_.out) tab_drag_reorder();
     return 1;
+}
+
+void BrowserApp::tab_drag_reorder() {
+    if (!tab_drag_.tab || tab_drag_.starts.size() != tabs_.size()) return;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].get() != tab_drag_.tab) continue;
+        const size_t target = tabdrag::target_index_visual(tab_drag_.starts, tab_drag_.sizes, i, tab_drag_.visual_start);
+        if (target != i) tab_drag_move_to(target);
+        return;
+    }
+}
+
+// Runs once per frame while a tab is dragged. Scrolling moves the strip under a resting pointer, so the pointer's
+// strip position is advanced by the same amount and the tab keeps rearranging.
+void BrowserApp::tab_drag_autoscroll(gint64 now_us) {
+    const double ms = tab_drag_.scroll_t ? std::clamp(static_cast<double>(now_us - tab_drag_.scroll_t) / 1000.0, 0.0, 50.0) : 0.0;
+    tab_drag_.scroll_t = now_us;
+    if (tab_drag_.out || tab_drag_.starts.empty() || !tab_scroll_) return;
+    const bool vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
+    const int len = vertical ? gtk_widget_get_allocated_height(tab_scroll_) : gtk_widget_get_allocated_width(tab_scroll_);
+    const double step = tabdrag::edge_scroll_speed(tab_drag_.view, len) * ms;
+    if (step == 0.0) return;
+    auto* sw = reinterpret_cast<GtkScrolledWindow*>(tab_scroll_);
+    GtkAdjustment* adj = vertical ? gtk_scrolled_window_get_vadjustment(sw) : gtk_scrolled_window_get_hadjustment(sw);
+    const double lo = gtk_adjustment_get_lower(adj);
+    const double hi = std::max(lo, gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj));
+    const double before = gtk_adjustment_get_value(adj);
+    const double after = std::clamp(before + (step < 0 ? std::floor(step) : std::ceil(step)), lo, hi);  // whole pixels
+    if (after == before) return;
+    gtk_adjustment_set_value(adj, after);
+    tab_drag_.along += after - before;
+    tab_drag_follow(tab_drag_.along);
+    tab_drag_reorder();
 }
 
 // Captures the slot of every tab (strip coordinates along the axis, without any visual offset) and starts
@@ -3747,23 +3797,31 @@ void BrowserApp::tab_drag_begin_visual(BrowserTab* tab, const TabPointer& p) {
     if (!s) return;
     s->driven = true;
     s->easing = false;
+    tab_on_top_ = tab;
+    tab_drag_.along = p.along;
+    tab_drag_.view = p.view;
+    tab_drag_.scroll_t = 0;
     for (size_t i = 0; i < tabs_.size(); ++i)
         if (tabs_[i].get() == tab) tab_drag_.visual_start = tab_drag_.starts[i] + s->applied;
     tab_slide_ensure_tick();
 }
 
 // Where the dragged tab is drawn for this pointer position: grabbed point under the pointer, kept inside the strip.
-void BrowserApp::tab_drag_follow(const TabPointer& p) {
+void BrowserApp::tab_drag_follow(double along) {
     BrowserTab* tab = tab_drag_.tab;
     if (!tab) return;
     if (tab_drag_.starts.size() != tabs_.size()) {  // a tab was opened or closed mid-drag: re-measure
+        TabPointer p;
+        p.vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
+        p.along = along;
+        p.view = tab_drag_.view;
         tab_drag_begin_visual(tab, p);
         if (tab_drag_.starts.size() != tabs_.size()) return;
     }
     size_t di = tabs_.size();
     for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { di = i; break; }
     if (di >= tabs_.size() || tab_drag_.starts.empty()) return;
-    tab_drag_.visual_start = tabdrag::clamp_start(p.along - tab_drag_.grab, tab_drag_.starts.front(),
+    tab_drag_.visual_start = tabdrag::clamp_start(along - tab_drag_.grab, tab_drag_.starts.front(),
                                                   tab_drag_.starts.back() + tab_drag_.sizes.back(), tab_drag_.sizes[di]);
 }
 
@@ -3780,7 +3838,7 @@ void BrowserApp::tab_drag_move_to(size_t target) {
     const bool vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
     tabdrag::Reordered r;
     if (model_ok) r = tabdrag::reorder_layout(tab_drag_.starts, tab_drag_.sizes, cur, target);
-    if (model_ok && animations_enabled()) {
+    if (model_ok && tab_slides_on()) {
         for (size_t i = 0; i < tabs_.size(); ++i) {
             if (i == cur || r.deltas[i] == 0) continue;
             TabSlide* s = tab_slide_get(tabs_[i].get(), vertical);
@@ -3894,6 +3952,7 @@ void BrowserApp::tab_slide_ensure_tick() {
 // One frame: the dragged tab goes where the pointer wants it, easing tabs advance. True while anything is left.
 bool BrowserApp::tab_slide_step(gint64 now_us) {
     const bool dragging = tab_drag_.active && tab_drag_.tab;
+    if (dragging) tab_drag_autoscroll(now_us);
     for (size_t i = tab_slides_.size(); i-- > 0;) {
         TabSlide& s = tab_slides_[i];
         if (!tab_alive(s.tab)) { tab_slide_drop(i); continue; }
@@ -3957,10 +4016,10 @@ void BrowserApp::tab_drag_end(bool commit_pull_out) {
     if (commit_pull_out && was_active && !out && tab && tab_alive(tab)) {
         for (size_t i = 0; i < tab_slides_.size(); ++i) {
             if (tab_slides_[i].tab != tab) continue;
-            if (animations_enabled()) tab_slide_ease(tab_slides_[i]); else tab_slide_drop(i);
+            if (tab_slides_on()) tab_slide_ease(tab_slides_[i]); else tab_slide_drop(i);
             break;
         }
-        if (animations_enabled()) tab_slide_ensure_tick();
+        if (tab_slides_on()) tab_slide_ensure_tick();
         else tab_slide_clear(nullptr);
     } else {
         tab_slide_clear(nullptr);
@@ -4001,6 +4060,7 @@ bool BrowserApp::tab_drag_handover(BrowserTab* tab, GdkEvent* event) {
     tab_drag_end(false);  // the in-strip preview stops: slides are cleared and the tab sits in its slot again
     tab_dnd_ = TabDnd{};
     tab_dnd_.tab = tab;
+    for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) tab_dnd_.origin = i;
     gtk_style_context_add_class(gtk_widget_get_style_context(tab->tab_box), "tab-dragging");  // stays dimmed while carried
     GtkTargetEntry te{const_cast<gchar*>(tabdrag::kTabMime), 0, 0};
     GtkTargetList* targets = gtk_target_list_new(&te, 1);
@@ -4044,7 +4104,10 @@ void BrowserApp::tab_dnd_source_end(BrowserTab* tab) {
     if (tab_dnd_.tab != tab) return;
     const bool accepted = !tab_dnd_.failed && !tab_dnd_.dropped_here;  // dropped and finished by another window
     const bool pull_out = tab_dnd_.pull_out;
+    const bool cancelled = tab_dnd_.failed && !pull_out;
+    const size_t origin = tab_dnd_.origin;
     tab_dnd_reset();
+    if (cancelled && !tabs_.empty()) tab_move_to_index(tab, std::min(origin, tabs_.size() - 1), true);
     if (!accepted && !pull_out) return;
     struct Done { BrowserApp* app; BrowserTab* tab; bool close; std::shared_ptr<std::atomic<bool>> alive; };
     // Deferred: the tab's button is still emitting this signal.
@@ -4060,17 +4123,51 @@ void BrowserApp::tab_dnd_source_end(BrowserTab* tab) {
 }
 
 // Destination: the tab bar (and the strip inside it) accepts the tab MIME type from any window.
+// A page is no place for a tab. WebKit takes any drag that crosses it and leaves this one unanswered, after which the
+// tab bar never hears of the drag again. So tab drags are refused here, before WebKit's own handler sees them.
+void BrowserApp::refuse_tab_drops(GtkWidget* web_view) {
+    g_signal_connect_data(web_view, "drag-motion", reinterpret_cast<GCallback>(+[](GtkWidget*, GdkDragContext* ctx, gint, gint, guint time, gpointer) -> gboolean {
+        const GdkAtom tab_mime = gdk_atom_intern(tabdrag::kTabMime, 0);
+        for (GList* t = gdk_drag_context_list_targets(ctx); t; t = t->next) {  // list owned by the context
+            if (reinterpret_cast<GdkAtom>(t->data) != tab_mime) continue;
+            gdk_drag_status(ctx, 0, time);
+            return 1;
+        }
+        return 0;
+    }), nullptr, nullptr, 0);
+}
+
 void BrowserApp::setup_tab_drop_target() {
     if (!tab_bar_ || !tab_strip_) return;
     GtkTargetEntry te{const_cast<gchar*>(tabdrag::kTabMime), 0, 0};
     for (GtkWidget* w : {tab_bar_, tab_strip_}) {
         gtk_drag_dest_set(w, GTK_DEST_DEFAULT_MOTION, &te, 1, GDK_ACTION_MOVE);
+        g_signal_connect_data(w, "drag-motion", reinterpret_cast<GCallback>(+[](GtkWidget* via, GdkDragContext*, gint x, gint y, guint, gpointer d) -> gboolean {
+            static_cast<BrowserApp*>(d)->tab_dnd_dest_motion(via, x, y);
+            return 0;  // GTK_DEST_DEFAULT_MOTION already answered the drag
+        }), this, nullptr, 0);
         g_signal_connect_data(w, "drag-drop", reinterpret_cast<GCallback>(+[](GtkWidget* via, GdkDragContext* ctx, gint, gint, guint time, gpointer d) -> gboolean {
             return static_cast<BrowserApp*>(d)->tab_dnd_dest_drop(via, ctx, time);
         }), this, nullptr, 0);
         g_signal_connect_data(w, "drag-data-received", reinterpret_cast<GCallback>(+[](GtkWidget* via, GdkDragContext* ctx, gint x, gint y, GtkSelectionData* sel, guint, guint time, gpointer d) {
             static_cast<BrowserApp*>(d)->tab_dnd_dest_received(via, ctx, x, y, sel, time);
         }), this, nullptr, 0);
+    }
+}
+
+void BrowserApp::tab_dnd_dest_motion(GtkWidget* via, gint x, gint y) {
+    BrowserTab* tab = tab_dnd_.tab;  // set only while one of this window's own tabs is carried
+    if (!tab || !tab_alive(tab) || config_.tab_drag_mode == "off") return;
+    gint sx = x, sy = y;
+    if (via != tab_strip_) gtk_widget_translate_coordinates(via, tab_strip_, x, y, &sx, &sy);
+    std::vector<int> starts, sizes;
+    if (!tab_layout(starts, sizes)) return;
+    const bool vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].get() != tab) continue;
+        tab_on_top_ = tab;
+        tab_move_to_index(tab, tabdrag::target_index(starts, sizes, i, vertical ? sy : sx), true);
+        return;
     }
 }
 
@@ -4104,7 +4201,7 @@ void BrowserApp::tab_dnd_dest_received(GtkWidget* via, GdkDragContext* ctx, gint
             return;
         }
         tab_dnd_.dropped_here = true;
-        if (measured) {
+        if (measured && config_.tab_drag_mode != "off") {
             size_t cur = tabs_.size();
             for (size_t i = 0; i < tabs_.size(); ++i) if (tabs_[i].get() == tab) { cur = i; break; }
             if (cur < tabs_.size()) tab_move_to_index(tab, tabdrag::target_index(starts, sizes, cur, along), true);
@@ -4154,7 +4251,7 @@ void BrowserApp::tab_move_to_index(BrowserTab* tab, size_t target, bool animate)
     std::vector<int> starts, sizes;
     const bool measured = tab_layout(starts, sizes);
     bool slid = false;
-    if (animate && measured && animations_enabled()) {
+    if (animate && measured && tab_slides_on()) {
         const bool vertical = gtk_orientable_get_orientation(reinterpret_cast<GtkOrientable*>(tab_strip_)) == GTK_ORIENTATION_VERTICAL;
         const tabdrag::Reordered r = tabdrag::reorder_layout(starts, sizes, cur, target);
         for (size_t i = 0; i < tabs_.size(); ++i) {
@@ -6161,6 +6258,10 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->config_.save();
         app->fit_tabs_to_window();
         app->show_status_toast(size ? "Smallest tab size changed." : "Close button on tabs changed.");
+    } else if (msg.rfind("cfg_tab_drag:", 0) == 0) {
+        if (!app->config_.set_tab_drag_mode(msg.substr(13))) return;
+        app->config_.save();
+        app->show_status_toast(app->config_.tab_drag_mode == "off" ? "Tabs now stay in place when dragged." : "Rearranging tabs by dragging changed.");
     } else if (msg.rfind("cfg_autofs:", 0) == 0) {
         app->config_.auto_fullscreen_videos = (msg.substr(11) == "1");
         app->config_.save();
