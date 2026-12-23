@@ -1448,7 +1448,7 @@ struct BrowserApp::Impl {
         const size_t i = active_index();
         if ((mode == "iso" || mode == "tor") && i < tabs.size() && replace_view) {
             tab_isolated[i] = true;
-            tab_tor[i] = mode == "tor";  // blocked on this port (fail-closed), never opened directly
+            tab_tor[i] = port::tor_after_site_mode(tab_tor[i], mode);  // blocked on this port (fail-closed), never opened directly
             replace_view(i, url);
             if (refresh_tabs) refresh_tabs();
         } else {

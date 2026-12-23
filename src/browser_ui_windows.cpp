@@ -1746,11 +1746,11 @@ struct BrowserApp::Impl {
         DownloadItemInfo item;
         item.id = next_download_id++;
         item.url = uri ? to_utf8(uri) : "";
-        item.filename = dest.filename().string();
-        item.dest_path = dest.string();
+        item.filename = UserConfig::path_to_utf8(dest.filename());
+        item.dest_path = UserConfig::path_to_utf8(dest);  // UTF-8, like every other text shown on pages
         CoTaskMemFree(uri);
         CoTaskMemFree(path);
-        args->put_ResultFilePath(to_wide(item.dest_path).c_str());
+        args->put_ResultFilePath(dest.wstring().c_str());
         args->put_Handled(TRUE);  // the browser has its own downloads page
         downloads.push_back(item);
         active_downloads.emplace_back(item.id, op);
@@ -1805,7 +1805,7 @@ struct BrowserApp::Impl {
         if (mode != "iso" && mode != "tor") { navigate(url); return; }
         drop_private_profile(cur);
         cur->isolated = true;
-        cur->tor = mode == "tor";  // stays blocked on this port, never opened directly
+        cur->tor = port::tor_after_site_mode(cur->tor, mode);  // stays blocked on this port, never opened directly
         cur->profile = new_profile();
         cur->url = url;
         recreate_view(cur, false);  // the new view opens cur->url

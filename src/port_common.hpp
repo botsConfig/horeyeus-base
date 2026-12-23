@@ -320,10 +320,13 @@ inline std::string export_bookmarks_file(const BookmarkManager& bm) {
 inline std::filesystem::path unique_download_path(const std::filesystem::path& dir, const std::string& suggested) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    const std::filesystem::path base = platform::sanitize_filename(suggested.empty() ? "horeyeus-download.bin" : suggested, "horeyeus-download.bin");
-    const std::string stem = base.stem().string(), ext = base.extension().string();
-    std::filesystem::path dest = dir / base;
-    for (int n = 1; n < 1000 && std::filesystem::exists(dest, ec); ++n) dest = dir / (stem + "-" + std::to_string(n) + ext);
+    // Names are UTF-8 text; built as such so non-ASCII names survive on Windows.
+    const std::string name = platform::sanitize_filename(suggested.empty() ? "horeyeus-download.bin" : suggested, "horeyeus-download.bin");
+    const size_t dot = name.find_last_of('.');
+    const bool has_ext = dot != std::string::npos && dot > 0;
+    const std::string stem = has_ext ? name.substr(0, dot) : name, ext = has_ext ? name.substr(dot) : "";
+    std::filesystem::path dest = dir / UserConfig::path_from_utf8(name);
+    for (int n = 1; n < 1000 && std::filesystem::exists(dest, ec); ++n) dest = dir / UserConfig::path_from_utf8(stem + "-" + std::to_string(n) + ext);
     return dest;
 }
 
@@ -387,6 +390,10 @@ inline bool host_in_history(const std::string& host, const std::vector<std::stri
 // Windows: start of the profile names of this process's isolated tabs. All windows share one WebView2 data folder, so
 // a plain counter would put the first isolated tabs of two windows into the same profile, with shared cookies.
 inline std::string new_private_profile_prefix() { return "iso-" + UserConfig::new_bridge_token() + "-"; }
+
+// Tor flag of a tab after a site mode is applied to it: a Tor tab stays a Tor tab, also for an "isolated" site.
+// Dropping the flag would load the site over the normal connection.
+inline bool tor_after_site_mode(bool tab_has_tor, const std::string& mode) { return tab_has_tor || mode == "tor"; }
 
 // Whether a new tab is isolated. A pop-up linked to its opener must use the opener's profile, so only that counts.
 inline bool opens_isolated(bool asked, bool isolate_new_tabs, bool linked_popup, bool opener_isolated) {

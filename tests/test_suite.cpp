@@ -682,6 +682,24 @@ int main(int argc, char** argv) {
                       std::all_of(a.begin(), a.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '-'; }),
                   "Isolated tabs use profile names no other browser process has");
         }
+        CHECK(port::tor_after_site_mode(true, "iso") && port::tor_after_site_mode(true, "tor") && port::tor_after_site_mode(false, "tor") &&
+                  !port::tor_after_site_mode(false, "iso"), "A Tor tab stays on Tor when an isolated site mode is applied");
+        {
+            // Download folders with non-ASCII letters: UTF-8 text in, the same folder and UTF-8 text out.
+            const std::string name = "Sta\xC5\xBE" "en\xC3\xA9 Ji\xC5\x99\xC3\xAD";
+            const fs::path folder = dir / horeyeus::UserConfig::path_from_utf8(name);
+            fs::create_directories(folder, ec);
+            const std::string text = horeyeus::UserConfig::path_to_utf8(folder);
+            horeyeus::UserConfig dc;
+            dc.download_dir = text;
+            CHECK(text.find(name) != std::string::npos && horeyeus::UserConfig::valid_download_dir(text) &&
+                      fs::equivalent(dc.download_folder(dir), folder, ec), "A download folder with non-ASCII letters is accepted");
+            const fs::path file = port::unique_download_path(folder, "p\xC5\x99\xC3\xADloha.pdf");
+            // sanitize_filename keeps ASCII letters only; the folder keeps its own name.
+            CHECK(horeyeus::UserConfig::path_to_utf8(file.filename()) == "ploha.pdf" && file.parent_path() == folder &&
+                      horeyeus::UserConfig::path_to_utf8(file).find(name) != std::string::npos,
+                  "A download lands in the folder with non-ASCII letters");
+        }
         // asked, isolate-new-tabs setting, linked pop-up, its opener is isolated
         CHECK(!port::opens_isolated(false, true, true, false) && port::opens_isolated(false, false, true, true),
               "A linked pop-up is isolated exactly when its opener is");
