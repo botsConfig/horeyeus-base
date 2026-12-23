@@ -14,7 +14,9 @@
 #include "notes_page.hpp"
 #include "navigation.hpp"
 #include "page_style.hpp"
+#include "page_art.hpp"
 #include "engagement.hpp"
+#include "gtk_icons.hpp"
 
 #include <algorithm>
 #include <ctime>
@@ -28,6 +30,24 @@
 namespace horeyeus {
 
 // ==================== HTML HELPERS AND LOGO ART ====================
+// Small stroked icon for nav rows, taken from the shared icon set (empty when the name is unknown).
+inline std::string page_icon(const std::string& name) {
+    const gtk_icons::IconDef* def = gtk_icons::find(name.c_str());
+    if (!def) return std::string();
+    return std::string("<svg class=\"ni\" viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"")
+           + def->d + "\"/></svg>";
+}
+// Settings section id -> icon name in the shared icon set.
+inline std::string settings_nav_icon(const std::string& id) {
+    if (id == "general") return "sliders";
+    if (id == "appearance") return "contrast";
+    if (id == "privacy") return "shield";
+    if (id == "browsing") return "layout-grid";
+    if (id == "account") return "user";
+    if (id == "extensions") return "puzzle";
+    if (id == "shortcuts") return "keyboard";
+    return "terminal";
+}
 inline std::string html_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 16);
@@ -364,6 +384,8 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg) {
       << ".step{display:none}.step.active{display:block}.step h1{font:600 28px/1.2 var(--font);margin:0 0 8px;outline:0}"
       << ".step .lead{color:var(--muted);font-size:15px;margin:0 0 24px}"
       << ".hero{display:flex;justify-content:center;margin-bottom:24px}"
+      << ".hero .art{max-height:26vh;width:auto}"
+      << "@media(max-height:620px){.hero{display:none}}"
       << ".choices{display:grid;gap:8px;margin:0 0 8px;padding:0;border:0;min-width:0}"
       << ".choice{display:flex;align-items:center;gap:12px;padding:12px 16px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--card);cursor:pointer;min-height:56px}"
       << ".choice:hover{border-color:var(--strong)}.choice:has(input:checked){border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}"
@@ -382,7 +404,7 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg) {
       << "<ol class=\"dots\" aria-label=\"Setup progress\"><li></li><li></li><li></li><li></li></ol><div style=\"height:24px\"></div>";
 
     // Step 1: welcome. No import button: Prowseir has no bookmark-import bridge action yet.
-    o << "<section class=\"step active\" data-step=\"1\" aria-labelledby=\"h1\"><div class=\"hero\">" << build_horeyeus_mark_svg(72) << "</div>"
+    o << "<section class=\"step active\" data-step=\"1\" aria-labelledby=\"h1\"><div class=\"hero\">" << art::img("welcome/hello", pal.is_light, 270, 175) << "</div>"
       << "<h1 id=\"h1\" tabindex=\"-1\" style=\"text-align:center\">Welcome to Prowseir</h1>"
       << "<p class=\"lead\" style=\"text-align:center\">A fast browser that keeps you in control. Four quick steps, and you can skip any of them. Everything can be changed later in Settings.</p>"
       << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>"
@@ -964,7 +986,10 @@ inline std::string home_background_css(const UserConfig& cfg) {
         const std::string img = UserConfig::load_background_image(UserConfig::home_background_path());
         if (!img.empty())
             css += "body{background:var(--bg) url(\"" + img + "\") center/cover fixed no-repeat}"
-                   ".hero h1,.hint,.home-foot,.tile-label{text-shadow:0 1px 3px color-mix(in srgb,var(--bg) 80%,transparent)}";
+                   ".hero h1{text-shadow:0 1px 3px color-mix(in srgb,var(--bg) 80%,transparent)}"
+                   ".home-nav,.hint,.home-foot,.tile-label{background:color-mix(in srgb,var(--bg) 84%,transparent);border-radius:8px}"
+                   ".hint{width:fit-content;margin-left:auto;margin-right:auto;padding:4px 12px}.home-nav{padding:4px}"
+                   ".tile-label{padding:0 8px;color:var(--fg)}.home-foot{border-top:0;padding-top:16px;padding-bottom:16px;margin-bottom:16px;border-radius:12px}";
     }
     return css;
 }
@@ -1021,12 +1046,12 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Workspace</title><style>" << page_base_css(pal)
+        << "<title>Start page // Prowseir</title><style>" << page_base_css(pal)
         << R"HOME(
 .home{min-height:100vh;display:flex;flex-direction:column}
 .home-top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:16px 32px}
 .home-brand{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;color:var(--fg);text-decoration:none}
-.home-nav{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+.home-nav{display:flex;gap:4px;flex-wrap:wrap;align-items:center}.home-nav .btn{gap:8px;padding:0 12px;min-height:36px}.home-nav .ni{width:16px;height:16px;color:var(--muted)}
 .home-main{flex:1;width:100%;max-width:960px;margin:0 auto;padding:0 32px 32px}
 .hero{padding-top:max(32px,calc(30vh - 80px));text-align:center}
 .hero h1{font-size:40px;line-height:1.15;font-weight:600;letter-spacing:-.02em}
@@ -1035,8 +1060,8 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 .searchpill input{flex:1;min-width:0;height:40px;min-height:0;padding:0 8px;border:0;border-radius:0;background:transparent;box-shadow:none;font-size:15px;color:var(--fg)}
 .searchpill input:focus{border:0;box-shadow:none;outline:0}
 .eng{position:static}
-.eng-badge{list-style:none;display:inline-flex;align-items:center;height:40px;padding:0 16px;border-radius:999px;background:var(--bar);color:var(--muted);font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}
-.eng-badge::-webkit-details-marker{display:none}
+.eng-badge{list-style:none;display:inline-flex;align-items:center;height:40px;padding:0 16px;border-radius:999px;background:var(--bar);color:var(--muted);font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;gap:8px}
+.eng-badge::-webkit-details-marker{display:none}.eng-badge::after{content:"";width:6px;height:6px;margin-top:-3px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg)}
 .eng[open] .eng-badge{color:var(--fg)}
 .eng-menu{position:absolute;left:8px;top:calc(100% + 8px);z-index:10;min-width:200px;padding:8px;display:grid;gap:2px;background:var(--panel);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:0 8px 24px rgba(0,0,0,.28);text-align:left}
 .eng-opt{display:flex;justify-content:space-between;align-items:center;min-height:36px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--fg);font:500 13px var(--font);cursor:pointer}
@@ -1071,9 +1096,14 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
         << (layout.empty() ? std::string("<body>") : "<body class=\"hl layout-" + layout + "\">")
         << R"HOME(<div class="home"><header class="home-top"><a class="home-brand" href="horeyeus://home/" aria-label="Prowseir home">)HOME"
         << build_horeyeus_mark_svg(32)
-        << R"HOME(<span>Prowseir</span></a><nav class="home-nav" aria-label="Workspace"><a class="btn btn-ghost btn-sm" href="horeyeus://bookmarks/">Bookmarks</a><a class="btn btn-ghost btn-sm" href="horeyeus://history/">History</a><a class="btn btn-ghost btn-sm" href="horeyeus://downloads/">Downloads</a><a class="btn btn-ghost btn-sm" href="horeyeus://account/">)HOME"
+        << R"HOME(<span>Prowseir</span></a><nav class="home-nav" aria-label="Workspace"><a class="btn btn-ghost btn-sm" href="horeyeus://bookmarks/">)HOME"
+        << page_icon("bookmark") << "Bookmarks"
+        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://history/">)HOME" << page_icon("clock") << "History"
+        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://downloads/">)HOME" << page_icon("download") << "Downloads"
+        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://account/">)HOME" << page_icon("user")
         << (acc.is_signed_in() ? ("@" + html_escape(acc.username)) : std::string("Sign in"))
-        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://settings/">Settings</a></nav></header>
+        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://settings/">)HOME" << page_icon("sliders") << "Settings"
+        << R"HOME(</a></nav></header>
 <main class="home-main"><section class="hero" )HOME"
         << (cfg.home_show_greeting ? "aria-labelledby=\"greet\">" : "aria-label=\"Search\">");
     if (cfg.home_show_greeting) {
@@ -1141,7 +1171,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
     std::ostringstream cards;
     if (cfg.home_show_tools) cards
         << "<details class=\"card\"" << card_open << "><summary>Workspace tools</summary>"
-        << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><div><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, images and red-string connections on an infinite canvas.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><div><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, checklists, images and mind maps on one board.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://bookmarks/\"><div><span class=\"row-title\">Bookmarks</span><span class=\"row-desc\">" << bm.page_bookmarks().size() << " saved pages</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://history/\"><div><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << " pages this session</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << "<a class=\"row home-link\" href=\"horeyeus://downloads/\"><div><span class=\"row-title\">Downloads</span><span class=\"row-desc\">Files saved from this session.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
@@ -1154,9 +1184,9 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){const d=document.ge
         << "<div class=\"row-ctl\"><a class=\"btn\" href=\"https://horeyeus.com/#dl-hub\">horeyeus.com</a></div></div>"
         << "</details>";
     if (!layout.empty()) cards << home_extensions_card_html(exts, *card_open != 0);
-    // The reskins place the progress card among the other cards; the classic page keeps it above them.
-    if (layout.empty()) out << progress;
+    // The reskins place the progress card among the other cards; the classic page prints it under its home cards.
     if (!cards.str().empty()) out << "<div class=\"home-cards\">" << (layout.empty() ? std::string() : progress) << cards.str() << "</div>";
+    if (layout.empty()) out << progress;
     out << "</main>"
         << "<footer class=\"home-foot\"><span>Prowseir &middot; Free desktop browser &middot; no built-in AI</span>"
         << build_creator_arch_svg(pal.fg)
@@ -1171,7 +1201,7 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Bookmarks</title><style>" << page_base_css(pal)
+        << "<title>Bookmarks // Prowseir</title><style>" << page_base_css(pal)
         << R"LIBRARY(
 .tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
 .tools input[type=search]{flex:1;min-width:200px}.tools select{width:auto}
@@ -1179,14 +1209,13 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
 .item .tile-icon{width:40px;height:40px;font-size:15px;flex:none;border-radius:var(--r-ctl)}
 .copy{min-width:0;flex:1}.link{display:block;font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);text-decoration:none}.link:hover{color:var(--accent)}
 .url{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}.meta{font-size:12px;color:var(--muted)}
-.empty{padding:32px 16px;border:1px dashed var(--border);border-radius:var(--r-card);color:var(--muted);font-size:13px;text-align:center}
 )LIBRARY"
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << R"LIBRARY(
 function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
 function updateLibrary(){const q=document.getElementById('library-search').value.trim().toLocaleLowerCase();const mode=document.getElementById('library-sort').value;const rows=Array.from(document.querySelectorAll('[data-saved-page]'));rows.sort((a,b)=>mode==='title'?a.querySelector('.link').textContent.localeCompare(b.querySelector('.link').textContent):mode==='address'?a.querySelector('.url').textContent.localeCompare(b.querySelector('.url').textContent):Number(a.dataset.order)-Number(b.dataset.order));let shown=0;const list=document.getElementById('saved-pages');rows.forEach(row=>{list.appendChild(row);row.hidden=!row.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);if(!row.hidden)shown++;});document.getElementById('library-status').textContent=shown+' of '+rows.length+' bookmarks';document.getElementById('library-empty').hidden=shown!==0;}
-</script></head><body><main class="page"><header class="page-head"><div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div><div class="actions"><a class="btn" href="horeyeus://home/">&larr; Start page</a><button class="btn" onclick="post('bm_export')">Export .txt</button></div></header>
+</script></head><body><main class="page"><header class="page-head"><div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
         << bm.page_bookmarks().size() << " bookmarks</p></section><section id=\"saved-pages\" aria-label=\"Saved pages\">";
     size_t order = 0;
@@ -1196,12 +1225,13 @@ function updateLibrary(){const q=document.getElementById('library-search').value
             << "<a class=\"link\" href=\"" << html_escape(normalize_browser_input(page.url, cfg)) << "\">"
             << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
             << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span></div>"
-            << "<button class=\"btn btn-del btn-sm\" aria-label=\"Remove bookmark: " << html_escape(shown)
+            << "<button class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark:" << html_escape(shown)
             << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></article>";
     }
-    out << "</section><p class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
-        << (order ? "No bookmarks match your search. Try a different title or address." : "No bookmarks yet. Press Ctrl+D or click the bookmark button while viewing a page to save it here.")
-        << "</p><footer>" << build_creator_arch_svg(pal.fg)
+    out << "</section><div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
+        << (order ? art::img("empty/search", pal.is_light, 220, 132) + "<p class=\"empty-title\">No matches</p><p class=\"muted\">Try a different title or address.</p>"
+                  : art::img("empty/bookmarks", pal.is_light, 220, 132) + "<p class=\"empty-title\">No bookmarks yet</p><p class=\"muted\">Press Ctrl+D or click the bookmark button while viewing a page to save it here.</p>")
+        << "</div><footer>" << build_creator_arch_svg(pal.fg)
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></main></body></html>";
     return out.str();
 }
@@ -1349,10 +1379,13 @@ inline const char* settings_page_css() {
 .side{position:sticky;top:16px;align-self:start;display:flex;flex-direction:column;gap:16px}
 .side-head{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:600}
 .side nav{display:flex;flex-direction:column;gap:2px}
-.navlink{display:flex;align-items:center;min-height:36px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--fg);font:500 14px var(--font);text-align:left;cursor:pointer}
+.navlink{display:flex;align-items:center;gap:12px;min-height:40px;padding:0 12px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--fg);font:500 14px var(--font);text-align:left;cursor:pointer}
 .navlink:hover{background:var(--bar)}
-.navlink[aria-current=page]{background:var(--accent);color:var(--accent-fg)}
+.navlink[aria-current=page]{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--fg);font-weight:600}
+.navlink .ni{color:var(--muted)}.navlink[aria-current=page] .ni{color:var(--accent)}
 .side-links{display:flex;flex-wrap:wrap;gap:4px}
+.row>.row-ctl:has(>input[type=text]),.row>.row-ctl:has(>input[type=url]){flex:1 1 380px;flex-wrap:nowrap}.row>.row-ctl>input[type=text],.row>.row-ctl>input[type=url]{flex:0 1 260px;min-width:0}
+@media(max-width:640px){.row{flex-wrap:wrap}}
 .side .creator-arch{width:132px}
 .main{min-width:0}
 .sec{display:none}.sec.active{display:block}
@@ -1384,6 +1417,7 @@ inline const char* settings_page_css() {
 .kb-list{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
 .kb-chip{display:inline-flex;gap:4px;align-items:center}.kb-chip .btn{min-height:24px;padding:0 8px;font-size:12px}
 .file-btn input{display:none}
+.art-row{flex-wrap:wrap}.art-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:12px;flex:1 1 100%}.art-pick{display:flex;flex-direction:column;gap:4px;padding:4px 4px 8px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--fg);font:500 13px var(--font);cursor:pointer}.art-pick:hover{border-color:var(--accent)}.art-pick img{width:100%;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:8px}
 .config-note{align-self:center}
 @media(max-width:900px){.settings{grid-template-columns:1fr;gap:16px;padding:16px}.side{position:static}.side nav{flex-direction:row;flex-wrap:wrap}}
 )CSS";
@@ -1402,6 +1436,21 @@ inline std::string settings_choice(const std::string& msg, const std::string& cu
 }
 
 // Appearance -> Layout, Start page, Text and motion.
+// Artwork picker for the start page: five scene pictures drawn for the current light or dark theme.
+inline std::string artwork_row_html(bool light) {
+    static const std::pair<const char*, const char*> kScenes[] = {
+        {"orbit", "Orbit"}, {"daydream", "Daydream"}, {"tidal", "Tidal"}, {"eclipse", "Eclipse"}, {"sunrise", "Sunrise"}};
+    std::string grid;
+    for (const auto& scene : kScenes) {
+        const std::string label = scene.second;
+        grid += "<button type=\"button\" class=\"art-pick\" onclick=\"useArtwork(this)\" aria-label=\"Use the " + label + " artwork\"><img src=\"" +
+                art::data_uri(std::string("scene/") + scene.first, light) + "\" width=\"160\" height=\"90\" alt=\"\" loading=\"lazy\"><span>" +
+                label + "</span></button>";
+    }
+    return "<div class=\"row art-row\" data-keywords=\"artwork background picture start page\"><div><span class=\"row-title\">Artwork</span>"
+           "<span class=\"row-desc\">Drawn for your current light or dark theme</span></div><div class=\"art-grid\">" + grid + "</div></div>";
+}
+
 inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     std::ostringstream o;
     o << "<div class=\"card\" id=\"layout\" data-keywords=\"layout tabs toolbar tab position density new tab button\"><h2>Layout</h2>"
@@ -1427,6 +1476,7 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
                       "background picture image photo wallpaper start page",
                       std::string("<label class=\"btn file-btn\">Choose picture<input type=\"file\" accept=\"image/png,image/jpeg,image/webp,image/gif\" onchange=\"homeBgImage(this)\"></label>") +
                           (cfg.home_background_image ? "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"post('cfg_home_bg_image:');setTimeout(()=>location.reload(),150)\">Remove</button>" : ""))
+      << artwork_row_html(cfg.palette().is_light)
       << "</div><div class=\"card\" id=\"text-motion\" data-keywords=\"font text size animations motion reduce\"><h2>Text and motion</h2>"
       << settings_row("Page font", "Font of the built-in pages", "font typeface serif mono",
                       settings_choice("cfg_page_font", cfg.page_font,
@@ -1468,7 +1518,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
     // ==================== SETTINGS PAGE HEAD AND SCRIPT ====================
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Prowseir // Settings, Privacy, Account &amp; Extensions</title><style>"
+        << "<title>Settings // Prowseir</title><style>"
         << page_base_css(pal) << reskin_preview_css() << settings_page_css()
         << ".rp{height:150px}"
         << "</style><script>"
@@ -1489,6 +1539,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
            "for(let i=0;i<10;i++,k*=.75){c.width=Math.max(1,Math.round(w*k));c.height=Math.max(1,Math.round(h*k));"
            "x.fillStyle=PICTURE_BACK;x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);"
            "for(const q of [.88,.75,.6]){const u=c.toDataURL('image/jpeg',q);if(u.startsWith('data:image/jpeg;base64,')&&u.length<=PICTURE_MAX)return u;}}return '';}"
+        << "function useArtwork(b){const src=b.querySelector('img').src;const img=new Image();img.onload=()=>{const c=document.createElement('canvas');c.width=1920;c.height=1080;c.getContext('2d').drawImage(img,0,0,1920,1080);const u=c.toDataURL('image/jpeg',.92);if(u.startsWith('data:image/jpeg;base64,')&&u.length<=PICTURE_MAX)post('cfg_home_bg_image:'+u);};img.src=src;}"
         << "function homeBgImage(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;inp.value='';"
            "const bad=()=>alert('This picture could not be used. Pick a PNG, JPEG, WebP or GIF under 40 MB.');"
            "if(f.size>40*1024*1024){bad();return;}"
@@ -1591,7 +1642,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<div><label class=\"sr-only\" for=\"s-q\">Search settings</label><input id=\"s-q\" class=\"input\" type=\"search\" autocomplete=\"off\" placeholder=\"Search settings\"></div>"
         << "<nav aria-label=\"Sections\">";
     for (const auto& n : nav) {
-        out << "<button type=\"button\" class=\"navlink\" data-sec=\"" << n.id << "\"" << (active_sec == n.id ? " aria-current=\"page\"" : "") << ">" << n.label;
+        out << "<button type=\"button\" class=\"navlink\" data-sec=\"" << n.id << "\"" << (active_sec == n.id ? " aria-current=\"page\"" : "") << ">" << page_icon(settings_nav_icon(n.id)) << n.label;
         if (std::string(n.id) == "account" && acc.is_signed_in()) out << " (@" << html_escape(acc.username) << ")";
         out << "</button>";
     }

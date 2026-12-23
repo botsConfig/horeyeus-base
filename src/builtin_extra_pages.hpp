@@ -4,6 +4,7 @@
 
 #include "config.hpp"
 #include "horeyeus_logo_data.hpp"
+#include "page_art.hpp"
 #include "extensions_manager.hpp"
 #include "navigation.hpp"
 #include "page_style.hpp"
@@ -12,6 +13,7 @@
 #include "vault.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <ctime>
 #include <iomanip>
@@ -80,6 +82,58 @@ inline std::string build_unavailable_page_html(const UserConfig& cfg, const std:
     return out.str();
 }
 
+// Shown in place of a page that failed to load (on_load_failed in browser_ui.cpp). The reason text picks the artwork and wording.
+inline std::string build_load_error_page_html(const UserConfig& cfg, const std::string& url, const std::string& reason) {
+    const auto pal = cfg.palette();
+    std::string low = reason;
+    for (auto& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const auto has = [&low](const char* needle) { return low.find(needle) != std::string::npos; };
+
+    std::string art_name = "error/server";
+    std::string heading = "This page did not load";
+    std::string text = "The site may be down or refusing connections.";
+    if (has("timed out") || has("timeout")) {
+        art_name = "error/timeout";
+        heading = "The site took too long to answer";
+        text = "It may be busy or down. Try again in a moment.";
+    } else if (has("certificate") || has("tls") || has("ssl")) {
+        art_name = "error/certificate";
+        heading = "This connection is not secure";
+        text = "The site's certificate could not be checked, so the page was not opened.";
+    } else if (has("resolve") || has("resolving") || has("not known") || has("unknown host")) {
+        art_name = "error/not-found";
+        heading = "This site could not be found";
+        text = "Check the address for typing mistakes, or check your internet connection.";
+    } else if (has("unreachable") || has("no route") || has("offline")) {
+        art_name = "error/offline";
+        heading = "You appear to be offline";
+        text = "Check your internet connection, then try again.";
+    }
+
+    // Only real navigable schemes get a retry link; javascript: and data: never do.
+    const bool retry_ok = url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 ||
+                          url.rfind("file://", 0) == 0 || url.rfind("horeyeus://", 0) == 0;
+    const std::string esc_url = extra_html_escape(url);
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>Page did not load // Prowseir</title><style>" << build_extra_page_css(pal)
+        << ".err{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:32px 16px;text-align:center}"
+        << ".err h1{font-size:24px;line-height:1.2}.err p{margin:0;max-width:56ch}.err .url{color:var(--muted);word-break:break-all;font-size:13px}"
+        << ".err .actions{justify-content:center}.err details{max-width:560px;font-size:13px;color:var(--muted)}.err summary{cursor:pointer}"
+        << ".err details p{margin-top:8px;word-break:break-word}"
+        << "</style></head><body>"
+        << "<main class=\"err\">" << art::img(art_name, pal.is_light, 280, 168)
+        << "<h1>" << heading << "</h1><p>" << text << "</p>"
+        << "<p class=\"url\">" << esc_url << "</p>"
+        << "<div class=\"actions\">";
+    if (retry_ok) out << "<a class=\"btn btn-primary\" href=\"" << esc_url << "\">Try again</a>";
+    out << "<a class=\"btn\" href=\"horeyeus://home/\">Start page</a></div>"
+        << "<details><summary>Technical details</summary><p>" << extra_html_escape(reason) << "</p></details>"
+        << "</main></body></html>";
+    return out.str();
+}
+
 // ==================== DOWNLOADS, HISTORY AND ACCOUNT PAGES ====================
 inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>& downloads,
                                               const UserConfig& cfg) {
@@ -87,7 +141,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Downloads manager // Prowseir</title><style>"
+        << "<title>Downloads // Prowseir</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -95,15 +149,15 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         << "function copyPath(p,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(p);if(btn){const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>{btn.textContent=o;},1200);}}catch(_){}}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; Transfers</span><h1>Downloads manager</h1>"
-        << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; auto-refresh or inspect paths below</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
-        << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('dl_clear_done:')\">Clear finished</button></div></header>"
+        << "<div><h1>Downloads</h1>"
+        << "<div class=\"muted\">Files saved to your Downloads folder</div></div></div>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a>"
+        << "<button type=\"button\" class=\"btn\" onclick=\"post('dl_clear_done:')\">Clear finished</button></div></header>"
         << "<section class=\"card\"><h2>Session downloads (" << downloads.size() << ")</h2>";
 
     if (downloads.empty()) {
-        out << "<div class=\"empty\"><p class=\"empty-title\">No downloads yet</p><p class=\"muted\">Files you download while browsing show up here with live progress and their folder.</p></div>";
+        out << "<div class=\"empty\">" << art::img("empty/downloads", pal.is_light, 220, 132) << "<p class=\"empty-title\">No downloads yet</p><p class=\"muted\">Files you download while browsing show up here with live progress and their folder.</p></div>";
     } else {
         for (auto it = downloads.rbegin(); it != downloads.rend(); ++it) {
             const auto& d = *it;
@@ -132,7 +186,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         }
     }
 
-    out << "</section><footer><span>Prowseir &middot; Downloads manager</span><span>by roman a. s. arco</span></footer>"
+    out << "</section><footer><span>Prowseir &middot; Downloads</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }
@@ -143,7 +197,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Session history // Prowseir</title><style>"
+        << "<title>History // Prowseir</title><style>"
         << build_extra_page_css(pal)
         << "</style><script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
@@ -151,24 +205,24 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         << "function filterHist(){const q=(document.getElementById('hist-q').value||'').toLowerCase().trim();let n=0;document.querySelectorAll('[data-hist]').forEach(el=>{const ok=!q||el.textContent.toLowerCase().includes(q);el.style.display=ok?'flex':'none';if(ok)n++;});document.getElementById('hist-cnt').textContent=n+' entries';}"
         << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
-        << "<div><span class=\"eyebrow\">Prowseir &middot; History</span><h1>Browsing history</h1>"
-        << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; the cache is always deleted on close</div></div></div>"
-        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
+        << "<div><h1>History</h1>"
+        << "<div class=\"muted\">Isolated and Tor tabs are never recorded. The cache is deleted when you close the browser.</div></div></div>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved sites</a>"
         << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('history_clear:')\">Clear history</button></div></header>"
         << "<section class=\"card\"><div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
-        << "<input id=\"hist-q\" type=\"search\" placeholder=\"Filter session history URLs...\" oninput=\"filterHist()\">"
+        << "<input id=\"hist-q\" type=\"search\" placeholder=\"Search history\" oninput=\"filterHist()\">"
         << "<span class=\"badge\" id=\"hist-cnt\">" << history_urls.size() << " entries</span></div>";
 
     if (history_urls.empty()) {
-        out << "<div class=\"empty\"><p class=\"empty-title\">No history yet</p><p class=\"muted\">Pages you visit show up here.</p></div>";
+        out << "<div class=\"empty\">" << art::img("empty/history", pal.is_light, 220, 132) << "<p class=\"empty-title\">No history yet</p><p class=\"muted\">Pages you visit show up here.</p></div>";
     } else {
         for (auto it = history_urls.rbegin(); it != history_urls.rend(); ++it) {
             const std::string safe_u = normalize_browser_input(*it, cfg);
             out << "<div class=\"row\" data-hist>"
                 << "<a href=\"" << extra_html_escape(safe_u) << "\" style=\"color:inherit;text-decoration:none;word-break:break-all;flex:1;\">"
                 << extra_html_escape(*it) << "</a>"
-                << "<a class=\"btn btn-ok\" href=\"" << extra_html_escape(safe_u) << "\">Open</a>"
+                << "<a class=\"btn btn-sm\" href=\"" << extra_html_escape(safe_u) << "\">Open</a>"
                 << "</div>";
         }
     }

@@ -63,7 +63,7 @@ inline TabColors tab_colors(const ThemePalette& pal, const std::string& strip) {
     TabColors t;
     t.fill = step_to_contrast(strip, pal.fg, strip, 1.2);
     t.hover = step_to_contrast(strip, pal.fg, strip, 1.35);
-    t.active = step_to_contrast(strip, pal.fg, strip, 1.5);
+    t.active = step_to_contrast(strip, pal.accent, strip, 1.5);
     t.line = step_to_contrast(strip, pal.fg, strip, 3.0);
     t.text = step_to_contrast(pal.muted, pal.fg, t.fill, 4.5);
     t.accent_text = step_to_contrast(pal.accent, pal.fg, t.active, 4.5);

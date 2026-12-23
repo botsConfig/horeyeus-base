@@ -192,6 +192,9 @@ public:
     // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
     void fit_homebar_to_window();
     std::vector<GtkWidget*> homebar_fit_hidden() const;
+    int homebar_fit_rank(GtkWidget* w) const;
+    void apply_homebar_fit();
+    std::vector<GtkWidget*> homebar_fit_took_;  // buttons the fit hid itself (only these come back)
     // Tabs share the strip width: they shrink with the window and with the number of tabs.
     void fit_tabs_to_window();
     void update_tab_icon(BrowserTab* tab, bool reset = false);

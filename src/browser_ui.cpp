@@ -284,11 +284,13 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
         << ".plain-btn:disabled { color: " << border << "; border-color: transparent; background-color: transparent; }\n"
-        // Toolbar / tab-bar icon buttons: one neutral colour, transparent until hovered, 44px hit area, 8px radius.
+        // Toolbar / tab-bar icon buttons: one neutral colour, transparent until hovered, 36px buttons, 8px radius.
         << ".icon-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; border-radius: " << px(8)
-        << "px; padding: 0px " << px(4) << "px; min-width: " << px(44) << "px; min-height: " << px(44) << "px; font-size: " << px(18) << "px; font-weight: 500; }\n"
+        << "px; padding: 0px; min-width: " << px(36) << "px; min-height: " << px(36) << "px; font-size: " << px(18) << "px; font-weight: 500; }\n"
         << ".icon-btn:hover { background-color: " << card << "; }\n"
-        << ".icon-btn:active, .icon-btn.panel-active, .icon-btn.dl-active { background-color: " << card << "; }\n"
+        << ".icon-btn:active { background-color: " << border << "; }\n"
+        << ".icon-btn.panel-active, .icon-btn.dl-active { background-color: " << card << "; color: " << accent << "; }\n"
+        << "button.icon-btn:focus { outline: 1px solid " << accent << "; outline-offset: -3px; }\n"
         << ".icon-btn:disabled { color: " << border << "; background-color: transparent; }\n"
         << "#tab-bar .icon-btn { min-height: " << px(36) << "px; }\n"
         << "#new-tab-btn { min-width: " << px(36) << "px; min-height: " << px(36) << "px; padding: 0px; margin: 0px; }\n"
@@ -320,16 +322,17 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".toggle-on { background-color: " << ok << "; color: " << on_ok << "; border-color: " << ok << "; }\n"
         << ".toggle-tor { background-color: " << tor << "; color: " << on_tor << "; border-color: " << tor << "; }\n"
         << ".toggle-warn { background-color: " << danger << "; color: " << on_danger << "; border-color: " << danger << "; }\n"
-        << "#sec-badge { font-size: " << px(12) << "px; font-weight: 600; padding: " << px(2) << "px " << px(8) << "px; border: 1px solid transparent; border-radius: 999px; background-color: " << card << "; color: " << muted << "; }\n"
+        << "#sec-badge { font-size: " << px(12) << "px; font-weight: 600; padding: " << px(2) << "px " << px(10) << "px; border: 1px solid transparent; border-radius: 999px; background-color: " << card << "; color: " << muted << "; }\n"
+        << "#sec-badge { margin: 0px " << px(2) << "px 0px " << px(4) << "px; }\n"
         << ".sec-https { color: " << muted << "; }\n"
         << ".sec-local { color: " << muted << "; }\n"
         << ".sec-http { color: " << on_danger << "; background-color: " << danger << "; }\n"
-        << "#url-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: 999px; padding: " << px(5) << "px " << px(16) << "px; min-height: " << px(36) << "px; }\n"
+        << "#url-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: 1px solid " << border << "; border-radius: 999px; padding: 0px " << px(16) << "px; min-height: " << px(34) << "px; }\n"
         // Focus ring: the one accent on the address bar.
         << "#url-entry:focus { border-color: " << accent << "; background-color: " << bg << "; box-shadow: inset 0px 0px 0px 1px " << accent << "; }\n"
         // Address text: Inter 15/500 (the chrome face, one step larger).
         << "#url-entry { font-family: 'Inter', 'Cantarell', 'Noto Sans', 'DejaVu Sans', sans-serif; font-size: " << px(15)
-        << "px; font-weight: 500; min-height: " << px(36) << "px; }\n"
+        << "px; font-weight: 500; min-height: " << px(34) << "px; }\n"
         // Text-only toolbar buttons (the command-bar toggle) read at the same size as the icons.
         << "#home-bar .icon-btn label { font-size: " << px(18) << "px; font-weight: 500; }\n"
         << "#privacy-btn .badge { margin-left: " << px(4) << "px; }\n"
@@ -337,10 +340,10 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#load-bar progress { background-color: " << accent << "; min-height: 3px; }\n"
         << "#privacy-panel { background-color: " << panel << "; border-left: 1px solid " << border << "; padding: " << px(10) << "px; }\n"
         << "#privacy-header { border-bottom: 1px solid " << border << "; padding-bottom: 6px; margin-bottom: 6px; }\n"
-        << ".panel-title { color: " << accent << "; font-weight: bold; font-size: " << px(13) << "px; }\n"
+        << ".panel-title { color: " << fg << "; font-weight: bold; font-size: " << px(14) << "px; }\n"
         << ".panel-summary { color: " << fg << "; background-color: " << card << "; border: 1px solid " << border << "; padding: " << px(8) << "px; font-size: " << px(12) << "px; }\n"
         << ".panel-meta { color: " << muted << "; font-size: " << px(12) << "px; }\n"
-        << ".theme-pill { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; font-size: " << px(12) << "px; font-weight: bold; }\n"
+        << ".theme-pill { background-color: " << card << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; border-radius: 999px; padding: " << px(4) << "px " << px(8) << "px; font-size: " << px(12) << "px; font-weight: 500; }\n"
         << ".theme-pill:hover, .theme-pill.theme-active { background-color: " << accent << "; color: " << accent_fg << "; border-color: " << accent << "; }\n"
         << "#find-bar { background-color: " << bar << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#find-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; border: 1px solid " << border << "; padding: " << px(3) << "px " << px(8) << "px; }\n"
@@ -351,15 +354,15 @@ std::string build_theme_css(const UserConfig& cfg) {
         << "#switch-title { color: " << accent << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << ".switch-card { background-color: " << card << "; background-image: none; color: " << fg << "; border: 2px solid " << border << "; padding: " << px(6) << "px; }\n"
         << ".switch-card.switch-sel, .switch-card:hover { border-color: " << accent << "; }\n"
-        << "#site-bar { background-color: " << card << "; border-bottom: 2px solid " << accent << "; padding: " << px(5) << "px " << px(8) << "px; }\n"
+        << "#site-bar { background-color: " << card << "; border-bottom: 1px solid " << border << "; padding: " << px(5) << "px " << px(8) << "px; }\n"
         << "#site-bar-lbl { color: " << fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
         << "#site-bar-noask { color: " << muted << "; font-size: " << px(12) << "px; }\n"
-        << "#cmd-bar { background-color: " << bg << "; border-top: 2px solid " << accent << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
+        << "#cmd-bar { background-color: " << bg << "; border-top: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
         << "#cmd-prefix { color: " << accent << "; font-weight: bold; font-size: " << px(15) << "px; padding-right: 4px; }\n"
         << "#cmd-entry { background-color: " << bg << "; background-image: none; color: " << fg << "; caret-color: " << accent << "; border: none; padding: 2px 4px; font-weight: bold; }\n"
         << "#cmd-hint { color: " << muted << "; font-size: " << px(12) << "px; }\n"
-        << "#toast-bar { background-color: " << accent << "; border-top: 1px solid " << strong << "; padding: " << px(4) << "px " << px(10) << "px; }\n"
-        << "#toast-lbl { color: " << accent_fg << "; font-weight: bold; font-size: " << px(12) << "px; }\n"
+        << "#toast-bar { background-color: " << card << "; border-top: 1px solid " << border << "; padding: " << px(8) << "px " << px(16) << "px; }\n"
+        << "#toast-lbl { color: " << fg << "; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << "scrollbar slider { background-color: " << border << "; min-width: 6px; min-height: 6px; }\n"
         << "scrollbar { background-color: transparent; border: none; }\n";
     css << "#win-row { background-color: " << bar << "; min-height: " << px(28) << "px; padding: 0px " << px(12) << "px; }\n"
@@ -841,30 +844,92 @@ void BrowserApp::apply_beta_layout() {
 }
 
 // Buttons the current window width has no room for, least used first. Settings, ⋮, back, reload and
-// the address bar always stay. Tier boundaries are window widths in (unscaled) pixels.
+// the address bar always stay. The rank is the fit tier from which a button is hidden (0 = never).
+int BrowserApp::homebar_fit_rank(GtkWidget* w) const {
+    if (!w) return 0;
+    if (w == share_btn_ || w == sec_badge_) return 1;
+    if (w == forward_btn_ || w == downloads_btn_ || w == cmd_toggle_btn_ || w == passwords_btn_ || w == ai_btn_) return 2;
+    if (w == home_btn_ || w == bookmark_btn_ || w == privacy_btn_ || w == extensions_btn_) return 3;
+    return 0;
+}
+
 std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
     std::vector<GtkWidget*> out;
-    if (homebar_fit_tier_ >= 1) out.insert(out.end(), {share_btn_, sec_badge_});
-    if (homebar_fit_tier_ >= 2) out.insert(out.end(), {forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_});
-    if (homebar_fit_tier_ >= 3) out.insert(out.end(), {home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_});
+    for (GtkWidget* w : {share_btn_, sec_badge_, forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_,
+                         home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_}) {
+        const int rank = homebar_fit_rank(w);
+        if (rank > 0 && rank <= homebar_fit_tier_) out.push_back(w);
+    }
     return out;
 }
 
+// Hides the buttons of the current tier and brings back the ones a wider window has room for again. Only buttons
+// this function hid itself come back, so a button that is off for another reason (setting, toolbar style) stays off.
+void BrowserApp::apply_homebar_fit() {
+    for (GtkWidget* w : {share_btn_, sec_badge_, forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_,
+                         home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_}) {
+        const int rank = homebar_fit_rank(w);
+        if (rank == 0) continue;
+        const auto took = std::find(homebar_fit_took_.begin(), homebar_fit_took_.end(), w);
+        if (rank <= homebar_fit_tier_) {
+            if (gtk_widget_get_visible(w)) {
+                gtk_widget_hide(w);
+                if (took == homebar_fit_took_.end()) homebar_fit_took_.push_back(w);
+            }
+        } else if (took != homebar_fit_took_.end()) {
+            homebar_fit_took_.erase(took);
+            const bool off = (w == passwords_btn_ && !config_.password_manager_enabled) || (w == cmd_toggle_btn_ && !config_.vim_mode_enabled);
+            if (!off) gtk_widget_show(w);
+        }
+    }
+    update_downloads_button();  // has its own rule (shown only once a download exists)
+}
+
+// Picks the fit tier from what the bar really needs, not from fixed window widths: the needed width changes with
+// the UI scale, the toolbar style, tabs in the toolbar and which buttons the user has at all.
 void BrowserApp::fit_homebar_to_window() {
-    if (!window_) return;
+    if (!window_ || !home_bar_) return;
+    GtkWidget* host = home_bar_scroll_ ? home_bar_scroll_ : window_;
+    const int avail = gtk_widget_get_allocated_width(host);
+    if (avail <= 1) return;  // not laid out yet
     const double sc = std::clamp(config_.ui_scale, 0.5, 3.0);
-    const int w = static_cast<int>(gtk_widget_get_allocated_width(window_) / sc);
-    // Small hysteresis so a width right on a boundary does not toggle back and forth.
-    auto tier_for = [](int px) { return px >= 1000 ? 0 : px >= 820 ? 1 : px >= 660 ? 2 : 3; };
-    int tier = tier_for(w);
-    if (tier != homebar_fit_tier_ && std::abs(tier - homebar_fit_tier_) == 1) {
-        const int edge = tier > homebar_fit_tier_ ? (tier == 1 ? 1000 : tier == 2 ? 820 : 660)
-                                                  : (tier == 0 ? 1000 : tier == 1 ? 820 : 660);
-        if (std::abs(w - edge) < 12) tier = homebar_fit_tier_;
+    auto px = [sc](int base) { return static_cast<int>(std::lround(base * sc)); };
+    const int gap = 6;       // box spacing between two children
+    int fixed = px(20);      // the bar's own side padding
+    int extra[4] = {0, 0, 0, 0};  // extra[r]: width of the rank-r buttons that are shown or would come back
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(home_bar_));
+    for (GList* k = kids; k; k = k->next) {
+        auto* w = static_cast<GtkWidget*>(k->data);
+        const bool visible = gtk_widget_get_visible(w);
+        gint min_w = 0, nat_w = 0;
+        gtk_widget_get_preferred_width(w, &min_w, &nat_w);
+        const int rank = homebar_fit_rank(w);
+        if (rank > 0) {
+            const bool taken = std::find(homebar_fit_took_.begin(), homebar_fit_took_.end(), w) != homebar_fit_took_.end();
+            if (visible || taken) extra[rank] += min_w + gap;
+            continue;
+        }
+        if (!visible) continue;
+        // The address bar keeps a width one can still read and type in; tabs in the toolbar keep their smallest share.
+        if (w == url_entry_) min_w = std::max(static_cast<int>(min_w), px(240)) + 4;
+        else if (w == tab_bar_) min_w = px(140);
+        fixed += min_w + gap;
+    }
+    g_list_free(kids);
+    auto need = [&](int tier) {
+        int n = fixed;
+        for (int r = tier + 1; r <= 3; ++r) n += extra[r];
+        return n;
+    };
+    int tier = 3;
+    for (int t = 0; t <= 3; ++t) {
+        // Buttons come back only with a little room to spare, so a width right on an edge does not flicker.
+        const int spare = t < homebar_fit_tier_ ? px(16) : 0;
+        if (need(t) + spare <= avail) { tier = t; break; }
     }
     if (tier == homebar_fit_tier_) return;
     homebar_fit_tier_ = tier;
-    apply_beta_layout();
+    apply_homebar_fit();
 }
 
 void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& pos, const std::string& newtab) {
@@ -907,6 +972,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : 8);
     gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
 
+    homebar_fit_took_.clear();  // every button is shown again below; apply_homebar_fit() hides what does not fit
     for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, ai_btn_, privacy_btn_, settings_btn_, extensions_btn_}) {
         if (w) gtk_widget_show(w);
     }
@@ -915,12 +981,12 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
         else gtk_widget_hide(cmd_toggle_btn_);
     }
     for (GtkWidget* w : hidden) if (w) gtk_widget_hide(w);
-    for (GtkWidget* w : homebar_fit_hidden()) if (w) gtk_widget_hide(w);
     if (!config_.password_manager_enabled && passwords_btn_) gtk_widget_hide(passwords_btn_);
     if (share_btn_) gtk_widget_hide(share_btn_);  // moved into the menu and the address-bar context menu
     update_downloads_button();                     // shown only once a download exists
     if (centered) { gtk_widget_show(tb_spacer_l_); gtk_widget_show(tb_spacer_r_); }
     else { gtk_widget_hide(tb_spacer_l_); gtk_widget_hide(tb_spacer_r_); }
+    apply_homebar_fit();
 }
 
 // ==================== RESKINS AND EXTENSION ACTIONS ====================
@@ -2798,7 +2864,7 @@ void BrowserApp::build_window() {
     setup_tab_drop_target();
 
     // ==================== TOOLBAR AND ADDRESS BAR ====================
-    home_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    home_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
     gtk_widget_set_name(home_bar_, "home-bar");
 
     // Toolbar buttons: one .icon-btn class; the cairo icon is remembered so it can be swapped later.
@@ -2822,6 +2888,7 @@ void BrowserApp::build_window() {
         gtk_widget_set_name(b, name);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "icon-btn");
         GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
         GtkWidget* ic = gtk_icons::make(icon);
         GtkWidget* badge = gtk_label_new("");
         gtk_style_context_add_class(gtk_widget_get_style_context(badge), "badge");
@@ -2843,11 +2910,12 @@ void BrowserApp::build_window() {
 
     sec_badge_ = gtk_label_new("Local");
     gtk_widget_set_name(sec_badge_, "sec-badge");
+    gtk_widget_set_valign(sec_badge_, GTK_ALIGN_CENTER);
 
     url_entry_ = gtk_entry_new();
     gtk_widget_set_name(url_entry_, "url-entry");
     gtk_entry_set_placeholder_text(reinterpret_cast<GtkEntry*>(url_entry_),
-                                   "Search the web or enter an address (?w / ?s / ?b)...");
+                                   "Search or enter a web address");
     horeyeus_signal_connect(url_entry_, "activate", reinterpret_cast<GCallback>(on_url_activate), this);
     // Suggestions: the "changed" handler rebuilds the themed popover under the entry; picking a row opens it.
     horeyeus_signal_connect(url_entry_, "changed", reinterpret_cast<GCallback>(on_url_changed), this);
@@ -4625,7 +4693,12 @@ bool BrowserApp::host_in_history(const std::string& host) {
 void BrowserApp::navigate_typed(const std::string& raw_input) {
     const std::string url = normalize_user_input(raw_input, config_);
     const std::string host = site_modes::host_of_url(url);
-    if (!host.empty() && current_tab_ && !config_.tor_whole_browser) {
+    // The project's own site (account, forum, extensions market) shares the account session with the browser. In an
+    // isolated or Tor tab that session is not there, so sign-in and the browser-only pages fail: a site rule or the
+    // "how to open" question never applies to it.
+    const std::string own_host = site_modes::host_of_url(account_.api_origin.empty() ? "https://horeyeus.com" : account_.api_origin);
+    const bool own_site = !host.empty() && !own_host.empty() && site_modes::base_domain(host) == site_modes::base_domain(own_host);
+    if (!host.empty() && !own_site && current_tab_ && !config_.tor_whole_browser) {
         const std::string mode = site_rules_.mode_for(host);
         if (mode.empty() && site_rules_.ask && !host_in_history(host)) { show_site_mode_bar(url, host); return; }
         if (!mode.empty() && !apply_site_mode_to_tab(current_tab_, mode, url)) return;
@@ -6763,21 +6836,9 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
     for(auto& tab:app->tabs_) if(tab->web_view==view && (tab->tor_enabled || app->config_.tor_whole_browser) && uri.rfind("horeyeus://",0)!=0) {
         tab->pending_tor_url=uri;app->load_uri_in_tab(tab.get(),"horeyeus://tor-blocked/");return 1;
     }
-    ThemePalette pal = app->config_.palette();
-    std::ostringstream html;
-    html << "<!doctype html><html><head><meta charset='utf-8'><title>Load Error</title>"
-         << "<style>body{background:" << pal.bg << ";color:" << pal.fg << ";font-family:monospace;padding:36px;max-width:760px;margin:0 auto;}"
-         << ".top{display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px;border-bottom:2px solid " << pal.strong << ";padding-bottom:8px;margin-bottom:14px;}"
-         << ".creator-arch{display:block;image-rendering:pixelated;}"
-         << "h1{color:" << pal.danger << ";margin:0;}"
-         << "code{color:" << pal.accent << ";} a{color:" << pal.ok << ";}</style></head><body>"
-         << "<div class='top'><h1>PAGE FAILED TO LOAD</h1>" << build_creator_arch_svg(pal.fg) << "</div>"
-         << "<p>URL: <code>" << html_escape(uri) << "</code></p>"
-         << "<p>Reason: " << html_escape(msg) << "</p>"
-         << "<p><a href='horeyeus://home/'>Return to Home</a></p>"
-         << "</body></html>";
-    webkit_web_view_load_html(view, html.str().c_str(), uri.c_str());
-    app->show_status_toast("LOAD ERROR: " + msg);
+    const std::string html = build_load_error_page_html(app->config_, uri, msg);
+    webkit_web_view_load_html(view, html.c_str(), uri.c_str());
+    app->show_status_toast("Page did not load: " + msg);
     return 1;
 }
 

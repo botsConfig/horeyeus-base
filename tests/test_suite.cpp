@@ -537,6 +537,12 @@ int main(int argc, char** argv) {
             CHECK(un.find("Not available on this system yet") != std::string::npos && un.find("Pass<words>") == std::string::npos &&
                       un.find("Why &amp; how") != std::string::npos && un.find("--accent") != std::string::npos,
                   "Missing features get a page on the shared design, text escaped");
+            const std::string le = horeyeus::build_load_error_page_html(uc, "https://a.example/?<x>", "Error resolving host");
+            CHECK(le.find("could not be found") != std::string::npos && le.find("&lt;x&gt;") != std::string::npos &&
+                      le.find("<x>") == std::string::npos,
+                  "Load error page picks the not-found artwork and escapes the URL");
+            const std::string le_js = horeyeus::build_load_error_page_html(uc, "javascript:alert(1)", "Error resolving host");
+            CHECK(le_js.find("Try again") == std::string::npos, "Load error page has no retry link for javascript: URLs");
             const std::string tb = horeyeus::build_tor_blocked_page_html(uc);
             CHECK(tb.find("post('tor_retry')") != std::string::npos && tb.find("post('tor_direct')") != std::string::npos &&
                       tb.find("@internal:tok123:") != std::string::npos && tb.find("--accent") != std::string::npos,
@@ -1792,12 +1798,12 @@ int main(int argc, char** argv) {
 
             std::string notes_html = horeyeus::build_notes_page_html(c2);
             CHECK(notes_html.find("horeyeus-sparse-notes-v1") != std::string::npos &&
-                  notes_html.find("Detective Corkboard") != std::string::npos &&
-                  notes_html.find("Soft Grid (Default") != std::string::npos &&
-                  notes_html.find("Download Note Page (.html)") != std::string::npos &&
-                  notes_html.find("Elements Organizer") != std::string::npos &&
-                  notes_html.find("Connect Red String") != std::string::npos,
-                  "Notes page should include infinite sparse board, detective red strings, low-contrast grid default, left organizer menu, and HTML export");
+                  notes_html.find("Corkboard") != std::string::npos &&
+                  notes_html.find("Match the theme (default)") != std::string::npos &&
+                  notes_html.find("Save as web page (.html)") != std::string::npos &&
+                  notes_html.find("Search this board") != std::string::npos &&
+                  notes_html.find("Connect items") != std::string::npos,
+                  "Notes page should include the sparse board format, backgrounds, item search, connections and HTML export");
 
             auto tmp_dl = tmp_root / "horeyeus-base-notes-dl";
             fs::remove_all(tmp_dl, ec);

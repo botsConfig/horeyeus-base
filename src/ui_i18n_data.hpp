@@ -204,7 +204,7 @@ R"HXI18N(// Prowseir interface languages — by roman a. s. arco
     sel.setAttribute("translate", "no");
     sel.setAttribute("aria-label", "Language");
     sel.title = "Language / Langue / Sprache / Язык / Idioma / 语言";
-    sel.style.cssText = "font:inherit;font-size:12px;font-weight:700;padding:6px 8px;border:2px solid var(--border,currentColor);background:var(--bg,transparent);color:var(--fg,inherit);cursor:pointer;max-width:11em";
+    sel.style.cssText = "font:400 14px var(--font);min-height:36px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);cursor:pointer;max-width:11em";
     Object.keys(LANGS).forEach(function (code) {
       var o = doc.createElement("option");
       o.value = code; o.textContent = LANGS[code]; o.style.color = "#111";
@@ -216,7 +216,7 @@ R"HXI18N(// Prowseir interface languages — by roman a. s. arco
     var host = doc.querySelector("[data-lang-picker]") || doc.querySelector(".topbar-inner");
     if (host) { sel.style.marginLeft = "auto"; host.appendChild(sel); }
     else {
-      sel.style.cssText += ";position:fixed;right:12px;top:10px;z-index:2147483000;background:#fff;color:#111;border-color:#111";
+      sel.style.cssText += ";position:fixed;right:12px;top:10px;z-index:2147483000";
       doc.body.appendChild(sel);
     }
   }
