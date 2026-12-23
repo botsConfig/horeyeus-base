@@ -135,6 +135,10 @@ inline ThemePalette with_derived_colors(ThemePalette p) {
     return p;
 }
 
+// The AI companion and the debug-log setting exist in all three UIs (browser_ui.cpp, browser_ui_macos.mm,
+// browser_ui_windows.cpp). A port that lacks them sets this to false to hide the Settings rows and the ai shortcut.
+inline constexpr bool kAiCompanionAvailable = true;
+
 // ==================== USER CONFIG ====================
 struct UserConfig {
     // Transient per-session capability token (never persisted to config.ini or exposed to external origins)
@@ -169,6 +173,12 @@ struct UserConfig {
     bool auto_update_enabled = true;
     bool password_manager_enabled = true; // built-in "Password Manager" extension
     bool engagement_badges_enabled = true; // home page streak, rings, badges (local only)
+    // AI companion (see ai_core.hpp). Secrets are NOT kept here: they live in ai_secrets.hpp.
+    std::string ai_mode = "off";        // off | local | sub | byok
+    std::string ai_onboarded_version;   // AI options revision the user last answered (see ai_core.hpp)
+    std::string ai_local_model;         // "" = auto (largest tier that fits), else a tier model tag
+    int ai_idle_unload_min = 10;        // local model unload after N idle minutes (1..240)
+    bool debug_logs_enabled = false;    // opt-in: redacted debug log + upload triggers
     bool suggestion_animation_enabled = true; // suggestion lists fade in (off, or reduced motion: instant)
     bool web_suggestions_enabled = true;  // live suggestions from the search provider while typing (never in Tor mode)
     bool linux_window_buttons = true;      // Linux: macOS-style close/min/max buttons in the thin row above the tabs (on by default; off in Settings)
@@ -744,6 +754,16 @@ struct UserConfig {
                 password_manager_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "engagement_badges_enabled") {
                 engagement_badges_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "ai_mode") {
+                ai_mode = (v == "local" || v == "sub" || v == "byok") ? v : "off";
+            } else if (k == "ai_onboarded_version") {
+                ai_onboarded_version = v.substr(0, 32);
+            } else if (k == "ai_local_model") {
+                ai_local_model = (v == "qwen2.5:1.5b" || v == "qwen2.5:3b" || v == "qwen2.5:7b" || v == "qwen2.5:14b") ? v : "";
+            } else if (k == "ai_idle_unload_min") {
+                try { ai_idle_unload_min = std::clamp(std::stoi(v), 1, 240); } catch (...) {}
+            } else if (k == "debug_logs_enabled") {
+                debug_logs_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "suggestion_animation_enabled") {
                 suggestion_animation_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "web_suggestions_enabled") {
@@ -811,6 +831,11 @@ struct UserConfig {
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
+            << "ai_mode=" << ai_mode << "\n"
+            << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_local_model=" << ai_local_model << "\n"
+            << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
+            << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
@@ -881,6 +906,11 @@ struct UserConfig {
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
+            << "ai_mode=" << ai_mode << "\n"
+            << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_local_model=" << ai_local_model << "\n"
+            << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
+            << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"

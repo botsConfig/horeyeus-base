@@ -784,11 +784,14 @@ GdkPixbuf* gdk_pixbuf_get_from_surface(cairo_surface_t* surface, gint src_x, gin
 GdkPixbuf* gdk_pixbuf_scale_simple(const GdkPixbuf* src, gint dest_width, gint dest_height, gint interp_type);
 gint gdk_pixbuf_get_width(const GdkPixbuf* pixbuf);
 gint gdk_pixbuf_get_height(const GdkPixbuf* pixbuf);
+int cairo_surface_write_to_png(cairo_surface_t* surface, const char* filename);
+GtkWidget* gtk_offscreen_window_new(void);
 gint cairo_image_surface_get_width(cairo_surface_t* surface);
 gint cairo_image_surface_get_height(cairo_surface_t* surface);
 void cairo_surface_destroy(cairo_surface_t* surface);
 constexpr gint GDK_INTERP_BILINEAR = 2;
 constexpr gint WEBKIT_SNAPSHOT_REGION_VISIBLE = 0;
+constexpr gint WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT = 1;
 constexpr gint WEBKIT_SNAPSHOT_OPTIONS_NONE = 0;
 constexpr gint GDK_WINDOW_TYPE_HINT_DIALOG = 1;
 constexpr guint GDK_KEY_Shift_R = 0xffe2;

@@ -65,6 +65,13 @@ inline std::vector<std::string> load_open_tabs(const UserConfig& cfg, const std:
     return out;
 }
 
+// True when one of the tabs opened at start-up is already the given built-in page (for example horeyeus://ai), so
+// start-up does not open it a second time.
+inline bool opens_page(const std::vector<std::string>& urls, const std::string& page) {
+    for (const auto& u : urls) if (u.rfind(page, 0) == 0) return true;
+    return false;
+}
+
 inline std::string trimmed(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
     return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
