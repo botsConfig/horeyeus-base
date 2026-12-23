@@ -31,6 +31,12 @@
 #include "tab_drag.hpp"
 #include "tab_colors.hpp"
 #include "updater.hpp"
+#include "command_palette.hpp"
+#include "ai_panel.hpp"
+#include "ai_notes_board.hpp"
+#include "favicon_cache.hpp"
+#include "favicon_fetch.hpp"
+#include "reading_list.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +45,8 @@
 #include <climits>
 #include <cmath>
 #include <condition_variable>
+#include <ctime>
+#include <deque>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -46,8 +54,10 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 // ==================== PASSKEY SYSTEM IMPORTS ====================
@@ -1041,7 +1051,17 @@ struct BrowserApp::Impl {
     std::vector<HoreyeusGoUdpTab*> tab_goudp;  // nil, or the goudp:// app shown in that tab
     std::vector<bool> tab_isolated;
     std::vector<bool> tab_tor;
+    std::vector<bool> tab_pinned;                      // pinned tabs form a group at the start of the strip (chrome_layout.hpp)
     std::vector<std::string> pending_tor_urls;
+    ReadingList reading;                               // horeyeus://reading (Ctrl+Shift+D)
+    // Bookmarks bar (Ctrl+Shift+B): a thin row between the toolbar and the pages; AppKit detaches what does not fit.
+    NSView* bm_bar = nil;
+    NSStackView* bm_stack = nil;
+    NSLayoutConstraint* bm_h = nil;
+    // Bookmark icons fetched in the background (favicon_fetch.hpp): at most 3 at once, each host tried once per run.
+    std::deque<std::string> icon_fetch_queue;
+    std::set<std::string> icon_fetch_tried;
+    int icon_fetch_running = 0;
     keybinds::Keymap keymap;
     site_modes::Rules site_rules;
     std::string kb_recording;                         // action whose new shortcut is being recorded
@@ -1131,6 +1151,15 @@ struct BrowserApp::Impl {
         extensions.init(config.extensions_dir());
         keymap.load(UserConfig::data_root_dir());
         site_rules.load(UserConfig::data_root_dir());
+        reading.init(bookmarks.storage_dir());
+        {   // Bookmark icons of hosts that no longer have a bookmark are removed at start (as on Linux).
+            std::set<std::string> keep;
+            for (const auto& bm : bookmarks.page_bookmarks()) {
+                const std::string h = favicon_cache::host_of(bm.url);
+                if (!h.empty()) keep.insert(h);
+            }
+            favicon_cache::prune(bookmarks.storage_dir(), keep);
+        }
         passkey_bridge = std::make_unique<passkeys::mac::MacPasskeyBridge>(
             [this](WKWebView* view) {
                 passkeys::mac::MacPasskeyBridge::Sender s;
@@ -2276,6 +2305,9 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 - (void)trackTabPress:(NSButton*)button event:(NSEvent*)down;
 - (BOOL)acceptTabDrop:(id<NSDraggingInfo>)info;
 - (void)closeTabAtIndex:(NSInteger)idx;
+- (void)showTabMenuAtIndex:(NSInteger)idx event:(NSEvent*)event;
+- (void)setPinned:(BOOL)pin atIndex:(NSInteger)idx announce:(BOOL)announce;
+- (void)togglePinAtIndex:(NSInteger)idx;
 - (void)fitTabs;
 @end
 
@@ -2293,10 +2325,16 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 - (void)otherMouseUp:(NSEvent*)event {
     id t = self.target;
     if (event.buttonNumber == 2 && [t isKindOfClass:[HoreyeusBaseMacController class]]) {
-        [(HoreyeusBaseMacController*)t closeTabAtIndex:self.tag];
+        [(HoreyeusBaseMacController*)t closeTabAtIndex:self.tag];  // ignores a pinned tab
         return;
     }
     [super otherMouseUp:event];
+}
+// Right click: the tab menu (pin, reload, duplicate, copy link, close ...).
+- (void)rightMouseDown:(NSEvent*)event {
+    id t = self.target;
+    if ([t isKindOfClass:[HoreyeusBaseMacController class]]) [(HoreyeusBaseMacController*)t showTabMenuAtIndex:self.tag event:event];
+    else [super rightMouseDown:event];
 }
 @end
 
@@ -2324,6 +2362,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 @property (nonatomic, assign) BOOL hasIcon;
 @property (nonatomic, assign) BOOL closeOnHover;  // close button shows only while the pointer is over the tab
 @property (nonatomic, assign) BOOL hovered;
+@property (nonatomic, assign) BOOL pinned;        // pinned tab: icon only, fixed width, no close button
 @end
 
 @implementation HoreyeusTabPill
@@ -2519,6 +2558,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     pill.translatesAutoresizingMaskIntoConstraints = NO;
     pill.wantsLayer = YES;  // the drag moves and slides it with a layer transform
     pill.activeTab = active;
+    const bool pinned = i < impl->tab_pinned.size() && impl->tab_pinned[i];
+    pill.pinned = pinned;
     [pill.heightAnchor constraintEqualToConstant:tall].active = YES;
     if (!vertical) {  // -fitTabs sets the width; just below required so the new-tab animation can override it
         pill.widthConstraint = [pill.widthAnchor constraintEqualToConstant:m.tab_max];
@@ -2609,7 +2650,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     row.alignment = NSLayoutAttributeCenterY;
     row.spacing = 6;
-    row.edgeInsets = NSEdgeInsetsMake(0, 12, 0, 0);
+    row.edgeInsets = NSEdgeInsetsMake(0, (pinned && !vertical) ? 0 : 12, 0, 0);
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [pill addSubview:row];
     [NSLayoutConstraint activateConstraints:@[
@@ -2641,6 +2682,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         ? ([NSFont fontWithName:@"Inter-SemiBold" size:13] ?: [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold])
         : ([NSFont fontWithName:@"Inter-Medium" size:13] ?: [NSFont systemFontOfSize:13 weight:NSFontWeightMedium]);
     NSString* shown = title;
+    // A pinned tab without a website icon shows the first letter instead (it has no room for a title).
+    if (pinned && !vertical && ![impl->tab_icons objectForKey:wv] && title.length) shown = [[title substringToIndex:1] uppercaseString];
     if (lk.mono_caps) {
         font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightMedium];
         shown = [title uppercaseString];
@@ -2675,7 +2718,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     const CGFloat close_w = std::min<CGFloat>(m.button, tall);
     // Speaker: the page plays sound, or the tab is muted. A click mutes or unmutes this tab.
     const BOOL muted = [impl->muted_views containsObject:wv];
-    if (muted || [impl->playing_views containsObject:wv]) {
+    if (!pinned && (muted || [impl->playing_views containsObject:wv])) {
         NSString* sym = muted ? @"speaker.slash.fill" : @"speaker.wave.2.fill";
         NSString* tip = muted ? @"Unmute tab" : @"Mute tab";
         NSImage* si = horeyeus::hy_symbol(sym, tip, 11);
@@ -2700,6 +2743,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     cb.toolTip = @"Close tab";
     cb.contentTintColor = fg;
     cb.alphaValue = active ? 1.0 : 0.55;  // full strength on the active tab; dimmed on the others (-fitTabs refines)
+    cb.hidden = pinned;                   // a pinned tab has no close button (unpin it first)
     [cb.widthAnchor constraintEqualToConstant:close_w].active = YES;
     [cb.heightAnchor constraintEqualToConstant:close_w].active = YES;
     [row addArrangedSubview:cb];
@@ -2727,19 +2771,31 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     const ch::Metrics m = impl->metrics_now();
     const std::string& close = impl->config.tab_close_button;
     ch::TabFit fit{m.tab_max, m.tab_max};
+    const double pin_scale = std::clamp(impl->config.ui_scale, 0.75, 2.0);
+    const int pinned_w = static_cast<int>(std::lround(ch::kPinnedTabW * pin_scale));
+    const size_t n_pinned = ch::pinned_count(impl->tab_pinned);
     if (!vertical) {
         CGFloat avail = place == ch::Place::Inline ? (impl->strip_inline_w ? impl->strip_inline_w.constant : 0) : NSWidth(strip.bounds);
         if (avail <= 1) return;  // not laid out yet; the strip's first layout comes back here
         avail -= strip.edgeInsets.left + strip.edgeInsets.right;
         if (ch::plus_of(impl->config.beta.get(horeyeus::beta::kNewTabButton)) != ch::PlusAt::Toolbar) avail -= m.strip_h + strip.spacing;
-        fit = ch::tab_fit(n, static_cast<int>(avail), static_cast<int>(strip.spacing),
-                          ch::tab_min_width(impl->config.tab_min_size, m), m.tab_max, 120);
+        // Pinned tabs have a fixed width of their own; the others share what is left.
+        fit = ch::tab_fit_pinned(n, n_pinned, static_cast<int>(avail), static_cast<int>(strip.spacing), pinned_w,
+                                 ch::tab_min_width(impl->config.tab_min_size, m), m.tab_max, 120);
     }
     const bool only_active = close == "active" || (!vertical && fit.tab < 112);
     for (NSView* v : impl->tab_pills) {
         if (![v isKindOfClass:[HoreyeusTabPill class]]) continue;
         HoreyeusTabPill* pill = (HoreyeusTabPill*)v;
         const bool act = pill.activeTab;
+        if (pill.pinned) {  // icon only, fixed width, no close button
+            pill.closeButton.hidden = YES;
+            if (!vertical && pill.widthConstraint && pill.widthConstraint.constant != pinned_w) pill.widthConstraint.constant = pinned_w;
+            NSButton* ptb = pill.titleButton;
+            if (pill.hasIcon && !vertical) { ptb.imagePosition = NSImageOnly; ptb.alignment = NSTextAlignmentCenter; }
+            else if (!vertical) ptb.alignment = NSTextAlignmentCenter;
+            continue;
+        }
         const bool show_close = act || !only_active;
         pill.closeButton.hidden = !show_close;
         pill.closeOnHover = !act && show_close && close == "hover";
@@ -2889,7 +2945,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     }
     const size_t n = impl->tabs.size();
     if (from >= n || to >= n || from == to) return;
-    if (impl->tab_goudp.size() != n || impl->tab_isolated.size() != n || impl->tab_tor.size() != n || impl->pending_tor_urls.size() != n) return;
+    if (impl->tab_goudp.size() != n || impl->tab_isolated.size() != n || impl->tab_tor.size() != n || impl->pending_tor_urls.size() != n || impl->tab_pinned.size() != n) return;
     NSTabViewItem* selected = [impl->tab_view selectedTabViewItem];
     NSTabViewItem* item = [impl->tab_view tabViewItemAtIndex:static_cast<NSInteger>(from)];
     [impl->tab_view removeTabViewItem:item];
@@ -2900,6 +2956,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     { HoreyeusGoUdpTab* x = impl->tab_goudp[from]; impl->tab_goudp.erase(impl->tab_goudp.begin() + f); impl->tab_goudp.insert(impl->tab_goudp.begin() + t, x); }
     { const bool x = impl->tab_isolated[from]; impl->tab_isolated.erase(impl->tab_isolated.begin() + f); impl->tab_isolated.insert(impl->tab_isolated.begin() + t, x); }
     { const bool x = impl->tab_tor[from]; impl->tab_tor.erase(impl->tab_tor.begin() + f); impl->tab_tor.insert(impl->tab_tor.begin() + t, x); }
+    { const bool x = impl->tab_pinned[from]; impl->tab_pinned.erase(impl->tab_pinned.begin() + f); impl->tab_pinned.insert(impl->tab_pinned.begin() + t, x); }
     { const std::string x = impl->pending_tor_urls[from]; impl->pending_tor_urls.erase(impl->pending_tor_urls.begin() + f); impl->pending_tor_urls.insert(impl->pending_tor_urls.begin() + t, x); }
     [self rebuildTabStrip];
     if (!animate || old_starts.size() != old_order.size()) return;
@@ -3020,7 +3077,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         [self tabSlotsStarts:starts sizes:sizes];
         if (idx >= starts.size()) continue;
         const double visual = td::clamp_start(along(s) - grab, starts.front(), starts.back() + sizes.back(), sizes[idx]);
-        const size_t target = td::target_index_visual(starts, sizes, idx, visual);
+        // A drag never crosses the border of the pinned group (pinned tabs stay first).
+        const size_t target = horeyeus::chrome::clamp_drop_slot(impl->tab_pinned, idx, td::target_index_visual(starts, sizes, idx, visual));
         if (target != idx) {
             [self moveTabFrom:idx to:target animate:slides];
             [self tabSlotsStarts:starts sizes:sizes];
@@ -3089,7 +3147,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     const NSInteger idx = [self indexOfTabView:wv];
     if (idx < 0 || here) return;
     if (operation != NSDragOperationNone) {
-        if (self.impl->tabs.size() > 1) [self closeTabAtIndex:idx];  // never the last tab: the other window got a copy
+        if (self.impl->tabs.size() > 1) [self removeTabAtIndex:idx];  // never the last tab: the other window got a copy
         return;
     }
     [self openTabInNewWindow:static_cast<size_t>(idx)];
@@ -3116,7 +3174,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         self.dragDroppedHere = YES;
         if (static_cast<size_t>(cur) < starts.size())
             [self moveTabFrom:static_cast<size_t>(cur)
-                           to:horeyeus::tabdrag::target_index(starts, sizes, static_cast<size_t>(cur), along)];
+                           to:horeyeus::chrome::clamp_drop_slot(impl->tab_pinned, static_cast<size_t>(cur),
+                                  horeyeus::tabdrag::target_index(starts, sizes, static_cast<size_t>(cur), along))];
         return YES;
     }
     const size_t before = impl->tabs.size();
@@ -3130,7 +3189,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (!url.length) return NO;
     [self createTabWithUrl:url isolated:NO tor:NO];
     if (impl->tabs.size() != before + 1) return NO;
-    [self moveTabFrom:before to:std::min(slot, before)];
+    [self moveTabFrom:before to:std::min(horeyeus::chrome::new_tab_slot(impl->tab_pinned, slot), before)];
     [NSApp activateIgnoringOtherApps:YES];
     [impl->window makeKeyAndOrderFront:nil];
     return YES;
@@ -3164,14 +3223,114 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         return;
     }
     impl->show_toast("Opened in a new window");
-    if (impl->tabs.size() > 1) [self closeTabAtIndex:static_cast<NSInteger>(idx)];
+    if (impl->tabs.size() > 1) [self removeTabAtIndex:static_cast<NSInteger>(idx)];
 }
 
 // ==================== CONTROLLER: CLOSE AND CREATE TABS ====================
 - (void)onCloseTab:(NSButton*)sender { [self closeTabAtIndex:sender.tag]; }
-- (void)onCloseActiveTab:(id)sender { [self closeTabAtIndex:static_cast<NSInteger>(self.impl->active_index())]; }
+- (void)onCloseActiveTab:(id)sender { [self closeActiveTabGuarded]; }
 
+// Close button, middle click, menus: a pinned tab is never closed by accident (unpin it first).
 - (void)closeTabAtIndex:(NSInteger)idx {
+    auto* impl = self.impl;
+    if (idx >= 0 && static_cast<size_t>(idx) < impl->tab_pinned.size() && impl->tab_pinned[static_cast<size_t>(idx)]) return;
+    [self removeTabAtIndex:idx];
+}
+
+// Ctrl+W: a pinned tab hands over to the next unpinned tab, or says why it stays.
+- (void)closeActiveTabGuarded {
+    auto* impl = self.impl;
+    const size_t cur = impl->active_index();
+    if (cur >= impl->tab_pinned.size() || !impl->tab_pinned[cur]) { [self removeTabAtIndex:static_cast<NSInteger>(cur)]; return; }
+    if (const auto next = horeyeus::chrome::next_unpinned(impl->tab_pinned, cur)) [self selectTabAtIndex:static_cast<NSInteger>(*next)];
+    else impl->show_toast("Pinned tab: unpin it first to close it.");
+}
+
+// Pins or unpins one tab: its flag flips and it moves to the end of the pinned group (or the start of the others).
+- (void)setPinned:(BOOL)pin atIndex:(NSInteger)idx announce:(BOOL)announce {
+    auto* impl = self.impl;
+    if (idx < 0 || static_cast<size_t>(idx) >= impl->tab_pinned.size()) return;
+    const size_t i = static_cast<size_t>(idx);
+    if (impl->tab_pinned[i] == (pin ? true : false)) return;
+    impl->tab_pinned[i] = pin;
+    const size_t slot = horeyeus::chrome::pin_slot(impl->tab_pinned, i);
+    if (slot != i && slot < impl->tabs.size()) [self moveTabFrom:i to:slot animate:NO];
+    else [self rebuildTabStrip];
+    if (announce) impl->show_toast(pin ? "TAB PINNED" : "TAB UNPINNED");
+}
+- (void)togglePinAtIndex:(NSInteger)idx {
+    auto* impl = self.impl;
+    if (idx < 0 || static_cast<size_t>(idx) >= impl->tab_pinned.size()) return;
+    [self setPinned:!impl->tab_pinned[static_cast<size_t>(idx)] atIndex:idx announce:YES];
+}
+
+// "Close other tabs" / "Close tabs to the right": pinned tabs stay. The doomed slots are turned into views first,
+// because every close shifts the indices.
+- (void)closeTabsOtherThan:(NSInteger)keep rightOnly:(BOOL)rightOnly {
+    auto* impl = self.impl;
+    if (keep < 0 || static_cast<size_t>(keep) >= impl->tabs.size() || impl->tab_pinned.size() != impl->tabs.size()) return;
+    const size_t cur = static_cast<size_t>(keep);
+    const std::vector<size_t> slots = rightOnly ? horeyeus::chrome::close_right_slots(impl->tab_pinned, cur)
+                                                : horeyeus::chrome::close_others_slots(impl->tab_pinned, cur);
+    std::vector<WKWebView*> doomed;
+    for (size_t s : slots) if (s < impl->tabs.size()) doomed.push_back(impl->tabs[s]);
+    [self selectTabAtIndex:keep];
+    for (WKWebView* v : doomed) {
+        const NSInteger at = [self indexOfTabView:v];
+        if (at >= 0) [self removeTabAtIndex:at];
+    }
+}
+
+// Right click on a tab.
+- (void)showTabMenuAtIndex:(NSInteger)idx event:(NSEvent*)event {
+    auto* impl = self.impl;
+    if (idx < 0 || static_cast<size_t>(idx) >= impl->tabs.size()) return;
+    NSMenu* m = [[NSMenu alloc] initWithTitle:@"Tab"];
+    auto add = [&](NSString* title, SEL sel) {
+        NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:title action:sel keyEquivalent:@""];
+        it.target = self;
+        it.tag = idx;
+        [m addItem:it];
+    };
+    const bool pinned = static_cast<size_t>(idx) < impl->tab_pinned.size() && impl->tab_pinned[static_cast<size_t>(idx)];
+    add(pinned ? @"Unpin tab" : @"Pin tab", @selector(onTabMenuPin:));
+    [m addItem:[NSMenuItem separatorItem]];
+    add(@"Reload tab", @selector(onTabMenuReload:));
+    add(@"Duplicate tab", @selector(onTabMenuDuplicate:));
+    add(@"Copy link", @selector(onTabMenuCopy:));
+    [m addItem:[NSMenuItem separatorItem]];
+    add(@"Close tab", @selector(onTabMenuClose:));
+    add(@"Close other tabs", @selector(onTabMenuCloseOthers:));
+    add(@"Close tabs to the right", @selector(onTabMenuCloseRight:));
+    [NSMenu popUpContextMenu:m withEvent:event forView:impl->tab_strip];
+}
+- (void)onTabMenuPin:(NSMenuItem*)it { [self togglePinAtIndex:it.tag]; }
+- (void)onTabMenuReload:(NSMenuItem*)it {
+    auto* impl = self.impl;
+    if (it.tag >= 0 && static_cast<size_t>(it.tag) < impl->tabs.size()) [impl->tabs[static_cast<size_t>(it.tag)] reload];
+}
+- (void)onTabMenuDuplicate:(NSMenuItem*)it {
+    auto* impl = self.impl;
+    if (it.tag < 0 || static_cast<size_t>(it.tag) >= impl->tabs.size()) return;
+    const size_t i = static_cast<size_t>(it.tag);
+    NSString* u = impl->tabs[i].URL.absoluteString;
+    if (!u.length || [u hasPrefix:@"goudp:"]) { impl->show_toast("This tab cannot be duplicated."); return; }
+    [self createTabWithUrl:u isolated:impl->tab_isolated[i] tor:impl->tab_tor[i]];
+}
+- (void)onTabMenuCopy:(NSMenuItem*)it {
+    auto* impl = self.impl;
+    if (it.tag < 0 || static_cast<size_t>(it.tag) >= impl->tabs.size()) return;
+    NSString* u = impl->tabs[static_cast<size_t>(it.tag)].URL.absoluteString;
+    if (!u.length) return;
+    impl->copy_to_clipboard(std::string(u.UTF8String ?: ""));
+    impl->show_toast("Link copied.");
+}
+- (void)onTabMenuClose:(NSMenuItem*)it { [self closeTabAtIndex:it.tag]; }
+- (void)onTabMenuCloseOthers:(NSMenuItem*)it { [self closeTabsOtherThan:it.tag rightOnly:NO]; }
+- (void)onTabMenuCloseRight:(NSMenuItem*)it { [self closeTabsOtherThan:it.tag rightOnly:YES]; }
+
+// Removes the tab whatever its pin state (closeTabAtIndex: and the others guard pinned tabs first).
+- (void)removeTabAtIndex:(NSInteger)idx {
     auto* impl = self.impl;
     if (idx < 0 || static_cast<size_t>(idx) >= impl->tabs.size()) return;
     const size_t i = static_cast<size_t>(idx);
@@ -3194,6 +3353,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     impl->tab_goudp.erase(impl->tab_goudp.begin() + static_cast<std::ptrdiff_t>(i));
     impl->tab_isolated.erase(impl->tab_isolated.begin() + static_cast<std::ptrdiff_t>(i));
     impl->tab_tor.erase(impl->tab_tor.begin() + static_cast<std::ptrdiff_t>(i));
+    impl->tab_pinned.erase(impl->tab_pinned.begin() + static_cast<std::ptrdiff_t>(i));
     impl->pending_tor_urls.erase(impl->pending_tor_urls.begin() + static_cast<std::ptrdiff_t>(i));
     if (i == activeBefore) {  // the closed tab was showing: land on its right neighbour (or the last tab)
         const NSInteger next = std::min<NSInteger>(idx, static_cast<NSInteger>(impl->tabs.size()) - 1);
@@ -3229,6 +3389,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     self.impl->tabs.push_back(wv);
     self.impl->tab_isolated.push_back(iso || useTor || self.impl->config.isolate_tabs);
     self.impl->tab_tor.push_back(useTor);
+    self.impl->tab_pinned.push_back(false);  // a new tab always lands behind the pinned group (they are at the strip's start)
     self.impl->pending_tor_urls.push_back("");
     self.impl->tab_goudp.push_back(nil);
     // Animate every tab but the first one (the start-up tab) unless the user asked macOS to reduce motion.
@@ -4254,7 +4415,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         impl->closed_urls.pop_back();
         [self createTabWithUrl:url isolated:NO tor:NO];
     }
-    else if (action == "close_tab") [self closeTabAtIndex:cur];
+    else if (action == "close_tab") [self closeActiveTabGuarded];
     else if (action == "next_tab" && n > 1) [self selectTabAtIndex:(cur + 1) % n];
     else if (action == "prev_tab" && n > 1) [self selectTabAtIndex:(cur + n - 1) % n];
     else if (action == "focus_url") { [impl->window makeFirstResponder:impl->url_field]; [impl->url_field selectText:nil]; }
@@ -4508,15 +4669,15 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 - (void)applicationWillTerminate:(NSNotification*)notification {
     {
         auto* impl = self.impl;
-        std::vector<std::string> urls;  // never Tor, isolated or goudp:// app tabs
+        std::vector<horeyeus::port::SavedTab> urls;  // never Tor, isolated or goudp:// app tabs; pinned ones keep their pin
         for (size_t i = 0; i < impl->tabs.size(); ++i) {
             const bool iso = i < impl->tab_isolated.size() && impl->tab_isolated[i];
             const bool tor = i < impl->tab_tor.size() && impl->tab_tor[i];
             const bool app = i < impl->tab_goudp.size() && impl->tab_goudp[i];
             NSString* u = impl->tabs[i].URL.absoluteString;
-            if (!iso && !tor && !app && u) urls.push_back(u.UTF8String);
+            if (!iso && !tor && !app && u) urls.push_back({u.UTF8String, i < impl->tab_pinned.size() && impl->tab_pinned[i]});
         }
-        horeyeus::port::save_open_tabs(impl->config, urls, horeyeus::UserConfig::data_root_dir());
+        horeyeus::port::save_open_session(impl->config, urls, horeyeus::UserConfig::data_root_dir());
     }
     if (self.keyMonitor) [NSEvent removeMonitor:self.keyMonitor];
     self.keyMonitor = nil;
@@ -4762,10 +4923,15 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         };
         impl_->replace_view = [controller](size_t i, const std::string& u) { [controller replaceViewAt:i withUrl:u]; };
         impl_->refresh_tabs = [controller]() { [controller rebuildTabStrip]; };
-        const std::vector<std::string> reopen = initial_url.empty() ? port::load_open_tabs(impl_->config, UserConfig::data_root_dir())
-                                                                    : std::vector<std::string>{};
+        const std::vector<port::SavedTab> saved = initial_url.empty() ? port::load_open_session(impl_->config, UserConfig::data_root_dir())
+                                                                      : std::vector<port::SavedTab>{};
+        std::vector<std::string> reopen;
+        for (const auto& t : saved) reopen.push_back(t.url);
         if (reopen.empty()) [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
-        for (const auto& u : reopen) [ctrl createTabWithUrl:[NSString stringWithUTF8String:u.c_str()] isolated:NO tor:NO];  // Settings -> Reopen last tabs
+        for (const auto& t : saved) {  // Settings -> Reopen last tabs (pinned ones come first and are pinned again)
+            [ctrl createTabWithUrl:[NSString stringWithUTF8String:t.url.c_str()] isolated:NO tor:NO];
+            if (t.pinned) [ctrl setPinned:YES atIndex:static_cast<NSInteger>(impl_->tabs.size()) - 1 announce:NO];
+        }
         // First run (fresh install, or first launch after updating from a build without reskins).
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
         impl_->init_ai();
