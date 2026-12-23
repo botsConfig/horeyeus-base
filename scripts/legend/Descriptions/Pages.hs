@@ -11,6 +11,7 @@ files =
   , ("src/page_actions.hpp", "Fallback for built-in pages: carries post() messages in a horeyeus://act/ URL instead of the bridge.")
   , ("src/ui_i18n.hpp", "Translates built-in pages from static dictionaries and handles the installer language seed.")
   , ("src/corner_style.hpp", "Corner style setting (square, round, angled): CSS for pages, GTK CSS and native toolbar radius.")
+  , ("src/tab_colors.hpp", "Linux tab colours derived from the palette so tabs stand out from the strip in every theme.")
   , ("src/beta_layouts.hpp", "Reskin presets and per-option layout choices, plus the persisted Layout state kept in config.")
   , ("src/reskin_runtime.hpp", "Reskin helpers shared by all ports: installer seed, vote payload and skin broadcast to extensions.")
   , ("src/engagement.hpp", "Local-only usage streaks, page counts and badges for the start page progress card.")
@@ -122,6 +123,13 @@ symbols =
       , ("lang_from_uri", "Reads the lang=xx query value from a URI; empty when absent or unsupported.")
       , ("localize", "Translates a built-in page's text from the dictionary, optionally adding the language picker.")
       , ("consume_language_seed", "Applies and deletes the installer's language.seed file; true when one was found.")
+      ])
+  , ("src/tab_colors.hpp",
+      [ ("contrast_ratio", "WCAG contrast ratio of two hex colours.")
+      , ("mix_hex", "Mixes two hex colours.")
+      , ("step_to_contrast", "Moves a colour toward another until it reaches a contrast ratio.")
+      , ("TabColors", "Fill, hover, active, border and text colours of a tab.")
+      , ("tab_colors", "Tab colours for a palette and the strip colour behind the tabs.")
       ])
   , ("src/corner_style.hpp",
       [ ("styles", "List of corner style ids with their display names.")
