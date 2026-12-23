@@ -29,7 +29,7 @@
 namespace horeyeus::updater {
 
 // ==================== VERSION AND LAUNCH MARKER ====================
-constexpr const char* kHorEyeUsVersion = "2.6.0";
+constexpr const char* kHorEyeUsVersion = "2.6.1";
 // Set for the browser the launcher starts, so that the browser does not hand back to the launcher.
 constexpr const char* kLaunchedMarker = "HOREYEUS_LAUNCHED";
 
