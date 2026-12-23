@@ -975,11 +975,13 @@ int main(int argc, char** argv) {
 #if defined(__linux__) && !defined(__APPLE__)
                 CHECK(horeyeus::build_settings_page_html(wb, horeyeus::ExtensionsManager()).find("cfg_winbtn") != std::string::npos,
                       "Linux settings offer the window-buttons switch");
+#endif
+#if !defined(_WIN32)
                 const std::string tab_page = horeyeus::build_settings_page_html(tc, horeyeus::ExtensionsManager());
                 CHECK(tab_page.find("data-post=\"cfg_tab_min\"") != std::string::npos &&
                           tab_page.find("data-post=\"cfg_tab_close\"") != std::string::npos &&
                           tab_page.find("data-post=\"cfg_tab_drag\"") != std::string::npos,
-                      "Linux settings offer the tab size, close button and tab drag choices");
+                      "Linux and macOS settings offer the tab size, close button and tab drag choices");
 #endif
             }
             {

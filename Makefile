@@ -12,7 +12,7 @@ ifeq ($(UNAME_S),Darwin)
   CXX       := clang++
   UI_OBJ    := build/browser_ui_macos.o
   # HOR EYE US Passkeys: Security (keychain / Secure Enclave) + LocalAuthentication (Touch ID / password).
-  LIBS      := -framework Cocoa -framework WebKit -framework Security -framework LocalAuthentication
+  LIBS      := -framework Cocoa -framework WebKit -framework QuartzCore -framework Security -framework LocalAuthentication
   TEST_LIBS :=
   PLATFORM  := macos-$(shell uname -m)
 else

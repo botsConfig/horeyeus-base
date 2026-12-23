@@ -1807,7 +1807,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                }
                return seg + "</div>";
            }());
-#if defined(__linux__) && !defined(__APPLE__)
+#if !defined(_WIN32)  // Linux and macOS
     out << settings_row("Smallest tab size", "Tabs get smaller as the window narrows or more tabs open. At this size they stop and the tab strip scrolls.",
                         "tab size width shrink small narrow scroll",
                         settings_choice("cfg_tab_min", cfg.tab_min_size, {{"tiny", "Tiny"}, {"small", "A few letters"}, {"readable", "Readable title"}}, "Smallest tab size"))

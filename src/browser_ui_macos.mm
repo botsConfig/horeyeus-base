@@ -6,6 +6,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <QuartzCore/QuartzCore.h>
 
 #include "browser_ui.hpp"
 #include "ai_bridge.hpp"
@@ -28,6 +29,7 @@
 #include "history_suggest.hpp"
 #include "web_suggest.hpp"
 #include "tab_drag.hpp"
+#include "tab_colors.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -1049,6 +1051,10 @@ struct BrowserApp::Impl {
     WKWebView* __weak last_web_view = nil;            // last website shown: target of the start page's extension buttons
     NSHashTable<WKWebView*>* reader_views = [NSHashTable weakObjectsHashTable];
     NSHashTable<WKWebView*>* muted_views = [NSHashTable weakObjectsHashTable];
+    NSHashTable<WKWebView*>* playing_views = [NSHashTable weakObjectsHashTable];  // a page reported sound playing
+    // Website icons of normal tabs, in memory only (isolated, Tor and goudp tabs never fetch one).
+    NSMapTable<WKWebView*, NSImage*>* tab_icons = [NSMapTable weakToStrongObjectsMapTable];
+    NSMapTable<WKWebView*, NSString*>* tab_icon_hosts = [NSMapTable weakToStrongObjectsMapTable];
     NSView* split_pane = nil;                         // right half of the window in split screen, hidden otherwise
     WKWebView* split_view = nil;                      // the tab shown there
     NSSearchField* find_field = nil;
@@ -1505,14 +1511,26 @@ struct BrowserApp::Impl {
                "if(!window.__hyMuteHook){window.__hyMuteHook=1;document.addEventListener('play',function(e){if(window.__hyMuted&&e.target)e.target.muted=true;},true);}}catch(_){}})();";
     }
 
-    void toggle_mute() {
-        WKWebView* wv = active_view();
+    void toggle_mute() { toggle_mute_of(active_view()); }
+
+    void toggle_mute_of(WKWebView* wv) {
         if (!is_web_view(wv)) { show_toast("Open a website first to mute it."); return; }
         const bool on = ![muted_views containsObject:wv];
         if (on) [muted_views addObject:wv];
         else [muted_views removeObject:wv];
         run_js(wv, mute_script(on));
         show_toast(on ? "Tab muted" : "Tab sound on");
+        if (refresh_tabs) refresh_tabs();  // the tab's speaker button follows
+    }
+
+    // Reports to the browser whether the page plays sound (the tab's speaker button). Main frame only.
+    static const char* audio_watch_script() {
+        return "(function(){if(window.__hyAudio)return;window.__hyAudio=1;var last=null;"
+               "function chk(){var on=false;document.querySelectorAll('video,audio').forEach(function(m){"
+               "if(!m.paused&&!m.ended&&!m.muted&&m.volume>0)on=true;});var v=on?'audio:1':'audio:0';"
+               "if(v!==last){last=v;try{window.webkit.messageHandlers.horeyeus.postMessage(v);}catch(_){}}}"
+               "['play','playing','pause','ended','volumechange','emptied'].forEach(function(e){"
+               "document.addEventListener(e,function(){setTimeout(chk,0);},true);});})();";
     }
 
     // ==================== SPLIT SCREEN ====================
@@ -2257,6 +2275,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 @property (nonatomic, strong) NSString* pendingTap;  // single modifier pressed on its own ("shift_r"), runs on release
 - (void)trackTabPress:(NSButton*)button event:(NSEvent*)down;
 - (BOOL)acceptTabDrop:(id<NSDraggingInfo>)info;
+- (void)closeTabAtIndex:(NSInteger)idx;
+- (void)fitTabs;
 @end
 
 // Title area of a tab pill: a press selects the tab and may turn into a drag (reorder / pull out).
@@ -2268,6 +2288,15 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     id t = self.target;
     if ([t isKindOfClass:[HoreyeusBaseMacController class]]) [(HoreyeusBaseMacController*)t trackTabPress:self event:event];
     else [super mouseDown:event];
+}
+// A middle click closes the tab, as on Linux.
+- (void)otherMouseUp:(NSEvent*)event {
+    id t = self.target;
+    if (event.buttonNumber == 2 && [t isKindOfClass:[HoreyeusBaseMacController class]]) {
+        [(HoreyeusBaseMacController*)t closeTabAtIndex:self.tag];
+        return;
+    }
+    [super otherMouseUp:event];
 }
 @end
 
@@ -2285,10 +2314,27 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 }
 @end
 
-// A tab pill's card: a non-active tab fills with the card colour while the pointer is over it.
+// One tab of the strip. -fitTabs sizes it and decides what it shows (tab_fit in chrome_layout.hpp, as on Linux).
+@interface HoreyeusTabPill : NSView
+@property (nonatomic, strong) NSLayoutConstraint* widthConstraint;  // horizontal strips only
+@property (nonatomic, weak) NSButton* titleButton;
+@property (nonatomic, weak) NSButton* closeButton;
+@property (nonatomic, weak) NSButton* speakerButton;
+@property (nonatomic, assign) BOOL activeTab;
+@property (nonatomic, assign) BOOL hasIcon;
+@property (nonatomic, assign) BOOL closeOnHover;  // close button shows only while the pointer is over the tab
+@property (nonatomic, assign) BOOL hovered;
+@end
+
+@implementation HoreyeusTabPill
+@end
+
+// A tab pill's card: a non-active tab takes the hover colour while the pointer is over it.
 @interface HoreyeusTabHoverView : NSView
 @property (nonatomic, assign) BOOL activeTab;
 @property (nonatomic, strong) NSColor* hoverColor;
+@property (nonatomic, strong) NSColor* restColor;
+@property (nonatomic, weak) HoreyeusTabPill* pill;
 @end
 
 @implementation HoreyeusTabHoverView
@@ -2302,18 +2348,34 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 }
 - (void)mouseEntered:(NSEvent*)event {
     if (!self.activeTab) self.layer.backgroundColor = self.hoverColor.CGColor;
+    HoreyeusTabPill* pill = self.pill;
+    pill.hovered = YES;
+    if (pill.closeOnHover) pill.closeButton.alphaValue = 0.55;
 }
 - (void)mouseExited:(NSEvent*)event {
-    if (!self.activeTab) self.layer.backgroundColor = [NSColor clearColor].CGColor;
+    if (!self.activeTab) self.layer.backgroundColor = (self.restColor ?: [NSColor clearColor]).CGColor;
+    HoreyeusTabPill* pill = self.pill;
+    pill.hovered = NO;
+    if (pill.closeOnHover) pill.closeButton.alphaValue = 0.0;
 }
 @end
 
 // The tab strip is a drop target for tabs dragged from this or another Prowseir window.
 @interface HoreyeusTabStrip : NSStackView
 @property (nonatomic, weak) HoreyeusBaseMacController* controller;
+@property (nonatomic, assign) CGFloat fittedWidth;
 @end
 
 @implementation HoreyeusTabStrip
+// Tabs shrink and grow with the window: a new strip width refits them (after this layout pass).
+- (void)layout {
+    [super layout];
+    const CGFloat w = NSWidth(self.bounds);
+    if (std::fabs(w - self.fittedWidth) < 0.5) return;
+    self.fittedWidth = w;
+    HoreyeusBaseMacController* c = self.controller;
+    if (c) dispatch_async(dispatch_get_main_queue(), ^{ [c fitTabs]; });
+}
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
     return [[sender draggingPasteboard] availableTypeFromArray:@[kHoreyeusTabPasteboardType]] ? NSDragOperationMove : NSDragOperationNone;
 }
@@ -2362,6 +2424,10 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                               forMainFrameOnly:NO];
     [ucc addUserScript:flags];
+    WKUserScript* audio = [[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:horeyeus::BrowserApp::Impl::audio_watch_script()]
+                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                              forMainFrameOnly:YES];
+    [ucc addUserScript:audio];
     // Prowseir Passkeys: forced shim (native WebAuthn needs Apple's browser entitlement), top frame only.
     if (self.passkeyHandler && self.impl->passkey_bridge && !self.impl->passkey_bridge->shim_script().empty()) {
         WKUserScript* pk = [[WKUserScript alloc] initWithSource:horeyeus::passkeys::mac::ns_utf8(self.impl->passkey_bridge->shim_script())
@@ -2441,20 +2507,23 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     // Same rule as Linux: Tor (tab or whole browser) shows the Tor dot, else an isolated tab shows the info dot.
     const bool tor = (i < impl->tab_tor.size() && impl->tab_tor[i]) || impl->config.tor_whole_browser;
     const bool iso = !tor && i < impl->tab_isolated.size() && impl->tab_isolated[i];
-    std::string text_hex = active ? p.fg : p.muted;
+    // Inactive tabs get their own fill and a 3:1 outline so they stand out from the strip (tab_colors.hpp, as on Linux).
+    const horeyeus::tabcolors::TabColors tc = horeyeus::tabcolors::tab_colors(p, vertical ? p.panel : p.bar);
+    std::string text_hex = active ? p.fg : tc.text;
     if (active && lk.fills_accent) text_hex = p.accent_fg;
-    if (active && lk.mark == ch::Mark::Brackets) text_hex = p.accent;
+    if (active && lk.mark == ch::Mark::Brackets) text_hex = tc.accent_text;
     NSColor* fg = horeyeus::hy_color(text_hex);
     const CGFloat tall = place == ch::Place::Inline ? m.button : m.strip_h;
 
-    NSView* pill = [[NSView alloc] initWithFrame:NSZeroRect];
+    HoreyeusTabPill* pill = [[HoreyeusTabPill alloc] initWithFrame:NSZeroRect];
     pill.translatesAutoresizingMaskIntoConstraints = NO;
+    pill.wantsLayer = YES;  // the drag moves and slides it with a layer transform
+    pill.activeTab = active;
     [pill.heightAnchor constraintEqualToConstant:tall].active = YES;
-    if (!vertical) {
-        [pill.widthAnchor constraintLessThanOrEqualToConstant:m.tab_max].active = YES;
-        NSLayoutConstraint* minW = [pill.widthAnchor constraintGreaterThanOrEqualToConstant:m.tab_min];
-        minW.priority = 750;
-        minW.active = YES;
+    if (!vertical) {  // -fitTabs sets the width; just below required so the new-tab animation can override it
+        pill.widthConstraint = [pill.widthAnchor constraintEqualToConstant:m.tab_max];
+        pill.widthConstraint.priority = 990;
+        pill.widthConstraint.active = YES;
     }
 
     // Visible card inside the hit area. Folder tabs reach the edge next to the toolbar and join it. A hover view:
@@ -2463,19 +2532,27 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     if (lk.mark == ch::Mark::Folder && place == ch::Place::Top) bottom_in = 0;
     if (lk.mark == ch::Mark::Folder && place == ch::Place::Bottom) top_in = 0;
     HoreyeusTabHoverView* card = [[HoreyeusTabHoverView alloc] initWithFrame:NSZeroRect];
-    card.hoverColor = horeyeus::hy_color(p.card);
+    card.hoverColor = horeyeus::hy_color(tc.hover);
+    card.pill = pill;
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.wantsLayer = YES;
     card.layer.cornerRadius = impl->tab_radius(lk, static_cast<int>(tall - top_in - bottom_in));
     NSColor* clear = [NSColor clearColor];
     NSColor* card_bg = clear;
+    NSColor* inactive_fill = horeyeus::hy_color(tc.fill);
     switch (lk.mark) {
-        case ch::Mark::ShortLine: case ch::Mark::SideBar: if (active) card_bg = horeyeus::hy_color(p.card); break;
-        case ch::Mark::Underline: break;
+        case ch::Mark::ShortLine: case ch::Mark::SideBar:
+            card_bg = horeyeus::hy_color(active ? tc.active : tc.fill);
+            if (!active) {
+                card.layer.borderWidth = 1;
+                card.layer.borderColor = horeyeus::hy_color(tc.line).CGColor;
+            }
+            break;
+        case ch::Mark::Underline: card_bg = horeyeus::hy_color(active ? tc.active : tc.fill); break;
         case ch::Mark::Fill:
-            card_bg = active ? horeyeus::hy_color(p.accent) : clear;
+            card_bg = active ? horeyeus::hy_color(p.accent) : inactive_fill;
             card.layer.borderWidth = 1;
-            card.layer.borderColor = horeyeus::hy_color(active ? p.accent : p.border).CGColor;
+            card.layer.borderColor = horeyeus::hy_color(active ? p.accent : tc.line).CGColor;
             break;
         case ch::Mark::Folder:
             card_bg = horeyeus::hy_color(active ? p.bar : p.bg);
@@ -2485,16 +2562,15 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
             else if (place == ch::Place::Bottom) card.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
             break;
         case ch::Mark::Brackets:
-            if (active) {
-                card_bg = horeyeus::hy_color(p.card);
-                card.layer.borderWidth = 1;
-                card.layer.borderColor = horeyeus::hy_color(p.accent).CGColor;
-            }
+            card_bg = horeyeus::hy_color(active ? tc.active : tc.fill);
+            card.layer.borderWidth = 1;
+            card.layer.borderColor = horeyeus::hy_color(active ? p.accent : tc.line).CGColor;
             break;
     }
     card.layer.backgroundColor = card_bg.CGColor;
-    // Only a card that is clear when idle takes the hover fill; a filled or framed one keeps its look.
-    card.activeTab = active || card_bg != clear;
+    card.restColor = card_bg;
+    // Inactive tabs light up while the pointer is over them; folder tabs keep their look.
+    card.activeTab = active || lk.mark == ch::Mark::Folder;
     [pill addSubview:card];
     [NSLayoutConstraint activateConstraints:@[
         [card.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor],
@@ -2548,7 +2624,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         dot.translatesAutoresizingMaskIntoConstraints = NO;
         dot.wantsLayer = YES;
         dot.layer.cornerRadius = 3;
-        dot.layer.backgroundColor = horeyeus::hy_color(tor ? p.tor : p.info).CGColor;
+        dot.layer.backgroundColor = horeyeus::hy_color(tor ? tc.dot_tor : tc.dot_iso).CGColor;
         dot.toolTip = tor ? @"Tor tab" : @"Isolated tab";
         [dot.widthAnchor constraintEqualToConstant:6].active = YES;
         [dot.heightAnchor constraintEqualToConstant:6].active = YES;
@@ -2582,12 +2658,39 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         NSFontAttributeName: font,
         NSForegroundColorAttributeName: fg,
         NSParagraphStyleAttributeName: ps}];
+    // The website's icon sits before the title; -fitTabs drops the title when a tab is too small for letters.
+    if (NSImage* icon = [impl->tab_icons objectForKey:wv]) {
+        tb.image = icon;
+        tb.imagePosition = NSImageLeft;
+        tb.imageHugsTitle = YES;
+        tb.imageScaling = NSImageScaleProportionallyDown;
+        pill.hasIcon = YES;
+    }
+    pill.titleButton = tb;
     [tb setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     [tb setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     [tb.heightAnchor constraintEqualToConstant:tall].active = YES;
     [row addArrangedSubview:tb];
 
     const CGFloat close_w = std::min<CGFloat>(m.button, tall);
+    // Speaker: the page plays sound, or the tab is muted. A click mutes or unmutes this tab.
+    const BOOL muted = [impl->muted_views containsObject:wv];
+    if (muted || [impl->playing_views containsObject:wv]) {
+        NSString* sym = muted ? @"speaker.slash.fill" : @"speaker.wave.2.fill";
+        NSString* tip = muted ? @"Unmute tab" : @"Mute tab";
+        NSImage* si = horeyeus::hy_symbol(sym, tip, 11);
+        NSButton* sb = si ? [NSButton buttonWithImage:si target:self action:@selector(onTabSpeaker:)]
+                          : [NSButton buttonWithTitle:(muted ? @"\xF0\x9F\x94\x87" : @"\xF0\x9F\x94\x8A") target:self action:@selector(onTabSpeaker:)];
+        sb.bordered = NO;
+        if (si) sb.imagePosition = NSImageOnly;
+        sb.tag = static_cast<NSInteger>(i);
+        sb.toolTip = tip;
+        sb.contentTintColor = fg;
+        [sb.widthAnchor constraintEqualToConstant:20].active = YES;
+        [sb.heightAnchor constraintEqualToConstant:close_w].active = YES;
+        [row addArrangedSubview:sb];
+        pill.speakerButton = sb;
+    }
     NSImage* xi = horeyeus::hy_symbol(@"xmark", @"Close tab", 12);
     NSButton* cb = xi ? [NSButton buttonWithImage:xi target:self action:@selector(onCloseTab:)]
                       : [NSButton buttonWithTitle:@"\xC3\x97" target:self action:@selector(onCloseTab:)];
@@ -2596,11 +2699,61 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     cb.tag = static_cast<NSInteger>(i);
     cb.toolTip = @"Close tab";
     cb.contentTintColor = fg;
-    cb.alphaValue = active ? 1.0 : 0.55;  // full strength on the active tab; dimmed on the others
+    cb.alphaValue = active ? 1.0 : 0.55;  // full strength on the active tab; dimmed on the others (-fitTabs refines)
     [cb.widthAnchor constraintEqualToConstant:close_w].active = YES;
     [cb.heightAnchor constraintEqualToConstant:close_w].active = YES;
     [row addArrangedSubview:cb];
+    pill.closeButton = cb;
     return pill;
+}
+
+- (void)onTabSpeaker:(NSButton*)sender {
+    auto* impl = self.impl;
+    if (sender.tag < 0 || static_cast<size_t>(sender.tag) >= impl->tabs.size()) return;
+    impl->toggle_mute_of(impl->tabs[static_cast<size_t>(sender.tag)]);
+}
+
+// Tab widths from the strip's width and the "Smallest tab size" setting; which tabs show the close button
+// ("Close button on tabs") and the title (it gives way to the icon when there is no room for letters). Same
+// thresholds as Linux's fit_tabs_to_window().
+- (void)fitTabs {
+    namespace ch = horeyeus::chrome;
+    auto* impl = self.impl;
+    HoreyeusTabStrip* strip = (HoreyeusTabStrip*)impl->tab_strip;
+    const size_t n = impl->tab_pills.size();
+    if (!strip || n == 0) return;
+    const ch::Place place = impl->tab_place();
+    const bool vertical = place == ch::Place::Left;
+    const ch::Metrics m = impl->metrics_now();
+    const std::string& close = impl->config.tab_close_button;
+    ch::TabFit fit{m.tab_max, m.tab_max};
+    if (!vertical) {
+        CGFloat avail = place == ch::Place::Inline ? (impl->strip_inline_w ? impl->strip_inline_w.constant : 0) : NSWidth(strip.bounds);
+        if (avail <= 1) return;  // not laid out yet; the strip's first layout comes back here
+        avail -= strip.edgeInsets.left + strip.edgeInsets.right;
+        if (ch::plus_of(impl->config.beta.get(horeyeus::beta::kNewTabButton)) != ch::PlusAt::Toolbar) avail -= m.strip_h + strip.spacing;
+        fit = ch::tab_fit(n, static_cast<int>(avail), static_cast<int>(strip.spacing),
+                          ch::tab_min_width(impl->config.tab_min_size, m), m.tab_max, 120);
+    }
+    const bool only_active = close == "active" || (!vertical && fit.tab < 112);
+    for (NSView* v : impl->tab_pills) {
+        if (![v isKindOfClass:[HoreyeusTabPill class]]) continue;
+        HoreyeusTabPill* pill = (HoreyeusTabPill*)v;
+        const bool act = pill.activeTab;
+        const bool show_close = act || !only_active;
+        pill.closeButton.hidden = !show_close;
+        pill.closeOnHover = !act && show_close && close == "hover";
+        pill.closeButton.alphaValue = act ? 1.0 : (pill.closeOnHover && !pill.hovered ? 0.0 : 0.55);
+        const int w = act ? fit.active : fit.tab;
+        if (pill.widthConstraint && pill.widthConstraint.constant != w) pill.widthConstraint.constant = w;
+        const int buttons = (pill.speakerButton ? 24 : 0) + (show_close ? 44 : 0);
+        const bool show_title = vertical || !pill.hasIcon || w - buttons >= (act ? 72 : 68);
+        NSButton* tb = pill.titleButton;
+        if (pill.hasIcon) {
+            tb.imagePosition = show_title ? NSImageLeft : NSImageOnly;
+            tb.alignment = show_title ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+        }
+    }
 }
 
 // The + of the tab strip (before or after the tabs; none when the reskin keeps it in the toolbar).
@@ -2650,6 +2803,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         [strip addArrangedSubview:pill];
     }
     if (plus == horeyeus::chrome::PlusAt::End) [strip addArrangedSubview:[self makeStripPlusVertical:vertical palette:p]];
+    [self fitTabs];
 
     // A newly created tab grows to its size along the strip while fading in (180ms). The pill sits at its index
     // from the start, so drag slots and clicks stay right; the temporary size constraint is removed at the end.
@@ -2722,8 +2876,17 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 }
 
 // Moves the tab at `from` to slot `to`: the page list, the per-tab state and the strip.
-- (void)moveTabFrom:(size_t)from to:(size_t)to {
+- (void)moveTabFrom:(size_t)from to:(size_t)to { [self moveTabFrom:from to:to animate:NO]; }
+
+// With `animate`, the tabs that make room slide from their old place into the new one.
+- (void)moveTabFrom:(size_t)from to:(size_t)to animate:(BOOL)animate {
     auto* impl = self.impl;
+    std::vector<int> old_starts, old_sizes;
+    std::vector<WKWebView*> old_order;
+    if (animate) {
+        [self tabSlotsStarts:old_starts sizes:old_sizes];
+        old_order = impl->tabs;
+    }
     const size_t n = impl->tabs.size();
     if (from >= n || to >= n || from == to) return;
     if (impl->tab_goudp.size() != n || impl->tab_isolated.size() != n || impl->tab_tor.size() != n || impl->pending_tor_urls.size() != n) return;
@@ -2739,6 +2902,19 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     { const bool x = impl->tab_tor[from]; impl->tab_tor.erase(impl->tab_tor.begin() + f); impl->tab_tor.insert(impl->tab_tor.begin() + t, x); }
     { const std::string x = impl->pending_tor_urls[from]; impl->pending_tor_urls.erase(impl->pending_tor_urls.begin() + f); impl->pending_tor_urls.insert(impl->pending_tor_urls.begin() + t, x); }
     [self rebuildTabStrip];
+    if (!animate || old_starts.size() != old_order.size()) return;
+    std::vector<int> starts, sizes;
+    [self tabSlotsStarts:starts sizes:sizes];
+    const bool vertical = impl->tab_place() == horeyeus::chrome::Place::Left;
+    WKWebView* moved = impl->tabs[to];
+    for (size_t k = 0; k < impl->tabs.size() && k < starts.size() && k < impl->tab_pills.size(); ++k) {
+        WKWebView* v = impl->tabs[k];
+        if (v == moved) continue;  // the carried tab follows the pointer instead
+        auto it = std::find(old_order.begin(), old_order.end(), v);
+        if (it == old_order.end()) continue;
+        const double d = old_starts[static_cast<size_t>(it - old_order.begin())] - starts[k];
+        if (std::fabs(d) >= 1) [self slidePill:impl->tab_pills[k] from:d vertical:vertical flipped:impl->tab_strip.isFlipped];
+    }
 }
 
 - (NSInteger)indexOfTabView:(WKWebView*)wv {
@@ -2752,6 +2928,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 // (or the window) the press becomes a real drag session, so the tab can be dropped on another window's strip or,
 // dropped anywhere else, opened in a new window.
 - (void)trackTabPress:(NSButton*)button event:(NSEvent*)down {
+    namespace td = horeyeus::tabdrag;
     auto* impl = self.impl;
     const NSInteger tag = button.tag;
     if (tag < 0 || static_cast<size_t>(tag) >= impl->tabs.size()) return;
@@ -2760,6 +2937,10 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     NSStackView* strip = impl->tab_strip;
     [self selectTabAtIndex:tag];
     if (!win || !strip) return;
+    // Settings -> "Rearrange tabs by dragging": animated (neighbours slide aside), instant, or off (pull-out only).
+    const std::string& mode = impl->config.tab_drag_mode;
+    const bool rearrange = mode != "off";
+    const bool slides = mode == "animated" && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     std::vector<int> starts, sizes;
     [self tabSlotsStarts:starts sizes:sizes];
     const NSPoint start = down.locationInWindow;
@@ -2769,37 +2950,99 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         if (!vertical) return sp.x;
         return strip.isFlipped ? sp.y : NSHeight(strip.bounds) - sp.y;
     };
+    // A shift along the axis as a layer transform (layer y grows upwards unless the strip is flipped).
+    auto shift = [&](double d) -> CATransform3D {
+        return vertical ? CATransform3DMakeTranslation(0, strip.isFlipped ? d : -d, 0) : CATransform3DMakeTranslation(d, 0, 0);
+    };
     const double press_at = along([strip convertPoint:start fromView:nil]);
     const double grab = static_cast<size_t>(tag) < starts.size() ? press_at - starts[static_cast<size_t>(tag)] : 0.0;
+    const size_t origin = static_cast<size_t>(tag);
     BOOL dragging = NO;
+    double offset = 0;  // the carried tab's distance from its slot
+    auto carried = [&]() -> NSView* {
+        const NSInteger cur = [self indexOfTabView:wv];
+        return (cur >= 0 && static_cast<size_t>(cur) < impl->tab_pills.size()) ? impl->tab_pills[static_cast<size_t>(cur)] : nil;
+    };
+    auto lift = [&](NSView* pill, double d) {
+        if (!pill) return;
+        pill.wantsLayer = YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        pill.layer.zPosition = 10;  // above its neighbours
+        pill.layer.transform = shift(d);
+        [CATransaction commit];
+        pill.alphaValue = 0.85;
+    };
+    // Back into its slot: a short ease-out when sliding is on.
+    auto settle = [&](NSView* pill, double from) {
+        if (!pill) return;
+        pill.alphaValue = 1.0;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        pill.layer.transform = CATransform3DIdentity;
+        pill.layer.zPosition = 0;
+        [CATransaction commit];
+        if (slides && std::fabs(from) >= 1) [self slidePill:pill from:from vertical:vertical flipped:strip.isFlipped];
+    };
     for (;;) {
-        NSEvent* ev = [win nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)];
+        NSEvent* ev = [win nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskKeyDown)];
         if (!ev || ev.type == NSEventTypeLeftMouseUp) break;
+        if (ev.type == NSEventTypeKeyDown) {
+            if (ev.keyCode != 53 || !dragging) continue;  // Escape puts the tab back where it was
+            const NSInteger cur = [self indexOfTabView:wv];
+            if (cur >= 0 && static_cast<size_t>(cur) != origin) [self moveTabFrom:static_cast<size_t>(cur) to:origin animate:slides];
+            settle(carried(), 0);
+            return;
+        }
         const NSPoint w = ev.locationInWindow;
         if (!dragging) {
-            if (!horeyeus::tabdrag::exceeds_threshold(w.x - start.x, w.y - start.y)) continue;
+            if (!td::exceeds_threshold(w.x - start.x, w.y - start.y)) continue;
             dragging = YES;
         }
         const NSInteger cur = [self indexOfTabView:wv];
-        if (cur < 0) break;  // the tab went away meanwhile
+        if (cur < 0) return;  // the tab went away meanwhile
         const size_t idx = static_cast<size_t>(cur);
         const NSPoint s = [strip convertPoint:w fromView:nil];
         NSView* content = win.contentView;
         const NSPoint c = [content convertPoint:w fromView:nil];
-        const bool out = horeyeus::tabdrag::pulled_out(vertical ? s.x : s.y,
-                                                       static_cast<int>(vertical ? NSWidth(strip.bounds) : NSHeight(strip.bounds))) ||
-                         horeyeus::tabdrag::outside_window(c.x, c.y, static_cast<int>(NSWidth(content.bounds)),
-                                                           static_cast<int>(NSHeight(content.bounds)));
+        const double cw = NSWidth(content.bounds), chh = NSHeight(content.bounds);
+        // Along the strip some overshoot past the window's ends still rearranges (tabdrag::left_window).
+        const bool left = vertical ? td::left_window(chh - c.y, c.x, static_cast<int>(chh), static_cast<int>(cw))
+                                   : td::left_window(c.x, chh - c.y, static_cast<int>(cw), static_cast<int>(chh));
+        const bool out = td::pulled_out(vertical ? s.x : s.y,
+                                        static_cast<int>(vertical ? NSWidth(strip.bounds) : NSHeight(strip.bounds))) || left;
         if (out) {
+            settle(carried(), 0);
             [self beginTabHandoverAt:idx event:ev];
             return;
         }
+        if (!rearrange) continue;
         [self tabSlotsStarts:starts sizes:sizes];
         if (idx >= starts.size()) continue;
-        const double visual = horeyeus::tabdrag::clamp_start(along(s) - grab, starts.front(), starts.back() + sizes.back(), sizes[idx]);
-        const size_t target = horeyeus::tabdrag::target_index_visual(starts, sizes, idx, visual);
-        if (target != idx) [self moveTabFrom:idx to:target];
+        const double visual = td::clamp_start(along(s) - grab, starts.front(), starts.back() + sizes.back(), sizes[idx]);
+        const size_t target = td::target_index_visual(starts, sizes, idx, visual);
+        if (target != idx) {
+            [self moveTabFrom:idx to:target animate:slides];
+            [self tabSlotsStarts:starts sizes:sizes];
+        }
+        if (target < starts.size()) {
+            offset = visual - starts[target];
+            lift(carried(), offset);
+        }
     }
+    if (dragging) settle(carried(), offset);
+}
+
+// Slides a pill from `from` (points along the strip) back to its slot in tabdrag::kSlideMs, easing out.
+- (void)slidePill:(NSView*)pill from:(double)from vertical:(bool)vertical flipped:(BOOL)flipped {
+    if (!pill.layer) return;
+    NSString* key = vertical ? @"transform.translation.y" : @"transform.translation.x";
+    CABasicAnimation* a = [CABasicAnimation animationWithKeyPath:key];
+    a.fromValue = @(vertical ? (flipped ? from : -from) : from);
+    a.toValue = @0;
+    a.duration = horeyeus::tabdrag::kSlideMs / 1000.0;
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [pill.layer addAnimation:a forKey:@"hy-slide"];
 }
 
 // The pointer left the strip with a tab: carry it as a drag session (payload: address + label only).
@@ -3574,8 +3817,74 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     self.impl->execute_command(raw);
 }
 
+// ==================== CONTROLLER: WEBSITE ICONS ====================
+// WKWebView has no icon API: the page's <link rel=icon> (else /favicon.ico) is fetched without cookies or cache and
+// kept in memory for the tab. Isolated, Tor and goudp tabs never fetch one (nothing may leave outside their mode).
+- (void)refreshFaviconFor:(WKWebView*)wv {
+    auto* impl = self.impl;
+    const NSInteger idx = [self indexOfTabView:wv];
+    if (idx < 0) return;
+    const size_t i = static_cast<size_t>(idx);
+    const bool priv = (i < impl->tab_isolated.size() && impl->tab_isolated[i]) || (i < impl->tab_tor.size() && impl->tab_tor[i]) ||
+                      (i < impl->tab_goudp.size() && impl->tab_goudp[i]) || impl->config.tor_whole_browser;
+    NSString* host = wv.URL.host;
+    const BOOL web = [wv.URL.scheme isEqualToString:@"https"] || [wv.URL.scheme isEqualToString:@"http"];
+    if (priv || !web || !host.length) {
+        [impl->tab_icons removeObjectForKey:wv];
+        [impl->tab_icon_hosts removeObjectForKey:wv];
+        return;
+    }
+    if (![[impl->tab_icon_hosts objectForKey:wv] isEqualToString:host]) [impl->tab_icons removeObjectForKey:wv];
+    [impl->tab_icon_hosts setObject:host forKey:wv];
+    __weak WKWebView* weakView = wv;
+    __weak HoreyeusBaseMacController* weakSelf = self;
+    NSString* js = @"(function(){var l=document.querySelector('link[rel~=\"icon\"]');return l&&l.href?String(l.href):'';})()";
+    [wv evaluateJavaScript:js completionHandler:^(id result, NSError* error) {
+        WKWebView* v = weakView;
+        HoreyeusBaseMacController* me = weakSelf;
+        if (!v || !me || !v.URL) return;
+        NSURL* icon = nil;
+        if ([result isKindOfClass:[NSString class]] && [(NSString*)result length]) icon = [NSURL URLWithString:(NSString*)result];
+        if (!icon || !([icon.scheme isEqualToString:@"https"] || [icon.scheme isEqualToString:@"http"]))
+            icon = [NSURL URLWithString:@"/favicon.ico" relativeToURL:v.URL].absoluteURL;
+        if (icon) [me fetchFavicon:icon forView:v host:v.URL.host];
+    }];
+}
+
+- (void)fetchFavicon:(NSURL*)icon forView:(WKWebView*)wv host:(NSString*)host {
+    static NSURLSession* session = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration* c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        c.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        c.HTTPShouldSetCookies = NO;
+        c.URLCache = nil;
+        c.timeoutIntervalForRequest = 10;
+        session = [NSURLSession sessionWithConfiguration:c];
+    });
+    __weak WKWebView* weakView = wv;
+    __weak HoreyeusBaseMacController* weakSelf = self;
+    NSURLSessionDataTask* task = [session dataTaskWithURL:icon completionHandler:^(NSData* data, NSURLResponse* resp, NSError* err) {
+        if (err || data.length == 0 || data.length > 512 * 1024) return;
+        if ([resp isKindOfClass:[NSHTTPURLResponse class]] && ((NSHTTPURLResponse*)resp).statusCode >= 400) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WKWebView* v = weakView;
+            HoreyeusBaseMacController* me = weakSelf;
+            if (!v || !me || ![v.URL.host isEqualToString:host]) return;  // the tab moved on meanwhile
+            NSImage* img = [[NSImage alloc] initWithData:data];
+            if (!img || img.size.width < 1 || img.size.height < 1) return;
+            img.size = NSMakeSize(16, 16);
+            [me.impl->tab_icons setObject:img forKey:v];
+            [me rebuildTabStrip];
+        });
+    }];
+    [task resume];
+}
+
 // ==================== CONTROLLER: PAGE LOAD HOOK ====================
 - (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {
+    [self.impl->playing_views removeObject:webView];  // a new document starts silent; its script reports sound
+    [self refreshFaviconFor:webView];
     [self rebuildTabStrip];  // page title -> tab pill
     self.impl->update_toolbar_state();
     NSString* nsUrl = webView.URL.absoluteString;
@@ -3632,6 +3941,14 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         return;
     } else if(msg=="media_fs:exit") {
         if(message.webView == self.impl->active_view()) self.impl->set_media_fullscreen(false);
+        return;
+    } else if(msg=="audio:1" || msg=="audio:0") {  // any page: only drives the tab's speaker button
+        WKWebView* page=message.webView;
+        if(!message.frameInfo.mainFrame || [self indexOfTabView:page]<0) return;
+        const BOOL on=msg=="audio:1";
+        if(on==[self.impl->playing_views containsObject:page]) return;
+        if(on) [self.impl->playing_views addObject:page]; else [self.impl->playing_views removeObject:page];
+        [self rebuildTabStrip];
         return;
     }
     else if(msg.rfind("resources:",0)==0) {
@@ -3739,6 +4056,17 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         self.impl->config.suggestion_animation_enabled=msg.substr(12)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_websug:",0)==0) {
         self.impl->config.web_suggestions_enabled=msg.substr(11)=="1";self.impl->config.save();
+    } else if(msg.rfind("cfg_tab_min:",0)==0 || msg.rfind("cfg_tab_close:",0)==0) {
+        const bool size=msg.rfind("cfg_tab_min:",0)==0;
+        const std::string value=msg.substr(msg.find(':')+1);
+        if(!(size?self.impl->config.set_tab_min_size(value):self.impl->config.set_tab_close_button(value)))return;
+        self.impl->config.save();
+        [self fitTabs];
+        self.impl->show_toast(size?"Smallest tab size changed.":"Close button on tabs changed.");
+    } else if(msg.rfind("cfg_tab_drag:",0)==0) {
+        if(!self.impl->config.set_tab_drag_mode(msg.substr(13)))return;
+        self.impl->config.save();
+        self.impl->show_toast(self.impl->config.tab_drag_mode=="off"?"Tabs now stay in place when dragged.":"Rearranging tabs by dragging changed.");
     } else if(msg.rfind("websug:",0)==0) {
         // Start page search box: same live suggestions as the address bar. Trusted horeyeus:// page with the
         // bridge token only (checked above); refused when the setting is off or Tor mode is on.

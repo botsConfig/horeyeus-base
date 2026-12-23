@@ -14,7 +14,7 @@ if(APPLE)
     add_executable(horeyeus-base ${CORE_SOURCES} src/browser_ui_macos.mm src/main.cpp)
     set_source_files_properties(src/browser_ui_macos.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     # HOR EYE US Passkeys: Security (keychain / Secure Enclave keys), LocalAuthentication (Touch ID / password)
-    target_link_libraries(horeyeus-base PRIVATE "-framework Cocoa" "-framework WebKit" "-framework Security" "-framework LocalAuthentication")
+    target_link_libraries(horeyeus-base PRIVATE "-framework Cocoa" "-framework WebKit" "-framework QuartzCore" "-framework Security" "-framework LocalAuthentication")
 
     add_executable(horeyeus-launcher src/launcher.cpp)
     add_executable(horeyeus_base_tests ${CORE_SOURCES} tests/test_suite.cpp)
