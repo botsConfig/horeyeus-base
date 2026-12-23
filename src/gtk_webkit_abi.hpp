@@ -798,7 +798,7 @@ gint cairo_image_surface_get_width(cairo_surface_t* surface);
 gint cairo_image_surface_get_height(cairo_surface_t* surface);
 void cairo_surface_destroy(cairo_surface_t* surface);
 void cairo_surface_set_device_scale(cairo_surface_t* surface, double x_scale, double y_scale);
-cairo_surface_t* webkit_web_view_get_favicon(WebKitWebView* web_view);  // owned by the caller
+cairo_surface_t* webkit_web_view_get_favicon(WebKitWebView* web_view);  // borrowed: do not destroy
 struct GtkImage;
 void gtk_image_set_from_surface(GtkImage* image, cairo_surface_t* surface);
 void gtk_image_clear(GtkImage* image);
