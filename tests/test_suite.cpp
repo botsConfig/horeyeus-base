@@ -450,6 +450,11 @@ int main(int argc, char** argv) {
         dls[1].status = "completed";
         port::drop_finished_downloads(dls);
         CHECK(dls.size() == 1 && dls[0].status == "downloading", "Clearing finished downloads keeps the running ones");
+        port::TabTrail trail;
+        trail.visit("a"); trail.visit("b"); trail.visit("b"); trail.visit("c");
+        CHECK(trail.move(1).empty() && trail.move(-1) == "b" && trail.move(-1) == "a" && trail.move(-1).empty(), "Back walks the visited pages");
+        trail.visit("d");
+        CHECK(trail.peek(1).empty() && trail.peek(-1) == "a", "A new page drops the forward list");
         CHECK(port::mac_key_is_reserved(true, false, false, "q") && port::mac_key_is_reserved(false, false, true, "left") &&
                   port::mac_key_is_reserved(false, true, false, "a") && !port::mac_key_is_reserved(true, false, false, "t") &&
                   !port::mac_key_is_reserved(false, true, false, "tab"), "macOS keeps its own shortcuts");

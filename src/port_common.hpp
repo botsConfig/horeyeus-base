@@ -216,6 +216,36 @@ inline void drop_finished_downloads(std::vector<DownloadItemInfo>& list) {
     list.erase(std::remove_if(list.begin(), list.end(), [](const DownloadItemInfo& d) { return d.status != "downloading"; }), list.end());
 }
 
+// ==================== BACK AND FORWARD LIST ====================
+// For ports whose engine does not keep the built-in pages in its own history (Windows). Addresses of one tab in order.
+class TabTrail {
+public:
+    void visit(const std::string& url) {
+        if (url.empty() || (at_ < list_.size() && list_[at_] == url)) return;
+        if (at_ < list_.size()) list_.resize(at_ + 1);
+        list_.push_back(url);
+        if (list_.size() > 100) list_.erase(list_.begin());
+        at_ = list_.size() - 1;
+    }
+    // The page changed its address while a back / forward step of the engine was running.
+    void correct(const std::string& url) {
+        if (at_ < list_.size() && !url.empty()) list_[at_] = url;
+    }
+    std::string peek(int step) const {
+        const long long i = static_cast<long long>(at_) + step;
+        return i >= 0 && i < static_cast<long long>(list_.size()) ? list_[static_cast<size_t>(i)] : std::string();
+    }
+    std::string move(int step) {
+        const std::string url = peek(step);
+        if (!url.empty()) at_ = static_cast<size_t>(static_cast<long long>(at_) + step);
+        return url;
+    }
+
+private:
+    std::vector<std::string> list_;
+    size_t at_ = 0;
+};
+
 // ==================== PAGE REPORTS AND HISTORY LOOKUPS ====================
 // "resources:<host>,<host>": third-party hosts a web page loaded. Untrusted input, so it is checked and capped.
 inline std::vector<std::string> parse_resource_hosts(const std::string& msg) {
