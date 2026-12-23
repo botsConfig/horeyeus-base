@@ -16,6 +16,7 @@
 
 namespace horeyeus::reskin {
 
+// ==================== IDS AND NAMES ====================
 inline constexpr size_t kMaxIds = 6;  // classic + the five reskins
 
 // Name shown to users ("Original" for the classic layout).
@@ -40,7 +41,8 @@ inline bool parse_ids_csv(const std::string& csv, std::vector<std::string>& out)
     return true;
 }
 
-// ---- Installer seed (<data_root>/reskins.seed) ----
+// ==================== INSTALLER SEED ====================
+// Installer seed (<data_root>/reskins.seed)
 inline std::filesystem::path seed_path(const std::string& data_root) {
     return std::filesystem::path(data_root) / "reskins.seed";
 }
@@ -69,10 +71,12 @@ inline bool theme_is_reskin_theme(const UserConfig& cfg) {
     for (const auto& p : beta::presets()) {
         if (*p.theme_code && cfg.custom_theme_label == p.name) return true;
     }
+    for (const auto& r : beta::replaced_reskins()) if (cfg.custom_theme_label == r.old_name) return true;
     return false;
 }
 
-// ---- Opt-in anonymous vote ----
+// ==================== ANONYMOUS VOTE ====================
+// Opt-in anonymous vote
 inline std::string new_vote_id() {
     static constexpr char kHex[] = "0123456789abcdef";
     std::random_device rd;
@@ -91,7 +95,7 @@ struct VoteRequest {
     std::string favourite;
     std::vector<std::string> picks;
     std::string error;
-    std::string voted_text() const {  // persisted as beta_voted, e.g. "abyss|abyss,sage,classic"
+    std::string voted_text() const {  // persisted as beta_voted, e.g. "lagoon|lagoon,walnut,classic"
         std::string csv;
         for (const auto& p : picks) csv += (csv.empty() ? "" : ",") + p;
         return favourite + "|" + csv;
@@ -179,7 +183,8 @@ inline std::string vote_url() {
     return origin + "/api/reskin-vote";
 }
 
-// ---- Skin broadcast (extensions restyle with the reskin without a skin .pext) ----
+// ==================== SKIN BROADCAST ====================
+// Skin broadcast (extensions restyle with the reskin without a skin .pext)
 struct StyleTokens { int radius; int pill_radius; const char* font; const char* variant; };
 
 inline StyleTokens style_tokens_for_tab_style(const std::string& tab_style) {
@@ -207,7 +212,8 @@ inline std::string normalize_hex_color(const std::string& v) {
 inline std::string build_skin_json(const UserConfig& cfg) {
     if (!cfg.beta.active() || cfg.beta.preset == "classic") return {};
     const std::string id = cfg.beta.preset;
-    const StyleTokens st = style_tokens_for_tab_style(cfg.beta.get(beta::kTabStyle));
+    StyleTokens st = style_tokens_for_tab_style(cfg.beta.get(beta::kTabStyle));
+    if (const beta::Preset* p = cfg.beta.active_preset()) { st.radius = p->ctl_radius; st.pill_radius = p->card_radius; }
     const ThemePalette pal = cfg.palette();
     const std::pair<const char*, const std::string*> keys[] = {
         {"bg", &pal.bg}, {"bar", &pal.bar}, {"panel", &pal.panel}, {"card", &pal.card}, {"fg", &pal.fg},

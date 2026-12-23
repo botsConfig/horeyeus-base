@@ -1,8 +1,15 @@
+// Unit and integration tests for the shared browser code (run by make test), including passkeys and the vault.
+#include "../src/ai_bridge.hpp"
+#include "../src/ai_agent.hpp"
+#include "../src/ai_core.hpp"
+#include "../src/ai_secrets.hpp"
+#include "../src/ai_service.hpp"
 #include "../src/bookmarks.hpp"
 #include "../src/builtin_extra_pages.hpp"
 #include "../src/builtin_pages.hpp"
 #include "../src/community_pages.hpp"
 #include "../src/config.hpp"
+#include "../src/debug_log.hpp"
 #include "../src/extensions_manager.hpp"
 #include "../src/js_payloads.hpp"
 #include "../src/navigation.hpp"
@@ -16,8 +23,13 @@
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
 #include "../src/corner_style.hpp"
+#include "../src/chrome_layout.hpp"
+#include "../src/page_finish.hpp"
 #include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
+#include "../src/page_messages.hpp"
+#include "../src/port_common.hpp"
+#include "../src/community_pages.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
 #include "../src/tab_drag.hpp"
@@ -31,13 +43,25 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <regex>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
+// ==================== TEST HELPERS ====================
 namespace fs = std::filesystem;
 
 static int g_passed = 0;
 static int run_vault_tests();
+static int run_ai_tests();
+static int run_ai_net_tests();
+static int run_debug_log_tests();
+static int run_ai_service_tests();
+static int run_ai_page_tests();
+static int run_ai_bridge_tests();
+static int run_ai_browse_notes_tests();
+static int run_ai_local_setup_tests();
 static int run_passkey_tests();
 
 #define CHECK(cond, msg)                                                                       \
@@ -49,7 +73,25 @@ static int run_passkey_tests();
         ++g_passed;                                                                            \
     } while (0)
 
+// ==================== TEST MAIN ====================
+// Code under test saves to the default profile path, so point that at a throwaway folder: a test run must never
+// touch the settings of the person who runs it.
+static fs::path use_throwaway_profile() {
+    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus-test-profile";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+#if defined(_WIN32)
+    _putenv_s("LOCALAPPDATA", dir.string().c_str());
+#elif defined(__APPLE__)
+    setenv("HOME", dir.string().c_str(), 1);
+#else
+    setenv("XDG_DATA_HOME", dir.string().c_str(), 1);
+#endif
+    return dir;
+}
+
 int main(int argc, char** argv) {
+    const fs::path test_profile = use_throwaway_profile();
     if (argc == 3 && std::string(argv[1]) == "--emit-html") {
         fs::path output = argv[2];
         fs::create_directories(output);
@@ -84,6 +126,9 @@ int main(int argc, char** argv) {
     }
     std::error_code ec;
 
+    CHECK(horeyeus::UserConfig().config_path().rfind(test_profile.string(), 0) == 0, "tests never write to the real profile");
+
+    // ==================== CONFIG, URL ENCODING AND SEARCH ROUTING ====================
     // 1. Config persistence, URL encoding & search engine routing
     CHECK(horeyeus::url_encode("hello world&a=1") == "hello%20world%26a%3D1",
           "url_encode should percent-encode spaces and reserved characters");
@@ -114,7 +159,7 @@ int main(int argc, char** argv) {
     }
     fs::remove(tmp_cfg, ec);
 
-    // ---- Developer beta layouts (beta_layouts.hpp) ----
+    // ==================== DEVELOPER BETA LAYOUTS ====================
     {
         namespace beta = horeyeus::beta;
         const char* prev_dev = std::getenv("HOREYEUS_DEV");
@@ -135,6 +180,7 @@ int main(int argc, char** argv) {
                   fresh.get(beta::kTabPosition) == "top" && !fresh.active(),
               "Fresh beta layout should be the classic layout");
 
+        // ==================== BETA PRESETS ====================
         // Every preset is complete, uses only valid values and ships a theme that imports.
         for (const auto& p : beta::presets()) {
             CHECK(p.values.size() == beta::options().size(), std::string("Preset covers every option: ") + p.id);
@@ -147,25 +193,25 @@ int main(int argc, char** argv) {
         }
 
         beta::Layout l;
-        CHECK(l.apply_preset("abyss").empty() && l.preset == "classic" && !l.active(),
+        CHECK(l.apply_preset("lagoon").empty() && l.preset == "classic" && !l.active(),
               "Uninstalled reskin must be refused without HOREYEUS_DEV");
-        l.set_installed({"classic", "abyss"});
-        const std::string code = l.apply_preset("abyss");
+        l.set_installed({"classic", "lagoon"});
+        const std::string code = l.apply_preset("lagoon");
         CHECK(code.rfind("PTHEME1:", 0) == 0, "Applying an installed reskin returns its theme share code");
-        CHECK(l.preset == "abyss" && l.stored(beta::kTabPosition) == "left" && l.stored(beta::kTabStyle) == "indicator",
+        CHECK(l.preset == "lagoon" && l.stored(beta::kTabPosition) == "left" && l.stored(beta::kTabStyle) == "pill",
               "Preset stores all of its option values");
-        CHECK(l.get(beta::kTabPosition) == "left" && l.get(beta::kToolbar) == "split" && l.active(),
+        CHECK(l.get(beta::kTabPosition) == "left" && l.get(beta::kToolbar) == "classic" && l.get(beta::kHome) == "rail" && l.active(),
               "Installed reskin exposes its layout values without HOREYEUS_DEV");
 
         beta::Layout fallback_l;
-        fallback_l.set_installed({"classic", "abyss"});
-        fallback_l.apply_preset("abyss");
+        fallback_l.set_installed({"classic", "lagoon"});
+        fallback_l.apply_preset("lagoon");
         fallback_l.set_installed({"classic"});
         CHECK(fallback_l.preset == "classic" && !fallback_l.active(),
               "Removing an active reskin from installed set falls back to classic");
 
         beta::Layout dev_only;
-        dev_only.preset = "abyss";
+        dev_only.preset = "lagoon";
         dev_only.values.emplace_back(beta::kTabPosition, "left");
         dev_only.values.emplace_back(beta::kToolbar, "split");
         CHECK(dev_only.get(beta::kTabPosition) == "top" && !dev_only.active(),
@@ -178,38 +224,40 @@ int main(int argc, char** argv) {
         CHECK(!beta::dev_enabled() && dev_only.get(beta::kTabPosition) == "top", "HOREYEUS_DEV must be exactly 1");
         set_dev("1");
 
-        CHECK(l.apply_preset("no-such-preset").empty() && l.preset == "abyss" && l.stored(beta::kTabPosition) == "left",
+        CHECK(l.apply_preset("no-such-preset").empty() && l.preset == "lagoon" && l.stored(beta::kTabPosition) == "left",
               "Unknown preset is rejected and leaves the layout unchanged");
-        CHECK(!l.set(beta::kTabPosition, "diagonal") && l.stored(beta::kTabPosition) == "left" && l.preset == "abyss",
+        CHECK(!l.set(beta::kTabPosition, "diagonal") && l.stored(beta::kTabPosition) == "left" && l.preset == "lagoon",
               "Invalid option value is rejected");
         CHECK(!l.set("no_such_key", "classic"), "Unknown option key is rejected");
         CHECK(l.set(beta::kDensity, "compact") && l.preset == "custom" && l.get(beta::kDensity) == "compact",
               "Hand-mixing an option switches the preset to custom");
 
+        // ==================== CONFIG.INI ROUND TRIP ====================
         // config.ini round-trip through UserConfig (file + text), invalid values ignored.
         const std::string beta_cfg = (tmp_root / "horeyeus-base-test-beta.ini").string();
         fs::remove(beta_cfg, ec);
         horeyeus::UserConfig bc;
-        bc.beta.set_installed({"classic", "sage"});
-        bc.beta.apply_preset("sage");
+        bc.beta.set_installed({"classic", "walnut"});
+        bc.beta.apply_preset("walnut");
         bc.beta.set(beta::kNewTabButton, "toolbar");
         bc.save(beta_cfg);
         horeyeus::UserConfig bc2;
         bc2.load(beta_cfg);
-        CHECK(bc2.beta.preset == "custom" && bc2.beta.is_installed("sage") &&
-                  bc2.beta.stored(beta::kTabPosition) == "bottom" && bc2.beta.stored(beta::kTabStyle) == "pill" &&
+        CHECK(bc2.beta.preset == "custom" && bc2.beta.is_installed("walnut") &&
+                  bc2.beta.stored(beta::kTabPosition) == "bottom" && bc2.beta.stored(beta::kTabStyle) == "folder" &&
                   bc2.beta.stored(beta::kNewTabButton) == "toolbar",
               "Beta layout should survive a config.ini save/load round-trip");
         fs::remove(beta_cfg, ec);
 
         horeyeus::UserConfig bc3;
         bc3.import_config_text(bc.export_config_text());
-        CHECK(bc3.beta.stored(beta::kHome) == "cards" && bc3.beta.stored(beta::kDensity) == "comfortable",
+        CHECK(bc3.beta.stored(beta::kHome) == "shelf" && bc3.beta.stored(beta::kDensity) == "comfortable",
               "Beta layout should survive config export/import text");
         bc3.import_config_text("beta_tab_style=wobbly\nbeta_preset=not-a-preset\nbeta_bogus_key=1\n");
-        CHECK(bc3.beta.stored(beta::kTabStyle) == "pill" && bc3.beta.preset == "custom",
+        CHECK(bc3.beta.stored(beta::kTabStyle) == "folder" && bc3.beta.preset == "custom",
               "Invalid beta values in config.ini are ignored");
 
+        // ==================== HOME ENGAGEMENT STATS ====================
         // Home progress and badges: local-only engagement stats (engagement.hpp).
         {
             horeyeus::UserConfig eng_cfg;
@@ -294,16 +342,263 @@ int main(int argc, char** argv) {
                 CHECK(horeyeus::engagement_badge_new("streak3", nb, 20261220), "A badge earned today is marked New");
             }
         }
-        bc3.import_config_text("beta_preset=avionics\n");
-        CHECK(bc3.beta.preset == "avionics", "Known preset ids load from config.ini");
+        bc3.import_config_text("beta_preset=switchyard\n");
+        CHECK(bc3.beta.preset == "switchyard", "Known preset ids load from config.ini");
 
+        // ==================== MOVE FROM THE REPLACED RESKINS ====================
+        // People on a 2.2.5 reskin get its replacement: layout, colours, installed list, installer file.
+        {
+            set_dev("0");
+            for (const auto& r : beta::replaced_reskins()) {
+                const beta::Preset* to = beta::find_preset(r.id);
+                CHECK(to && !beta::find_preset(r.old_id) && beta::current_id(r.old_id) == r.id,
+                      std::string("Old reskin id has a replacement: ") + r.old_id);
+                horeyeus::UserConfig mc;
+                mc.import_config_text(std::string("theme=custom\ncustom_theme_code=PTHEME1:Old|101010|202020|303030|404040|F0F0F0|A0A0A0|505050|606060|FFFFFF|000000|80FF80|8080FF|FF8080|0\n") +
+                    "beta_preset=" + r.old_id + "\nbeta_reskins_installed=classic," + r.old_id + "\nbeta_tab_style=classic\nbeta_home=" + r.old_home +
+                    "\nbeta_voted=" + r.old_id + "|" + r.old_id + ",classic\n");
+                CHECK(mc.beta.preset == r.id && mc.beta.active() && mc.beta.is_installed(r.id) &&
+                          mc.beta.get(beta::kHome) == to->value(beta::kHome) && mc.beta.get(beta::kTabStyle) == to->value(beta::kTabStyle),
+                      std::string("Saved reskin moves to its replacement with the new layout: ") + r.old_id);
+                CHECK(mc.custom_theme_label == "Old", "Colours the user picked stay when the reskin is replaced");
+                CHECK(mc.beta.voted.empty(), "A vote for a removed reskin is not counted for its replacement");
+                horeyeus::UserConfig tc;
+                std::string enc = r.old_name;
+                while (enc.find(' ') != std::string::npos) enc.replace(enc.find(' '), 1, "%20");
+                tc.import_shared_theme("PTHEME1:" + enc + "|101010|202020|303030|404040|F0F0F0|A0A0A0|505050|606060|FFFFFF|000000|80FF80|8080FF|FF8080|0", true);
+                CHECK(horeyeus::reskin::theme_is_reskin_theme(tc), std::string("Colours of an old reskin are still known as reskin colours: ") + r.old_name);
+                tc.import_config_text(std::string("beta_preset=") + r.old_id + "\nbeta_reskins_installed=classic," + r.old_id + "\n");
+                CHECK(tc.custom_theme_label == to->name && tc.theme == horeyeus::ThemeMode::CustomShared,
+                      std::string("The old reskin's own colours become the new reskin's: ") + r.old_id);
+                horeyeus::UserConfig again;
+                again.import_config_text(tc.export_config_text());
+                CHECK(again.beta.preset == r.id && again.beta.get(beta::kHome) == to->value(beta::kHome) && again.beta.replaced_theme.empty(),
+                      "The moved reskin saves and loads as a normal one");
+                beta::Layout seed;
+                seed.consume_seed_text(std::string("installed=classic,") + r.old_id + "\nactive=" + r.old_id + "\nvote=0\n");
+                CHECK(seed.preset == r.id && seed.is_installed(r.id), std::string("Installer file with an old id picks the replacement: ") + r.old_id);
+            }
+            horeyeus::UserConfig mix;
+            mix.import_config_text("beta_preset=custom\nbeta_home=hud\nbeta_tab_style=pill\n");
+            CHECK(mix.beta.stored(beta::kHome) == "board" && mix.beta.stored(beta::kTabStyle) == "pill",
+                  "A hand-made mix keeps its options and gets today's start page");
+            set_dev("1");
+        }
+
+        // ==================== RESKIN PAGES ====================
+        // Every reskin draws the same start page blocks on the shared page design, in its own arrangement.
+        for (const auto& p : beta::presets()) {
+            horeyeus::UserConfig rc;
+            rc.beta.set_installed({p.id});
+            rc.beta.apply_preset(p.id);
+            horeyeus::BookmarkManager rbm;
+            horeyeus::HoreyeusExtension ext;
+            ext.id = "demo"; ext.name = "Demo <b>"; ext.enabled = true;
+            const std::vector<horeyeus::HoreyeusExtension> exts = {ext};
+            const std::string page = horeyeus::build_home_page_html(rbm, rc, nullptr, horeyeus::AccountSession(), &exts);
+            const bool original = std::string(p.id) == "classic";
+            CHECK(page.find(original ? "<body>" : "<body class=\"hl layout-" + p.value(beta::kHome) + "\">") != std::string::npos &&
+                      page.find("id=\"q\"") != std::string::npos && page.find("Workspace tools") != std::string::npos,
+                  std::string("Start page uses the shared page design: ") + p.id);
+            CHECK((page.find("data-ext-id=\"demo\"") != std::string::npos) == !original && page.find("Demo <b>") == std::string::npos,
+                  std::string("Extensions card on the reskin start pages, names escaped: ") + p.id);
+            const std::string done = horeyeus::finish_builtin_page(page, rc, false);
+            CHECK((done.find("horeyeus-reskin-corners") != std::string::npos) == !original, std::string("Reskin corner sizes reach the page: ") + p.id);
+            rc.corner_style = "square";
+            CHECK(horeyeus::finish_builtin_page(page, rc, false).find("horeyeus-reskin-corners") == std::string::npos &&
+                      horeyeus::reskin_control_radius(rc) == -1,
+                  "Square corners win over the reskin's corners");
+            rc.home_show_greeting = rc.home_show_sites = rc.home_show_tools = rc.home_show_driftline = false;
+            const std::string bare = horeyeus::build_home_page_html(rbm, rc);
+            CHECK(bare.find("id=\"greet\"") == std::string::npos && bare.find("Workspace tools") == std::string::npos &&
+                      bare.find("<summary>Driftline") == std::string::npos && bare.find("id=\"q\"") != std::string::npos,
+                  std::string("Start page blocks can be hidden, search stays: ") + p.id);
+        }
+        CHECK(horeyeus::corners::gtk_css("round", 1.0, 2, true).find(".tab-item") == std::string::npos &&
+                  horeyeus::corners::gtk_css("square", 1.0, -1, true).find(".tab-item") != std::string::npos,
+              "Round corners leave a tab look's own shape alone; square corners apply to it");
+        CHECK(horeyeus::corners::native_radius("round", 32, 4) == 4 && horeyeus::corners::native_radius("round", 32) == 16 &&
+                  horeyeus::corners::native_radius("square", 32, 4) == 0,
+              "Native controls follow the reskin's corners unless square or angled is chosen");
+        CHECK(horeyeus::corners::page_css("angle-l").find(".searchpill,.home-cards") != std::string::npos,
+              "Angled corners do not clip the search box and its suggestions");
+
+        // ==================== MORE CUSTOMIZATION SETTINGS ====================
+        // Layout mix for everyone, start page, text and motion, startup and tabs (config.hpp, port_common.hpp).
+        {
+            set_dev("0");
+            horeyeus::UserConfig d;
+            CHECK(!d.restore_tabs && d.new_tab_page == "home" && d.page_animations && d.page_text_size == 100 && d.page_font == "default" &&
+                      d.home_show_greeting && d.home_show_sites && d.home_background.empty() && d.download_dir.empty() &&
+                      d.new_tab_url() == "horeyeus://home/",
+                  "New settings keep today's behaviour by default");
+            CHECK(!d.hardware_acceleration && !d.vim_mode_enabled && !d.strip_tracking_params && !d.auto_fullscreen_videos,
+                  "Protected defaults stay off");
+            horeyeus::keybinds::Keymap km;
+            horeyeus::site_modes::Rules sr;
+            const std::string root = (tmp_root / "horeyeus-settings-test").string();
+            fs::remove_all(root, ec);
+            fs::create_directories(root, ec);
+            namespace port = horeyeus::port;
+            horeyeus::UserConfig c;
+            auto run = [&](const std::string& m) { return port::apply_setting(m, c, km, sr, root); };
+            port::SettingResult r = run("cfg_beta:tab_position=left");
+            CHECK(r.handled && r.layout_changed && c.beta.preset == "custom" && c.beta.active() && c.beta.get(beta::kTabPosition) == "left",
+                  "Anyone can mix a layout; the window lays itself out again");
+            CHECK(!run("cfg_beta:tab_position=diagonal").layout_changed && c.beta.get(beta::kTabPosition) == "left", "Bad layout values are refused");
+            CHECK(run("cfg_home_show:sites:0").pages_changed && !c.home_show_sites && run("cfg_home_show:sites:1").handled && c.home_show_sites,
+                  "Start page blocks switch on and off");
+            run("cfg_home_bg:#123abc");
+            CHECK(c.home_background == "#123ABC", "Start page colour saved as #RRGGBB");
+            run("cfg_home_bg:red;}body{x");
+            CHECK(c.home_background.empty(), "A colour that is not #RRGGBB is not stored");
+            CHECK(!run("cfg_home_bg_image:data:image/svg+xml;base64,PHN2Zz4=").pages_changed && !c.home_background_image,
+                  "SVG and other non-picture data are refused as background");
+            CHECK(!horeyeus::UserConfig::valid_background_image("data:image/png;base64,AA\"),url(x)") &&
+                      horeyeus::UserConfig::valid_background_image("data:image/png;base64,iVBORw0KGgo="),
+                  "Background picture must be plain base64");
+            {
+                // The largest picture must fit both ways it travels: one page message (route_script drops longer ones) and,
+                // on Windows, the whole start page in NavigateToString (2 MB of UTF-16, so 1,048,576 characters).
+                const std::string head = "data:image/jpeg;base64,";
+                const std::string biggest = head + std::string(horeyeus::UserConfig::kMaxBackgroundText - head.size(), 'A');
+                CHECK(horeyeus::UserConfig::valid_background_image(biggest) && !horeyeus::UserConfig::valid_background_image(biggest + "A"),
+                      "Background pictures are limited to kMaxBackgroundText characters");
+                CHECK(horeyeus::page_actions::route_script("t").find("m.length>" + std::to_string(horeyeus::page_actions::kMaxMessageChars) + ")") !=
+                              std::string::npos &&
+                          std::string("cfg_home_bg_image:").size() + biggest.size() <= horeyeus::page_actions::kMaxMessageChars,
+                      "The largest background picture fits one page message");
+                run("cfg_home_bg_image:" + biggest);
+                CHECK(c.home_background_image, "The largest background picture is saved");
+                for (const auto& p : beta::presets()) {
+                    horeyeus::UserConfig look = c;
+                    look.beta.set_installed({p.id});
+                    look.beta.apply_preset(p.id);
+                    const std::string home = horeyeus::finish_builtin_page(
+                        horeyeus::build_home_page_html(horeyeus::BookmarkManager(), look, nullptr, horeyeus::AccountSession{}), look, false);
+                    CHECK(home.find(biggest) != std::string::npos && home.size() + 128 * 1024 <= 1024 * 1024,
+                          std::string("The start page with the largest picture stays under the WebView2 limit: ") + p.id);
+                }
+                run("cfg_home_bg_image:");
+                CHECK(!c.home_background_image, "The background picture can be removed");
+            }
+            run("cfg_page_font:serif"); run("cfg_text_size:125"); run("cfg_motion:0");
+            const std::string css = horeyeus::page_text_css(c);
+            CHECK(css.find("Georgia") != std::string::npos && css.find("zoom:125%") != std::string::npos && css.find("animation:none") != std::string::npos,
+                  "Font, text size and motion reach the built-in pages");
+            run("cfg_text_size:999");
+            CHECK(c.page_text_size == 150 && horeyeus::page_text_css(horeyeus::UserConfig()).empty(), "Text size is clamped; defaults add no style");
+            run("cfg_newtab:blank");
+            CHECK(c.new_tab_url() == "about:blank", "New tabs can open a blank page");
+            for (const std::string& bad : {"http://example.com/?q=%s", "https://example.com/search", "https://%s.example.com/",
+                                           "https://example.com/?q=%s&r=%s", "https://example.com/?q=%s\"><script>", "javascript:%s"})
+                CHECK(!horeyeus::UserConfig::valid_custom_search_url(bad), "Unsafe custom search refused: " + bad);
+            r = run("cfg_search_custom:https://search.example.org/find?q=%s");
+            CHECK(c.search_engine == "custom" && c.search_url_for("a%20b") == "https://search.example.org/find?q=a%20b",
+                  "Custom search address is used for searches");
+            CHECK(!run("cfg_download_dir:/no/such/folder/xyz").toast.empty() && c.download_dir.empty(), "Missing download folder is refused");
+            run("cfg_download_dir:" + root);
+            CHECK(c.download_dir == root && c.download_folder("/fallback") == fs::path(root), "Download folder is used while it exists");
+            horeyeus::UserConfig rt;
+            rt.import_config_text(c.export_config_text());
+            CHECK(rt.page_font == "serif" && rt.page_text_size == 150 && !rt.page_animations && rt.new_tab_page == "blank" &&
+                      rt.custom_search_url == c.custom_search_url && rt.download_dir == root && rt.home_background.empty() &&
+                      rt.beta.preset == "custom" && rt.beta.get(beta::kTabPosition) == "left",
+                  "New settings survive export and import");
+            // Reopen last tabs: off by default, never Tor-wide, only safe addresses.
+            port::save_open_tabs(c, {"https://example.org/"}, root);
+            CHECK(!fs::exists(port::open_tabs_path(root)) && port::load_open_tabs(c, root).empty(), "Nothing is kept while the setting is off");
+            run("cfg_restore_tabs:1");
+            port::save_open_tabs(c, {"https://example.org/a", "javascript:alert(1)", "file:///etc/passwd", "horeyeus://act/?t=x", "horeyeus://notes/"}, root);
+            const auto back = port::load_open_tabs(c, root);
+            CHECK(back.size() == 2 && back[0] == "https://example.org/a" && back[1] == "horeyeus://notes/", "Only websites and built-in pages reopen");
+            c.tor_whole_browser = true;
+            CHECK(port::load_open_tabs(c, root).empty(), "Nothing reopens while Tor covers the whole browser");
+            CHECK(port::opens_page({"https://a.example/", "horeyeus://ai/"}, "horeyeus://ai") &&
+                      !port::opens_page({"https://a.example/ai"}, "horeyeus://ai"),
+                  "A restored AI tab is found, so start-up does not open a second one");
+            c.tor_whole_browser = false;
+            run("cfg_restore_tabs:0");
+            CHECK(!fs::exists(port::open_tabs_path(root)), "Switching it off forgets the saved tabs");
+            const std::string settings = horeyeus::build_settings_page_html(c, horeyeus::ExtensionsManager(), "appearance");
+            for (const char* want : {"id=\"layout\"", "id=\"start-page\"", "id=\"text-motion\"", "data-post=\"cfg_newtab\"",
+                                     "cfg_restore_tabs", "cfg_search_custom:", "cfg_download_dir:", "cfg_home_bg_image:", "function choose(", "function shrinkPicture("})
+                CHECK(settings.find(want) != std::string::npos, std::string("Settings page has the control: ") + want);
+            fs::remove_all(root, ec);
+            set_dev("1");
+        }
+
+        // ==================== PAGES FOR MISSING FEATURES ====================
+        {
+            horeyeus::UserConfig uc;
+            uc.bridge_token = "tok123";
+            const std::string un = horeyeus::build_unavailable_page_html(uc, "Pass<words>", "Why & how");
+            CHECK(un.find("Not available on this system yet") != std::string::npos && un.find("Pass<words>") == std::string::npos &&
+                      un.find("Why &amp; how") != std::string::npos && un.find("--accent") != std::string::npos,
+                  "Missing features get a page on the shared design, text escaped");
+            const std::string tb = horeyeus::build_tor_blocked_page_html(uc);
+            CHECK(tb.find("post('tor_retry')") != std::string::npos && tb.find("post('tor_direct')") != std::string::npos &&
+                      tb.find("@internal:tok123:") != std::string::npos && tb.find("--accent") != std::string::npos,
+                  "Tor-blocked page uses the shared design and keeps both buttons");
+        }
+
+        // ==================== WINDOW LAYOUT RULES ====================
+        // Toolbar order, tab look and strip geometry every port follows (chrome_layout.hpp).
+        {
+            namespace ch = horeyeus::chrome;
+            auto names = [](const ch::ToolbarPlan& p) { std::string o; for (const auto& s : p.order) o += std::to_string(static_cast<int>(s.item)) + ","; return o; };
+            const ch::ToolbarPlan classic = ch::toolbar_plan("classic", "top", "end");
+            CHECK(classic.order.front().item == ch::Item::Back && classic.order.back().item == ch::Item::Menu &&
+                      !classic.has(ch::Item::NewTab) && !classic.has(ch::Item::InlineTabs) && classic.hidden.empty(),
+                  "Classic toolbar: navigation left, menu last, nothing hidden");
+            const ch::ToolbarPlan cen = ch::toolbar_plan("centered", "inline", "toolbar");
+            CHECK(cen.centered && cen.inline_tabs && cen.has(ch::Item::SpacerLeft) && cen.has(ch::Item::SpacerRight) &&
+                      cen.has(ch::Item::NewTab) && cen.has(ch::Item::InlineTabs),
+                  "Centered toolbar holds spacers, inline tabs and the toolbar + button");
+            for (const auto& s : cen.order) if (s.item == ch::Item::Address) CHECK(!s.expand, "Centered address keeps its width");
+            const ch::ToolbarPlan split = ch::toolbar_plan("split", "top", "end");
+            CHECK(split.order.front().item == ch::Item::Settings && split.order.back().item == ch::Item::Home,
+                  "Split toolbar: actions left, navigation right");
+            const ch::ToolbarPlan minimal = ch::toolbar_plan("minimal", "top", "end");
+            CHECK(minimal.is_hidden(ch::Item::Forward) && minimal.is_hidden(ch::Item::Settings) && !minimal.is_hidden(ch::Item::Menu) &&
+                      minimal.has(ch::Item::Reload),
+                  "Minimal toolbar hides secondary buttons but keeps the menu");
+            CHECK(ch::toolbar_plan("cockpit", "top", "end").order.front().item == ch::Item::Privacy, "Cockpit toolbar starts with status");
+            CHECK(classic.has(ch::Item::Ai) && minimal.is_hidden(ch::Item::Ai), "AI button sits in the toolbar except in minimal");
+            CHECK(names(ch::toolbar_plan("nonsense", "top", "end")) == names(classic), "Unknown toolbar values fall back to classic");
+            CHECK(ch::tab_look("pill").mark == ch::Mark::Fill && ch::tab_look("pill").radius == -1 &&
+                      ch::tab_look("bracket").mono_caps && ch::tab_look("indicator").mark == ch::Mark::SideBar &&
+                      ch::tab_look("classic").mark == ch::Mark::ShortLine && ch::tab_look("folder").mark == ch::Mark::Folder &&
+                      ch::tab_look("underline").mark == ch::Mark::Underline,
+                  "Every tab style has a native look");
+            const ch::Metrics m = ch::metrics("regular", ch::Place::Top);
+            CHECK(ch::metrics("compact", ch::Place::Top).toolbar_h < m.toolbar_h && ch::metrics("comfortable", ch::Place::Top).toolbar_h > m.toolbar_h,
+                  "Density changes toolbar height");
+            const ch::StripGeom h = ch::strip_geom(3, 1000, 44, false, ch::PlusAt::End, m, 44);
+            CHECK(h.tabs.size() == 3 && h.tabs[1].x > h.tabs[0].x && h.plus.x > h.tabs[2].x && h.tabs[0].w == m.tab_max &&
+                      h.closes[0].x + h.closes[0].w == h.tabs[0].x + h.tabs[0].w,
+                  "Horizontal strip: tabs in a row, + after them");
+            const ch::StripGeom st = ch::strip_geom(3, 1000, 44, false, ch::PlusAt::Start, m, 44);
+            CHECK(st.plus.x < st.tabs[0].x && ch::strip_geom(3, 1000, 44, false, ch::PlusAt::Toolbar, m, 44).plus.empty(),
+                  "+ before the tabs, or none in the strip when it lives in the toolbar");
+            const ch::StripGeom v = ch::strip_geom(3, 220, 800, true, ch::PlusAt::End, m, 44);
+            CHECK(v.vertical && v.tabs[1].y > v.tabs[0].y && v.tabs[0].x == v.tabs[1].x && v.plus.y > v.tabs[2].y &&
+                      ch::along(v.tabs[1], true) == v.tabs[1].y && ch::length(v.tabs[1], true) == m.strip_h,
+                  "Side strip: tabs stacked, drag runs along y");
+            const ch::StripGeom many = ch::strip_geom(40, 800, 44, false, ch::PlusAt::End, m, 44);
+            CHECK(many.tabs[0].w == m.tab_min, "Many tabs shrink to the minimum width");
+            CHECK(v.tabs[0].contains(v.tabs[0].x + 1, v.tabs[0].y + 1) && !v.tabs[0].contains(v.tabs[1].x + 1, v.tabs[1].y + 1),
+                  "Hit test of a tab box");
+        }
+
+        // ==================== PAGE ACTIONS ====================
         // Page actions routed around the bridge (page_actions.hpp): token required, batched, back stays internal.
         {
             namespace pa = horeyeus::page_actions;
             const std::string tok = "abc123";
-            auto a = pa::parse_act("horeyeus://act/?t=abc123&m=reskins_install%3Aclassic%2Cabyss&m=reskin_switch%3Aabyss&n=x1&back=horeyeus%3A%2F%2Freskins%2F", tok);
-            CHECK(a.ok && a.messages.size() == 2 && a.messages[0] == "reskins_install:classic,abyss" &&
-                      a.messages[1] == "reskin_switch:abyss" && a.back == "horeyeus://reskins/" && a.nonce == "x1",
+            auto a = pa::parse_act("horeyeus://act/?t=abc123&m=reskins_install%3Aclassic%2Clagoon&m=reskin_switch%3Alagoon&n=x1&back=horeyeus%3A%2F%2Freskins%2F", tok);
+            CHECK(a.ok && a.messages.size() == 2 && a.messages[0] == "reskins_install:classic,lagoon" &&
+                      a.messages[1] == "reskin_switch:lagoon" && a.back == "horeyeus://reskins/" && a.nonce == "x1",
                   "parse_act decodes batched messages, nonce and back page");
             CHECK(!pa::parse_act("horeyeus://act/?t=wrong&m=priv_js_toggle", tok).ok, "Wrong token must be rejected");
             CHECK(!pa::parse_act("horeyeus://act/?m=priv_js_toggle", tok).ok, "Missing token must be rejected");
@@ -317,7 +612,7 @@ int main(int argc, char** argv) {
             CHECK(rc.theme_follows_reskin, "Reskins bring their colours by default");
             rc.import_config_text("theme_follows_reskin=0\n");
             CHECK(!rc.theme_follows_reskin, "theme_follows_reskin=0 loads from config");
-            CHECK(!horeyeus::beta::preset_theme_code("abyss").empty() && horeyeus::beta::preset_theme_code("classic").empty(),
+            CHECK(!horeyeus::beta::preset_theme_code("lagoon").empty() && horeyeus::beta::preset_theme_code("classic").empty(),
                   "preset_theme_code returns reskin colours, none for Original");
             CHECK(horeyeus::corners::gtk_css("round", 1.0).find("#url-entry") != std::string::npos &&
                       horeyeus::corners::gtk_css("round", 1.0).find("999px") != std::string::npos &&
@@ -325,6 +620,191 @@ int main(int argc, char** argv) {
                   "Toolbar controls become pills when round and rectangles when square");
         }
 
+        // ==================== PAGE MESSAGES ====================
+    {
+        // Every button must post a name that is on the shared list, and every port must handle its names.
+        namespace pmsg = horeyeus::page_messages;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_page_messages";
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        horeyeus::UserConfig cfg;
+        horeyeus::BookmarkManager bm;
+        bm.init((dir / "bookmarks.txt").string());
+        bm.add_or_update_page("https://example.com/", "Example");
+        horeyeus::ExtensionsManager em;
+        em.init((dir / "extensions").string());
+        horeyeus::HoreyeusExtension ext;
+        ext.id = "one"; ext.name = "One"; ext.enabled = true; ext.dock_icon = "star"; ext.dock_actions = {{"go", "Go"}};
+        em.install_or_update(ext);
+        horeyeus::PrivacyManager pm;
+        pm.init_directories((dir / "privacy").string());
+        pm.save_site_data("saved.example", "{}");
+        horeyeus::AccountSession in;
+        in.username = "user"; in.token = "tok";
+        const horeyeus::AccountSession anon;
+        const std::vector<horeyeus::DownloadItemInfo> dls = {{1, "a.zip", "https://example.org/a.zip", "a.zip", "downloading", 0.5, 10}};
+        const std::vector<horeyeus::VaultEntry> vault = {horeyeus::VaultEntry{}};
+        const std::vector<horeyeus::passkeys::PasskeyEntry> keys = {horeyeus::passkeys::PasskeyEntry{}};
+        std::vector<std::string> pages = {
+            horeyeus::build_home_page_html(bm, cfg, &pm, in, &em.all()), horeyeus::build_bookmarks_page_html(bm, cfg),
+            horeyeus::build_downloads_page_html(dls, cfg), horeyeus::build_history_page_html({"https://example.com/"}, cfg),
+            horeyeus::build_account_page_html(in, cfg), horeyeus::build_account_page_html(anon, cfg),
+            horeyeus::build_settings_page_html(cfg, em, "general", &pm, in, true), horeyeus::build_settings_page_html(cfg, em),
+            horeyeus::build_reskins_page_html(cfg, false), horeyeus::build_reskins_page_html(cfg, true),
+            horeyeus::build_notes_page_html(cfg), horeyeus::build_tor_blocked_page_html(cfg),
+            horeyeus::build_passkeys_page_html(keys, cfg, ""),
+            horeyeus::build_passwords_page_html(false, false, {}, cfg, ""), horeyeus::build_passwords_page_html(true, false, {}, cfg, ""),
+            horeyeus::build_passwords_page_html(true, true, vault, cfg, ""),
+            horeyeus::build_market_page_html(cfg), horeyeus::build_forum_page_html(cfg, in), horeyeus::build_ai_page_html(cfg)};
+        size_t seen = 0;
+        for (const auto& pg : pages)
+            for (const auto& name : pmsg::posted_by(pg)) {
+                ++seen;
+                CHECK(pmsg::find(name) || horeyeus::ai::AiBridge::wants(name, "horeyeus://ai/"),
+                      "A built-in page posts '" + name + "', which no port handles");
+            }
+        CHECK(seen > 60, "The page message scan finds the buttons (" + std::to_string(seen) + ")");
+        CHECK(pmsg::data_command("clear_cookies") == "rc" && pmsg::data_command("cfg_theme:x").empty(),
+              "Delete-browsing-data buttons map to browser commands");
+        const fs::path src = fs::path(__FILE__).parent_path().parent_path() / "src";
+        const std::pair<const char*, unsigned> ports[] = {{"browser_ui.cpp", pmsg::kLinux}, {"browser_ui_macos.mm", pmsg::kMac},
+                                                          {"browser_ui_windows.cpp", pmsg::kWindows}};
+        for (const auto& [file, bit] : ports) {
+            std::ifstream in_file(src / file);
+            if (!in_file) continue;  // built outside the checkout
+            std::stringstream text;
+            text << in_file.rdbuf();
+            std::string code = text.str();
+            if (code.find("port::apply_setting(") != std::string::npos) {  // messages handled by the shared code
+                std::ifstream shared(src / "port_common.hpp");
+                code.append(std::istreambuf_iterator<char>(shared), std::istreambuf_iterator<char>());
+            }
+            for (const auto& m : pmsg::all()) {
+                if (!(m.ports & bit)) continue;
+                const bool by_command = !pmsg::data_command(m.name).empty() && code.find("page_messages::data_command(") != std::string::npos;
+                const bool vault_msg = std::string(m.name).rfind("vault_", 0) == 0 && code.find("\"vault_\"") != std::string::npos;
+                CHECK(by_command || vault_msg || code.find("\"" + std::string(m.name) + "\"") != std::string::npos,
+                      std::string(file) + " does not handle the page message '" + m.name + "'");
+            }
+        }
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== SHARED PORT CODE ====================
+    {
+        namespace port = horeyeus::port;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_port_common";
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        horeyeus::UserConfig cfg;
+        horeyeus::keybinds::Keymap keys;
+        horeyeus::site_modes::Rules rules;
+        const std::string root = dir.string();
+        CHECK(port::apply_setting("kb_del:new_tab|ctrl+t", cfg, keys, rules, root).handled && keys.combos("new_tab").empty(),
+              "kb_del removes a shortcut");
+        CHECK(port::apply_setting("kb_reset_all", cfg, keys, rules, root).handled && keys.action_for("ctrl+t") == "new_tab",
+              "kb_reset_all restores the defaults");
+        CHECK(port::apply_setting("site_mode_set:example.com=iso", cfg, keys, rules, root).handled &&
+                  rules.mode_for("www.example.com") == "iso", "site_mode_set stores a rule");
+        horeyeus::site_modes::Rules reread;
+        reread.load(root);
+        CHECK(reread.mode_for("example.com") == "iso", "Site rules set from the page are saved");
+        port::apply_setting("site_ask:0", cfg, keys, rules, root);
+        CHECK(!rules.ask && !port::apply_setting("cfg_engine:ddg", cfg, keys, rules, root).handled, "Unknown messages are left to the port");
+        CHECK(port::save_recorded_shortcut("reload", "ctrl+t", keys, root).find("removed from \"New tab\"") != std::string::npos &&
+                  keys.action_for("ctrl+t") == "reload", "A recorded shortcut moves to the new action");
+        CHECK(port::save_recorded_shortcut("reload", "k", keys, root).rfind("Not saved", 0) == 0, "A bare letter is refused as a shortcut");
+        CHECK(port::is_altgr(true, true) && !port::is_altgr(true, false) && !port::is_altgr(false, true),
+              "AltGr (Ctrl with the right Alt key) types a character and is no shortcut");
+        {
+            // Two browser processes share one WebView2 data folder: their isolated tabs must never share a profile name.
+            const std::string a = port::new_private_profile_prefix(), b = port::new_private_profile_prefix();
+            CHECK(a != b && a.rfind("iso", 0) == 0 && a.size() >= 35 && a.size() <= 50 &&
+                      std::all_of(a.begin(), a.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '-'; }),
+                  "Isolated tabs use profile names no other browser process has");
+        }
+        CHECK(port::tor_after_site_mode(true, "iso") && port::tor_after_site_mode(true, "tor") && port::tor_after_site_mode(false, "tor") &&
+                  !port::tor_after_site_mode(false, "iso"), "A Tor tab stays on Tor when an isolated site mode is applied");
+        {
+            // Download folders with non-ASCII letters: UTF-8 text in, the same folder and UTF-8 text out.
+            const std::string name = "Sta\xC5\xBE" "en\xC3\xA9 Ji\xC5\x99\xC3\xAD";
+            const fs::path folder = dir / horeyeus::UserConfig::path_from_utf8(name);
+            fs::create_directories(folder, ec);
+            const std::string text = horeyeus::UserConfig::path_to_utf8(folder);
+            horeyeus::UserConfig dc;
+            dc.download_dir = text;
+            CHECK(text.find(name) != std::string::npos && horeyeus::UserConfig::valid_download_dir(text) &&
+                      fs::equivalent(dc.download_folder(dir), folder, ec), "A download folder with non-ASCII letters is accepted");
+            const fs::path file = port::unique_download_path(folder, "p\xC5\x99\xC3\xADloha.pdf");
+            // sanitize_filename keeps ASCII letters only; the folder keeps its own name.
+            CHECK(horeyeus::UserConfig::path_to_utf8(file.filename()) == "ploha.pdf" && file.parent_path() == folder &&
+                      horeyeus::UserConfig::path_to_utf8(file).find(name) != std::string::npos,
+                  "A download lands in the folder with non-ASCII letters");
+        }
+        // asked, isolate-new-tabs setting, linked pop-up, its opener is isolated
+        CHECK(!port::opens_isolated(false, true, true, false) && port::opens_isolated(false, false, true, true),
+              "A linked pop-up is isolated exactly when its opener is");
+        CHECK(port::opens_isolated(false, true, false, false) && port::opens_isolated(true, false, false, false) &&
+                  !port::opens_isolated(false, false, false, false), "Other tabs follow the request and the isolate-new-tabs setting");
+        {
+            // Split screen: a page's message is answered in the half that sent it, never in the active tab.
+            const fs::path src = fs::path(__FILE__).parent_path().parent_path() / "src";
+            auto part = [&](const char* file, const char* from, const char* to) {
+                std::ifstream in_file(src / file);
+                const std::string code((std::istreambuf_iterator<char>(in_file)), std::istreambuf_iterator<char>());
+                const size_t a = code.find(from), b = a == std::string::npos ? a : code.find(to, a);
+                return b == std::string::npos ? std::string() : code.substr(a, b - a);
+            };
+            const std::string win = part("browser_ui_windows.cpp", "void handle_message(WinTab* tab", "// ==================== ADDRESS BAR AND ENGINE ERROR");
+            const std::string mac = part("browser_ui_macos.mm", "// ==================== CONTROLLER: PAGE-TO-BROWSER MESSAGES", "// ==================== CONTROLLER: SHORTCUTS");
+            if (fs::exists(src / "browser_ui_windows.cpp")) {
+                CHECK(!win.empty() && !std::regex_search(win, std::regex("[^_a-z]navigate\\(")), "Windows answers page messages in the sending tab");
+                CHECK(!mac.empty() && mac.find("impl->navigate(") == std::string::npos, "macOS answers page messages in the sending view");
+                const std::string strip = part("browser_ui_macos.mm", "- (void)rebuildTabStrip {", "\n}\n");
+                CHECK(strip.find("strip_inline_w") != std::string::npos, "macOS widens the inline tab strip when tabs open or close");
+            }
+        }
+
+        const port::ApiCall call = port::parse_api_call("horeyeus://market/__api/extensions?t=tok&q=a%20b&bad-key=1&post=1&body=%7B%7D", "tok");
+        CHECK(call.ok && call.endpoint == "extensions" && call.query == "q=a%20b" && call.body == "{}", "API calls are parsed and re-encoded");
+        CHECK(!port::parse_api_call("horeyeus://market/__api/extensions?t=no", "tok").ok &&
+                  !port::parse_api_call("horeyeus://market/__api/admin?t=tok", "tok").ok &&
+                  !port::parse_api_call("horeyeus://market/__api/forum?t=", "").ok, "API calls need the token and a known endpoint");
+
+        horeyeus::HoreyeusExtension on, off;
+        on.id = "one"; on.name = "One"; on.enabled = true; on.dock_actions = {{"go", "Go now"}};
+        off.id = "two"; off.name = "Two"; off.enabled = false;
+        const std::vector<horeyeus::HoreyeusExtension> exts = {on, off};
+        CHECK(port::find_ext_action("one:go", exts).ext == &exts[0] && port::find_ext_action("one:go", exts).label == "Go now" &&
+                  !port::find_ext_action("two:go", exts).ext && !port::find_ext_action("one:');x('", exts).ext,
+              "Only valid actions of enabled extensions run");
+
+        CHECK(port::parse_resource_hosts("resources:a.com,,b-c.net,<x>,evil host").size() == 2 &&
+                  port::parse_resource_hosts("resources:" + std::string(5000, 'a')).empty(), "Reported hosts are checked");
+        CHECK(port::host_in_history("a.com", {"https://a.com/x"}) && !port::host_in_history("b.com", {"https://a.com/x"}), "Visited hosts are found");
+        std::vector<horeyeus::DownloadItemInfo> dls(2);
+        dls[1].status = "completed";
+        port::drop_finished_downloads(dls);
+        CHECK(dls.size() == 1 && dls[0].status == "downloading", "Clearing finished downloads keeps the running ones");
+        port::TabTrail trail;
+        trail.visit("a"); trail.visit("b"); trail.visit("b"); trail.visit("c");
+        CHECK(trail.move(1).empty() && trail.move(-1) == "b" && trail.move(-1) == "a" && trail.move(-1).empty(), "Back walks the visited pages");
+        trail.visit("d");
+        CHECK(trail.peek(1).empty() && trail.peek(-1) == "a", "A new page drops the forward list");
+        CHECK(port::mac_key_is_reserved(true, false, false, "q") && port::mac_key_is_reserved(false, false, true, "left") &&
+                  port::mac_key_is_reserved(false, true, false, "a") && !port::mac_key_is_reserved(true, false, false, "t") &&
+                  !port::mac_key_is_reserved(false, true, false, "tab"), "macOS keeps its own shortcuts");
+        std::ofstream(dir / "a.zip") << "x";
+        CHECK(port::unique_download_path(dir, "a.zip").filename() == "a-1.zip" && port::unique_download_path(dir, "../../b.txt").parent_path() == dir,
+              "Downloads never overwrite a file or leave the folder");
+        CHECK(port::key_name_from_windows_vk('T') == "t" && port::key_name_from_windows_vk(0xDC) == "backslash" &&
+                  port::key_name_from_windows_vk(0x7A) == "f11" && port::key_name_from_windows_vk(0x11).empty(), "Windows key codes");
+        CHECK(port::key_name_from_mac(17, "T") == "t" && port::key_name_from_mac(43, ",") == "comma" && port::key_name_from_mac(48, "\t") == "tab" &&
+                  port::key_name_from_mac(103, "").compare("f11") == 0, "macOS key codes");
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== REBINDABLE SHORTCUTS ====================
         // Rebindable shortcuts (keybinds.hpp): canonical form, display, several per action, conflicts, taps.
         {
             namespace kb = horeyeus::keybinds;
@@ -354,6 +834,7 @@ int main(int argc, char** argv) {
             CHECK(km2.match(true, false, false, false, "t") == "new_tab", "reset_all restores defaults");
         }
 
+        // ==================== SITE MODES ====================
         // Site modes (site_modes.hpp): parent-domain rules, no TLD match, ini round-trip, base domain.
         {
             namespace sm = horeyeus::site_modes;
@@ -385,6 +866,7 @@ int main(int argc, char** argv) {
             fs::remove_all(sd, ec);
         }
 
+        // ==================== CORNER STYLES ====================
         // Themes -> Corners (corner_style.hpp): theme default changes nothing; square/round/angled apply.
         {
             namespace corners = horeyeus::corners;
@@ -479,6 +961,7 @@ int main(int argc, char** argv) {
                   "An already-prompted config shows the Reskins page, never the onboarding");
         }
 
+        // ==================== BUILT-IN PAGE LANGUAGES ====================
         // Built-in page languages (ui_i18n.hpp): English default, seed hand-off, URL switch, injection.
         {
             namespace ui_i18n = horeyeus::ui_i18n;
@@ -511,6 +994,7 @@ int main(int argc, char** argv) {
             fs::remove_all(lang_dir, ec);
         }
 
+        // ==================== RESKIN RUNTIME ====================
         // Reskin seed consumption, vote validation, and JSON payload builder (reskin_runtime.hpp).
         {
             namespace reskin = horeyeus::reskin;
@@ -519,34 +1003,34 @@ int main(int argc, char** argv) {
             fs::create_directories(seed_dir, ec);
             {
                 std::ofstream sf(reskin::seed_path(seed_dir.string()), std::ios::binary);
-                sf << "installed=classic,terracotta,abyss\nactive=abyss\nvote=1\n";
+                sf << "installed=classic,atrium,lagoon\nactive=lagoon\nvote=1\n";
             }
             horeyeus::UserConfig scfg;
             CHECK(reskin::consume_seed_file(scfg, seed_dir.string()),
                   "consume_seed_file should read and consume reskins.seed");
             CHECK(!fs::exists(reskin::seed_path(seed_dir.string())),
                   "reskins.seed must be deleted after consumption");
-            CHECK(scfg.beta.is_installed("terracotta") && scfg.beta.is_installed("abyss") &&
-                      scfg.beta.preset == "abyss" && scfg.beta.prompted && scfg.beta.vote_consent &&
-                      scfg.has_custom_theme && scfg.custom_theme_label == "Bioluminescent Abyss",
+            CHECK(scfg.beta.is_installed("atrium") && scfg.beta.is_installed("lagoon") &&
+                      scfg.beta.preset == "lagoon" && scfg.beta.prompted && scfg.beta.vote_consent &&
+                      scfg.has_custom_theme && scfg.custom_theme_label == "Sandbar Lagoon",
                   "Seed file should install picks, activate target preset/theme, and mark prompted");
             fs::remove_all(seed_dir, ec);
 
-            CHECK(!reskin::parse_vote_payload("abyss:classic,abyss").ok,
+            CHECK(!reskin::parse_vote_payload("lagoon:classic,lagoon").ok,
                   "Vote without trailing :1 consent must fail");
             CHECK(!reskin::parse_vote_payload("bogus:classic:1").ok,
                   "Vote with unknown favourite id must fail");
-            const reskin::VoteRequest vr = reskin::parse_vote_payload("abyss:classic,sage:1");
-            CHECK(vr.ok && vr.favourite == "abyss" && vr.picks.size() == 3 && vr.picks[0] == "abyss",
+            const reskin::VoteRequest vr = reskin::parse_vote_payload("lagoon:classic,walnut:1");
+            CHECK(vr.ok && vr.favourite == "lagoon" && vr.picks.size() == 3 && vr.picks[0] == "lagoon",
                   "Valid vote payload should succeed and include favourite in picks");
 
-            CHECK(reskin::build_vote_json("short", "abyss", {"abyss"}, "2.0.0").empty(),
+            CHECK(reskin::build_vote_json("short", "lagoon", {"lagoon"}, "2.0.0").empty(),
                   "Invalid vote_id must return empty JSON");
             const std::string vj = reskin::build_vote_json(
-                "0123456789abcdef0123456789abcdef", "abyss", {"abyss", "sage"}, "2.0.0");
+                "0123456789abcdef0123456789abcdef", "lagoon", {"lagoon", "walnut"}, "2.0.0");
             CHECK(vj.find("\"vote_id\":\"0123456789abcdef0123456789abcdef\"") != std::string::npos &&
-                      vj.find("\"favourite\":\"abyss\"") != std::string::npos &&
-                      vj.find("\"picks\":[\"abyss\",\"sage\"]") != std::string::npos &&
+                      vj.find("\"favourite\":\"lagoon\"") != std::string::npos &&
+                      vj.find("\"picks\":[\"lagoon\",\"walnut\"]") != std::string::npos &&
                       vj.find("\"version\":\"2.0.0\"") != std::string::npos,
                   "Vote JSON builder should produce valid JSON payload");
         }
@@ -554,6 +1038,7 @@ int main(int argc, char** argv) {
         set_dev(saved_dev.empty() ? nullptr : saved_dev.c_str());
     }
 
+    // ==================== ADDRESS BAR INPUT ====================
     // Shared native address-bar behavior: direct navigation, search shortcuts and unsafe schemes.
     {
         horeyeus::UserConfig cfg;
@@ -583,6 +1068,7 @@ int main(int argc, char** argv) {
     }
 
 #if !defined(_WIN32)
+    // ==================== UPDATER PACKAGE APPLY ====================
     // An installed 2.1.0 launcher applies the Linux tar.gz with apply_update_package. HOREYEUS_TEST_PACKAGE
     // (make test-package) is the built one; otherwise a stand-in with the same layout.
     {
@@ -621,6 +1107,7 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    // ==================== GO PAGES ====================
     // go:// pages (Go compiled to WebAssembly).
     {
         horeyeus::UserConfig cfg;
@@ -656,6 +1143,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ==================== GOUDP HELPER LINES AND COMMANDS ====================
     // goudp:// helper lines and page commands (shared by the Linux, macOS and Windows ports).
     {
         using horeyeus::go_udp_filter_line;
@@ -684,6 +1172,7 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::go_udp_js_escape("a'b\\c\n") == "a\\'b\\\\c ", "goudp JS escaping");
     }
 
+    // ==================== HISTORY SUGGESTIONS ====================
     // Address-bar recommendations from history.
     {
         using horeyeus::suggest_from_history;
@@ -705,6 +1194,7 @@ int main(int argc, char** argv) {
         CHECK(suggest_from_history(h, "g", 2).size() == 2, "history suggest: limit");
     }
 
+    // ==================== SIMILAR SEARCHES AND COMBINED LIST ====================
     // Similar searches and the combined address-bar list.
     {
         using namespace horeyeus;
@@ -745,6 +1235,7 @@ int main(int argc, char** argv) {
         CHECK(suggest_for_address_bar(h, "r", 3).size() == 3, "address bar: limit");
     }
 
+    // ==================== COMBINED SUGGESTIONS ====================
     // Combined suggestions: past searches, pages, bookmarks, recommended (one ranking rule, see history_suggest.hpp).
     {
         using namespace horeyeus;
@@ -883,6 +1374,10 @@ int main(int argc, char** argv) {
         UserConfig off;
         off.web_suggestions_enabled = false;
         CHECK(!web_suggest_wanted(off, "youtub"), "websug: setting off => never asked");
+        UserConfig own;
+        own.search_engine = "custom";
+        CHECK(!web_suggest_wanted(own, "youtub"), "websug: a custom search address => never sent to another provider");
+        CHECK(build_home_page_html(BookmarkManager(), own).find("const WEB_SUG=false;") != std::string::npos, "websug: the start page does not ask with a custom search address");
         {
             const fs::path dir = horeyeus::platform::temp_root_dir() / ("horeyeus-websug-test-" + UserConfig::new_bridge_token().substr(0, 12));
             std::error_code wec;
@@ -942,6 +1437,7 @@ int main(int argc, char** argv) {
         CHECK(build_home_page_html(BookmarkManager(), hc).find("const WEB_SUG=false;") != std::string::npos, "websug: the start page does not ask when the setting is off");
     }
 
+    // ==================== START PAGE SUGGESTION DROPDOWN ====================
     // Start page: suggestion dropdown and embedded data in the classic and beta layouts.
     {
         horeyeus::UserConfig sc;
@@ -950,7 +1446,7 @@ int main(int argc, char** argv) {
         spm.init_directories((tmp_root / "horeyeus-base-test-suggest").string());
         spm.record_history("https://duckduckgo.com/?q=rust+async+book");
         spm.record_history("https://example.org/<script>alert(1)</script>");
-        for (const char* layout : {"classic", "dock", "centered", "cards", "hud", "panels"}) {
+        for (const char* layout : {"classic", "desk", "stage", "shelf", "board", "rail"}) {
             sc.beta.set(horeyeus::beta::kHome, layout);
             const std::string html = horeyeus::build_home_page_html(sbm, sc, &spm);
             CHECK(html.find("role=\"listbox\"") != std::string::npos && html.find("id=\"q-sugg\"") != std::string::npos &&
@@ -965,11 +1461,12 @@ int main(int argc, char** argv) {
         CHECK(empty_html.find("const SUGGEST_DATA=[") != std::string::npos, "start page suggestion data exists without history");
     }
 
+    // ==================== START PAGE DRIFTLINE PANEL ====================
     // Start page: Driftline button and panel in every home layout.
     {
         horeyeus::UserConfig hc;
         horeyeus::BookmarkManager hbm;
-        for (const char* layout : {"classic", "dock", "centered", "cards", "hud", "panels"}) {
+        for (const char* layout : {"classic", "desk", "stage", "shelf", "board", "rail"}) {
             hc.beta.set(horeyeus::beta::kHome, layout);
             const std::string html = horeyeus::build_home_page_html(hbm, hc);
             CHECK(html.find("Driftline chat") != std::string::npos && html.find("id=\"driftline\"") != std::string::npos &&
@@ -978,6 +1475,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ==================== GOUDP DIRECT CHAT LINKS ====================
     // goudp:// "#dm=<chat name>" links (direct chats from Driftline profiles).
     {
         const std::string base = "goudp://203.0.113.5:20001/" + std::string(43, 'A');
@@ -993,6 +1491,7 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::normalize_browser_input(base + "#dm=alice", dcfg) == base + "#dm=alice", "#dm link passes the address bar");
     }
 
+    // ==================== THEMES ====================
     // 2. All 7 High-Contrast Themes round-trip & cycle
     {
         horeyeus::UserConfig ucfg;
@@ -1010,6 +1509,7 @@ int main(int argc, char** argv) {
         CHECK(ucfg.theme_name() == "obsidian", "Cycling 7 times should wrap back to obsidian");
     }
 
+    // ==================== PRIVACY MANAGER ====================
     // 3. Isolated PrivacyManager (uses /tmp/horeyeus-base-session-* & auto-deletes cache on close)
     std::string tmp_saved = (tmp_root / "horeyeus-base-test-saved").string();
     fs::remove_all(tmp_saved, ec);
@@ -1047,6 +1547,7 @@ int main(int argc, char** argv) {
     }
     fs::remove_all(tmp_saved, ec);
 
+    // ==================== BOOKMARKS ====================
     // 4. Clean Bookmarks (zero AI claim fields)
     std::string tmp_bm = (tmp_root / "horeyeus-base-test-bm").string();
     fs::remove_all(tmp_bm, ec);
@@ -1066,6 +1567,7 @@ int main(int argc, char** argv) {
     }
     fs::remove_all(tmp_bm, ec);
 
+    // ==================== BUILT-IN HOME AND BOOKMARKS PAGES ====================
     // 5. Built-in Home & Bookmarks HTML verify zero AI / Clearview Atlas / Deception Test Lab UI
     {
         horeyeus::BookmarkManager bm;
@@ -1121,6 +1623,7 @@ int main(int argc, char** argv) {
         fs::remove_all(tmp_bm_html, ec);
     }
 
+    // ==================== CONFIG EXPORT/IMPORT AND EXTENSIONS ====================
     // 6. Config Export/Import + Allow Popups + Extensions Manager (Auto-Import, Site Matching & Live Script Bridge)
     {
         horeyeus::UserConfig c1;
@@ -1312,6 +1815,7 @@ int main(int argc, char** argv) {
         fs::remove_all(tmp_ext_dir, ec);
     }
 
+    // ==================== SITE DATA, HISTORY, ACCOUNT, EXTRA PAGES, UPDATER ====================
     // HOR EYE US: Per-site data saving, History, Unified Account, Extra UI pages, and Auto-Updater
     {
         std::error_code ec;
@@ -1461,7 +1965,7 @@ int main(int argc, char** argv) {
             std::ofstream bf(upd_data / "app" / expected_bin_name, std::ios::binary | std::ios::trunc);
             bf << "stub";
         }
-        CHECK(horeyeus::updater::write_installed_version(upd_data.string(), "2.5.1", parsed.sha256),
+        CHECK(horeyeus::updater::write_installed_version(upd_data.string(), "999.0.0", parsed.sha256),
               "write_installed_version should record staged version metadata");
         CHECK(horeyeus::updater::resolve_browser_binary(bin_dir, upd_data.string()) ==
                   (upd_data / "app" / expected_bin_name),
@@ -1494,9 +1998,9 @@ int main(int argc, char** argv) {
                   "read_installed_sha256 must ignore sha256 recorded for versions older than kHorEyeUsVersion");
 
             const fs::path rec_dir = tmp_hyu / "rec_ver_data";
-            CHECK(horeyeus::updater::write_installed_version(rec_dir.string(), "2.5.1", new_sha),
+            CHECK(horeyeus::updater::write_installed_version(rec_dir.string(), "999.0.0", new_sha),
                   "write_installed_version should persist newer version fixture");
-            CHECK(horeyeus::updater::read_installed_version(rec_dir.string()) == "2.5.1" &&
+            CHECK(horeyeus::updater::read_installed_version(rec_dir.string()) == "999.0.0" &&
                       horeyeus::updater::read_installed_sha256(rec_dir.string()) == new_sha,
                   "read_installed_version and read_installed_sha256 must return recorded newer metadata");
         }
@@ -1504,6 +2008,7 @@ int main(int argc, char** argv) {
         fs::remove_all(tmp_hyu, ec);
     }
 
+    // ==================== LEGACY COMPATIBILITY ====================
     // Legacy (pre-rename) compatibility: saved URLs, prowseir:// links, data dir, extension + bridge aliases
     {
         const std::string cur(horeyeus::kDefaultOrigin);
@@ -1710,6 +2215,14 @@ int main(int argc, char** argv) {
     }
 
     if (run_vault_tests() != 0) return 1;
+    if (run_ai_tests() != 0) return 1;
+    if (run_ai_net_tests() != 0) return 1;
+    if (run_debug_log_tests() != 0) return 1;
+    if (run_ai_service_tests() != 0) return 1;
+    if (run_ai_page_tests() != 0) return 1;
+    if (run_ai_bridge_tests() != 0) return 1;
+    if (run_ai_browse_notes_tests() != 0) return 1;
+    if (run_ai_local_setup_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
 
@@ -1717,7 +2230,7 @@ int main(int argc, char** argv) {
     return 0;
 }
 
-// ==================== HOR EYE US Passkeys ====================
+// ==================== PASSKEY TEST HELPERS ====================
 namespace pk = horeyeus::passkeys;
 
 namespace {
@@ -1773,7 +2286,7 @@ std::string get_request(const std::string& allow_json = "[]", const std::string&
 
 }  // namespace
 
-// ==================== Password Vault ====================
+// ==================== PASSWORD VAULT TESTS ====================
 static int run_vault_tests() {
 #if defined(__linux__)
     namespace hy = horeyeus;
@@ -1907,7 +2420,7 @@ static int run_vault_tests() {
 static int run_passkey_tests() {
     std::error_code ec;
 
-    // --- base64url (RFC 4648 vectors, URL alphabet, no padding) ---
+    // ==================== BASE64URL ====================
     const std::pair<const char*, const char*> b64v[] = {
         {"", ""}, {"f", "Zg"}, {"fo", "Zm8"}, {"foo", "Zm9v"}, {"foob", "Zm9vYg"}, {"fooba", "Zm9vYmE"}, {"foobar", "Zm9vYmFy"}};
     for (const auto& v : b64v) {
@@ -1923,7 +2436,7 @@ static int run_passkey_tests() {
               "b64url_decode rejects the standard alphabet and impossible lengths");
     }
 
-    // --- CBOR / COSE bytes ---
+    // ==================== CBOR AND COSE BYTES ====================
     CHECK(bytes_hex(cbor_int(0)) == "00" && bytes_hex(cbor_int(23)) == "17" && bytes_hex(cbor_int(24)) == "1818" &&
               bytes_hex(cbor_int(500)) == "1901f4" && bytes_hex(cbor_int(70000)) == "1a00011170",
           "CBOR unsigned integer encodings");
@@ -1943,7 +2456,7 @@ static int run_passkey_tests() {
         CHECK(bytes_hex(cose) == expect && cose.size() == 77, "COSE EC2 key {1:2,3:-7,-1:1,-2:x,-3:y}");
         CHECK(pk::cose_ec2_p256_key(pk::Bytes(31, 1), y).empty(), "COSE key rejects bad coordinate sizes");
 
-        // --- authenticatorData layout ---
+        // ==================== AUTHENTICATOR DATA LAYOUT ====================
         const pk::Bytes rp_hash(32, 0xAA);
         const pk::Bytes cred(16, 0x5C);
         const pk::Bytes ad = pk::build_auth_data(rp_hash, 0x45, 0x01020304u, &cred, &cose);
@@ -1963,7 +2476,7 @@ static int run_passkey_tests() {
               "attestationObject {fmt:none, attStmt:{}, authData}");
     }
 
-    // --- clientDataJSON & JSON escaping ---
+    // ==================== CLIENT DATA JSON AND ESCAPING ====================
     CHECK(pk::build_client_data_json("webauthn.get", "abc-_", "https://example.com") ==
               "{\"type\":\"webauthn.get\",\"challenge\":\"abc-_\",\"origin\":\"https://example.com\",\"crossOrigin\":false}",
           "clientDataJSON field order and challenge kept verbatim");
@@ -1982,7 +2495,7 @@ static int run_passkey_tests() {
               "JSON parser rejects trailing commas, garbage and raw control characters");
     }
 
-    // --- rpId validation table ---
+    // ==================== RP ID VALIDATION ====================
     struct RpCase { const char* origin; const char* rp; bool present; bool ok; const char* expect_rp; const char* expect_origin; };
     const RpCase cases[] = {
         {"https://example.com/login?x=1", "", false, true, "example.com", "https://example.com"},
@@ -2021,7 +2534,7 @@ static int run_passkey_tests() {
         else CHECK(r.error_name == "SecurityError" && !r.message.empty(), "rejected rpId case reports SecurityError");
     }
 
-    // --- shim envelope & shim source ---
+    // ==================== SHIM ENVELOPE AND SOURCE ====================
     {
         const std::string tok = "tok_ABC-123";
         {
@@ -2054,7 +2567,7 @@ static int run_passkey_tests() {
               "shim is top-frame only and never touches the privileged bridge");
     }
 
-    // --- display-string sanitizer (page-supplied names in prompts / on horeyeus://passkeys) ---
+    // ==================== DISPLAY STRING SANITIZER ====================
     {
         CHECK(pk::sanitize_display_text("Evil\n\nSite (passkey is bound to): bank.example\r\nVerified") ==
                   "Evil Site (passkey is bound to): bank.example Verified",
@@ -2072,7 +2585,7 @@ static int run_passkey_tests() {
         CHECK(dst == "123456" && secret.empty() && buf[0] == 0 && buf[5] == 0, "take_secret copies then wipes the source buffer (SSO)");
     }
 
-    // --- DocumentTracker: committed origin, generation, back-off (regression: loading-URI origin spoof) ---
+    // ==================== DOCUMENT TRACKER (REGRESSION: LOADING-URI ORIGIN SPOOF) ====================
     {
         pk::DocumentTracker docs;
         int view_obj = 0;
@@ -2122,7 +2635,7 @@ static int run_passkey_tests() {
     }
 
 #if defined(__linux__)
-    // --- OpenSSL backend primitives ---
+    // ==================== OPENSSL BACKEND PRIMITIVES ====================
     pk::OpenSslCryptoBackend crypto;
     CHECK(bytes_hex(crypto.hash(std::string("abc"))) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
           "SHA-256 test vector");
@@ -2149,7 +2662,7 @@ static int run_passkey_tests() {
         CHECK(!crypto.aes256gcm_decrypt(pk::Bytes(32, 0x12), iv, aad, pk::Bytes(22, 0), pt), "AES-256-GCM rejects the wrong key");
     }
 
-    // --- Authenticator: create -> get with real signatures, PIN rules, store round trip ---
+    // ==================== AUTHENTICATOR CREATE AND GET, PIN RULES, STORE ====================
     const fs::path pk_dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_passkeys";
     fs::remove_all(pk_dir, ec);
     const fs::path store_path = pk_dir / "passkeys.json";
@@ -2386,7 +2899,7 @@ static int run_passkey_tests() {
               "a corrupt store is reported and never overwritten");
     }
 
-    // --- PIN KEK bound to an OS secret (fake keyring) ---
+    // ==================== PIN KEK BOUND TO OS SECRET ====================
     {
         struct FakeOs final : pk::OsSecretStore {
             bool avail = true;
@@ -2465,3 +2978,885 @@ static int run_passkey_tests() {
 #endif
     return 0;
 }
+
+static int run_ai_tests() {
+    namespace ai = horeyeus::ai;
+    std::error_code ec;
+    // Config defaults and round trip
+    {
+        horeyeus::UserConfig c;
+        CHECK(c.ai_mode == "off" && !c.debug_logs_enabled && c.ai_idle_unload_min == 10 && c.ai_onboarded_version.empty(),
+              "AI config defaults: mode off, debug logs off, idle unload 10 min, not onboarded");
+        CHECK(!c.hardware_acceleration && !c.vim_mode_enabled && !c.strip_tracking_params && !c.auto_fullscreen_videos,
+              "protected defaults stay off");
+    }
+    // Redaction
+    {
+        const std::string key = "sk-ant-" "api03-AbCdEfGhIjKlMnOp_123456";
+        CHECK(ai::redact("my key is " + key + " ok").find("sk-ant") == std::string::npos, "sk-ant key is redacted");
+        CHECK(ai::redact("my key is " + key + " ok") == "my key is [redacted] ok", "text around a key is kept");
+        CHECK(ai::redact("Authorization: Bearer " "abcdef1234567890") == "Authorization: Bearer [redacted]", "Bearer value is redacted");
+        CHECK(ai::redact("x-api-key: " "abcdef1234567890xyz").find("abcdef") == std::string::npos, "x-api-key value is redacted");
+        CHECK(ai::redact("token hya" "_9f8e7d6c5b4a3210ffee here").find("hya" "_9f8e") == std::string::npos, "gateway token is redacted");
+        CHECK(ai::redact("The bearer of bad news and a task-list") == "The bearer of bad news and a task-list", "ordinary words are not redacted");
+        CHECK(ai::redact("") == "", "empty string stays empty");
+    }
+    // Onboarding flag
+    {
+        CHECK(ai::needs_onboarding(""), "first run asks the AI mode question");
+        CHECK(!ai::needs_onboarding(ai::onboarding_done_value()), "answered current revision does not ask again");
+        CHECK(ai::needs_onboarding("0"), "older revision asks again");
+        CHECK(ai::needs_onboarding("junk"), "unreadable flag asks again");
+    }
+    // Tier choice
+    {
+        ai::Hardware hw;
+        hw.disk_free_mb = 100000;
+        hw.ram_free_mb = 3000;
+        CHECK(!ai::pick_tier(hw).ok && ai::pick_tier(hw).reason.find("GB free RAM") != std::string::npos, "3 GB free RAM disables the free option with a reason");
+        hw.ram_free_mb = 5000;
+        CHECK(ai::pick_tier(hw).ok && ai::pick_tier(hw).tier.name == "tiny", "5 GB free picks tiny");
+        hw.ram_free_mb = 14000;
+        CHECK(ai::pick_tier(hw).tier.name == "small", "14 GB free picks small");
+        hw.ram_free_mb = 30000;
+        CHECK(ai::pick_tier(hw).tier.name == "medium", "30 GB free picks medium");
+        hw.disk_free_mb = 800;
+        CHECK(!ai::pick_tier(hw).ok && ai::pick_tier(hw).reason.find("disk") != std::string::npos, "no disk space disables the free option");
+    }
+    // Sandbox
+    {
+        const fs::path root = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-test-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+        const fs::path outside = root.parent_path() / (root.filename().string() + "-outside");
+        fs::create_directories(outside, ec);
+        ai::Sandbox sb(root / "ai-sandbox");
+        CHECK(sb.ensure_layout() && fs::exists(root / "ai-sandbox" / "claude.md") && fs::exists(root / "ai-sandbox" / "notes"), "layout and claude.md are created");
+        {
+            std::ofstream(root / "ai-sandbox" / "claude.md", std::ios::trunc) << "mine";
+            sb.ensure_layout();
+            CHECK(sb.read_file("claude.md").data == "mine", "an edited claude.md is kept");
+        }
+        for (const char* bad : {"../x", "notes/../../x", "/etc/passwd", "\\\\host\\share", "C:\\Windows\\a", "~/x", ".ai/journal.tsv", "notes/.ai/x"})
+            CHECK(!sb.resolve(std::string(bad, std::char_traits<char>::length(bad))), std::string("path refused: ") + bad);
+        CHECK(!sb.resolve(std::string("a\0b", 3)), "path with a NUL byte is refused");
+        CHECK(sb.resolve("notes/a.md").has_value(), "a normal path resolves");
+        CHECK(sb.write_file("notes/a.md", "hello").ok && sb.read_file("notes/a.md").data == "hello", "write then read");
+        const std::string wrote_secret = "key sk-ant-" "api03-ZZZZZZZZZZZZZZZZ end";
+        CHECK(sb.write_file("notes/s.md", wrote_secret).ok && sb.read_file("notes/s.md").data.find("sk-ant") == std::string::npos, "secrets are redacted before a file is written");
+        CHECK(!sb.write_file("big.md", std::string(ai::kMaxFileBytes + 1, 'a')).ok, "oversize write is refused");
+        CHECK(sb.list_dir("notes").data.find("a.md") != std::string::npos && sb.list_dir("").data.find(".ai") == std::string::npos, "list works and hides .ai");
+        // symlink out of the sandbox
+        fs::create_directory_symlink(outside, root / "ai-sandbox" / "docs" / "link", ec);
+        if (!ec) {
+            CHECK(!sb.write_file("docs/link/evil.md", "x").ok && !fs::exists(outside / "evil.md"), "symlink out of the sandbox is refused");
+            CHECK(!sb.resolve("docs/link").has_value(), "symlink target outside is not resolved");
+        }
+        // move, mkdir, undo
+        CHECK(sb.move_file("notes/a.md", "docs/a.md").ok && !fs::exists(root / "ai-sandbox" / "notes" / "a.md"), "move works");
+        CHECK(!sb.move_file("docs/a.md", "../escape.md").ok, "move out is refused");
+        CHECK(sb.undo_last().ok && fs::exists(root / "ai-sandbox" / "notes" / "a.md"), "undo restores a move");
+        CHECK(sb.write_file("notes/a.md", "second").ok && sb.undo_last().ok && sb.read_file("notes/a.md").data == "hello", "undo restores the previous file content");
+        CHECK(sb.write_file("notes/new.md", "n").ok && sb.undo_last().ok && !fs::exists(root / "ai-sandbox" / "notes" / "new.md"), "undo removes a new file");
+        CHECK(sb.make_dir("docs/sub").ok && sb.undo_last().ok && !fs::exists(root / "ai-sandbox" / "docs" / "sub"), "undo removes a new folder");
+        // no secret reached any file under the sandbox
+        bool leaked = false;
+        for (auto& e : fs::recursive_directory_iterator(root / "ai-sandbox", ec)) {
+            if (!e.is_regular_file()) continue;
+            std::ifstream in(e.path(), std::ios::binary);
+            std::stringstream b;
+            b << in.rdbuf();
+            if (b.str().find("sk-ant-api03") != std::string::npos) leaked = true;
+        }
+        CHECK(!leaked, "no sandbox file contains a secret");
+        CHECK(sb.clear() && fs::exists(root / "ai-sandbox" / "claude.md") && !fs::exists(root / "ai-sandbox" / "notes" / "a.md"), "clear keeps only the default layout");
+        fs::remove_all(root, ec);
+        fs::remove_all(outside, ec);
+    }
+    return 0;
+}
+
+namespace {
+struct FakeKeyring final : horeyeus::passkeys::OsSecretStore {
+    std::map<std::string, horeyeus::passkeys::Bytes> m;
+    std::string provider() const override { return "fake"; }
+    bool available() override { return true; }
+    bool store(const std::string& id, const horeyeus::passkeys::Bytes& s) override { m[id] = s; return true; }
+    bool load(const std::string& id, horeyeus::passkeys::Bytes& s) override {
+        auto it = m.find(id);
+        if (it == m.end()) return false;
+        s = it->second;
+        return true;
+    }
+};
+}  // namespace
+
+static int run_ai_net_tests() {
+    namespace ai = horeyeus::ai;
+    std::error_code ec;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-net-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    fs::create_directories(base, ec);
+    // ---- request and reply shapes
+    {
+        ai::ToolDef t{"read_file", "d", ai::schema_obj({{"path", "p"}})};
+        ai::Turn u;
+        u.text = "hi";
+        const std::string byok = ai::build_anthropic_body("sys", {u}, {t}, false);
+        CHECK(byok.find("\"model\":\"claude-sonnet-5-5\"") != std::string::npos && byok.find("\"effort\":\"medium\"") != std::string::npos &&
+                  byok.find("output_config") != std::string::npos,
+              "BYOK request pins Sonnet 5.5 at medium effort");
+        const std::string gw = ai::build_anthropic_body("sys", {u}, {t}, true);
+        CHECK(gw.find("\"model\"") == std::string::npos && gw.find("output_config") == std::string::npos,
+              "gateway request leaves model and effort to the server");
+        ai::Turn a;
+        a.role = ai::Turn::Role::Assistant;
+        a.calls = {{"id1", "read_file", ai::Json::object()}, {"id2", "list_dir", ai::Json::object()}};
+        ai::Turn r1, r2;
+        r1.role = r2.role = ai::Turn::Role::ToolResult;
+        r1.call_id = "id1"; r2.call_id = "id2";
+        const std::string multi = ai::build_anthropic_body("s", {u, a, r1, r2}, {}, true);
+        std::size_t users = 0;
+        for (std::size_t p = 0; (p = multi.find("\"role\":\"user\"", p)) != std::string::npos; ++p) ++users;
+        CHECK(users == 2, "tool results of one assistant turn share one user message");
+    }
+    {
+        ai::HttpResult ok;
+        ok.status = 200;
+        ok.body = R"({"content":[{"type":"text","text":"hello"},{"type":"tool_use","id":"t1","name":"read_file","input":{"path":"a.md"}}],"stop_reason":"tool_use"})";
+        ok.headers = {{"x-hyai-5h-cap", "500000"}, {"x-hyai-5h-used", "1000"}, {"x-hyai-week-cap", "1500000"}};
+        const ai::Reply r = ai::parse_anthropic_reply(ok);
+        CHECK(r.ok && r.text == "hello" && r.calls.size() == 1 && r.calls[0].args.get_string("path") == "a.md", "text and tool_use are parsed");
+        CHECK(r.quota.known && r.quota.cap_5h == 500000 && r.quota.used_5h == 1000, "quota headers are parsed");
+        ai::HttpResult cap;
+        cap.status = 429;
+        cap.body = R"({"error":"cap","window":"week","reset":1800000000})";
+        const ai::Reply c = ai::parse_anthropic_reply(cap);
+        CHECK(!c.ok && c.cap_hit && c.cap_window == "week" && c.cap_reset == 1800000000, "a cap answer is recognised");
+        ai::HttpResult bad;
+        bad.status = 401;
+        bad.body = "invalid x-api-key sk-ant-" "api03-LEAKEDLEAKEDLEAKED";
+        CHECK(ai::parse_anthropic_reply(bad).error.find("sk-ant") == std::string::npos, "an auth error never echoes the response body");
+        ai::HttpResult broke;
+        broke.status = 400;
+        broke.body = R"({"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}})";
+        CHECK(ai::parse_anthropic_reply(broke).error.find("no API credit") != std::string::npos, "an empty Anthropic balance is explained");
+        CHECK(ai::parse_anthropic_reply(broke, true).error == "AI service error 400", "a subscriber is never told to buy Anthropic credit");
+        broke.body = R"({"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too large"}})";
+        CHECK(ai::parse_anthropic_reply(broke).error == "AI service error 400: max_tokens: too large", "a refused request shows Anthropic's reason");
+        broke.body = "{\"error\":{\"message\":\"bad sk-ant-" "api03-LEAKED\"}}";
+        CHECK(ai::parse_anthropic_reply(broke).error == "AI service error 400", "a reason that holds a key is dropped");
+        std::string seen_header;
+        ai::HttpFn spy = [&](const ai::HttpRequest& q) { for (auto& h : q.headers) if (h.rfind("x-api-key:", 0) == 0 || h.rfind("authorization:", 0) == 0) seen_header = h; ai::HttpResult x; x.status = 200; x.body = ok.body; return x; };
+        ai::call_anthropic(spy, "KEY12345678", false, "", "{}");
+        CHECK(seen_header == "x-api-key: KEY12345678", "BYOK key goes in the x-api-key header");
+        ai::call_anthropic(spy, "hya" "_TOKEN12345678", true, "https://horeyeus.com", "{}");
+        CHECK(seen_header == "authorization: Bearer hya" "_TOKEN12345678", "gateway token goes in the authorization header");
+    }
+    // ---- Ollama
+    {
+        ai::HttpResult n;
+        n.status = 200;
+        n.body = R"({"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"list_dir","arguments":{"path":"notes"}}}]}})";
+        const ai::Reply r = ai::parse_ollama_reply(n);
+        CHECK(r.ok && r.calls.size() == 1 && r.calls[0].name == "list_dir" && r.calls[0].args.get_string("path") == "notes", "native Ollama tool call is parsed");
+        ai::HttpResult t;
+        t.status = 200;
+        t.body = R"({"message":{"role":"assistant","content":"```tool\n{\"name\":\"read_file\",\"args\":{\"path\":\"a.md\"}}\n```"}})";
+        const ai::Reply r2 = ai::parse_ollama_reply(t);
+        CHECK(r2.ok && r2.calls.size() == 1 && r2.calls[0].name == "read_file" && r2.text.empty(), "text-format tool call is accepted for models without tool support");
+        ai::HttpResult j3;
+        j3.status = 200;
+        j3.body = R"({"message":{"role":"assistant","content":"```json\n{\"name\": \"write_file\", \"arguments\": {\"path\": \"a.md\", \"content\": \"x\"}}\n```"}})";
+        const ai::Reply r3 = ai::parse_ollama_reply(j3);
+        CHECK(r3.calls.size() == 1 && r3.calls[0].args.get_string("path") == "a.md", "a json-fenced call with 'arguments' is accepted");
+        ai::HttpResult j4;
+        j4.status = 200;
+        j4.body = R"({"message":{"role":"assistant","content":"Here is data:\n```json\n{\"name\": \"Bob\", \"age\": 3}\n```"}})";
+        CHECK(ai::parse_ollama_reply(j4).calls.empty(), "ordinary JSON in an answer is not taken for a tool call");
+        ai::HttpResult down;
+        CHECK(ai::parse_ollama_reply(down).error.find("not running") != std::string::npos, "Ollama not running gives a clear error");
+        ai::ToolDef td{"read_file", "d", ai::schema_obj({{"path", "p"}})};
+        ai::Turn u;
+        u.text = "hi";
+        const std::string body = ai::build_ollama_body("qwen2.5:7b", "sys", {u}, {td}, 10);
+        CHECK(body.find("\"keep_alive\":\"10m\"") != std::string::npos && body.find("\"stream\":false") != std::string::npos, "chat body sets keep_alive and no streaming");
+        ai::HttpFn tags = [](const ai::HttpRequest&) { ai::HttpResult x; x.status = 200; x.body = R"({"models":[{"name":"qwen2.5:7b"},{"name":"llama3:latest"}]})"; return x; };
+        const ai::OllamaStatus st = ai::ollama_status(tags);
+        CHECK(st.running && ai::ollama_has_model(st, "qwen2.5:7b") && ai::ollama_has_model(st, "llama3") && !ai::ollama_has_model(st, "qwen2.5:14b"), "model list detection");
+        ai::HttpFn none = [](const ai::HttpRequest&) { return ai::HttpResult{}; };
+        CHECK(!ai::ollama_status(none).running, "no Ollama means not running");
+        // streaming pull with progress and cancel
+        ai::HttpFn pull = [](const ai::HttpRequest& q) {
+            const std::string chunks = "{\"status\":\"pulling\",\"total\":100,\"completed\":25}\n{\"status\":\"pulling\",\"total\":100,\"completed\":100}\n{\"status\":\"success\"}\n";
+            if (q.on_data) q.on_data(chunks.data(), 40), q.on_data(chunks.data() + 40, chunks.size() - 40);
+            ai::HttpResult x;
+            x.status = 200;
+            return x;
+        };
+        std::vector<int> pct;
+        std::string err;
+        CHECK(ai::ollama_pull(pull, "m", [&](int p, const std::string&) { pct.push_back(p); return true; }, err) && pct.size() == 3 && pct[0] == 25 && pct[1] == 100,
+              "pull reports progress across split chunks and ends on success");
+        CHECK(!ai::ollama_pull(pull, "m", [](int, const std::string&) { return false; }, err), "pull can be cancelled");
+        ai::HttpFn perr = [](const ai::HttpRequest& q) { const std::string c = "{\"error\":\"pull model manifest: file does not exist\"}\n"; if (q.on_data) q.on_data(c.data(), c.size()); ai::HttpResult x; x.status = 200; return x; };
+        CHECK(!ai::ollama_pull(perr, "nope", [](int, const std::string&) { return true; }, err) && err.find("does not exist") != std::string::npos, "pull error text is passed on");
+    }
+    // ---- web safety
+    {
+        for (const char* bad : {"http://localhost/", "http://127.0.0.1/", "http://10.0.0.5/x", "http://192.168.1.1/", "http://172.20.0.1/", "http://169.254.169.254/latest",
+                                "http://2130706433/", "http://0x7f.1/", "http://[::1]/", "http://user@example.com/", "http://example.com:8080/", "ftp://example.com/",
+                                "http://intranet/", "http://printer.local/", "file:///etc/passwd", "horeyeus://settings/", "http://100.64.0.1/"})
+            CHECK(!ai::is_public_http_url(bad, false), std::string("address refused: ") + bad);
+        CHECK(ai::is_public_http_url("https://example.com/a?b=1", false) && ai::is_public_http_url("http://93.184.216.34/", false), "public addresses pass");
+        CHECK(ai::html_to_text("<html><script>evil()</script><p>Hi &amp; <b>there</b></p><style>x{}</style></html>", 100) == "Hi & there ", "html is reduced to text");
+        const std::string ddg = "<a rel=\"nofollow\" class=\"result__a\" href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fp&amp;rut=1\">Example <b>Org</b></a>"
+                                "<a class=\"result__a\" href=\"//duckduckgo.com/l/?uddg=http%3A%2F%2F127.0.0.1%2Fx\">Local</a>";
+        const std::string found = ai::parse_search_results(ddg, 5);
+        CHECK(found.find("https://example.org/p") != std::string::npos && found.find("127.0.0.1") == std::string::npos, "search results parsed and private links dropped");
+    }
+    // ---- agent loop, tools and secrets
+    {
+        ai::Sandbox sb(base / "ai-sandbox");
+        sb.ensure_layout();
+        int fetches = 0;
+        ai::ToolEnv env;
+        env.tor = true; // skips DNS in tests
+        env.today = "2026-12-20";
+        env.now_hm = "10:00";
+        env.http = [&](const ai::HttpRequest& q) {
+            ++fetches;
+            ai::HttpResult x;
+            if (q.url == "https://example.com/r") { x.status = 302; x.headers["location"] = "http://127.0.0.1/admin"; return x; }
+            x.status = 200;
+            x.body = "<p>page text</p>";
+            return x;
+        };
+        std::vector<ai::Turn> history;
+        int calls = 0;
+        std::string seen_user;
+        ai::ChatFn chat = [&](const std::string&, const std::vector<ai::Turn>& h, const std::vector<ai::ToolDef>& tools) {
+            ai::Reply r;
+            r.ok = true;
+            if (calls++ == 0) {
+                for (const auto& t : h) if (t.role == ai::Turn::Role::User) seen_user = t.text;
+                ai::ToolCall w;
+                w.id = "c1"; w.name = "write_file";
+                w.args.set("path", "research/x.md").set("content", "found sk-ant-" "api03-SECRETSECRETSECRET");
+                ai::ToolCall f;
+                f.id = "c2"; f.name = "fetch_url";
+                f.args.set("url", "https://example.com/r");
+                ai::ToolCall e;
+                e.id = "c3"; e.name = "read_file";
+                e.args.set("path", "../outside");
+                ai::ToolCall n;
+                n.id = "c4"; n.name = "save_note";
+                n.args.set("title", "T").set("text", "body").set("source_url", "https://example.com");
+                r.calls = {w, f, e, n};
+                return r;
+            }
+            r.text = "done";
+            (void)tools;
+            return r;
+        };
+        const ai::RunResult rr = ai::run_task(chat, sb, env, history, "please use my key sk-ant-" "api03-USERPASTEDKEYKEY now", false, "", nullptr);
+        CHECK(rr.ok && rr.text == "done" && rr.files_written.size() == 2, "the tool loop finishes with the files it wrote");
+        CHECK(seen_user.find("sk-ant") == std::string::npos, "a key pasted into the chat never reaches the model");
+        CHECK(sb.read_file("research/x.md").data.find("sk-ant") == std::string::npos, "model-written file is redacted");
+        CHECK(sb.read_file("notes/2026-12-20.md").data.find("Source: https://example.com") != std::string::npos, "save_note writes the dated note with its source");
+        bool tool_err_seen = false, ssrf_seen = false, hist_secret = false;
+        for (const auto& t : history) {
+            if (t.role == ai::Turn::Role::ToolResult && t.text.find("error: path not allowed") != std::string::npos) tool_err_seen = true;
+            if (t.role == ai::Turn::Role::ToolResult && t.call_name == "fetch_url" && t.text.find("address not allowed") != std::string::npos) ssrf_seen = true;
+            if (t.text.find("sk-ant") != std::string::npos) hist_secret = true;
+        }
+        CHECK(tool_err_seen, "a path escape through a tool call is refused");
+        CHECK(ssrf_seen, "a redirect to a private address is refused");
+        CHECK(!hist_secret, "chat history holds no secret");
+        // page budget
+        env.pages_left = 0;
+        ai::ToolCall f;
+        f.name = "fetch_url";
+        f.args.set("url", "https://example.com/ok");
+        CHECK(ai::run_tool(env, f).find("limit") != std::string::npos, "page budget stops fetches");
+        // cancel
+        std::atomic<bool> cancel{true};
+        std::vector<ai::Turn> h2;
+        CHECK(ai::run_task(chat, sb, env, h2, "x", false, "", &cancel).cancelled, "a task can be cancelled");
+    }
+#if defined(__linux__)
+    {
+        horeyeus::passkeys::OpenSslCryptoBackend crypto;
+        const fs::path dir = base / "secrets";
+        ai::SecretStore file_only(crypto, nullptr, dir);
+        CHECK(!file_only.has("byok_key"), "no secret stored yet");
+        const std::string key = "sk-ant-" "api03-FILEFALLBACKKEY0000";
+        CHECK(file_only.set("byok_key", key) && file_only.has("byok_key"), "secret is stored in the file fallback");
+        std::string got;
+        CHECK(file_only.get("byok_key", got) && got == key, "secret reads back");
+        std::ifstream in(file_only.data_path(), std::ios::binary);
+        std::stringstream raw;
+        raw << in.rdbuf();
+        CHECK(raw.str().find("FILEFALLBACK") == std::string::npos, "the secret file holds no plaintext");
+        CHECK(file_only.set("gateway_token", "hya" "_abcdef0123456789") && file_only.has("byok_key"), "a second secret does not replace the first");
+        CHECK(file_only.remove("byok_key") && !file_only.has("byok_key") && file_only.has("gateway_token"), "remove deletes one secret only");
+        CHECK(!file_only.set("Bad Name", "x") && !file_only.set("byok_key", ""), "bad names and empty values are refused");
+        std::error_code pec;
+        CHECK((fs::status(file_only.key_path(), pec).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none, "the key file is private (0600)");
+        // tampering is detected
+        {
+            std::fstream f(file_only.data_path(), std::ios::in | std::ios::out | std::ios::binary);
+            f.seekp(25);
+            f.put('\x7f');
+        }
+        ai::SecretStore again(crypto, nullptr, dir);
+        std::string t;
+        CHECK(!again.get("gateway_token", t), "a tampered secret file is rejected");
+        // keyring path
+        FakeKeyring kr;
+        ai::SecretStore with_kr(crypto, &kr, base / "secrets2");
+        CHECK(with_kr.set("gateway_token", "hya" "_keyring0123456789") && !fs::exists(with_kr.data_path()) && with_kr.has("gateway_token"), "with a keyring nothing is written to a file");
+        CHECK(with_kr.remove("gateway_token") && !with_kr.has("gateway_token"), "removing a keyring secret works");
+    }
+#endif
+    fs::remove_all(base, ec);
+    return 0;
+}
+
+#if defined(__linux__)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+static int run_debug_log_tests() {
+    namespace dl = horeyeus::debuglog;
+    namespace ai = horeyeus::ai;
+    std::error_code ec;
+    const fs::path dir = horeyeus::platform::temp_root_dir() / ("horeyeus-dbg-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    fs::create_directories(dir, ec);
+    auto& log = dl::DebugLog::instance();
+    long long fake_now = 1000;
+    const std::string home = "/home/someone";
+    // off by default: nothing is kept, no trigger
+    log.configure(false, dir.string(), home, "9.9.9", "linux", [&] { return fake_now; });
+    log.log("ai", "should vanish");
+    CHECK(log.line_count() == 0 && !log.install_crash_trigger() && !log.may_upload(), "with the setting off nothing is logged and no trigger is installed");
+    {
+        horeyeus::UserConfig c;
+        CHECK(!c.debug_logs_enabled, "debug logs default to off");
+    }
+    log.configure(true, dir.string(), home, "9.9.9", "linux", [&] { return fake_now; });
+    log.log("ai", "failed with key sk-ant-" "api03-DEBUGKEYDEBUGKEY in /home/someone/.config/x");
+    log.log("net", std::string(1000, 'x'));
+    log.log("ui", "line1\nline2\x01");
+    const std::string snap = log.snapshot("local");
+    CHECK(snap.find("sk-ant") == std::string::npos && snap.find("/home/someone") == std::string::npos && snap.find("~/.config/x") != std::string::npos,
+          "log lines are redacted and the home folder is masked");
+    CHECK(snap.find("app 9.9.9 os linux ai_mode local") == 0, "snapshot starts with version, OS and AI mode");
+    CHECK(snap.find(std::string(400, 'x')) == std::string::npos && snap.find("line1 line2") != std::string::npos, "long lines are cut and control characters removed");
+    for (int i = 0; i < 600; ++i) log.log("spam", "n" + std::to_string(i));
+    CHECK(log.line_count() == dl::kMaxLines && log.snapshot("off").find("n599") != std::string::npos && log.snapshot("off").find("n100\n") == std::string::npos, "ring buffer keeps the newest lines");
+    // upload gating
+    int posts = 0;
+    std::string last_body, last_url;
+    ai::HttpFn http = [&](const ai::HttpRequest& r) { ++posts; last_body = r.body; last_url = r.url; ai::HttpResult x; x.status = 200; return x; };
+    CHECK(log.upload(http, "https://horeyeus.com", "error", "sub", false) && posts == 1 && last_url == "https://horeyeus.com/api/debuglog", "an error event uploads to /api/debuglog");
+    CHECK(!log.upload(http, "https://horeyeus.com", "error", "sub", false) && posts == 1, "a second automatic upload inside 10 minutes is held back");
+    CHECK(log.upload(http, "https://horeyeus.com", "manual", "sub", true) && posts == 2, "Send now skips the gap");
+    fake_now += dl::kMinUploadGapSec + 1;
+    CHECK(log.upload(http, "https://horeyeus.com", "error", "sub", false) && posts == 3, "automatic uploads resume after the gap");
+    CHECK(last_body.size() <= dl::kMaxUploadBytes + 512 && last_body.find("sk-ant") == std::string::npos && last_body.find("\"reason\":\"error\"") != std::string::npos, "upload body is capped and secret-free");
+    ai::HttpFn failing = [&](const ai::HttpRequest&) { ai::HttpResult x; x.status = 500; return x; };
+    fake_now += dl::kMinUploadGapSec + 1;
+    CHECK(!log.upload(failing, "https://horeyeus.com", "error", "sub", false) && log.may_upload(), "a failed upload does not start the rate gap");
+    log.configure(false, dir.string(), home, "9.9.9", "linux");
+    CHECK(!log.upload(http, "https://horeyeus.com", "manual", "off", true) && posts == 3, "turning the setting off stops uploads");
+#if defined(__linux__)
+    // crash trigger: a child process logs, installs the trigger and crashes
+    {
+        const pid_t pid = fork();
+        if (pid == 0) {
+            log.configure(true, dir.string(), home, "9.9.9", "linux");
+            log.log("ai", "before crash");
+            log.install_crash_trigger();
+            ::raise(SIGSEGV);
+            _exit(0);
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV, "the child still dies from the original signal");
+        CHECK(fs::exists(dir / "debug-crash.log"), "the crash trigger wrote a crash file");
+        log.configure(true, dir.string(), home, "9.9.9", "linux");
+        CHECK(log.collect_previous_crash() && !fs::exists(dir / "debug-crash.log") && log.snapshot("off").find("before crash") != std::string::npos,
+              "the next start collects and removes the crash file");
+    }
+#endif
+    log.configure(false, dir.string(), home, "9.9.9", "linux");
+    fs::remove_all(dir, ec);
+    return 0;
+}
+
+#if defined(__linux__)
+static int run_ai_service_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    std::error_code ec;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-svc-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    pk::OpenSslCryptoBackend crypto;
+    ai::SecretStore secrets(crypto, nullptr, base / "sec");
+    std::mutex hm;
+    std::vector<ai::HttpRequest> seen;
+    int mode = 0; // 0 = tool call first then text, 1 = cap
+    int chat_calls = 0;
+    ai::HttpFn http = [&](const ai::HttpRequest& r) {
+        std::lock_guard<std::mutex> g(hm);
+        seen.push_back(r);
+        ai::HttpResult x;
+        x.status = 200;
+        if (r.url.find("/api/ai/token") != std::string::npos) { x.body = R"({"token":"hya)" "_0123456789abcdef0123" R"("})"; return x; }
+        if (r.url.find("/api/ai/revoke") != std::string::npos) { x.body = "{}"; return x; }
+        if (r.url.find("/api/tags") != std::string::npos) { x.body = R"({"models":[{"name":"qwen2.5:1.5b"},{"name":"qwen2.5:7b"},{"name":"qwen2.5:14b"}]})"; return x; }
+        if (r.url.find("/api/chat") != std::string::npos) { x.body = R"({"message":{"role":"assistant","content":"local says hi"}})"; return x; }
+        if (r.url.find("/api/generate") != std::string::npos) { x.body = "{}"; return x; }
+        if (mode == 1) { x.status = 429; x.body = R"({"error":"cap","window":"5h","reset":1800000000})"; return x; }
+        x.headers = {{"x-hyai-5h-cap", "500000"}, {"x-hyai-5h-used", "250"}};
+        if (chat_calls++ == 0)
+            x.body = R"({"content":[{"type":"tool_use","id":"u1","name":"write_file","input":{"path":"docs/a.md","content":"# A"}}],"stop_reason":"tool_use"})";
+        else
+            x.body = R"({"content":[{"type":"text","text":"All done"}],"stop_reason":"end_turn"})";
+        return x;
+    };
+    horeyeus::UserConfig cfg;
+    auto wait_idle = [&](ai::AiService& svc) {
+        for (int i = 0; i < 400; ++i) {
+            pk::Json j;
+            pk::json_parse(svc.status_json(cfg, false), j);
+            const pk::Json* b = j.find("busy");
+            if (b && !b->boolean) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    {
+        ai::AiService svc(secrets, base, http);
+        ai::AiSettings st;
+        st.mode = "off";
+        svc.apply_settings(st);
+        CHECK(svc.send("hello", "") && wait_idle(svc) && svc.status_json(cfg, false).find("turned off") != std::string::npos, "mode off answers with a clear message");
+        // BYOK
+        st.mode = "byok";
+        svc.apply_settings(st);
+        svc.clear_chat();
+        CHECK(svc.send("make a doc", "") && wait_idle(svc) && svc.status_json(cfg, false).find("No API key saved") != std::string::npos, "BYOK without a key says so");
+        CHECK(secrets.set("byok_key", "sk-ant-" "api03-SERVICEKEYSERVICEKEY") , "key saved");
+        svc.invalidate_secrets();
+        svc.clear_chat();
+        CHECK(svc.send("make a doc", "") && wait_idle(svc), "BYOK task runs");
+        std::string status = svc.status_json(cfg, false);
+        CHECK(status.find("All done") != std::string::npos && status.find("docs/a.md") != std::string::npos && status.find("\"cap_5h\":500000") != std::string::npos, "answer, written file and quota show in the status");
+        CHECK(status.find("sk-ant") == std::string::npos && status.find("SERVICEKEY") == std::string::npos && status.find("\"has_key\":true") != std::string::npos, "status never contains the key");
+        CHECK(fs::exists(base / "ai-sandbox" / "docs" / "a.md"), "the tool wrote into the sandbox");
+        bool key_header = false;
+        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) for (auto& h : r.headers) if (h == "x-api-key: sk-ant-" "api03-SERVICEKEYSERVICEKEY") key_header = true; }
+        CHECK(key_header, "the key was sent as a header");
+        std::string what;
+        CHECK(svc.undo_last(what) && !fs::exists(base / "ai-sandbox" / "docs" / "a.md"), "undo removes the file the AI wrote");
+        // cap hit
+        mode = 1;
+        svc.clear_chat();
+        CHECK(svc.send("again", "") && wait_idle(svc) && svc.status_json(cfg, false).find("Usage limit reached") != std::string::npos, "a cap shows the limit message");
+        mode = 0;
+        // subscription
+        horeyeus::AccountSession acc;
+        acc.username = "u";
+        acc.token = "acctoken";
+        acc.api_origin = "https://horeyeus.com";
+        std::string err;
+        CHECK(svc.link_subscription(acc, err) && secrets.has("gateway_token"), "the gateway token is fetched and stored");
+        st.mode = "sub";
+        svc.apply_settings(st);
+        svc.invalidate_secrets();
+        chat_calls = 1;
+        { std::lock_guard<std::mutex> g(hm); seen.clear(); }
+        svc.clear_chat();
+        CHECK(svc.send("hi", "") && wait_idle(svc), "subscription task runs");
+        bool bearer = false, body_has_model = false;
+        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) { if (r.url == "https://horeyeus.com/api/ai/claude") { body_has_model = r.body.find("\"model\"") != std::string::npos; for (auto& h : r.headers) if (h == "authorization: Bearer hya" "_0123456789abcdef0123") bearer = true; } } }
+        CHECK(bearer && !body_has_model, "the gateway call carries the token and leaves model and effort to the server");
+        CHECK(svc.status_json(cfg, false).find("hya_") == std::string::npos, "status never contains the gateway token");
+        svc.sign_out_subscription("https://horeyeus.com");
+        bool revoked = false;
+        { std::lock_guard<std::mutex> g(hm); for (auto& r : seen) if (r.url.find("/api/ai/revoke") != std::string::npos) revoked = true; }
+        CHECK(revoked && !secrets.has("gateway_token"), "sign out revokes on the server and deletes the token");
+        // local
+        st.mode = "local";
+        svc.apply_settings(st);
+        svc.clear_chat();
+        CHECK(svc.send("hi", "") && wait_idle(svc), "local task runs");
+        const std::string ls = svc.status_json(cfg, false);
+        const ai::TierChoice tc = svc.local_choice(st);
+        (void)tc;  // free RAM can change between the choice and the send, so accept either outcome
+        CHECK(ls.find("local says hi") != std::string::npos || ls.find("cannot run") != std::string::npos, "local mode answers, or explains why this computer cannot run it");
+        svc.unload_model();
+        const std::string detailed = svc.status_json(cfg, true);
+        CHECK(detailed.find("\"hw\"") != std::string::npos && detailed.find("\"ollama\":true") != std::string::npos, "detailed status includes hardware and Ollama state");
+    }
+    {
+        // Pressing Send just as a reply arrives must never reuse a joinable worker thread (that would std::terminate).
+        ai::AiService svc(secrets, base, http);
+        ai::AiSettings st;
+        st.mode = "off"; // answers at once, so tasks finish while the next send is being issued
+        svc.apply_settings(st);
+        int accepted = 0;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (std::chrono::steady_clock::now() < until && accepted < 400) if (svc.send("x", "")) ++accepted;
+        CHECK(accepted >= 20 && wait_idle(svc), "rapid sends neither crash nor hang");
+    }
+    {
+        // Signing out while a link is still running cancels the link and still revokes and deletes the token.
+        CHECK(secrets.set("gateway_token", "hya" "_previoustokenpreviousto"), "an old token is stored");
+        std::mutex m2;
+        bool revoke_seen = false;
+        ai::HttpFn slow = [&](const ai::HttpRequest& r) {
+            ai::HttpResult x;
+            if (r.url.find("/api/ai/token") != std::string::npos) {
+                for (int i = 0; i < 300; ++i) {
+                    if (ai::tl_cancel && ai::tl_cancel->load()) { x.error = "stopped"; return x; }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                x.status = 200;
+                x.body = R"({"token":"hya)" "_0123456789abcdef0123" R"("})";
+                return x;
+            }
+            if (r.url.find("/api/ai/revoke") != std::string::npos) { std::lock_guard<std::mutex> g(m2); revoke_seen = true; x.status = 200; x.body = "{}"; }
+            return x;
+        };
+        ai::AiService svc(secrets, base, slow);
+        horeyeus::AccountSession acc;
+        acc.username = "u";
+        acc.token = "acctoken";
+        acc.api_origin = "https://horeyeus.com";
+        svc.link_subscription_async(acc);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        svc.sign_out_subscription_async(acc.api_origin);
+        for (int i = 0; i < 200; ++i) {
+            { std::lock_guard<std::mutex> g(m2); if (revoke_seen) break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        std::lock_guard<std::mutex> g(m2);
+        CHECK(revoke_seen && !secrets.has("gateway_token"), "sign out during a running link revokes and leaves no token");
+    }
+    fs::remove_all(base, ec);
+    return 0;
+}
+#else
+static int run_ai_service_tests() { return 0; }
+#endif
+
+// The AI page and the debug-log setting: bridge token present, no secret-looking text, switches wired, page routed.
+static int run_ai_page_tests() {
+    horeyeus::UserConfig cfg;
+    cfg.bridge_token = "tok123";
+    const std::string page = horeyeus::build_ai_page_html(cfg);
+    CHECK(page.find("@internal:tok123:") != std::string::npos, "ai page uses the bridge token");
+    CHECK(page.find("sk-ant-") == std::string::npos || page.find("placeholder=\\\"sk-ant-") != std::string::npos ||
+              page.find("placeholder=\"sk-ant-") != std::string::npos,
+          "ai page only mentions sk-ant- as the field hint");
+    CHECK(page.find("type=\"password\"") != std::string::npos, "api key field is a password field");
+    CHECK(page.find("innerHTML") == std::string::npos, "ai page never writes model text as HTML");
+    CHECK(page.find("ai_debug:") != std::string::npos && page.find("ai_download_model") != std::string::npos, "ai page has settings actions");
+    CHECK(horeyeus::kAiCompanionAvailable == (horeyeus::normalize_browser_input("about:ai", cfg) == "horeyeus://ai/"), "the ai shortcut exists only where the AI page does");
+    CHECK(!horeyeus::UserConfig().debug_logs_enabled, "debug logs are off by default");
+
+    horeyeus::ExtensionsManager em;
+    const std::string settings = horeyeus::build_settings_page_html(cfg, em, "privacy");
+    CHECK((settings.find("cfg_debuglogs") != std::string::npos) == horeyeus::kAiCompanionAvailable, "debug log switch is shown only where it works");
+    CHECK((settings.find("horeyeus://ai/") != std::string::npos) == horeyeus::kAiCompanionAvailable, "AI link is shown only where the AI page exists");
+    return 0;
+}
+
+// The shared page-to-native bridge that all three UIs use (ai_bridge.hpp).
+// These need the OpenSSL crypto backend (Linux); macOS and Windows have their own secret stores.
+#if defined(__linux__)
+static int run_ai_bridge_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-bridge-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    std::error_code ec;
+    pk::OpenSslCryptoBackend crypto;
+    ai::SecretStore secrets(crypto, nullptr, base / "sec");
+    ai::HttpFn offline = [](const ai::HttpRequest&) { ai::HttpResult r; r.error = "offline"; return r; };
+    ai::AiService svc(secrets, base, offline);
+    horeyeus::UserConfig cfg;
+    horeyeus::AccountSession acc;
+    std::vector<std::string> toasts, tabs;
+    std::string folder;
+    int saved = 0;
+    ai::BridgeHost h;
+    h.toast = [&](const std::string& t) { toasts.push_back(t); };
+    h.open_tab = [&](const std::string& u) { tabs.push_back(u); };
+    h.open_folder = [&](const std::string& p) { folder = p; };
+    h.run_on_ui = [](std::function<void()> f) { f(); };
+    h.save_config = [&]() { ++saved; };
+    h.last_page = []() { return std::string(); };
+    {
+        ai::AiBridge br(cfg, acc, svc, secrets, h);
+        CHECK(ai::AiBridge::wants("ai_status", "horeyeus://ai/") && !ai::AiBridge::wants("ai_status", "https://evil.example/") &&
+                  !ai::AiBridge::wants("vault_unlock:x", "horeyeus://ai/"),
+              "only ai_ messages from the AI page reach the bridge");
+        const std::string st = br.handle("ai_status:d");
+        CHECK(st.rfind("if(window.__aiUpdate)window.__aiUpdate({", 0) == 0, "status comes back as a page script");
+        CHECK(br.handle("ai_set_mode:bogus").empty() && cfg.ai_mode == "off", "an unknown mode is refused");
+        CHECK(!br.handle("ai_set_mode:byok").empty() && cfg.ai_mode == "byok" && saved == 1, "a valid mode is saved");
+        toasts.clear();
+        br.handle("ai_save_key:not-a-key");
+        CHECK(!secrets.has("byok_key") && !toasts.empty() && toasts.back().find("does not look") != std::string::npos, "a wrong key is refused");
+        const std::string js = br.handle("ai_save_key:sk-ant-" "api03-BRIDGEKEYBRIDGEKEY123");
+        CHECK(secrets.has("byok_key") && js.find("BRIDGEKEY") == std::string::npos && js.find("\"has_key\":true") != std::string::npos,
+              "a good key is stored and never echoed to the page");
+        br.handle("ai_remove_key");
+        CHECK(!secrets.has("byok_key") && cfg.ai_mode == "off", "removing the key turns the mode off");
+        CHECK(ai::needs_onboarding(cfg.ai_onboarded_version), "onboarding is pending at first");
+        br.handle("ai_onboard_done");
+        CHECK(!ai::needs_onboarding(cfg.ai_onboarded_version), "onboarding is remembered");
+        br.handle("ai_set_local_model:qwen2.5%3A7b");
+        CHECK(cfg.ai_local_model == "qwen2.5:7b", "a known model is accepted");
+        br.handle("ai_set_local_model:evil%3Amodel");
+        CHECK(cfg.ai_local_model == "qwen2.5:7b", "an unknown model is refused");
+        br.handle("ai_idle:9999");
+        CHECK(cfg.ai_idle_unload_min == 240, "idle minutes are clamped");
+        br.handle("ai_open_folder");
+        CHECK(folder == svc.sandbox_path().string(), "the sandbox folder is opened");
+        toasts.clear();
+        br.handle("ai_open_checkout");
+        CHECK(tabs.empty() && !toasts.empty() && toasts.back().find("coming soon") != std::string::npos, "the subscription says coming soon");
+        toasts.clear();
+        br.handle("ai_link_sub");
+        CHECK(!toasts.empty() && toasts.back().find("coming soon") != std::string::npos && br.handle("ai_set_mode:sub").empty() && cfg.ai_mode != "sub",
+              "the subscription cannot be linked or chosen yet");
+        br.handle("ai_open_ollama");
+        CHECK(!tabs.empty() && tabs.back() == "https://ollama.com/download", "Install Ollama opens the download page");
+        toasts.clear();
+        br.handle("ai_send_page:hello");
+        CHECK(!toasts.empty() && toasts.back().find("Open a web page") != std::string::npos, "research needs a page");
+        CHECK(br.handle("ai_nonsense:1").empty(), "an unknown command is ignored");
+    }
+    fs::remove_all(base, ec);
+    return 0;
+}
+#else
+static int run_ai_bridge_tests() { return 0; }
+#endif
+
+// Hidden-browser and Notes-board tools of the agent.
+static int run_ai_browse_notes_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-notes-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    std::error_code ec;
+    fs::create_directories(base, ec);
+    const fs::path store = base / "notes_boards.json";
+    CHECK(ai::add_note_to_board(store, "First", "body one", "https://example.com/a").empty(), "a card is added to a new board file");
+    CHECK(ai::add_note_to_board(store, "Second", "body two", "").empty(), "a second card is added");
+    const std::string raw = horeyeus::load_notes_store_json(store);
+    pk::Json j;
+    CHECK(pk::json_parse(raw, j) && j.find("boards") && j.find("boards")->items.size() == 1, "one AI board exists");
+    const pk::Json& els = *j.find("boards")->items[0].find("elements");
+    CHECK(els.items.size() == 2 && els.items[0].get_string("type") == "clip" && els.items[1].get_string("type") == "note" &&
+              els.items[0].get_string("url") == "https://example.com/a" && els.items[1].find("url") == nullptr,
+          "link cards are clips, plain ones are notes");
+    CHECK(els.items[0].get_string("id") != els.items[1].get_string("id"), "card ids are unique");
+    // an existing user board is kept
+    fs::remove(store, ec);
+    {
+        std::ofstream o(store, std::ios::binary);
+        o << R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","elements":[{"id":"e1","type":"note","title":"keep"}],"links":[]}]})";
+    }
+    CHECK(ai::add_note_to_board(store, "Added", "x", "").empty(), "adding next to a user board works");
+    pk::Json j2;
+    CHECK(pk::json_parse(horeyeus::load_notes_store_json(store), j2) && j2.find("boards")->items.size() == 2 &&
+              j2.find("boards")->items[0].get_string("id") == "u1" && j2.find("activeBoardId") && j2.get_string("activeBoardId") == "u1",
+          "the user's board and active board stay untouched");
+    CHECK(!ai::add_note_to_board(store, "", "", "").empty(), "an empty card is refused");
+    {
+        std::ofstream o(store, std::ios::binary | std::ios::trunc);
+        o << "{broken";
+    }
+    CHECK(!ai::add_note_to_board(store, "t", "x", "").empty(), "a broken store is not overwritten");
+
+    // The Notes page saves its whole store: the companion's cards must survive, the user's edits too.
+    fs::remove(store, ec);
+    CHECK(ai::add_note_to_board(store, "AI card", "found", "").empty(), "fresh AI card");
+    pk::Json disk;
+    pk::json_parse(horeyeus::load_notes_store_json(store), disk);
+    const std::string ai_id = disk.find("boards")->items[0].find("elements")->items[0].get_string("id");
+    // the page opened before the AI card existed and saves a store with only the user's board
+    const std::string page_store = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","elements":[{"id":"e1","type":"note","title":"edited"}],"links":[]}]})";
+    CHECK(ai::save_notes_store_keep_ai(page_store, store), "merged save works");
+    pk::Json merged;
+    pk::json_parse(horeyeus::load_notes_store_json(store), merged);
+    CHECK(merged.find("boards")->items.size() == 2 && merged.find("boards")->items[0].get_string("id") == "u1" &&
+              merged.find("boards")->items[0].find("elements")->items[0].get_string("title") == "edited" &&
+              merged.find("boards")->items[1].get_string("id") == ai::kAiBoardId &&
+              merged.find("boards")->items[1].find("elements")->items[0].get_string("id") == ai_id,
+          "user edits and the companion's board both survive a page save");
+    // a page that has the AI board with a user-moved card and a user-added card
+    const std::string page2 = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","elements":[],"links":[]},{"id":"brd-prowseir-ai","name":"Prowseir AI research","elements":[{"id":")" + ai_id + R"(","type":"note","title":"HACKED"},{"id":"mine1","type":"note","title":"user card"}],"links":[]}]})";
+    CHECK(ai::save_notes_store_keep_ai(page2, store), "second merged save");
+    pk::Json m2;
+    pk::json_parse(horeyeus::load_notes_store_json(store), m2);
+    const pk::Json& els2 = *m2.find("boards")->items[1].find("elements");
+    CHECK(els2.items.size() == 2 && els2.items[0].get_string("title") == "AI card" && els2.items[1].get_string("id") == "mine1",
+          "companion cards stay as written, user cards on that board are kept");
+    // The agent tools.
+    ai::Sandbox sb(base / "sb");
+    sb.ensure_layout();
+    ai::ToolEnv env;
+    env.sandbox = &sb;
+    env.today = "2026-12-20";
+    env.now_hm = "10:00";
+    std::string asked;
+    env.render = [&](const std::string& u, const std::string&, std::string& t, std::string&) { asked = u; t = "Hello from JS page sk-ant-" "api03-ABCDEFGHIJKLMNOP"; return true; };
+    std::string board_args;
+    env.board_note = [&](const std::string& t, const std::string& x, const std::string& u) { board_args = t + "|" + x + "|" + u; return std::string(); };
+    ai::ToolCall bp;
+    bp.name = "browse_page";
+    bp.args.set("url", "https://example.com/");
+    std::string out = ai::run_tool(env, bp);
+    CHECK(asked == "https://example.com/" && out.find("UNTRUSTED") == 0 && out.find("Hello from JS page") != std::string::npos &&
+              out.find("ABCDEFGHIJKLMNOP") == std::string::npos,
+          "browse_page returns labelled, redacted page text");
+    bp.args.set("url", "http://127.0.0.1:8080/");
+    CHECK(ai::run_tool(env, bp).rfind("error:", 0) == 0, "browse_page refuses private addresses");
+    env.tor = true;
+    bp.args.set("url", "https://example.com/");
+    CHECK(ai::run_tool(env, bp).rfind("error:", 0) == 0, "browse_page is off in Tor mode");
+    env.tor = false;
+    env.render = nullptr;
+    CHECK(ai::run_tool(env, bp).find("not available") != std::string::npos, "browse_page without a host window says so");
+    ai::ToolCall bn;
+    bn.name = "add_board_note";
+    bn.args.set("title", "T").set("text", "X").set("source_url", "https://example.com/");
+    out = ai::run_tool(env, bn);
+    CHECK(out.find("added") != std::string::npos && board_args == "T|X|https://example.com/", "add_board_note calls the board");
+    // see_page: picture + OCR
+    {
+        std::string shot_seen;
+        env.render = [&](const std::string&, const std::string& shot, std::string& t, std::string&) {
+            shot_seen = shot;
+            if (!shot.empty()) { std::ofstream o(shot, std::ios::binary); o << "PNG"; }
+            t = "";
+            return true;
+        };
+        ai::ToolCall sp;
+        sp.name = "see_page";
+        sp.args.set("url", "https://example.com/drawn");
+        env.tesseract = "";
+        const std::string no_ocr = ai::run_tool(env, sp);
+        CHECK(!shot_seen.empty() && shot_seen.find("research") != std::string::npos && fs::exists(shot_seen) && no_ocr.find("Picture saved: research/shots/") != std::string::npos,
+              "see_page saves the picture in the sandbox");
+        CHECK(no_ocr.rfind("error:", 0) != 0 && no_ocr.find("UNTRUSTED") != std::string::npos, "see_page works without OCR and says so");
+        sp.args.set("url", "http://localhost/");
+        CHECK(ai::run_tool(env, sp).rfind("error:", 0) == 0, "see_page refuses private addresses");
+#if !defined(_WIN32)
+        const fs::path fake = base / "tesseract";
+        { std::ofstream o(fake); o << "#!/bin/sh\necho \"Words read from picture sk-ant-" "api03-OCRSECRETOCRSECRET\"\n"; }
+        fs::permissions(fake, fs::perms::owner_all, ec);
+        env.tesseract = fake.string();
+        sp.args.set("url", "https://example.com/drawn");
+        const std::string with_ocr = ai::run_tool(env, sp);
+        CHECK(with_ocr.find("Words read from picture") != std::string::npos && with_ocr.find("OCRSECRET") == std::string::npos,
+              "see_page returns the OCR text with secrets removed");
+#endif
+        env.tesseract = "";
+    }
+    bool has_tool = false, has_board = false;
+    for (const auto& d : ai::tool_defs(false)) { if (d.name == "browse_page") has_tool = true; if (d.name == "add_board_note") has_board = true; }
+    bool has_see = false;
+    for (const auto& d : ai::tool_defs(false)) if (d.name == "see_page") has_see = true;
+    CHECK(has_tool && has_board && has_see, "the browse, picture and board tools are offered to the model");
+    fs::remove_all(base, ec);
+    return 0;
+}
+
+// Free local AI: hardware tiers and the one-press setup (start Ollama, download the fitting model).
+// These need the OpenSSL crypto backend (Linux); macOS and Windows have their own secret stores.
+#if defined(__linux__)
+static int run_ai_local_setup_tests() {
+    namespace ai = horeyeus::ai;
+    namespace pk = horeyeus::passkeys;
+    {
+        ai::Hardware hw;
+        hw.ram_free_mb = 8000; hw.disk_free_mb = 50000;
+        CHECK(ai::pick_tier(hw).ok && ai::pick_tier(hw).tier.name == "light", "8 GB free picks the 3B tier");
+        hw.ram_free_mb = 8000; hw.disk_free_mb = 1200;
+        CHECK(!ai::pick_tier(hw).ok, "not enough disk for any model disables the option");
+        hw.ram_free_mb = 12000; hw.disk_free_mb = 3000;
+        CHECK(ai::pick_tier(hw).ok && ai::pick_tier(hw).tier.name == "light", "the model must also fit the disk");
+        const ai::Hardware real = ai::scan_hardware(horeyeus::platform::temp_root_dir().string());
+        CHECK(real.ram_total_mb > 256 && real.ram_free_mb > 0 && real.ram_free_mb <= real.ram_total_mb && real.cores >= 1 && real.disk_free_mb > 0,
+              "the hardware scan reports this computer");
+    }
+    CHECK(ai::find_ollama_binary().empty() || std::filesystem::exists(ai::find_ollama_binary()), "an Ollama path found is a real file");
+    std::string e;
+    CHECK(!ai::start_ollama_server("", e) && e.find("not installed") != std::string::npos, "starting without a binary explains how to install");
+
+    const fs::path base = horeyeus::platform::temp_root_dir() / ("horeyeus-ai-local-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
+    std::error_code ec;
+    pk::OpenSslCryptoBackend crypto;
+    ai::SecretStore secrets(crypto, nullptr, base / "sec");
+    std::atomic<bool> up{false};
+    std::atomic<int> pulls{0}, starts{0};
+    std::mutex mm;
+    std::string pulled_model;
+    ai::HttpFn http = [&](const ai::HttpRequest& r) {
+        ai::HttpResult x;
+        if (r.url.find("/api/tags") != std::string::npos) {
+            if (!up) { x.error = "connection refused"; return x; }
+            x.status = 200; x.body = R"({"models":[]})"; return x;
+        }
+        if (r.url.find("/api/pull") != std::string::npos) {
+            ++pulls;
+            pk::Json b;
+            pk::json_parse(r.body, b);
+            { std::lock_guard<std::mutex> g(mm); pulled_model = b.get_string("model"); }
+            const std::string chunk = "{\"status\":\"pulling\",\"total\":100,\"completed\":50}\n{\"status\":\"success\"}\n";
+            if (r.on_data) r.on_data(chunk.data(), chunk.size());
+            x.status = 200; return x;
+        }
+        x.status = 404; return x;
+    };
+    auto wait_idle = [&](ai::AiService& svc) {
+        for (int i = 0; i < 100; ++i) {
+            if (svc.status_json(horeyeus::UserConfig{}, false).find("\"active\":true") == std::string::npos) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    };
+    {   // installed but not running: setup starts it, then downloads
+        ai::AiService svc(secrets, base, http);
+        svc.set_ollama_starter([&](std::string&) { ++starts; up = true; return true; });
+        ai::AiSettings s;
+        s.mode = "local";
+        svc.apply_settings(s);
+        if (svc.local_choice(s).ok) {
+            svc.download_model();
+            wait_idle(svc);
+            CHECK(starts == 1 && pulls == 1 && !pulled_model.empty(), "setup starts Ollama and downloads the model");
+        }
+    }
+    {   // not installed: a clear error, nothing downloaded
+        up = false; pulls = 0;
+        ai::AiService svc(secrets, base, http);
+        svc.set_ollama_starter([&](std::string& err) { err = "Ollama is not installed. Install it from ollama.com, then press Set up again."; return false; });
+        ai::AiSettings s;
+        s.mode = "local";
+        svc.apply_settings(s);
+        if (svc.local_choice(s).ok) {
+            svc.download_model();
+            wait_idle(svc);
+            CHECK(pulls == 0 && svc.status_json(horeyeus::UserConfig{}, false).find("not installed") != std::string::npos, "a missing Ollama is reported, no download");
+        }
+    }
+    fs::remove_all(base, ec);
+    return 0;
+}
+#else
+static int run_ai_local_setup_tests() { return 0; }
+#endif

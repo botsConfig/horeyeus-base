@@ -1,4 +1,5 @@
 #pragma once
+// Installs, stores and applies user extensions (.pext) and builds the page scripts that run them.
 
 #include "navigation.hpp"
 #include "platform.hpp"
@@ -16,6 +17,7 @@
 
 namespace horeyeus {
 
+// ==================== EXTENSION RECORD ====================
 struct HoreyeusExtension {
     std::string id;
     std::string name;
@@ -34,8 +36,10 @@ struct HoreyeusExtension {
     std::vector<std::pair<std::string, std::string>> dock_actions;  // id -> label, max 4
 };
 
+// ==================== EXTENSIONS MANAGER ====================
 class ExtensionsManager {
 public:
+    // ==================== LIFECYCLE AND LOOKUP ====================
     void init(const std::string& dir) {
         dir_ = dir;
         extensions_.clear();
@@ -138,6 +142,7 @@ public:
         return true;
     }
 
+    // ==================== ID AND URL MATCHING ====================
     static std::string sanitize_id(const std::string& raw) {
         std::string out;
         out.reserve(raw.size());
@@ -198,6 +203,7 @@ public:
         return false;
     }
 
+    // ==================== SCRIPT GENERATION ====================
     static std::string js_string_literal(const std::string& s) {
         std::string out;
         out.reserve(s.size() + 16);
@@ -328,6 +334,7 @@ public:
         return out.str();
     }
 
+    // ==================== EXPORT AND PAYLOAD PARSING ====================
     std::string export_all_json() const {
         std::ostringstream out;
         out << "[";
@@ -381,7 +388,7 @@ public:
         return ext;
     }
 
-    // --- dock metadata helpers (validated; safe to render) ---
+    // ==================== DOCK METADATA ====================
     static std::string clean_dock_icon(const std::string& v) {
         static const char* kIcons[] = {"eye", "lock", "book", "palette", "shield", "star", "bolt", "grid"};
         for (const char* i : kIcons) if (v == i) return v;
@@ -439,6 +446,7 @@ public:
     }
 
 private:
+    // ==================== PERSISTENCE (.PEXT FILES) ====================
     static std::string current_timestamp() {
         std::time_t now = std::time(nullptr);
         char buf[32] = {};
@@ -548,6 +556,7 @@ private:
         return !ext.id.empty();
     }
 
+    // ==================== JSON SCAN HELPERS ====================
     static size_t find_json_key(const std::string& json, const std::string& key) {
         std::string needle = "\"" + key + "\"";
         size_t pos = 0;

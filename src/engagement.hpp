@@ -14,6 +14,7 @@
 
 namespace horeyeus {
 
+// ==================== STATS AND DAY COUNTING ====================
 struct EngagementStats {
     int last_day = 0;         // YYYYMMDD of the last day Prowseir was used (local time)
     int current_streak = 0;
@@ -99,6 +100,7 @@ inline int engagement_next_milestone(int streak) {
     return 365;
 }
 
+// ==================== LOAD AND SAVE ====================
 namespace engagement_detail {
 
 inline long long parse_count(const std::string& text) {
@@ -172,6 +174,7 @@ inline void save_engagement(const EngagementStats& s, const std::string& path) {
     out << "\n";
 }
 
+// ==================== BADGES ====================
 struct EngagementBadge {
     const char* id;
     const char* title;
@@ -216,6 +219,7 @@ inline bool engagement_badge_new(const std::string& id, const EngagementStats& s
     return false;
 }
 
+// ==================== PAGE AND HOME HOOKS FOR THE PORTS ====================
 // Port hooks: page count after a committed/finished top-level load, day mark on home render. Local file only.
 inline bool engagement_counts_url(const std::string& u) {
     return u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0;

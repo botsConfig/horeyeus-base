@@ -1,11 +1,12 @@
 #pragma once
+// Hand-written extern "C" ABI of GLib, GTK3 and WebKit2GTK used by the Linux port (no dev headers needed).
 
 #include <cstddef>
 #include <cstdint>
 
 extern "C" {
 
-// ==================== GLib / GObject / GIO ====================
+// ==================== GLIB / GOBJECT / GIO ====================
 typedef int gboolean;
 typedef char gchar;
 typedef unsigned int guint;
@@ -100,7 +101,7 @@ inline gulong horeyeus_signal_connect(gpointer instance, const gchar* sig, GCall
     return g_signal_connect_data(instance, sig, cb, data, nullptr, 0);
 }
 
-// ==================== GDK 3 & GdkPixbuf ====================
+// ==================== GDK 3 AND GDKPIXBUF ====================
 struct GdkScreen;
 struct GdkEvent;
 struct GdkEventKey;
@@ -426,7 +427,7 @@ void gtk_widget_set_margin_bottom(GtkWidget* widget, gint margin);
 GtkClipboard* gtk_clipboard_get(GdkAtom selection);
 void gtk_clipboard_set_text(GtkClipboard* clipboard, const gchar* text, gint len);
 
-// ==================== Soup 3 ====================
+// ==================== SOUP 3 ====================
 struct SoupCookie;
 const char* soup_cookie_get_name(SoupCookie* cookie);
 const char* soup_cookie_get_value(SoupCookie* cookie);
@@ -436,7 +437,7 @@ gboolean soup_cookie_get_secure(SoupCookie* cookie);
 gboolean soup_cookie_get_http_only(SoupCookie* cookie);
 void soup_cookie_free(SoupCookie* cookie);
 
-// ==================== JavaScriptCore ====================
+// ==================== JAVASCRIPTCORE ====================
 struct JSCValue;
 struct JSCContext;
 gboolean jsc_value_is_string(JSCValue* value);
@@ -444,7 +445,7 @@ gchar* jsc_value_to_string(JSCValue* value);
 JSCContext* jsc_value_get_context(JSCValue* value);
 JSCValue* jsc_value_new_string(JSCContext* context, const char* string);
 
-// ==================== WebKit2GTK 4.1 ====================
+// ==================== WEBKIT2GTK 4.1 ====================
 struct WebKitWebsiteDataManager;
 struct WebKitWebsiteData;
 struct WebKitWebContext;
@@ -745,7 +746,8 @@ guint64 webkit_download_get_received_data_length(WebKitDownload* download);
 void webkit_download_cancel(WebKitDownload* download);
 WebKitDownload* webkit_web_context_download_uri(WebKitWebContext* context, const gchar* uri);
 
-// ==================== Site-mode bar, shortcuts, tab menu, tab switcher (by roman a. s. arco) ====================
+// ==================== SITE-MODE BAR, SHORTCUTS, TAB MENU, TAB SWITCHER ====================
+// by roman a. s. arco
 struct GtkToggleButton;
 struct GtkMenu;
 struct GtkMenuShell;
@@ -782,11 +784,14 @@ GdkPixbuf* gdk_pixbuf_get_from_surface(cairo_surface_t* surface, gint src_x, gin
 GdkPixbuf* gdk_pixbuf_scale_simple(const GdkPixbuf* src, gint dest_width, gint dest_height, gint interp_type);
 gint gdk_pixbuf_get_width(const GdkPixbuf* pixbuf);
 gint gdk_pixbuf_get_height(const GdkPixbuf* pixbuf);
+int cairo_surface_write_to_png(cairo_surface_t* surface, const char* filename);
+GtkWidget* gtk_offscreen_window_new(void);
 gint cairo_image_surface_get_width(cairo_surface_t* surface);
 gint cairo_image_surface_get_height(cairo_surface_t* surface);
 void cairo_surface_destroy(cairo_surface_t* surface);
 constexpr gint GDK_INTERP_BILINEAR = 2;
 constexpr gint WEBKIT_SNAPSHOT_REGION_VISIBLE = 0;
+constexpr gint WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT = 1;
 constexpr gint WEBKIT_SNAPSHOT_OPTIONS_NONE = 0;
 constexpr gint GDK_WINDOW_TYPE_HINT_DIALOG = 1;
 constexpr guint GDK_KEY_Shift_R = 0xffe2;
@@ -794,7 +799,8 @@ constexpr guint GDK_KEY_Up = 0xff52;
 constexpr guint GDK_KEY_Down = 0xff54;
 constexpr guint GDK_KEY_KP_Enter = 0xff8d;
 
-// ==================== Redesign: cairo-drawn icons, switch, settings, scrolled menu (by roman a. s. arco) ====================
+// ==================== REDESIGN: CAIRO-DRAWN ICONS, SWITCH, SETTINGS, SCROLLED MENU ====================
+// by roman a. s. arco
 struct cairo_t;
 struct GtkSettings;
 struct GtkSwitch;
@@ -857,7 +863,7 @@ GType gtk_menu_shell_get_type(void);
 gboolean g_type_check_instance_is_a(gpointer instance, GType iface_type);
 void gtk_widget_set_no_show_all(GtkWidget* widget, gboolean no_show_all);
 
-// ==================== Tab drag (reorder / pull out into a new window) ====================
+// ==================== TAB DRAG (REORDER / PULL OUT INTO A NEW WINDOW) ====================
 constexpr gint GDK_BUTTON1_MOTION_MASK = 1 << 5;
 constexpr guint GDK_BUTTON1_MASK = 1u << 8;
 gboolean gdk_event_get_coords(const GdkEvent* event, double* x_win, double* y_win);
@@ -872,7 +878,7 @@ GtkOrientation gtk_orientable_get_orientation(GtkOrientable* orientable);
 void gtk_window_move(GtkWindow* window, gint x, gint y);
 const gchar* gtk_label_get_text(GtkLabel* label);
 
-// ==================== Tab drag between windows (GTK drag-and-drop, same or another process) ====================
+// ==================== TAB DRAG BETWEEN WINDOWS (GTK DRAG-AND-DROP) ====================
 struct GdkDragContext;
 struct GtkSelectionData;
 struct GtkTargetList;

@@ -17,6 +17,7 @@
 
 namespace horeyeus::gtk_icons {
 
+// ==================== ICON DATA ====================
 struct IconDef {
     const char* name;
     const char* d;  // SVG path data; subpaths separated by normal M commands
@@ -54,6 +55,7 @@ inline const IconDef kIcons[] = {
     {"terminal", "M4 17l6-6-6-6 M12 19h8"},
     {"puzzle", "M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"},
     {"key", "M7.5 11a4.5 4.5 0 1 0 0 9a4.5 4.5 0 1 0 0-9 M10.7 12.3L21 2 M18 5l3 3 M15 8l2 2"},
+    {"sparkles", "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"},
 };
 
 inline const IconDef* find(const char* name) {
@@ -63,6 +65,7 @@ inline const IconDef* find(const char* name) {
     return nullptr;
 }
 
+// ==================== SVG PATH PARSER ====================
 // Parses `d` and feeds the sink: move_to(x,y), line_to(x,y), curve_to(x1,y1,x2,y2,x3,y3), close(). Arcs become
 // cubic beziers. Returns false on a command outside the supported set or malformed numbers.
 template <class Sink>
@@ -195,6 +198,7 @@ bool parse_path(const char* d, Sink& sink) {
 }
 
 #if !defined(_WIN32) && !defined(__APPLE__)
+// ==================== CAIRO DRAWING ====================
 struct CairoSink {
     cairo_t* cr;
     void move_to(double x, double y) { cairo_move_to(cr, x, y); }

@@ -16,6 +16,7 @@
 
 namespace horeyeus {
 
+// ==================== HELPER LINE FILTER ====================
 inline bool is_base64(const std::string& s) {
     for (unsigned char c : s)
         if (!std::isalnum(c) && c != '+' && c != '/' && c != '=') return false;
@@ -53,6 +54,7 @@ inline std::optional<GoUdpLine> go_udp_filter_line(const std::string& line) {
     return std::nullopt;
 }
 
+// ==================== HELPER COMMAND AND LOCATION ====================
 // A page message ("ready", "send <b64>", "save <b64>", "dgram <b64>": call media) -> the helper stdin line,
 // "" to drop it.
 // "ready" maps to "READY" and never reaches the helper: the caller starts the helper instead.
@@ -98,6 +100,7 @@ inline std::string go_udp_js_escape(const std::string& value) {
     return text;
 }
 
+// ==================== LOCAL CHAT SERVER ====================
 // "Run a server on this PC": a bundled chatd that registers with the Prowseir relay (reachable from
 // anywhere, no port forwarding; the LAN address while no relay is published) and stops when its
 // stdin closes, so it never outlives the browser.
