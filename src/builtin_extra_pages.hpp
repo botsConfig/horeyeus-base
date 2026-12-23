@@ -1,4 +1,6 @@
 #pragma once
+// Extra built-in pages: downloads, history, account, passkeys and passwords, plus the saved-sites settings
+// section and the Prowseir eye logo SVG. Same HTML on all ports.
 
 #include "config.hpp"
 #include "horeyeus_logo_data.hpp"
@@ -19,6 +21,7 @@
 
 namespace horeyeus {
 
+// ==================== SHARED HELPERS AND LOGO ====================
 inline std::string extra_html_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 16);
@@ -62,6 +65,22 @@ inline std::string build_extra_page_css(const ThemePalette& pal) {
     return page_base_css(pal);
 }
 
+// ==================== NOT YET ON THIS SYSTEM ====================
+// Page for a feature this platform does not have yet (password manager, passkeys), instead of a silent start page.
+inline std::string build_unavailable_page_html(const UserConfig& cfg, const std::string& feature, const std::string& why) {
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>" << extra_html_escape(feature) << " // Prowseir</title><style>" << build_extra_page_css(cfg.palette()) << "</style></head><body>"
+        << "<main class=\"page\"><header class=\"page-head\"><div><h1>" << extra_html_escape(feature) << "</h1>"
+        << "<p>Not available on this system yet.</p></div></header>"
+        << "<div class=\"card\"><p>" << extra_html_escape(why) << "</p>"
+        << "<div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"horeyeus://home/\">Start page</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a></div></div></main></body></html>";
+    return out.str();
+}
+
+// ==================== DOWNLOADS, HISTORY AND ACCOUNT PAGES ====================
 inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>& downloads,
                                               const UserConfig& cfg) {
     const auto pal = cfg.palette();
@@ -80,7 +99,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
         << "<div class=\"muted\">Saved locally inside your Downloads directory &middot; auto-refresh or inspect paths below</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/\">&#9881; Settings</a>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_downloads')\">Clear finished</button></div></header>"
+        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('dl_clear_done:')\">Clear finished</button></div></header>"
         << "<section class=\"card\"><h2>Session downloads (" << downloads.size() << ")</h2>";
 
     if (downloads.empty()) {
@@ -103,7 +122,7 @@ inline std::string build_downloads_page_html(const std::vector<DownloadItemInfo>
                 << "<div class=\"pbar\"><div class=\"pfill\" style=\"width:" << pct << "%\"></div></div>"
                 << "</div><div class=\"actions\">";
             if (d.status == "downloading") {
-                out << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('cancel_download:" << d.id << "')\">Cancel</button>";
+                out << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('dl_cancel:" << d.id << "')\">Cancel</button>";
             }
             if (!d.dest_path.empty()) {
                 out << "<button type=\"button\" class=\"btn\" data-path=\"" << extra_html_escape(d.dest_path)
@@ -136,7 +155,7 @@ inline std::string build_history_page_html(const std::vector<std::string>& histo
         << "<div class=\"muted\">Isolated &amp; Tor tabs are never recorded &middot; the cache is always deleted on close</div></div></div>"
         << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a>"
         << "<a class=\"btn\" href=\"horeyeus://settings/?tab=privacy\">Saved sites</a>"
-        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_history')\">Clear history</button></div></header>"
+        << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('history_clear:')\">Clear history</button></div></header>"
         << "<section class=\"card\"><div style=\"display:flex;gap:8px;align-items:center;margin-bottom:12px;\">"
         << "<input id=\"hist-q\" type=\"search\" placeholder=\"Filter session history URLs...\" oninput=\"filterHist()\">"
         << "<span class=\"badge\" id=\"hist-cnt\">" << history_urls.size() << " entries</span></div>";
@@ -185,7 +204,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
         << "setStatus('Connecting to Prowseir server...',true);"
         << "try{const res=await fetch(AUTH_API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,username:u,password:p})});"
         << "const data=await res.json();if(!res.ok||!data.token){setStatus((data&&data.error)||'Authentication failed.',false);return;}"
-        << "post('account_save:'+JSON.stringify({username:data.user.username,token:data.token,karma:Number(data.user.karma||0),api_origin:" << ExtensionsManager::js_string_literal(origin) << "}));"
+        << "post('account_sync:'+JSON.stringify({username:data.user.username,token:data.token,karma:Number(data.user.karma||0),api_origin:" << ExtensionsManager::js_string_literal(origin) << "}));"
         << "setStatus('Signed in across browser, Extensions Store & Forum!',true);"
         << "setTimeout(()=>location.reload(),260);}catch(err){setStatus('Network error: '+(err&&err.message?err.message:err),false);}}"
         << "function signOutAccount(){post('account_signout:');setStatus('Signed out across browser.',true);setTimeout(()=>location.reload(),200);}"
@@ -228,6 +247,7 @@ inline std::string build_account_page_html(const AccountSession& acc,
     return out.str();
 }
 
+// ==================== SAVED SITES SETTINGS SECTION ====================
 inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) {
     std::ostringstream out;
     out << "<div class=\"card\"><h2>Cookies and saved data</h2>"
@@ -247,19 +267,20 @@ inline std::string build_saved_sites_settings_section(const PrivacyManager* pm) 
         for (const auto& site : pm->saved_sites()) {
             out << "<div class=\"row\" data-keywords=\"saved sites logins\"><div><span class=\"row-title\">" << extra_html_escape(site) << "</span>"
                 << "<span class=\"row-desc\">Cookies and local storage are kept across restarts</span></div>"
-                << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('forget_site:" << extra_html_escape(site)
+                << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('site_remove:" << extra_html_escape(site)
                 << "')\">Forget site</button></div>";
         }
-        out << "<div class=\"row\"><div></div><button type=\"button\" class=\"btn btn-del\" onclick=\"post('clear_saved_sites')\">Clear all saved sites</button></div>";
+        out << "<div class=\"row\"><div></div><button type=\"button\" class=\"btn btn-del\" onclick=\"post('site_clear_all:')\">Clear all saved sites</button></div>";
     }
     out << "<div class=\"row\" data-keywords=\"saved sites add host\"><div><span class=\"row-title\">Keep data for a site</span>"
         << "<span class=\"row-desc\">Type a host such as example.com</span></div><div class=\"row-ctl\">"
         << "<input id=\"save-host-in\" type=\"text\" placeholder=\"example.com\" style=\"width:220px\">"
-        << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"const v=document.getElementById('save-host-in').value.trim();if(v)post('save_site:'+v);\">Save site</button></div></div>"
+        << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"const v=document.getElementById('save-host-in').value.trim();if(v)post('site_save:'+v);\">Save site</button></div></div>"
         << "</div>";
     return out.str();
 }
 
+// ==================== PASSKEYS PAGE ====================
 // horeyeus://passkeys — list / delete Prowseir Passkeys (deletes go through the privileged bridge).
 inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyEntry>& entries,
                                             const UserConfig& cfg,
@@ -332,6 +353,7 @@ inline std::string build_passkeys_page_html(const std::vector<passkeys::PasskeyE
     return out.str();
 }
 
+// ==================== PASSWORDS PAGE ====================
 // horeyeus://passwords — password vault (all actions go through the privileged bridge). Stored
 // passwords are never written into the page; they only leave the vault through "Fill password".
 inline std::string build_passwords_page_html(bool exists, bool unlocked, const std::vector<VaultEntry>& entries,
@@ -409,6 +431,133 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "Nothing is filled or saved automatically. On an https page use the menu: Page &rarr; Fill password on this page "
         << "(exact site name only). The vault stays unlocked until you press Lock or close the browser.</p></section>"
         << "<footer><span>Prowseir &middot; Passwords</span><span>by roman a. s. arco</span></footer>"
+        << "</main></body></html>";
+    return out.str();
+}
+
+
+// horeyeus://ai/ : the AI companion (chat, onboarding, settings). All state arrives from native code through
+// window.__aiUpdate(status); every model or web string is shown with textContent, never as HTML. Secrets are typed
+// into one password field, posted once to native code and never come back.
+inline std::string build_ai_page_html(const UserConfig& cfg) {
+    const auto pal = cfg.palette();
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>AI // Prowseir</title><style>"
+        << build_extra_page_css(pal)
+        << "#chat{display:flex;flex-direction:column;gap:8px;max-height:46vh;overflow:auto;padding:4px 2px;}"
+        << ".m{padding:8px 12px;border-radius:10px;white-space:pre-wrap;word-break:break-word;max-width:92%;}"
+        << ".m.user{align-self:flex-end;background:rgba(127,127,127,.18);}.m.ai{align-self:flex-start;background:rgba(127,127,127,.08);}"
+        << ".m.file,.m.info{align-self:flex-start;font-size:.9em;opacity:.85;}.m.error{align-self:flex-start;color:#ff6b6b;}"
+        << ".row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;}"
+        << "#msg{flex:1;min-width:200px;}.bar{height:8px;border-radius:4px;background:rgba(127,127,127,.25);overflow:hidden;min-width:140px;flex:1;}"
+        << ".bar i{display:block;height:100%;background:currentColor;opacity:.6;}[hidden]{display:none!important;}"
+        << "</style><script>"
+        << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
+        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        << "const E=encodeURIComponent,$=id=>document.getElementById(id);let S=null,detailed=false;"
+        << "function usd(m){return '$'+(m/1e6).toFixed(2);}"
+        << "function when(t){return t?new Date(t*1000).toLocaleString():'';}"
+        << "function el(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;}"
+        << "window.__aiUpdate=function(s){S=s;render();};"
+        << "function render(){if(!S)return;"
+        << "$('state').textContent=({off:'Off',loading:'Downloading',ready:'Ready',working:'Working...',error:'Error'})[S.state]||S.state;"
+        << "$('mode').textContent=({off:'No mode chosen',local:'Free: local AI',sub:'Subscription: Claude Sonnet',byok:'Your Anthropic key'})[S.mode];"
+        << "$('onboard').hidden=!S.onboard;"
+        << "const hw=S.hw;const localOk=!hw||hw.ok;"
+        << "$('opt-local').disabled=!localOk;$('local-why').textContent=hw&&!hw.ok?('Free option unavailable: '+hw.reason):(hw?('Free: '+hw.model+' (about '+Math.round(hw.size_mb/100)/10+' GB download)'):'');"
+        << "document.querySelectorAll('input[name=mode]').forEach(r=>{r.checked=r.value===S.mode;});"
+        << "$('keystate').textContent=S.has_key?'A key is saved (not shown).':'No key saved.';"
+        << "$('storage').textContent=S.keyring?'Secrets are kept in the system keyring.':'Secrets are kept in an encrypted file in your Prowseir data folder.';"
+        << "$('sandbox').textContent=S.sandbox;$('idle').value=S.idle_min;$('dbg').checked=!!S.debug;"
+        << "if(S.local_model!==undefined)$('lmodel').value=S.local_model;"
+        << "if(hw){$('hwinfo').textContent='RAM free '+Math.round(hw.ram_free_mb/102.4)/10+' GB of '+Math.round(hw.ram_total_mb/102.4)/10+' GB, '+hw.cores+' cores. Ollama '+(hw.ollama?'is running':(hw.ollama_installed?'is installed but not running (Set up starts it)':'is not installed'))+(hw.ollama&&hw.ok?(hw.downloaded?'; model downloaded.':'; model not downloaded yet.'):'.');}"
+        << "if(hw)$('get-ollama').hidden=!!hw.ollama_installed;"
+        << "const p=S.pull;$('pull').hidden=!p.active;$('pullbar').style.width=Math.max(0,p.pct)+'%';$('pulltxt').textContent=p.text;"
+        << "const q=S.quota;$('quota').hidden=!(S.mode==='sub'&&q.known);"
+        << "if(q.known){$('q5').textContent='5-hour: '+usd(q.used_5h)+' of '+usd(q.cap_5h)+' (resets '+when(q.reset_5h)+')';"
+        << "$('qw').textContent='This week: '+usd(q.used_week)+' of '+usd(q.cap_week)+' (resets '+when(q.reset_week)+')';"
+        << "$('qm').textContent='This month: '+usd(q.used_month)+' of '+usd(q.cap_month);}"
+        << "const chat=$('chat');const stick=chat.scrollTop+chat.clientHeight>=chat.scrollHeight-30;chat.textContent='';"
+        << "S.chat.forEach(m=>chat.appendChild(el('div','m '+m.r,m.r==='file'?('Wrote '+m.t):m.t)));"
+        << "if(stick)chat.scrollTop=chat.scrollHeight;"
+        << "$('send').hidden=S.busy;$('stop').hidden=!S.busy;"
+        << "$('switchlocal').hidden=!(S.error&&S.error.indexOf('Usage limit')===0&&hw&&hw.ok);}"
+        << "function poll(){if(document.hidden)return;post(detailed||(S&&S.onboard)?'ai_status:d':'ai_status');}"
+        << "function sendMsg(){const t=$('msg').value.trim();if(!t)return;$('msg').value='';post('ai_send:'+E(t));}"
+        << "function quick(kind){"
+        << "if(kind==='page'){post('ai_send_page:'+E('Research this page: summarise it, list its key claims with source links, and save the result as a Markdown file in research/.'));return;}"
+        << "const t={notes:'Save a note about: ',organise:'Look at my sandbox folders and propose how to organise them. List the moves first, do not move anything yet.',doc:'Write a new Markdown document in docs/ about: '}[kind];"
+        << "$('msg').value=t;$('msg').focus();if(kind==='organise')sendMsg();}"
+        << "function setMode(m){post('ai_set_mode:'+m);post('ai_onboard_done');}"
+        << "function saveKey(){const f=$('apikey');const v=f.value.trim();if(!v)return;post('ai_save_key:'+E(v));f.value='';}"
+        << "function clearSandbox(){if(confirm('Delete everything the AI saved (notes, research, documents)? This cannot be undone.'))post('ai_clear_sandbox');}"
+        << "window.addEventListener('DOMContentLoaded',()=>{$('msg').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg();}});"
+        << "$('settings').addEventListener('toggle',()=>{detailed=$('settings').open;poll();});post('ai_status:d');setInterval(poll,900);});"
+        << "</script></head><body><main class=\"wrap\">"
+        << "<header class=\"top\"><div class=\"brand\">" << build_horeyeus_mark_svg(56)
+        << "<div><span class=\"eyebrow\">Prowseir &middot; AI</span><h1>Prowseir AI</h1>"
+        << "<div class=\"muted\"><span id=\"mode\"></span> &middot; <span id=\"state\"></span></div></div></div>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">&larr; Home</a></div></header>"
+        // onboarding
+        << "<section class=\"card\" id=\"onboard\" hidden><h2>Choose how the AI runs</h2>"
+        << "<p class=\"muted\">It can research the web, save notes and write Markdown files, only inside its own sandbox folder. "
+        << "You can change this later in Settings below.</p><div class=\"row2\">"
+        << "<button class=\"btn btn-primary\" id=\"opt-local\" onclick=\"setMode('local')\">Free: AI on this computer</button>"
+        << "<button class=\"btn\" disabled title=\"Not available yet\">Subscription: Claude Sonnet (coming soon)</button>"
+        << "<button class=\"btn\" onclick=\"setMode('byok')\">Use my own Anthropic key</button>"
+        << "<button class=\"btn btn-ghost\" onclick=\"post('ai_onboard_done')\">Not now</button></div>"
+        << "<p class=\"muted\" id=\"local-why\"></p></section>"
+        // chat
+        << "<section class=\"card\"><div id=\"chat\"></div>"
+        << "<div class=\"row2\" id=\"quota\" hidden><span id=\"q5\"></span><span id=\"qw\"></span><span id=\"qm\"></span></div>"
+        << "<div class=\"row2\" id=\"pull\" hidden><div class=\"bar\"><i id=\"pullbar\"></i></div><span id=\"pulltxt\" class=\"muted\"></span>"
+        << "<button class=\"btn btn-sm\" onclick=\"post('ai_cancel_download')\">Cancel</button></div>"
+        << "<div class=\"row2\"><textarea class=\"input\" id=\"msg\" rows=\"2\" placeholder=\"Ask, research, or write...\" maxlength=\"4000\"></textarea>"
+        << "<button class=\"btn btn-primary\" id=\"send\" onclick=\"sendMsg()\">Send</button>"
+        << "<button class=\"btn btn-danger\" id=\"stop\" onclick=\"post('ai_cancel')\" hidden>Stop</button></div>"
+        << "<div class=\"row2\"><button class=\"btn btn-sm\" onclick=\"quick('page')\">Research this page</button>"
+        << "<button class=\"btn btn-sm\" onclick=\"quick('notes')\">Save to notes</button>"
+        << "<button class=\"btn btn-sm\" onclick=\"quick('organise')\">Organise sandbox folder</button>"
+        << "<button class=\"btn btn-sm\" onclick=\"quick('doc')\">New Markdown document</button>"
+        << "<button class=\"btn btn-sm btn-ghost\" onclick=\"post('ai_undo')\">Undo last file change</button>"
+        << "<button class=\"btn btn-sm btn-ghost\" onclick=\"post('ai_clear')\">Clear chat</button>"
+        << "<button class=\"btn btn-sm\" id=\"switchlocal\" onclick=\"setMode('local')\" hidden>Switch to free local AI</button></div></section>"
+        // settings
+        << "<details class=\"card\" id=\"settings\"><summary><strong>AI and debug settings</strong></summary>"
+        << "<h3>Mode</h3><div class=\"row2\">"
+        << "<label><input type=\"radio\" name=\"mode\" value=\"off\" onchange=\"post('ai_set_mode:off')\"> Off</label>"
+        << "<label><input type=\"radio\" name=\"mode\" value=\"local\" onchange=\"post('ai_set_mode:local')\"> Free: local AI</label>"
+        << "<label><input type=\"radio\" name=\"mode\" value=\"sub\" disabled> Subscription (coming soon)</label>"
+        << "<label><input type=\"radio\" name=\"mode\" value=\"byok\" onchange=\"post('ai_set_mode:byok')\"> My own key</label></div>"
+        << "<h3>Free local AI</h3><p class=\"muted\" id=\"hwinfo\"></p><div class=\"row2\">"
+        << "<label>Model <select class=\"input\" id=\"lmodel\" onchange=\"post('ai_set_local_model:'+E(this.value))\">"
+        << "<option value=\"\">Automatic (best for this computer)</option><option value=\"qwen2.5:1.5b\">Tiny: qwen2.5 1.5B</option><option value=\"qwen2.5:3b\">Light: qwen2.5 3B</option>"
+        << "<option value=\"qwen2.5:7b\">Small: qwen2.5 7B</option><option value=\"qwen2.5:14b\">Medium: qwen2.5 14B</option></select></label>"
+        << "<button class=\"btn btn-sm\" onclick=\"post('ai_download_model')\">Set up (start Ollama, get the model)</button>"
+        << "<button class=\"btn btn-sm\" id=\"get-ollama\" hidden onclick=\"post('ai_open_ollama')\">Install Ollama</button>"
+        << "<button class=\"btn btn-sm\" onclick=\"post('ai_unload')\">Unload from memory</button>"
+        << "<label>Unload after <input class=\"input\" id=\"idle\" type=\"number\" min=\"1\" max=\"240\" style=\"width:70px\" "
+        << "onchange=\"post('ai_idle:'+this.value)\"> minutes idle</label></div>"
+        << "<p class=\"muted\">Needs <a href=\"https://ollama.com\">Ollama</a> installed on this computer. Set up starts it if needed and downloads the model that fits your free memory.</p>"
+        << "<h3>Subscription</h3><p class=\"muted\" id=\"tokstate\">Coming soon: Claude Sonnet with a monthly plan. Until then use the free local AI or your own key.</p>"
+        << "<h3>Your own Anthropic key</h3><p class=\"muted\" id=\"keystate\"></p><div class=\"row2\">"
+        << "<input class=\"input\" id=\"apikey\" type=\"password\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" "
+        << "placeholder=\"sk-ant-...\" style=\"flex:1;min-width:220px\" data-form-type=\"other\">"
+        << "<button class=\"btn btn-sm\" onclick=\"saveKey()\">Save key</button>"
+        << "<button class=\"btn btn-sm btn-ghost\" onclick=\"post('ai_remove_key')\">Remove key</button></div>"
+        << "<p class=\"muted\" id=\"storage\"></p>"
+        << "<h3>Sandbox folder</h3><p class=\"muted\">The AI can only read and write here: <code id=\"sandbox\"></code></p><div class=\"row2\">"
+        << "<button class=\"btn btn-sm\" onclick=\"post('ai_open_folder')\">Open folder</button>"
+        << "<button class=\"btn btn-sm\" onclick=\"post('ai_export')\">Export copy</button>"
+        << "<button class=\"btn btn-sm btn-danger\" onclick=\"clearSandbox()\">Clear sandbox</button></div>"
+        << "<h3>Debug</h3><label class=\"row2\"><input type=\"checkbox\" id=\"dbg\" onchange=\"post('ai_debug:'+(this.checked?1:0))\"> "
+        << "Send debug logs and install debug triggers</label>"
+        << "<p class=\"muted\">Off by default. When on, Prowseir keeps a short redacted log (error codes, app version, system, AI mode; never page "
+        << "addresses, page content, your chats, files or keys) and sends it to horeyeus.com after a crash or an AI error.</p>"
+        << "<div class=\"row2\"><button class=\"btn btn-sm\" onclick=\"post('ai_debug_send')\">Send debug log now</button></div>"
+        << "</details>"
         << "</main></body></html>";
     return out.str();
 }

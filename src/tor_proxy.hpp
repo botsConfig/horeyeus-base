@@ -1,4 +1,5 @@
 #pragma once
+// Finds or starts a local Tor SOCKS proxy for Tor tabs and whole-browser Tor mode.
 
 #include "platform.hpp"
 
@@ -22,6 +23,7 @@
 
 namespace horeyeus {
 
+// ==================== TOR STATUS ====================
 struct TorStatus {
     bool running = false;
     bool managed_by_horeyeus = false;
@@ -30,6 +32,7 @@ struct TorStatus {
     std::string message;
 };
 
+// ==================== TOR MANAGER ====================
 class TorManager {
 public:
     TorManager() = default;

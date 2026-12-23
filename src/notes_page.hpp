@@ -1,4 +1,5 @@
 #pragma once
+// Built-in Notes board page (horeyeus://notes/): on-disk store helpers and the HTML/JS page builder.
 
 #include "config.hpp"
 #include "page_style.hpp"
@@ -11,6 +12,7 @@
 
 namespace horeyeus {
 
+// ==================== NOTES STORE ON DISK ====================
 inline std::filesystem::path notes_store_file_path() {
     return std::filesystem::path(UserConfig::data_root_dir()) / "notes_boards.json";
 }
@@ -72,6 +74,7 @@ inline bool save_notes_store_json(const std::string& json_str, const std::filesy
     return true;
 }
 
+// ==================== SAVE FILE FROM THE PAGE ====================
 // Parses "utf8:<filename>\n<payload>" or "base64:<filename>\n<payload>" from JS bridge
 // and writes the file into Downloads (or override_dir for tests). Returns saved path or empty.
 inline std::string handle_notes_save_file_message(const std::string& body,
@@ -89,6 +92,7 @@ inline std::string handle_notes_save_file_message(const std::string& body,
     return platform::save_download_file(fname, data, is_b64, override_dir);
 }
 
+// ==================== NOTES PAGE HTML ====================
 // Built-in Infinite Detective Mindmap & Notes Board (horeyeus://notes/)
 // - Infinite canvas with sparse (x, y) distance-from-center storage (zero empty space saved)
 // - Default low-contrast, non-blinding grid + changeable backgrounds (Soft Grid, Dots, Warm Paper,
@@ -109,6 +113,7 @@ inline std::string build_notes_page_html(const UserConfig& cfg,
     const std::string saved_store = load_notes_store_json();
     std::ostringstream out;
 
+    // ==================== PAGE HEAD AND BASE CSS ====================
     out << R"N1(<!doctype html>
 <html lang="en">
 <head>
@@ -236,6 +241,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
 #nodes-layer { position: absolute; left: 0; top: 0; z-index: 10; }
 )N1";
 
+    // ==================== CANVAS CSS AND TOP BAR MARKUP ====================
     out << R"N2(
 /* ELEMENTS ON INFINITE CANVAS */
 .el-card {
@@ -445,6 +451,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
       </div>
 )N2";
 
+    // ==================== SIDEBAR MARKUP AND PAGE DATA ====================
     out << R"N3(
       <!-- CONTEXTUAL INSPECTOR (ELEMENT OR CONNECTION) -->
       <div class="sb-sec" id="inspector-sec">
@@ -663,6 +670,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   }
 )N3";
 
+    // ==================== SCRIPT: STATE AND CORE RENDERING ====================
     out << R"N4(
   let store = { activeBoardId: null, boards: [] };
   let cam = { x: 0, y: 0, zoom: 1 };
@@ -1046,6 +1054,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   }
 )N4";
 
+    // ==================== SCRIPT: MINIMAP AND EDITING ====================
     out << R"N5(
   function drawMinimap() {
     const wrap = document.getElementById('minimap-wrap');
@@ -1357,6 +1366,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   }
 )N5";
 
+    // ==================== SCRIPT: CONNECTIONS AND IMAGES ====================
     out << R"N6(
   function handlePinClick(elId) {
     if (!connectFromId) {
@@ -1618,6 +1628,7 @@ input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid v
   }
 )N6";
 
+    // ==================== SCRIPT: STAGE, MENU, EXPORT AND IMPORT ====================
     out << R"N7(
   function compressAndAddImage(file, dropWorldPos) {
     if (!file || !file.type.startsWith('image/')) return;

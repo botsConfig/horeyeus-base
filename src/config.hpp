@@ -1,4 +1,5 @@
 #pragma once
+// Settings model for the browser: UserConfig (config.ini, themes, share codes), account session and legacy data migration.
 
 #include "platform.hpp"
 #include "beta_layouts.hpp"
@@ -19,7 +20,7 @@
 
 namespace horeyeus {
 
-// ---- Legacy (pre-rename) compatibility ------------------------------------------------------
+// ==================== LEGACY COMPATIBILITY (PRE-RENAME) ====================
 // Builds released before the 2026-11 rename stored user data under "prowseir-base", used the
 // internal "prowseir://" scheme and pointed at the old Worker origin. Carry that state forward.
 inline constexpr const char* kDefaultOrigin = "https://horeyeus.com";
@@ -48,6 +49,7 @@ inline std::string migrate_legacy_url(std::string v) {
     return v;
 }
 
+// ==================== URL ENCODING ====================
 inline std::string url_encode(const std::string& raw) {
     std::string out;
     out.reserve(raw.size() * 2);
@@ -65,6 +67,7 @@ inline std::string url_encode(const std::string& raw) {
     return out;
 }
 
+// ==================== THEME PALETTE TYPES ====================
 enum class ThemeMode {
     DarkObsidian = 0,      // Balanced high-contrast obsidian (#090B10 + #FFFFFF + #FFD400)
     PureBlack = 1,         // Pure OLED black (#000000 + #FFFFFF + #FFD400)
@@ -132,6 +135,11 @@ inline ThemePalette with_derived_colors(ThemePalette p) {
     return p;
 }
 
+// The AI companion and the debug-log setting exist in all three UIs (browser_ui.cpp, browser_ui_macos.mm,
+// browser_ui_windows.cpp). A port that lacks them sets this to false to hide the Settings rows and the ai shortcut.
+inline constexpr bool kAiCompanionAvailable = true;
+
+// ==================== USER CONFIG ====================
 struct UserConfig {
     // Transient per-session capability token (never persisted to config.ini or exposed to external origins)
     std::string bridge_token = new_bridge_token();
@@ -165,10 +173,32 @@ struct UserConfig {
     bool auto_update_enabled = true;
     bool password_manager_enabled = true; // built-in "Password Manager" extension
     bool engagement_badges_enabled = true; // home page streak, rings, badges (local only)
+    // AI companion (see ai_core.hpp). Secrets are NOT kept here: they live in ai_secrets.hpp.
+    std::string ai_mode = "off";        // off | local | sub | byok
+    std::string ai_onboarded_version;   // AI options revision the user last answered (see ai_core.hpp)
+    std::string ai_local_model;         // "" = auto (largest tier that fits), else a tier model tag
+    int ai_idle_unload_min = 10;        // local model unload after N idle minutes (1..240)
+    bool debug_logs_enabled = false;    // opt-in: redacted debug log + upload triggers
     bool suggestion_animation_enabled = true; // suggestion lists fade in (off, or reduced motion: instant)
     bool web_suggestions_enabled = true;  // live suggestions from the search provider while typing (never in Tor mode)
     bool linux_window_buttons = true;      // Linux: macOS-style close/min/max buttons in the thin row above the tabs (on by default; off in Settings)
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
+    // Start page blocks (Settings -> Appearance -> Start page). Search always stays.
+    bool home_show_greeting = true;
+    bool home_show_sites = true;
+    bool home_show_tools = true;
+    bool home_show_driftline = true;
+    std::string home_background;        // "" = theme colour, or #RRGGBB (an image is a file, see home_background_path)
+    bool home_background_image = false; // use the picture saved with Settings -> Start page
+    // Text and motion of the built-in pages
+    std::string page_font = "default";  // default | system | serif | mono | rounded
+    int page_text_size = 100;           // percent, 80 to 150
+    bool page_animations = true;
+    // Startup and tabs
+    bool restore_tabs = false;          // reopen last session's tabs (never Tor or isolated tabs)
+    std::string new_tab_page = "home";  // home | blank | homepage
+    std::string custom_search_url;      // https://...%s... used when search_engine is "custom"
+    std::string download_dir;           // "" = the system Downloads folder
     std::string corner_style = "round"; // square | round | angle-s | angle-l (Appearance -> Corners)
     std::string ui_language = "en"; // en | fr | de | ru | es | zh (built-in pages only)
     std::string homepage = "horeyeus://home/";
@@ -186,6 +216,7 @@ struct UserConfig {
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
 
+    // ==================== SESSION, PATHS AND SCALE ====================
     void reset_session_privacy_controls() {
         isolate_tabs = false;
         tor_whole_browser = false;
@@ -209,6 +240,7 @@ struct UserConfig {
         return platform::user_data_dir("horeyeus-base");
     }
 
+    // ==================== THEME LIST AND SANITIZERS ====================
     static const std::vector<std::pair<std::string, std::string>>& all_themes() {
         static const std::vector<std::pair<std::string, std::string>> kThemes = {
             {"obsidian", "Playful Violet"},
@@ -277,6 +309,7 @@ struct UserConfig {
         return out;
     }
 
+    // ==================== THEME SELECTION ====================
     std::string theme_name() const {
         switch (theme) {
             case ThemeMode::DarkObsidian: return "obsidian";
@@ -365,6 +398,7 @@ struct UserConfig {
         }
     }
 
+    // ==================== THEME SHARE CODES ====================
     static std::string export_theme_share_code_for_palette(const std::string& label, const ThemePalette& p) {
         auto nh = [](const std::string& hex, const char* def) {
             std::string clean = sanitize_hex_color(hex, def);
@@ -432,6 +466,7 @@ struct UserConfig {
         return out.str();
     }
 
+    // ==================== IMPORT SHARED THEME ====================
     bool import_shared_theme(const std::string& raw, bool activate = true) {
         size_t ppos = raw.find("PTHEME1:");
         if (ppos != std::string::npos) {
@@ -563,7 +598,74 @@ struct UserConfig {
         return true;
     }
 
+    // ==================== STARTUP, NEW TABS, SEARCH AND DOWNLOADS ====================
+    // A custom search address: https, one %s for the words, nothing that could break out of a line or a URL.
+    static bool valid_custom_search_url(const std::string& u) {
+        if (u.size() > 300 || u.rfind("https://", 0) != 0 || u.size() < 12) return false;
+        const size_t at = u.find("%s");
+        if (at == std::string::npos || u.find("%s", at + 2) != std::string::npos) return false;
+        const size_t host_end = u.find_first_of("/?#", 8);
+        if (host_end == 8 || (host_end != std::string::npos && host_end > at)) return false;  // %s never in the host
+        for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
+        return true;
+    }
+    // Paths as UTF-8 text. On Windows a path built from a plain std::string is read in the system code page, which
+    // damages names such as "Stažené"; settings pages, config.ini and WebView2 all use UTF-8.
+    static std::filesystem::path path_from_utf8(const std::string& s) {
+        return std::filesystem::path(std::u8string(s.begin(), s.end()));
+    }
+    static std::string path_to_utf8(const std::filesystem::path& p) {
+        const std::u8string u = p.u8string();
+        return std::string(u.begin(), u.end());
+    }
+    // A download folder: an absolute path to a folder that exists.
+    static bool valid_download_dir(const std::string& d) {
+        if (d.empty() || d.size() > 1024 || d.find_first_of("\r\n") != std::string::npos) return false;
+        std::error_code ec;
+        const std::filesystem::path p = path_from_utf8(d);
+        return p.is_absolute() && std::filesystem::is_directory(p, ec);
+    }
+    // Folder new downloads go to: the chosen one while it still exists, else the system Downloads folder.
+    std::filesystem::path download_folder(const std::filesystem::path& system_default) const {
+        return valid_download_dir(download_dir) ? path_from_utf8(download_dir) : system_default;
+    }
+    // Address a new tab opens.
+    std::string new_tab_url() const {
+        if (new_tab_page == "blank") return "about:blank";
+        if (new_tab_page == "homepage" && !homepage.empty()) return homepage;
+        return "horeyeus://home/";
+    }
+    // The start page picture, saved as a data: address by Settings -> Start page.
+    static std::string home_background_path() {
+        return (std::filesystem::path(data_root_dir()) / "home-background.txt").string();
+    }
+    // Longest saved picture, as data: address text (about 600 KB of picture). It must fit one page message
+    // (page_actions::kMaxMessageChars) and, inside the start page, WebView2's NavigateToString limit of 2 MB UTF-16.
+    static constexpr std::size_t kMaxBackgroundText = 800000;
+    // A data: address of a PNG, JPEG, WebP or GIF picture, base64 only. Settings shrinks larger pictures first.
+    static bool valid_background_image(const std::string& data_url) {
+        if (data_url.size() > kMaxBackgroundText) return false;
+        static const char* kTypes[] = {"data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,", "data:image/gif;base64,"};
+        size_t head = 0;
+        for (const char* t : kTypes) if (data_url.rfind(t, 0) == 0) head = std::string(t).size();
+        if (head == 0 || data_url.size() == head) return false;
+        return std::all_of(data_url.begin() + static_cast<std::ptrdiff_t>(head), data_url.end(),
+                           [](unsigned char c) { return std::isalnum(c) || c == '+' || c == '/' || c == '='; });
+    }
+    static std::string load_background_image(const std::string& path) {
+        std::error_code ec;
+        if (std::filesystem::file_size(path, ec) > kMaxBackgroundText || ec) return {};
+        std::ifstream in(path, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return valid_background_image(text) ? text : std::string();
+    }
+
+    // ==================== SEARCH URL, CONFIG IMPORT AND EXPORT ====================
     std::string search_url_for(const std::string& encoded_query) const {
+        if (search_engine == "custom" && valid_custom_search_url(custom_search_url)) {
+            std::string u = custom_search_url;
+            return u.replace(u.find("%s"), 2, encoded_query);
+        }
         if (search_engine == "wikipedia" || search_engine == "wiki") {
             return "https://en.wikipedia.org/w/index.php?search=" + encoded_query;
         }
@@ -582,6 +684,7 @@ struct UserConfig {
     void import_config_text(const std::string& text) {
         std::istringstream in(text);
         std::string line;
+        beta.begin_import();
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty() || line[0] == '#' || line[0] == ';') continue;
@@ -607,6 +710,32 @@ struct UserConfig {
                 allow_popups = (v == "1" || v == "true");
             } else if (k == "theme_follows_reskin") {
                 theme_follows_reskin = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_show_greeting") {
+                home_show_greeting = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_show_sites") {
+                home_show_sites = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_show_tools") {
+                home_show_tools = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_show_driftline") {
+                home_show_driftline = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "home_background") {
+                home_background = (v.size() == 7 && v[0] == '#') ? sanitize_hex_color(v, "") : "";
+            } else if (k == "home_background_image") {
+                home_background_image = (v == "1" || v == "true" || v == "on");
+            } else if (k == "page_font") {
+                page_font = (v == "system" || v == "serif" || v == "mono" || v == "rounded") ? v : "default";
+            } else if (k == "page_text_size") {
+                try { page_text_size = std::clamp(std::stoi(v), 80, 150); } catch (...) { page_text_size = 100; }
+            } else if (k == "page_animations") {
+                page_animations = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "restore_tabs") {
+                restore_tabs = (v == "1" || v == "true" || v == "on");
+            } else if (k == "new_tab_page") {
+                new_tab_page = (v == "blank" || v == "homepage") ? v : "home";
+            } else if (k == "custom_search_url") {
+                custom_search_url = valid_custom_search_url(v) ? v : "";
+            } else if (k == "download_dir") {
+                download_dir = valid_download_dir(v) ? v : "";
             } else if (k == "corner_style") {
                 corner_style = (v == "square" || v == "round" || v == "angle-s" || v == "angle-l") ? v : "round";
             } else if (k == "ui_language") {
@@ -625,6 +754,16 @@ struct UserConfig {
                 password_manager_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "engagement_badges_enabled") {
                 engagement_badges_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "ai_mode") {
+                ai_mode = (v == "local" || v == "sub" || v == "byok") ? v : "off";
+            } else if (k == "ai_onboarded_version") {
+                ai_onboarded_version = v.substr(0, 32);
+            } else if (k == "ai_local_model") {
+                ai_local_model = (v == "qwen2.5:1.5b" || v == "qwen2.5:3b" || v == "qwen2.5:7b" || v == "qwen2.5:14b") ? v : "";
+            } else if (k == "ai_idle_unload_min") {
+                try { ai_idle_unload_min = std::clamp(std::stoi(v), 1, 240); } catch (...) {}
+            } else if (k == "debug_logs_enabled") {
+                debug_logs_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "suggestion_animation_enabled") {
                 suggestion_animation_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "web_suggestions_enabled") {
@@ -651,6 +790,12 @@ struct UserConfig {
                 } catch (...) {}
             }
         }
+        // A replaced reskin still showing its own old colours moves to the new reskin's colours. Colours the
+        // user picked separately stay.
+        if (!beta.replaced_theme.empty() && theme_follows_reskin && theme == ThemeMode::CustomShared &&
+            has_custom_theme && custom_theme_label == beta.replaced_theme) {
+            import_shared_theme(beta::preset_theme_code(beta.preset), true);
+        }
     }
 
     std::string export_config_text() const {
@@ -664,6 +809,19 @@ struct UserConfig {
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
             << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
             << "ui_language=" << ui_language << "\n"
+            << "home_show_greeting=" << (home_show_greeting ? "1" : "0") << "\n"
+            << "home_show_sites=" << (home_show_sites ? "1" : "0") << "\n"
+            << "home_show_tools=" << (home_show_tools ? "1" : "0") << "\n"
+            << "home_show_driftline=" << (home_show_driftline ? "1" : "0") << "\n"
+            << "home_background=" << home_background << "\n"
+            << "home_background_image=" << (home_background_image ? "1" : "0") << "\n"
+            << "page_font=" << page_font << "\n"
+            << "page_text_size=" << page_text_size << "\n"
+            << "page_animations=" << (page_animations ? "1" : "0") << "\n"
+            << "restore_tabs=" << (restore_tabs ? "1" : "0") << "\n"
+            << "new_tab_page=" << new_tab_page << "\n"
+            << "custom_search_url=" << custom_search_url << "\n"
+            << "download_dir=" << download_dir << "\n"
             << "corner_style=" << corner_style << "\n"
             << "theme_follows_reskin=" << (theme_follows_reskin ? "1" : "0") << "\n"
             << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"
@@ -673,6 +831,11 @@ struct UserConfig {
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
+            << "ai_mode=" << ai_mode << "\n"
+            << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_local_model=" << ai_local_model << "\n"
+            << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
+            << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
@@ -698,6 +861,7 @@ struct UserConfig {
         return out_path.string();
     }
 
+    // ==================== LOAD AND SAVE ====================
     void load(const std::string& override_path = "") {
         std::string p = override_path.empty() ? config_path() : override_path;
         std::ifstream in(p);
@@ -720,6 +884,19 @@ struct UserConfig {
             << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
             << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
             << "ui_language=" << ui_language << "\n"
+            << "home_show_greeting=" << (home_show_greeting ? "1" : "0") << "\n"
+            << "home_show_sites=" << (home_show_sites ? "1" : "0") << "\n"
+            << "home_show_tools=" << (home_show_tools ? "1" : "0") << "\n"
+            << "home_show_driftline=" << (home_show_driftline ? "1" : "0") << "\n"
+            << "home_background=" << home_background << "\n"
+            << "home_background_image=" << (home_background_image ? "1" : "0") << "\n"
+            << "page_font=" << page_font << "\n"
+            << "page_text_size=" << page_text_size << "\n"
+            << "page_animations=" << (page_animations ? "1" : "0") << "\n"
+            << "restore_tabs=" << (restore_tabs ? "1" : "0") << "\n"
+            << "new_tab_page=" << new_tab_page << "\n"
+            << "custom_search_url=" << custom_search_url << "\n"
+            << "download_dir=" << download_dir << "\n"
             << "corner_style=" << corner_style << "\n"
             << "theme_follows_reskin=" << (theme_follows_reskin ? "1" : "0") << "\n"
             << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"
@@ -729,6 +906,11 @@ struct UserConfig {
             << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
             << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
+            << "ai_mode=" << ai_mode << "\n"
+            << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_local_model=" << ai_local_model << "\n"
+            << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
+            << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
@@ -742,6 +924,7 @@ struct UserConfig {
     }
 };
 
+// ==================== DOWNLOADS AND ACCOUNT SESSION ====================
 struct DownloadItemInfo {
     uint64_t id = 0;
     std::string filename;
@@ -787,6 +970,7 @@ inline AccountSession load_account_session(const std::string& data_dir = UserCon
     return acc;
 }
 
+// ==================== LEGACY DATA DIR MIGRATION ====================
 // One-time copy of a legacy "prowseir-base" data directory into the current one, so users of
 // pre-rename builds keep bookmarks, settings, notes, saved sites, extensions and their account.
 // Only runs when the current directory does not exist yet. The legacy directory is left intact.

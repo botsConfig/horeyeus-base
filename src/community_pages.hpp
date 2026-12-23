@@ -13,6 +13,7 @@
 
 namespace horeyeus {
 
+// ==================== PAGE HELPERS ====================
 inline std::string community_escape(const std::string& in) {
     std::string out;
     for (char c : in) {
@@ -51,8 +52,12 @@ inline std::string community_api_js(const UserConfig& cfg) {
     return "<script>const HX_T='" + tok + "';"
            "function api(ep,params,body){let u='/__api/'+ep+'?t='+HX_T;if(params)u+='&'+params;"
            "if(body)u+='&post=1&body='+encodeURIComponent(JSON.stringify(body));"
-           "return fetch(u).then(r=>r.text().then(t=>{let j={};try{j=JSON.parse(t);}catch(_){j={error:'Unexpected reply from horeyeus.com'};}return {status:r.status,data:j};}))"
+           "const read=t=>{let j={};try{j=JSON.parse(t);}catch(_){j={error:'Unexpected reply from horeyeus.com'};}return {status:j&&j.error?400:200,data:j};};"  // the native side always answers; failures carry `error`
+           // Windows shows built-in pages as about:blank, which cannot fetch: there the request goes over the bridge.
+           "if(location.protocol==='about:')return new Promise(ok=>{const id=++HX_N;HX_Q[id]=ok;post('api_call:'+id+':horeyeus://api'+u);}).then(read);"
+           "return fetch(u).then(r=>r.text()).then(read)"
            ".catch(()=>({status:0,data:{error:'Could not reach horeyeus.com'}}));}"
+           "let HX_N=0;const HX_Q={};window.__hyApiReply=function(id,t){const f=HX_Q[id];delete HX_Q[id];if(f)f(t);};"
            "const BRIDGE_PREFIX=" + ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) + ";"
            "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
            "function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e;}"
@@ -60,6 +65,7 @@ inline std::string community_api_js(const UserConfig& cfg) {
            "</script>";
 }
 
+// ==================== MARKET PAGE ====================
 inline std::string build_market_page_html(const UserConfig& cfg) {
     std::ostringstream o;
     o << community_page_head(cfg, "Extensions &amp; Themes // Prowseir")
@@ -120,6 +126,7 @@ load();
     return o.str();
 }
 
+// ==================== FORUM PAGE ====================
 inline std::string build_forum_page_html(const UserConfig& cfg, const AccountSession& acc) {
     std::ostringstream o;
     o << community_page_head(cfg, "Forum // Prowseir")

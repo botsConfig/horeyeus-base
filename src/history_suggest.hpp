@@ -12,6 +12,7 @@
 
 namespace horeyeus {
 
+// ==================== HISTORY MATCHING ====================
 // "https://www.Example.org/a" -> "example.org/a": what the user would type.
 inline std::string history_match_key(const std::string& url) {
     std::string s;
@@ -84,7 +85,7 @@ inline std::vector<std::string> suggest_from_history(const std::vector<std::stri
     return out;
 }
 
-// ---- Similar searches -------------------------------------------------------------------------------
+// ==================== SIMILAR SEARCHES ====================
 
 // The search words of a search-engine results URL in the history ("" for any other page).
 // Knows the engines the browser offers plus the common big ones.
@@ -218,6 +219,7 @@ inline std::vector<std::string> suggest_searches(const std::vector<std::string>&
     return out;
 }
 
+// ==================== ADDRESS BAR SUGGESTIONS ====================
 // One row of the address-bar dropdown. `value` is what gets opened: a URL for a visited site, the
 // search words for a search (the address bar's normal search handling runs them).
 struct AddressSuggestion {
@@ -244,7 +246,7 @@ inline std::vector<AddressSuggestion> suggest_for_address_bar(const std::vector<
     return out;
 }
 
-// ---- Combined suggestions: past searches, pages, bookmarks, recommended -----------------------------
+// ==================== COMBINED SUGGESTIONS ====================
 //
 // ONE RULE, written here once and mirrored line for line in the start page script (builtin_pages.hpp,
 // home_suggest_script) -- change both together.
@@ -341,6 +343,7 @@ inline bool suggest_looks_like_address(const std::string& t) {
            t.find(':') != std::string::npos;
 }
 
+// ==================== ENTRY BUILDING AND RANKING ====================
 // Candidate rows for the start page and the address bar, most recent first inside each kind: bookmarks
 // (newest saved first, at most 100), then the history newest first with repeated searches/pages folded.
 // `history` is oldest first (PrivacyManager); `bookmarks` is in saved order. At most `limit` rows plus the

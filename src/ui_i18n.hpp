@@ -13,6 +13,7 @@
 
 namespace horeyeus::ui_i18n {
 
+// ==================== LANGUAGE LOOKUP AND TRANSLATION ====================
 inline bool is_supported(const std::string& lang) {
     return lang == "en" || lang == "fr" || lang == "de" || lang == "ru" || lang == "es" || lang == "zh";
 }
@@ -50,7 +51,8 @@ inline std::string localize(const std::string& html, const std::string& lang_in,
     return inject + html;
 }
 
-// ---- Installer hand-off (<data_root>/language.seed, e.g. "fr"), read once then deleted ----
+// ==================== INSTALLER LANGUAGE SEED ====================
+// Installer hand-off (<data_root>/language.seed, e.g. "fr"), read once then deleted
 inline bool consume_language_seed(UserConfig& cfg, const std::string& data_root) {
     const std::filesystem::path p = std::filesystem::path(data_root) / "language.seed";
     std::error_code ec;

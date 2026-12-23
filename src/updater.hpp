@@ -1,4 +1,5 @@
 #pragma once
+// Auto-updater: release manifest parsing, SHA-256 and version checks, download and apply of update packages.
 
 #include "platform.hpp"
 
@@ -14,6 +15,7 @@
 #include <string>
 #include <vector>
 
+// ==================== PLATFORM INCLUDES ====================
 #if defined(_WIN32)
   #ifndef NOMINMAX
     #define NOMINMAX
@@ -26,10 +28,12 @@
 
 namespace horeyeus::updater {
 
-constexpr const char* kHorEyeUsVersion = "2.5.1";
+// ==================== VERSION AND LAUNCH MARKER ====================
+constexpr const char* kHorEyeUsVersion = "2.6.0";
 // Set for the browser the launcher starts, so that the browser does not hand back to the launcher.
 constexpr const char* kLaunchedMarker = "HOREYEUS_LAUNCHED";
 
+// ==================== PLATFORM KEY AND STRING HELPERS ====================
 inline std::string current_platform_key() {
 #if defined(_WIN32)
     return "windows";
@@ -57,6 +61,7 @@ inline std::string to_lower_copy(std::string s) {
     return s;
 }
 
+// ==================== SHA-256 ====================
 class Sha256 {
 public:
     Sha256() { reset(); }
@@ -178,6 +183,7 @@ inline std::string sha256_file(const std::filesystem::path& path) {
     return ctx.digest_hex();
 }
 
+// ==================== SEMANTIC VERSIONS ====================
 struct Semver {
     int major = 0;
     int minor = 0;
@@ -222,6 +228,7 @@ inline int compare_semver(const std::string& a, const std::string& b) {
     return 0;
 }
 
+// ==================== URL SAFETY AND JSON SCANNING ====================
 inline bool is_safe_update_url(const std::string& url) {
     if (url.empty() || url.size() > 2048) return false;
     for (unsigned char c : url) {
@@ -300,6 +307,7 @@ inline std::string find_json_string_for_key(const std::string& json, const std::
     return {};
 }
 
+// ==================== CHILD PROCESS RUNNER ====================
 inline bool run_argv(const std::vector<std::string>& args, std::string* captured_out = nullptr, int* exit_code = nullptr) {
     if (args.empty()) return false;
 #if defined(_WIN32)
@@ -390,6 +398,7 @@ inline bool run_argv(const std::vector<std::string>& args, std::string* captured
 
 } // namespace detail
 
+// ==================== RELEASE MANIFEST ====================
 struct ReleaseManifest {
     std::string version;
     std::string url;
@@ -420,6 +429,7 @@ inline ReleaseManifest parse_release_manifest(const std::string& json, const std
     return res;
 }
 
+// ==================== INSTALLED VERSION STATE ====================
 inline std::filesystem::path installed_version_path(const std::string& data_dir) {
     return std::filesystem::path(data_dir) / "installed_version.ini";
 }
@@ -480,6 +490,7 @@ inline bool write_installed_version(const std::string& data_dir, const std::stri
     return !ec;
 }
 
+// ==================== NETWORK FETCH AND DOWNLOAD ====================
 inline bool fetch_url_text(const std::string& url, std::string& out_body, std::string& err_out) {
     if (!is_safe_update_url(url)) {
         err_out = "Unsafe update manifest URL";
@@ -577,6 +588,7 @@ inline bool download_url_to_file(const std::string& url, const std::filesystem::
     return true;
 }
 
+// ==================== APPLY UPDATE PACKAGE ====================
 inline bool apply_update_package(const std::filesystem::path& package_path,
                                  const ReleaseManifest& manifest,
                                  const std::filesystem::path& /*launcher_dir*/,
@@ -686,6 +698,7 @@ inline bool apply_update_package(const std::filesystem::path& package_path,
     return write_installed_version(data_dir, manifest.version, actual_sha);
 }
 
+// ==================== BROWSER BINARY RESOLUTION ====================
 inline std::filesystem::path resolve_browser_binary(const std::filesystem::path& launcher_dir,
                                                     const std::string& data_dir) {
     std::error_code ec;
