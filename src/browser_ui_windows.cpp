@@ -31,6 +31,7 @@
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
+#include "chrome_layout.hpp"
 #include "page_finish.hpp"
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
@@ -88,7 +89,8 @@ constexpr int kIdBookmark = 1019;
 constexpr int kIdPrivacy = 1020;
 constexpr int kIdCmdBtn = 1021;
 constexpr int kIdTabBar = 1022;
-constexpr int kIdExt = 1023;            // puzzle-piece button: installed extensions with on/off rows
+constexpr int kIdExt = 1023;
+constexpr int kIdNewTabBtn = 1024;     // + in the toolbar (reskins that put the new-tab button there)            // puzzle-piece button: installed extensions with on/off rows
 constexpr int kIdMenuNewTab = 2001;
 constexpr int kIdMenuDl = 2002;
 constexpr int kIdMenuHistory = 2003;
@@ -401,9 +403,21 @@ struct BrowserApp::Impl {
         if (homebar_fit_tier >= 3) out.insert(out.end(), {kIdHome, kIdBookmark, kIdPrivacy});
         return out;
     }
-    // Homebar geometry (shared by layout() and paint_main()).
-    int home_bar_h() const { return px(46); }
-    int tab_bar_h() const { return px(44); }  // tab strip: 44px hit areas (the visible pills are 36px)
+    // Window layout from the rules all ports share (chrome_layout.hpp): tab placement, toolbar order, tab look and
+    // sizes per density. Values are scaled to screen pixels.
+    chrome::Place tab_place() const { return chrome::place_of(config.beta.get(beta::kTabPosition)); }
+    chrome::PlusAt plus_at() const { return chrome::plus_of(config.beta.get(beta::kNewTabButton)); }
+    chrome::TabLook look() const { return chrome::tab_look(config.beta.get(beta::kTabStyle)); }
+    chrome::Metrics sm() const {
+        chrome::Metrics m = chrome::metrics(config.beta.get(beta::kDensity), tab_place());
+        for (int* v : {&m.strip_h, &m.toolbar_h, &m.button, &m.address_h, &m.tab_min, &m.tab_max, &m.side_w, &m.pad, &m.gap}) *v = px(*v);
+        return m;
+    }
+    bool strip_vertical() const { return tab_place() == chrome::Place::Left; }
+    int home_bar_h() const { return sm().toolbar_h; }
+    int tab_bar_h() const { return sm().strip_h; }
+    int tool_y = 0;                    // top of the toolbar row
+    std::vector<int> plan_hidden_ids;  // toolbar buttons the reskin's toolbar keeps in the menu
     HBRUSH br_bg = nullptr;
     HBRUSH br_bar = nullptr;
     Chrome col;
@@ -544,7 +558,7 @@ struct BrowserApp::Impl {
                                      {kIdDl, L"\xE896", L"\x2193", L"DL"}, {kIdShare, L"\xE72D", L"\x2197", L"SH"},
                                      {kIdTheme, L"\xE713", L"\x2699", L"SET"}, {kIdMenu, L"\xE712", L"\x22EE", L"..."},
                                      {kIdBookmark, L"\xE734", L"\x2606", L"*"}, {kIdPrivacy, L"\xEA18", L"\x2625", L"Priv"},
-                                     {kIdExt, L"\xEA86", L"\x29C9", L"Ext"}};
+                                     {kIdExt, L"\xEA86", L"\x29C9", L"Ext"}, {kIdNewTabBtn, L"\xE710", L"+", L"+"}};
             for (const IconBtn& ib : icons) {
                 const wchar_t* g = icons_fluent ? ib.fluent : ib.legacy;
                 if (has_glyph(g)) btn_glyph[ib.id] = g;
@@ -587,6 +601,8 @@ struct BrowserApp::Impl {
     }
 
     void invalidate_tabbar() { if (tabbar) InvalidateRect(tabbar, nullptr, FALSE); }
+    // Tabs opened or closed: tabs in the toolbar row change its width, the other strips only repaint.
+    void tabs_changed() { if (tab_place() == chrome::Place::Inline) layout(); else invalidate_tabbar(); }
     void invalidate_url() { if (hwnd) InvalidateRect(hwnd, &url_outer, FALSE); }
 
     // ==================== ADDRESS SUGGESTIONS ====================
@@ -787,9 +803,11 @@ struct BrowserApp::Impl {
 
         group(L"Page", 0);
         // Buttons a narrow window hides from the bar stay one click away here.
-        for (int id : homebar_fit_hidden()) {
-            if (id == kIdFwd) add(L"Forward", false, kIdFwd, L"\xE72A");
-            else if (id == kIdHome) add(L"Home", false, kIdHome, L"\xE80F");
+        {
+            std::vector<int> gone = homebar_fit_hidden();
+            gone.insert(gone.end(), plan_hidden_ids.begin(), plan_hidden_ids.end());
+            if (std::find(gone.begin(), gone.end(), kIdFwd) != gone.end()) add(L"Forward", false, kIdFwd, L"\xE72A");
+            if (std::find(gone.begin(), gone.end(), kIdHome) != gone.end()) add(L"Home", false, kIdHome, L"\xE80F");
         }
         const std::string host = PrivacyManager::extract_site_host(cur_url());
         add(L"Bookmark this page", bookmarks.is_bookmarked(cur_url()), kIdBookmark, L"\xE734", keys("bookmark"));
@@ -1039,7 +1057,7 @@ struct BrowserApp::Impl {
         int w = rc.right - rc.left, h = rc.bottom - rc.top;
         int show_chrome = is_fullscreen ? SW_HIDE : SW_SHOW;
         for (int id : {kIdTabBar, kIdBack, kIdFwd, kIdReload, kIdHome, kIdUrl, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy,
-                       kIdCmdBtn, kIdExt, kIdTheme, kIdMenu, kIdToast}) {
+                       kIdCmdBtn, kIdExt, kIdTheme, kIdMenu, kIdToast, kIdNewTabBtn}) {
             if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, show_chrome);
         }
         int show_cmd = (!is_fullscreen && config.vim_mode_enabled) ? SW_SHOW : SW_HIDE;
@@ -1063,32 +1081,99 @@ struct BrowserApp::Impl {
         for (int id : fit_hidden) if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, SW_HIDE);
         if (HWND c = GetDlgItem(hwnd, kIdShare)) ShowWindow(c, SW_HIDE);
         if (downloads.empty()) if (HWND c = GetDlgItem(hwnd, kIdDl)) ShowWindow(c, SW_HIDE);
-        const int tab_h = tab_bar_h(), home_h = home_bar_h(), btn_h = px(44), url_h = px(40), gap = px(4);
-        const int top_h = tab_h + home_h, bot_h = config.vim_mode_enabled ? 52 : 24;
-        const int by = tab_h + (home_h - btn_h) / 2;
-        const int uby = tab_h + (home_h - url_h) / 2;
-        MoveWindow(tabbar, 0, 0, w, tab_h, TRUE);
-        int x = px(6);
-        auto placeL = [&](int id, int bw) { if (fit_off(id)) return; MoveWindow(GetDlgItem(hwnd, id), x, by, bw, btn_h, TRUE); x += bw + gap; };
-        placeL(kIdBack, px(44)); placeL(kIdFwd, px(44)); placeL(kIdReload, px(44)); placeL(kIdHome, px(44));
-        placeL(kIdSec, px(92));
-        int xr = w - px(6);
-        auto placeR = [&](int id, int bw) { if (fit_off(id)) return; xr -= bw; MoveWindow(GetDlgItem(hwnd, id), xr, by, bw, btn_h, TRUE); xr -= gap; };
-        placeR(kIdMenu, px(44)); placeR(kIdExt, px(44)); placeR(kIdTheme, px(44)); placeR(kIdCmdBtn, px(44)); placeR(kIdPrivacy, px(64));
-        placeR(kIdShare, px(44)); placeR(kIdDl, px(44)); placeR(kIdBookmark, px(44));
-        url_outer = RECT{x, uby, std::max(x + px(100), xr), uby + url_h};
+        const chrome::Metrics m = sm();
+        const chrome::Place place = tab_place();
+        const chrome::ToolbarPlan plan = chrome::toolbar_plan(config.beta.get(beta::kToolbar), config.beta.get(beta::kTabPosition),
+                                                              config.beta.get(beta::kNewTabButton));
+        const int strip_h = m.strip_h, home_h = m.toolbar_h, btn_h = m.button, url_h = m.address_h, gap = px(4);
+        const int bot_h = config.vim_mode_enabled ? 52 : 24;
+        tool_y = place == chrome::Place::Top ? strip_h : 0;
+        const int pages_top = tool_y + home_h;
+        const int pages_bottom = std::max(pages_top + 100, h - bot_h - (place == chrome::Place::Bottom ? strip_h : 0));
+        const int pages_left = place == chrome::Place::Left ? m.side_w : 0;
+        const int by = tool_y + (home_h - btn_h) / 2;
+        const int uby = tool_y + (home_h - url_h) / 2;
+        if (place == chrome::Place::Top) MoveWindow(tabbar, 0, 0, w, strip_h, TRUE);
+        else if (place == chrome::Place::Bottom) MoveWindow(tabbar, 0, pages_bottom, w, strip_h, TRUE);
+        else if (place == chrome::Place::Left) MoveWindow(tabbar, 0, pages_top, m.side_w, pages_bottom - pages_top, TRUE);
+
+        // Toolbar row in the reskin's order. Buttons the order leaves out, the window is too narrow for, or this port
+        // lacks are hidden (the menu still offers them).
+        auto id_of = [](chrome::Item it) -> int {
+            using I = chrome::Item;
+            switch (it) {
+                case I::Back: return kIdBack;          case I::Forward: return kIdFwd;
+                case I::Reload: return kIdReload;      case I::Home: return kIdHome;
+                case I::Security: return kIdSec;       case I::Bookmark: return kIdBookmark;
+                case I::Downloads: return kIdDl;       case I::Share: return kIdShare;
+                case I::Privacy: return kIdPrivacy;    case I::Command: return kIdCmdBtn;
+                case I::Settings: return kIdTheme;     case I::Extensions: return kIdExt;
+                case I::Menu: return kIdMenu;          case I::NewTab: return kIdNewTabBtn;
+                default: return 0;
+            }
+        };
+        auto width_of = [&](int id) { return id == kIdSec ? px(92) : id == kIdPrivacy ? px(64) : btn_h; };
+        plan_hidden_ids.clear();
+        for (chrome::Item it : plan.hidden) if (int id = id_of(it)) plan_hidden_ids.push_back(id);
+        std::vector<int> placed;
+        int fixed = 0, n_fixed = 0;
+        for (const auto& sl : plan.order) {
+            const int id = id_of(sl.item);
+            if (!id || fit_off(id) || (id == kIdCmdBtn && !config.vim_mode_enabled)) continue;
+            if (std::find(plan_hidden_ids.begin(), plan_hidden_ids.end(), id) != plan_hidden_ids.end()) continue;
+            placed.push_back(id);
+            fixed += width_of(id);
+            ++n_fixed;
+        }
+        for (int id : {kIdBack, kIdFwd, kIdReload, kIdHome, kIdSec, kIdBookmark, kIdDl, kIdShare, kIdPrivacy, kIdCmdBtn, kIdTheme, kIdExt,
+                       kIdMenu, kIdNewTabBtn}) {
+            if (std::find(placed.begin(), placed.end(), id) == placed.end())
+                if (HWND c = GetDlgItem(hwnd, id)) ShowWindow(c, SW_HIDE);
+        }
+        const int pad = px(6);
+        const int n_specials = 1 + (plan.inline_tabs ? 1 : 0);  // address (+ inline tabs); spacers take no gap
+        int room = std::max(0, w - 2 * pad - fixed - gap * (n_fixed + n_specials - 1));
+        int inline_w = 0;
+        if (plan.inline_tabs) {
+            inline_w = std::min(chrome::inline_strip_width(tabs.size(), plus_at(), m), room * 55 / 100);
+            room -= inline_w;
+        }
+        int addr_w = std::max(px(100), room), spacer_w = 0;
+        if (plan.centered) {
+            addr_w = std::max(px(100), std::min(px(760), room));
+            spacer_w = std::max(0, (room - addr_w) / 2);
+        }
+        int x = pad;
+        for (const auto& sl : plan.order) {
+            if (sl.item == chrome::Item::SpacerLeft || sl.item == chrome::Item::SpacerRight) { x += spacer_w; continue; }
+            if (sl.item == chrome::Item::InlineTabs) {
+                MoveWindow(tabbar, x, tool_y + (home_h - btn_h) / 2, inline_w, btn_h, TRUE);
+                x += inline_w + gap;
+                continue;
+            }
+            if (sl.item == chrome::Item::Address) {
+                url_outer = RECT{x, uby, x + addr_w, uby + url_h};
+                x += addr_w + gap;
+                continue;
+            }
+            const int id = id_of(sl.item);
+            if (std::find(placed.begin(), placed.end(), id) == placed.end()) continue;
+            MoveWindow(GetDlgItem(hwnd, id), x, by, width_of(id), btn_h, TRUE);
+            x += width_of(id) + gap;
+        }
         const int eh = std::min(url_text_h, url_h - 4);
         MoveWindow(url_edit, url_outer.left + px(12), uby + (url_h - eh) / 2, (url_outer.right - url_outer.left) - px(24), eh, TRUE);
 
-        int web_h = std::max(100, h - top_h - bot_h);
-        RECT wrc{0, top_h, w, top_h + web_h};
+        const int web_h = pages_bottom - pages_top;
+        RECT wrc{pages_left, pages_top, w, pages_bottom};
         place_pages(wrc);
-        if (engine_lbl) MoveWindow(engine_lbl, px(24), top_h + px(24), std::max(100, w - 2 * px(24)), std::max(40, web_h - 2 * px(24)), TRUE);
+        if (engine_lbl) MoveWindow(engine_lbl, pages_left + px(24), pages_top + px(24), std::max(100, w - pages_left - 2 * px(24)), std::max(40, web_h - 2 * px(24)), TRUE);
         MoveWindow(toast_lbl, 6, h - bot_h + 2, w - 12, 18, TRUE);
         MoveWindow(cmd_edit, 4, h - 28, w - 66, 24, TRUE);
         MoveWindow(GetDlgItem(hwnd, kIdRunCmd), w - 58, h - 28, 54, 24, TRUE);
-        RECT strip{0, tab_h, w, top_h};
-        InvalidateRect(hwnd, &strip, FALSE);
+        RECT row{0, tool_y, w, tool_y + home_h};
+        InvalidateRect(hwnd, &row, FALSE);
+        invalidate_tabbar();
     }
 
     // ==================== BADGES AND NAVIGATION ====================
@@ -1467,6 +1552,7 @@ struct BrowserApp::Impl {
         if (id == "classic" && reskin::theme_is_reskin_theme(config)) config.set_theme_by_name("obsidian");
         config.save();
         sync_theme_to_webview();
+        layout();  // tab placement, toolbar order and sizes of the reskin
         reload_reskin_pages();
         set_toast("RESKIN -> " + reskin::display_name(id));
     }
@@ -2076,7 +2162,7 @@ struct BrowserApp::Impl {
         WinTab* t = owned.get();
         tabs.push_back(std::move(owned));
         if (switch_to || !cur) select_tab(t);
-        else invalidate_tabbar();
+        else tabs_changed();
         std::shared_ptr<bool> ta = t->alive;
         std::shared_ptr<bool> ia = alive;
         create_controller(t, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -2121,7 +2207,7 @@ struct BrowserApp::Impl {
             cur = nullptr;
             select_tab(tabs[static_cast<size_t>(std::min<int>(idx, static_cast<int>(tabs.size()) - 1))].get());
         }
-        invalidate_tabbar();
+        tabs_changed();
     }
 
     // Opens a page in a new tab; settings / extensions / reskins reuse a tab that already shows one (same as Linux).
@@ -2365,7 +2451,10 @@ struct BrowserApp::Impl {
         RECT rc{};
         GetClientRect(tabbar, &rc);
         const TabGeom g = tab_geom(rc.right, rc.bottom);
-        for (const RECT& r : g.tabs) { starts.push_back(r.left); sizes.push_back(r.right - r.left); }
+        for (const RECT& r : g.tabs) {
+            starts.push_back(g.vertical ? r.top : r.left);
+            sizes.push_back(g.vertical ? r.bottom - r.top : r.right - r.left);
+        }
     }
 
     void move_tab(size_t from, size_t to) {
@@ -2391,13 +2480,15 @@ struct BrowserApp::Impl {
         MapWindowPoints(tabbar, hwnd, &in_main, 1);
         RECT mrc{};
         GetClientRect(hwnd, &mrc);
-        tab_drag.out = tabdrag::pulled_out(my, rc.bottom) || tabdrag::outside_window(in_main.x, in_main.y, mrc.right, mrc.bottom);
+        const bool vertical = strip_vertical();
+        tab_drag.out = tabdrag::pulled_out(vertical ? mx : my, vertical ? rc.right : rc.bottom) ||
+                       tabdrag::outside_window(in_main.x, in_main.y, mrc.right, mrc.bottom);
         std::vector<int> starts, sizes;
         tab_slots(starts, sizes);
         const int idx = tab_index(t);
         if (idx >= 0 && static_cast<size_t>(idx) < starts.size()) {
             const size_t cur_i = static_cast<size_t>(idx);
-            tab_drag.visual = tabdrag::clamp_start(mx - tab_drag.grab, starts.front(), starts.back() + sizes.back(), sizes[cur_i]);
+            tab_drag.visual = tabdrag::clamp_start((vertical ? my : mx) - tab_drag.grab, starts.front(), starts.back() + sizes.back(), sizes[cur_i]);
             if (!tab_drag.out) move_tab(cur_i, tabdrag::target_index_visual(starts, sizes, cur_i, tab_drag.visual));
         }
         invalidate_tabbar();
@@ -2470,23 +2561,19 @@ struct BrowserApp::Impl {
     }
 
     // ==================== NATIVE DRAWING ====================
-    struct TabGeom { std::vector<RECT> tabs; std::vector<RECT> closes; RECT plus{0, 0, 0, 0}; };
+    struct TabGeom { std::vector<RECT> tabs; std::vector<RECT> closes; RECT plus{0, 0, 0, 0}; bool vertical = false; };
 
     TabGeom tab_geom(int width, int height) const {
+        const chrome::Metrics m = sm();
+        const bool vertical = strip_vertical();
+        const int close_w = std::min(m.button, vertical ? m.strip_h : height);
+        const chrome::StripGeom sg = chrome::strip_geom(tabs.size(), width, height, vertical, plus_at(), m, close_w);
+        auto rc = [](const chrome::Box& b) { return RECT{b.x, b.y, b.x + b.w, b.y + b.h}; };
         TabGeom g;
-        const int n = static_cast<int>(tabs.size());
-        const int x0 = px(8), gap = px(4), plus_w = px(44), close_w = px(44);
-        int avail = width - 2 * x0 - plus_w - gap;
-        int tw = n > 0 ? avail / n - gap : px(120);
-        tw = std::min(px(220), std::max(px(96), tw));
-        int x = x0;
-        for (int i = 0; i < n; ++i) {
-            RECT r{x, 0, x + tw, height};  // whole strip height: 44px hit area; the pill is drawn 4px inside it
-            g.tabs.push_back(r);
-            g.closes.push_back(RECT{r.right - close_w, 0, r.right, height});
-            x += tw + gap;
-        }
-        g.plus = RECT{x, 0, x + plus_w, height};
+        g.vertical = vertical;
+        for (const auto& b : sg.tabs) g.tabs.push_back(rc(b));
+        for (const auto& b : sg.closes) g.closes.push_back(rc(b));
+        g.plus = rc(sg.plus);
         return g;
     }
 
@@ -2496,51 +2583,125 @@ struct BrowserApp::Impl {
         else draw_text_rc(dc, text, r, c, bold_font, DT_CENTER | DT_VCENTER);
     }
 
+    // Corner size of a tab for its look: the corner setting still wins when it is not "round".
+    int tab_radius(const chrome::TabLook& lk, int h) const {
+        if (lk.mark == chrome::Mark::ShortLine || config.corner_style != "round") return menu_radius(h);
+        if (lk.radius < 0) return h / 2;
+        return std::min(px(lk.radius), h / 2);
+    }
+
     void paint_tabbar(HDC dc, const RECT& rc) {
-        fill_rc(dc, rc, col.bar);
-        fill_rc(dc, RECT{rc.left, rc.bottom - 1, rc.right, rc.bottom}, col.border);
+        const chrome::Place place = tab_place();
+        const chrome::TabLook lk = look();
+        const bool vertical = place == chrome::Place::Left;
+        fill_rc(dc, rc, vertical ? col.panel : col.bar);
+        if (place == chrome::Place::Top) fill_rc(dc, RECT{rc.left, rc.bottom - 1, rc.right, rc.bottom}, col.border);
+        else if (place == chrome::Place::Bottom) fill_rc(dc, RECT{rc.left, rc.top, rc.right, rc.top + 1}, col.border);
+        else if (vertical) fill_rc(dc, RECT{rc.right - 1, rc.top, rc.right, rc.bottom}, col.border);
+        const COLORREF strip_bg = vertical ? col.panel : col.bar;
         const TabGeom g = tab_geom(rc.right - rc.left, rc.bottom - rc.top);
-        const int inset = px(4);
+        const int inset = vertical ? px(2) : px(4);
         // The dragged tab is drawn last, at the pointer; the others sit in their slots.
         const int dragged = (tab_drag.active && find_tab_id(tab_drag.tab_id)) ? tab_index(find_tab_id(tab_drag.tab_id)) : -1;
-        auto draw_tab = [&](size_t i, int dx) {
+        auto draw_tab = [&](size_t i, int d) {
             const bool active = tabs[i].get() == cur;
             const bool hov = hover_tab == static_cast<int>(i) && dragged < 0;
             RECT hit = g.tabs[i];
-            OffsetRect(&hit, dx, 0);
-            const RECT pill{hit.left, hit.top + inset, hit.right, hit.bottom - inset};
-            const COLORREF pill_bg = (active || hov) ? col.card : col.bar;
-            if (active) round_box(dc, pill, menu_radius(pill.bottom - pill.top), col.card, col.border, 1, col.bar);
-            else if (hov) round_box(dc, pill, menu_radius(pill.bottom - pill.top), col.card, col.card, 1, col.bar);
-            if (active)  // 2px accent indicator along the bottom of the active pill
-                fill_rc(dc, RECT{pill.left + px(12), pill.bottom - px(2), pill.right - px(12), pill.bottom}, col.accent);
+            OffsetRect(&hit, vertical ? 0 : d, vertical ? d : 0);
+            RECT pill = vertical ? RECT{hit.left, hit.top + inset, hit.right, hit.bottom - inset}
+                                 : RECT{hit.left, hit.top + inset, hit.right, hit.bottom - inset};
+            if (lk.mark == chrome::Mark::Folder && place == chrome::Place::Top) pill.bottom = hit.bottom;
+            if (lk.mark == chrome::Mark::Folder && place == chrome::Place::Bottom) pill.top = hit.top;
+            const int ph = pill.bottom - pill.top, rad = tab_radius(lk, ph);
+            COLORREF pill_bg = strip_bg, text = active ? col.fg : col.muted;
+            switch (lk.mark) {
+                case chrome::Mark::ShortLine:
+                    if (active || hov) { pill_bg = col.card; round_box(dc, pill, rad, col.card, active ? col.border : col.card, 1, strip_bg); }
+                    if (active) {
+                        if (vertical) fill_rc(dc, RECT{pill.left, pill.top + px(8), pill.left + px(2), pill.bottom - px(8)}, col.accent);
+                        else fill_rc(dc, RECT{pill.left + px(12), pill.bottom - px(2), pill.right - px(12), pill.bottom}, col.accent);
+                    }
+                    break;
+                case chrome::Mark::Underline:
+                    if (hov && !active) { pill_bg = col.card; round_box(dc, pill, rad, col.card, col.card, 1, strip_bg); }
+                    if (active) fill_rc(dc, RECT{pill.left, pill.bottom - px(2), pill.right, pill.bottom}, col.accent);
+                    break;
+                case chrome::Mark::Fill:
+                    pill_bg = active ? col.accent : (hov ? col.card : strip_bg);
+                    round_box(dc, pill, rad, pill_bg, active ? col.accent : col.border, 1, strip_bg);
+                    if (active) text = col.accent_fg;
+                    break;
+                case chrome::Mark::Folder: {
+                    // Rounded on the side away from the page; the active tab takes the toolbar colour and joins it.
+                    pill_bg = active ? col.bar : (hov ? col.card : col.bg);
+                    round_box(dc, pill, rad, pill_bg, col.border, 1, strip_bg);
+                    if (place == chrome::Place::Top || place == chrome::Place::Bottom) {
+                        const bool top = place == chrome::Place::Top;
+                        const RECT sq = top ? RECT{pill.left, pill.bottom - rad - 1, pill.right, pill.bottom}
+                                            : RECT{pill.left, pill.top, pill.right, pill.top + rad + 1};
+                        fill_rc(dc, sq, pill_bg);
+                        fill_rc(dc, RECT{sq.left, sq.top, sq.left + 1, sq.bottom}, col.border);
+                        fill_rc(dc, RECT{sq.right - 1, sq.top, sq.right, sq.bottom}, col.border);
+                        if (!active) fill_rc(dc, top ? RECT{sq.left, sq.bottom - 1, sq.right, sq.bottom} : RECT{sq.left, sq.top, sq.right, sq.top + 1}, col.border);
+                    }
+                    break;
+                }
+                case chrome::Mark::Brackets:
+                    if (active) {
+                        pill_bg = col.card;
+                        fill_rc(dc, pill, col.card);
+                        fill_rc(dc, RECT{pill.left, pill.top, pill.left + 1, pill.bottom}, col.accent);
+                        fill_rc(dc, RECT{pill.right - 1, pill.top, pill.right, pill.bottom}, col.accent);
+                        fill_rc(dc, RECT{pill.left, pill.top, pill.right, pill.top + 1}, col.accent);
+                        text = col.accent;
+                    } else if (hov) {
+                        pill_bg = col.card;
+                        fill_rc(dc, pill, col.card);
+                    }
+                    break;
+                case chrome::Mark::SideBar:
+                    if (active || hov) { pill_bg = col.card; fill_rc(dc, pill, col.card); }
+                    if (active) fill_rc(dc, RECT{pill.left, pill.top, pill.left + px(3), pill.bottom}, col.accent);
+                    break;
+            }
             int text_left = pill.left + px(12);
             const bool tor_dot = config.tor_whole_browser || tabs[i]->tor;
             if (tor_dot || tabs[i]->isolated) {  // 6px status dot, same rule as Linux: Tor first, else isolated
-                const int d = px(6), cy = (pill.top + pill.bottom) / 2;
-                round_box(dc, RECT{text_left, cy - d / 2, text_left + d, cy - d / 2 + d}, d / 2, tor_dot ? col.tor : col.info, tor_dot ? col.tor : col.info, 1, pill_bg);
-                text_left += d + px(8);
+                const int dd = px(6), cy = (pill.top + pill.bottom) / 2;
+                round_box(dc, RECT{text_left, cy - dd / 2, text_left + dd, cy - dd / 2 + dd}, dd / 2, tor_dot ? col.tor : col.info, tor_dot ? col.tor : col.info, 1, pill_bg);
+                text_left += dd + px(8);
             }
             RECT c = g.closes[i];
-            OffsetRect(&c, dx, 0);
+            OffsetRect(&c, vertical ? 0 : d, vertical ? d : 0);
             const bool hc = (hover_tab == static_cast<int>(i) && hover_close && dragged < 0);
             const int cd = px(24);
             const RECT chip{(c.left + c.right - cd) / 2, (c.top + c.bottom - cd) / 2, (c.left + c.right + cd) / 2, (c.top + c.bottom + cd) / 2};
             if (hc) round_box(dc, chip, ctl_radius(cd), col.danger, col.danger, 1, pill_bg);
-            draw_glyph(dc, L"\xE8BB", L"\x00D7", c, hc ? col.on_danger : (active ? col.fg : col.muted));
+            draw_glyph(dc, L"\xE8BB", L"\x00D7", c, hc ? col.on_danger : text);
             std::string label = tabs[i]->title.empty() ? tabs[i]->url : tabs[i]->title;
+            if (lk.mono_caps) for (char& ch : label) if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 32);
             RECT tr{text_left, pill.top, c.left, pill.bottom};
-            draw_text_rc(dc, to_wide(label), tr, active ? col.fg : col.muted, active ? bold_font : mono_font,
+            draw_text_rc(dc, to_wide(label), tr, text, (active && !lk.mono_caps) ? bold_font : mono_font,
                          DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
         };
         for (size_t i = 0; i < tabs.size(); ++i)
             if (static_cast<int>(i) != dragged) draw_tab(i, 0);
-        if (dragged >= 0 && static_cast<size_t>(dragged) < g.tabs.size())
-            draw_tab(static_cast<size_t>(dragged), static_cast<int>(std::lround(tab_drag.visual)) - g.tabs[static_cast<size_t>(dragged)].left);
-        const bool hp = hover_plus;
-        if (hp) round_box(dc, RECT{g.plus.left, g.plus.top + inset, g.plus.right, g.plus.bottom - inset},
-                          ctl_radius(g.plus.bottom - g.plus.top - 2 * inset), col.card, col.card, 1, col.bar);
-        draw_glyph(dc, L"\xE710", L"+", g.plus, hp ? col.fg : col.muted);
+        if (dragged >= 0 && static_cast<size_t>(dragged) < g.tabs.size()) {
+            const RECT& dr = g.tabs[static_cast<size_t>(dragged)];
+            draw_tab(static_cast<size_t>(dragged), static_cast<int>(std::lround(tab_drag.visual)) - (vertical ? dr.top : dr.left));
+        }
+        if (g.plus.right > g.plus.left) {
+            const bool hp = hover_plus;
+            const RECT pb{g.plus.left, g.plus.top + inset, g.plus.right, g.plus.bottom - inset};
+            if (hp) round_box(dc, pb, ctl_radius(pb.bottom - pb.top), col.card, col.card, 1, strip_bg);
+            if (vertical) {  // the side strip names the button, like Linux
+                RECT gl{pb.left, pb.top, pb.left + px(36), pb.bottom};
+                draw_glyph(dc, L"\xE710", L"+", gl, hp ? col.fg : col.muted);
+                draw_text_rc(dc, L"New tab", RECT{gl.right, pb.top, pb.right, pb.bottom}, hp ? col.fg : col.muted, mono_font, DT_LEFT | DT_VCENTER);
+            } else {
+                draw_glyph(dc, L"\xE710", L"+", g.plus, hp ? col.fg : col.muted);
+            }
+        }
     }
 
     struct TabHit { int tab = -1; bool close = false; bool plus = false; };
@@ -2581,7 +2742,8 @@ struct BrowserApp::Impl {
         HFONT font = bold_font;
         std::wstring label = buf;
         const bool icon_btn = id == kIdBack || id == kIdFwd || id == kIdReload || id == kIdHome || id == kIdBookmark ||
-                              id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu || id == kIdPrivacy || id == kIdExt;
+                              id == kIdDl || id == kIdShare || id == kIdTheme || id == kIdMenu || id == kIdPrivacy || id == kIdExt ||
+                              id == kIdNewTabBtn;
         if (icon_btn) {
             auto fb = btn_fallback.find(id);
             if (fb != btn_fallback.end()) {
@@ -2614,9 +2776,9 @@ struct BrowserApp::Impl {
 
     void paint_main(HDC dc, const RECT& client) {
         if (is_fullscreen) return;
-        const int tab_h = tab_bar_h(), home_h = home_bar_h();
-        fill_rc(dc, RECT{0, tab_h, client.right, tab_h + home_h}, col.bar);
-        fill_rc(dc, RECT{0, tab_h + home_h - 1, client.right, tab_h + home_h}, col.border);
+        const int home_h = home_bar_h();
+        fill_rc(dc, RECT{0, tool_y, client.right, tool_y + home_h}, col.bar);
+        fill_rc(dc, RECT{0, tool_y + home_h - 1, client.right, tool_y + home_h}, col.border);
         const bool focused = GetFocus() == url_edit;  // accent only on the address focus ring
         round_box(dc, url_outer, corners::native_radius(config.corner_style, url_outer.bottom - url_outer.top, corner_px()), col.bg,
                   focused ? col.accent : col.border, focused ? 2 : 1, col.bar);
@@ -2790,8 +2952,9 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
                 impl->tab_drag.tab_id = t->id;
                 impl->tab_drag.pressed = true;
                 impl->tab_drag.press = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-                impl->tab_drag.grab = GET_X_LPARAM(lp) - g.tabs[static_cast<size_t>(hit.tab)].left;
-                impl->tab_drag.visual = g.tabs[static_cast<size_t>(hit.tab)].left;
+                const RECT& tr = g.tabs[static_cast<size_t>(hit.tab)];
+                impl->tab_drag.grab = g.vertical ? GET_Y_LPARAM(lp) - tr.top : GET_X_LPARAM(lp) - tr.left;
+                impl->tab_drag.visual = g.vertical ? tr.top : tr.left;
                 SetCapture(h);
             } else if (hit.plus) {
                 impl->open_tab("horeyeus://home/", true);
@@ -2966,6 +3129,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdDl) impl->navigate("horeyeus://downloads/");
             else if (id == kIdShare) { copy_text_win32(hwnd, impl->cur_url()); impl->set_toast("Link copied: " + impl->cur_url()); }
             else if (id == kIdTheme) impl->navigate("horeyeus://settings/");
+            else if (id == kIdNewTabBtn) impl->open_tab("horeyeus://home/", true);
             else if (id == kIdMenu) {
                 if (impl->menu_wnd && IsWindowVisible(impl->menu_wnd)) impl->hide_menu();
                 else if (GetTickCount64() - impl->menu_closed_at > 250) impl->show_menu();
@@ -3138,6 +3302,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     mkBtn(kIdBookmark, L"\x2606"); mkBtn(kIdDl, L"\x2193"); mkBtn(kIdShare, L"\x2197");
     mkBtn(kIdCmdBtn, L":"); mkBtn(kIdTheme, L"\x2699"); mkBtn(kIdMenu, L"\x22EE"); mkBtn(kIdRunCmd, L"Run");
     mkBtn(kIdExt, L"Ext");
+    mkBtn(kIdNewTabBtn, L"+");
     CreateWindowW(L"STATIC", L"LOCAL", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 0, 0, 60, 28,
                   impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdSec)), wc.hInstance, nullptr);
     CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 100, 28,

@@ -16,6 +16,7 @@
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
 #include "../src/corner_style.hpp"
+#include "../src/chrome_layout.hpp"
 #include "../src/page_finish.hpp"
 #include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
@@ -384,6 +385,54 @@ int main(int argc, char** argv) {
               "Native controls follow the reskin's corners unless square or angled is chosen");
         CHECK(horeyeus::corners::page_css("angle-l").find(".searchpill,.home-cards") != std::string::npos,
               "Angled corners do not clip the search box and its suggestions");
+
+        // ==================== WINDOW LAYOUT RULES ====================
+        // Toolbar order, tab look and strip geometry every port follows (chrome_layout.hpp).
+        {
+            namespace ch = horeyeus::chrome;
+            auto names = [](const ch::ToolbarPlan& p) { std::string o; for (const auto& s : p.order) o += std::to_string(static_cast<int>(s.item)) + ","; return o; };
+            const ch::ToolbarPlan classic = ch::toolbar_plan("classic", "top", "end");
+            CHECK(classic.order.front().item == ch::Item::Back && classic.order.back().item == ch::Item::Menu &&
+                      !classic.has(ch::Item::NewTab) && !classic.has(ch::Item::InlineTabs) && classic.hidden.empty(),
+                  "Classic toolbar: navigation left, menu last, nothing hidden");
+            const ch::ToolbarPlan cen = ch::toolbar_plan("centered", "inline", "toolbar");
+            CHECK(cen.centered && cen.inline_tabs && cen.has(ch::Item::SpacerLeft) && cen.has(ch::Item::SpacerRight) &&
+                      cen.has(ch::Item::NewTab) && cen.has(ch::Item::InlineTabs),
+                  "Centered toolbar holds spacers, inline tabs and the toolbar + button");
+            for (const auto& s : cen.order) if (s.item == ch::Item::Address) CHECK(!s.expand, "Centered address keeps its width");
+            const ch::ToolbarPlan split = ch::toolbar_plan("split", "top", "end");
+            CHECK(split.order.front().item == ch::Item::Settings && split.order.back().item == ch::Item::Home,
+                  "Split toolbar: actions left, navigation right");
+            const ch::ToolbarPlan minimal = ch::toolbar_plan("minimal", "top", "end");
+            CHECK(minimal.is_hidden(ch::Item::Forward) && minimal.is_hidden(ch::Item::Settings) && !minimal.is_hidden(ch::Item::Menu) &&
+                      minimal.has(ch::Item::Reload),
+                  "Minimal toolbar hides secondary buttons but keeps the menu");
+            CHECK(ch::toolbar_plan("cockpit", "top", "end").order.front().item == ch::Item::Privacy, "Cockpit toolbar starts with status");
+            CHECK(names(ch::toolbar_plan("nonsense", "top", "end")) == names(classic), "Unknown toolbar values fall back to classic");
+            CHECK(ch::tab_look("pill").mark == ch::Mark::Fill && ch::tab_look("pill").radius == -1 &&
+                      ch::tab_look("bracket").mono_caps && ch::tab_look("indicator").mark == ch::Mark::SideBar &&
+                      ch::tab_look("classic").mark == ch::Mark::ShortLine && ch::tab_look("folder").mark == ch::Mark::Folder &&
+                      ch::tab_look("underline").mark == ch::Mark::Underline,
+                  "Every tab style has a native look");
+            const ch::Metrics m = ch::metrics("regular", ch::Place::Top);
+            CHECK(ch::metrics("compact", ch::Place::Top).toolbar_h < m.toolbar_h && ch::metrics("comfortable", ch::Place::Top).toolbar_h > m.toolbar_h,
+                  "Density changes toolbar height");
+            const ch::StripGeom h = ch::strip_geom(3, 1000, 44, false, ch::PlusAt::End, m, 44);
+            CHECK(h.tabs.size() == 3 && h.tabs[1].x > h.tabs[0].x && h.plus.x > h.tabs[2].x && h.tabs[0].w == m.tab_max &&
+                      h.closes[0].x + h.closes[0].w == h.tabs[0].x + h.tabs[0].w,
+                  "Horizontal strip: tabs in a row, + after them");
+            const ch::StripGeom st = ch::strip_geom(3, 1000, 44, false, ch::PlusAt::Start, m, 44);
+            CHECK(st.plus.x < st.tabs[0].x && ch::strip_geom(3, 1000, 44, false, ch::PlusAt::Toolbar, m, 44).plus.empty(),
+                  "+ before the tabs, or none in the strip when it lives in the toolbar");
+            const ch::StripGeom v = ch::strip_geom(3, 220, 800, true, ch::PlusAt::End, m, 44);
+            CHECK(v.vertical && v.tabs[1].y > v.tabs[0].y && v.tabs[0].x == v.tabs[1].x && v.plus.y > v.tabs[2].y &&
+                      ch::along(v.tabs[1], true) == v.tabs[1].y && ch::length(v.tabs[1], true) == m.strip_h,
+                  "Side strip: tabs stacked, drag runs along y");
+            const ch::StripGeom many = ch::strip_geom(40, 800, 44, false, ch::PlusAt::End, m, 44);
+            CHECK(many.tabs[0].w == m.tab_min, "Many tabs shrink to the minimum width");
+            CHECK(v.tabs[0].contains(v.tabs[0].x + 1, v.tabs[0].y + 1) && !v.tabs[0].contains(v.tabs[1].x + 1, v.tabs[1].y + 1),
+                  "Hit test of a tab box");
+        }
 
         // ==================== PAGE ACTIONS ====================
         // Page actions routed around the bridge (page_actions.hpp): token required, batched, back stays internal.

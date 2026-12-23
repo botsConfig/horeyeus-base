@@ -16,6 +16,7 @@
 #include "ui_i18n.hpp"
 #include "gtk_icons.hpp"
 #include "corner_style.hpp"
+#include "chrome_layout.hpp"
 #include "page_finish.hpp"
 #include "page_actions.hpp"
 #include "page_messages.hpp"
@@ -613,10 +614,7 @@ std::string ascii_upper(std::string s) {
 }  // namespace
 
 int BrowserApp::tab_label_chars() const {
-    const std::string pos = config_.beta.get(beta::kTabPosition);
-    if (pos == "inline") return 14;
-    if (pos == "left") return 26;
-    return 24;
+    return chrome::title_chars(chrome::place_of(config_.beta.get(beta::kTabPosition)));
 }
 
 void BrowserApp::apply_beta_layout() {
@@ -708,47 +706,33 @@ void BrowserApp::fit_homebar_to_window() {
 }
 
 void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& pos, const std::string& newtab) {
+    // Order and hidden buttons come from the rules all ports share (chrome_layout.hpp).
+    const chrome::ToolbarPlan plan = chrome::toolbar_plan(toolbar, pos, newtab);
+    const bool inline_tabs = plan.inline_tabs;
+    const bool centered = plan.centered;
+    auto widget = [&](chrome::Item it) -> GtkWidget* {
+        using I = chrome::Item;
+        switch (it) {
+            case I::Back: return back_btn_;          case I::Forward: return forward_btn_;
+            case I::Reload: return reload_btn_;      case I::Home: return home_btn_;
+            case I::Security: return sec_badge_;     case I::Address: return url_entry_;
+            case I::Bookmark: return bookmark_btn_;  case I::Downloads: return downloads_btn_;
+            case I::Share: return share_btn_;        case I::Passwords: return passwords_btn_;
+            case I::Privacy: return privacy_btn_;    case I::Command: return cmd_toggle_btn_;
+            case I::Settings: return settings_btn_;  case I::Extensions: return extensions_btn_;
+            case I::Menu: return menu_btn_;          case I::InlineTabs: return tab_bar_;
+            case I::NewTab: return new_tab_btn_;     case I::SpacerLeft: return tb_spacer_l_;
+            case I::SpacerRight: return tb_spacer_r_;
+        }
+        return nullptr;
+    };
     struct Slot { GtkWidget* w; bool expand; guint pad; };
     std::vector<Slot> order;
-    const bool inline_tabs = (pos == "inline");
-    const bool centered = (toolbar == "centered");
-    auto add = [&](GtkWidget* w) { if (w) order.push_back({w, false, 0}); };
-    auto address = [&](bool with_badge) {
-        if (inline_tabs) add(tab_bar_);
-        if (centered) order.push_back({tb_spacer_l_, true, 0});
-        if (with_badge) add(sec_badge_);
-        order.push_back({url_entry_, !centered, 2});
-        if (newtab == "toolbar") add(new_tab_btn_);
-        if (centered) order.push_back({tb_spacer_r_, true, 0});
-    };
-
-    std::vector<GtkWidget*> hidden;
-    if (toolbar == "centered") {
-        for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
-        address(true);
-        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, extensions_btn_, menu_btn_}) add(w);
-    } else if (toolbar == "split") {
-        for (GtkWidget* w : {settings_btn_, extensions_btn_, menu_btn_, privacy_btn_, downloads_btn_, share_btn_, passwords_btn_, cmd_toggle_btn_}) add(w);
-        address(true);
-        for (GtkWidget* w : {bookmark_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
-    } else if (toolbar == "minimal") {
-        for (GtkWidget* w : {back_btn_, reload_btn_}) add(w);
-        address(false);
-        add(extensions_btn_);
-        add(menu_btn_);
-        // Everything hidden here stays reachable from the three-dots menu (see rebuild_three_dots_menu).
-        hidden = {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_,
-                  cmd_toggle_btn_, settings_btn_, extensions_btn_};  // Extensions: Library > Extensions in the menu
-    } else if (toolbar == "cockpit") {
-        for (GtkWidget* w : {privacy_btn_, downloads_btn_, sec_badge_}) add(w);
-        address(false);
-        for (GtkWidget* w : {bookmark_btn_, share_btn_, passwords_btn_, cmd_toggle_btn_, back_btn_, forward_btn_, reload_btn_, home_btn_,
-                             settings_btn_, extensions_btn_, menu_btn_}) add(w);
-    } else {  // classic
-        for (GtkWidget* w : {back_btn_, forward_btn_, reload_btn_, home_btn_}) add(w);
-        address(true);
-        for (GtkWidget* w : {bookmark_btn_, downloads_btn_, share_btn_, passwords_btn_, privacy_btn_, cmd_toggle_btn_, settings_btn_, extensions_btn_, menu_btn_}) add(w);
+    for (const auto& s : plan.order) {
+        if (GtkWidget* w = widget(s.item)) order.push_back({w, s.expand, s.item == chrome::Item::Address ? 2u : 0u});
     }
+    std::vector<GtkWidget*> hidden;
+    for (chrome::Item it : plan.hidden) if (GtkWidget* w = widget(it)) hidden.push_back(w);
 
     for (size_t i = 0; i < order.size(); ++i) {
         beta_move_into_box(order[i].w, home_bar_, static_cast<gint>(i), order[i].expand, order[i].pad);
