@@ -170,7 +170,7 @@ inline Reply parse_anthropic_reply(const HttpResult& r, bool via_gateway = false
             const Json* e = parsed && !via_gateway ? j.find("error") : nullptr;
             std::string why = e && e->is_object() ? e->get_string("message") : "";
             if (why.find("credit balance is too low") != std::string::npos) {
-                out.error = "Your Anthropic account has no API credit. Add credit at platform.claude.com/buy_credits, then try again.";
+                out.error = "Your Anthropic account has no API credit. Max, Ultra and Team plans include monthly credit: claim it on claude.ai under Settings > Billing. Or buy credit at platform.claude.com/buy_credits.";
             } else if (!why.empty() && why.find("sk-ant") == std::string::npos) {
                 if (why.size() > 200) {
                     std::size_t n = 200;
