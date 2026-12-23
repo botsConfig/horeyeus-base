@@ -796,6 +796,13 @@ GdkPixbuf* gdk_pixbuf_get_from_surface(cairo_surface_t* surface, gint src_x, gin
 GdkPixbuf* gdk_pixbuf_scale_simple(const GdkPixbuf* src, gint dest_width, gint dest_height, gint interp_type);
 gint gdk_pixbuf_get_width(const GdkPixbuf* pixbuf);
 gint gdk_pixbuf_get_height(const GdkPixbuf* pixbuf);
+// Decoding icon bytes that came from the network (bookmark icon fetcher): any format GdkPixbuf has a loader for.
+struct GdkPixbufLoader;
+GdkPixbufLoader* gdk_pixbuf_loader_new(void);
+gboolean gdk_pixbuf_loader_write(GdkPixbufLoader* loader, const unsigned char* buf, gsize count, GError** error);
+gboolean gdk_pixbuf_loader_close(GdkPixbufLoader* loader, GError** error);
+GdkPixbuf* gdk_pixbuf_loader_get_pixbuf(GdkPixbufLoader* loader);  // borrowed: owned by the loader
+gboolean gdk_pixbuf_save(GdkPixbuf* pixbuf, const char* filename, const char* type, GError** error, ...);  // list ends with NULL
 int cairo_surface_write_to_png(cairo_surface_t* surface, const char* filename);
 GtkWidget* gtk_offscreen_window_new(void);
 gint cairo_image_surface_get_width(cairo_surface_t* surface);

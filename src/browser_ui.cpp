@@ -29,6 +29,7 @@
 #include "page_actions.hpp"
 #include "page_messages.hpp"
 #include "favicon_cache.hpp"
+#include "favicon_fetch.hpp"
 #include "port_common.hpp"
 #include "tab_drag.hpp"
 #include "community_api.hpp"
@@ -3519,6 +3520,13 @@ void BrowserApp::build_window() {
     // ==================== INITIAL VISIBILITY ====================
     gtk_widget_show_all(window_);
     apply_bookmarks_bar();  // the bar is no_show_all: shown only when the setting is on
+    // A few seconds after the window is up: fetch the icons of bookmarks that have none yet (not blocking startup).
+    g_timeout_add(4000, +[](gpointer d) -> gboolean {
+        std::unique_ptr<std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>> p(
+            static_cast<std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>*>(d));
+        if (p->second && p->second->load()) p->first->fetch_missing_bookmark_icons();
+        return 0;
+    }, new std::pair<BrowserApp*, std::shared_ptr<std::atomic<bool>>>(this, app_alive_flag()));
     if (const char* om = std::getenv("HOREYEUS_OPEN_MENU_AT_START"); om && om[0] == '1') {
         // Screenshot helper: pop the three-dots menu open shortly after start.
         struct Open { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
@@ -5357,6 +5365,7 @@ void BrowserApp::toggle_bookmark_current_page() {
         bookmarks_.add_or_update_page(uri, current_tab_->title);
         save_bookmark_icon(current_tab_);  // the tab already has the site's icon
         bookmarks_changed();
+        fetch_missing_bookmark_icons();    // when it has none yet (page still loading, or a link opened from elsewhere)
         show_status_toast("BOOKMARKED: " + uri);
     }
 }
@@ -5441,6 +5450,115 @@ void BrowserApp::forget_bookmark_icon(const std::string& url) {
     for (const auto& b : bookmarks_.page_bookmarks())
         if (favicon_cache::host_of(b.url) == host) return;
     favicon_cache::remove(bookmark_icon_root(), host);
+}
+
+namespace {
+// Decodes downloaded icon bytes with GdkPixbuf (ICO, PNG, JPEG, GIF; SVG only if a loader exists), scales to at most
+// 128 px and writes a PNG. False when the bytes are not an image GdkPixbuf can read.
+bool icon_bytes_to_png(const std::string& bytes, const std::string& out_path) {
+    if (bytes.empty()) return false;
+    GdkPixbufLoader* loader = gdk_pixbuf_loader_new();
+    if (!loader) return false;
+    GError* err = nullptr;
+    bool ok = gdk_pixbuf_loader_write(loader, reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size(), &err) != 0;
+    if (err) { g_error_free(err); err = nullptr; }
+    if (gdk_pixbuf_loader_close(loader, &err) == 0) ok = false;
+    if (err) { g_error_free(err); err = nullptr; }
+    GdkPixbuf* pb = ok ? gdk_pixbuf_loader_get_pixbuf(loader) : nullptr;  // borrowed
+    if (pb) {
+        const int w = gdk_pixbuf_get_width(pb), h = gdk_pixbuf_get_height(pb);
+        constexpr int kMaxSide = 128;  // an icon, not a picture
+        GdkPixbuf* small = nullptr;
+        if (w > 0 && h > 0 && std::max(w, h) > kMaxSide) {
+            const double k = static_cast<double>(kMaxSide) / std::max(w, h);
+            small = gdk_pixbuf_scale_simple(pb, std::max(1, static_cast<int>(std::lround(w * k))),
+                                            std::max(1, static_cast<int>(std::lround(h * k))), GDK_INTERP_BILINEAR);
+        }
+        GdkPixbuf* use = small ? small : pb;
+        ok = w > 0 && h > 0 && use && gdk_pixbuf_save(use, out_path.c_str(), "png", &err, nullptr) != 0;
+        if (err) g_error_free(err);
+        if (small) g_object_unref(small);
+    } else {
+        ok = false;
+    }
+    g_object_unref(loader);
+    return ok;
+}
+}  // namespace
+
+// Starts downloads for bookmarked hosts without an icon. Rules (favicon_cache::fetch_host): never in whole-browser Tor
+// mode, never for hosts with a "tor" or "iso" site rule, only public http(s) names. Privacy: requests go only to
+// sites the user bookmarked. A host is tried once per run, and not again for a week after a failure (failed.tsv).
+void BrowserApp::fetch_missing_bookmark_icons() {
+    if (config_.tor_whole_browser) return;
+    const std::string root = bookmark_icon_root();
+    const long long now = static_cast<long long>(std::time(nullptr));
+    const favicon_cache::Failures failed = favicon_cache::read_failures(root);
+    for (const auto& b : bookmarks_.page_bookmarks()) {
+        const std::string plain = favicon_cache::host_of(b.url);
+        if (plain.empty()) continue;
+        // A rule for www.example.com also covers a bookmark that host_of() shows as example.com.
+        const std::string mode = site_rules_.mode_for("www." + plain);
+        const std::string host = favicon_cache::fetch_host(b.url, config_.tor_whole_browser, mode);
+        if (host.empty() || icon_fetch_tried_.count(host) || favicon_cache::has(root, host) ||
+            favicon_cache::recently_failed(failed, host, now))
+            continue;
+        icon_fetch_tried_.insert(host);
+        icon_fetch_queue_.push_back(host);
+    }
+    pump_icon_fetches();
+}
+
+void BrowserApp::pump_icon_fetches() {
+    struct Msg { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; std::string host; favicon_fetch::Result res; };
+    while (icon_fetch_running_ < 3 && !icon_fetch_queue_.empty()) {
+        const std::string host = icon_fetch_queue_.front();
+        icon_fetch_queue_.pop_front();
+        ++icon_fetch_running_;
+        auto alive = app_alive_flag();
+        const std::string ua = build_user_agent();
+        BrowserApp* app = this;
+        std::thread([app, alive, host, ua]() {
+            favicon_fetch::Result r = favicon_fetch::fetch_icon(host, ua);
+            g_idle_add(+[](gpointer d) -> gboolean {
+                std::unique_ptr<Msg> m(static_cast<Msg*>(d));
+                if (!m->alive || !m->alive->load()) return 0;
+                m->app->finish_icon_fetch(m->host, static_cast<int>(m->res.outcome), m->res.bytes);
+                return 0;
+            }, new Msg{app, alive, host, std::move(r)});
+        }).detach();
+    }
+}
+
+// On the UI thread: stores a fetched icon (decoded and re-saved as PNG, then the normal commit checks) or remembers
+// the failure. An icon the visited page already saved is never overwritten by a fetched one.
+void BrowserApp::finish_icon_fetch(const std::string& host, int outcome_int, const std::string& bytes) {
+    if (icon_fetch_running_ > 0) --icon_fetch_running_;
+    const auto outcome = static_cast<favicon_fetch::Outcome>(outcome_int);
+    const std::string root = bookmark_icon_root();
+    const long long now = static_cast<long long>(std::time(nullptr));
+    bool still_bookmarked = false;
+    for (const auto& b : bookmarks_.page_bookmarks())
+        if (favicon_cache::host_of(b.url) == host) { still_bookmarked = true; break; }
+    if (still_bookmarked && !config_.tor_whole_browser) {
+        if (outcome == favicon_fetch::Outcome::Icon) {
+            if (!favicon_cache::has(root, host)) {
+                std::error_code ec;
+                fs::create_directories(favicon_cache::dir_of(root), ec);
+                const std::string tmp = favicon_cache::temp_path_for(root, host).string();
+                if (!tmp.empty() && icon_bytes_to_png(bytes, tmp) && favicon_cache::commit(root, host)) {
+                    favicon_cache::clear_failure(root, host);
+                    rebuild_bookmarks_bar();  // the bar shows the new icon at once; open pages are not reloaded
+                } else {
+                    if (!tmp.empty()) fs::remove(tmp, ec);
+                    favicon_cache::note_failure(root, host, now);
+                }
+            }
+        } else if (outcome == favicon_fetch::Outcome::Failed) {
+            favicon_cache::note_failure(root, host, now);
+        }
+    }
+    pump_icon_fetches();
 }
 
 void BrowserApp::bookmarks_changed() {
