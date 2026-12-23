@@ -16,6 +16,7 @@
 #include "../src/reskin_runtime.hpp"
 #include "../src/ui_i18n.hpp"
 #include "../src/corner_style.hpp"
+#include "../src/page_finish.hpp"
 #include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
 #include "../src/page_messages.hpp"
@@ -154,25 +155,25 @@ int main(int argc, char** argv) {
         }
 
         beta::Layout l;
-        CHECK(l.apply_preset("abyss").empty() && l.preset == "classic" && !l.active(),
+        CHECK(l.apply_preset("lagoon").empty() && l.preset == "classic" && !l.active(),
               "Uninstalled reskin must be refused without HOREYEUS_DEV");
-        l.set_installed({"classic", "abyss"});
-        const std::string code = l.apply_preset("abyss");
+        l.set_installed({"classic", "lagoon"});
+        const std::string code = l.apply_preset("lagoon");
         CHECK(code.rfind("PTHEME1:", 0) == 0, "Applying an installed reskin returns its theme share code");
-        CHECK(l.preset == "abyss" && l.stored(beta::kTabPosition) == "left" && l.stored(beta::kTabStyle) == "indicator",
+        CHECK(l.preset == "lagoon" && l.stored(beta::kTabPosition) == "left" && l.stored(beta::kTabStyle) == "pill",
               "Preset stores all of its option values");
-        CHECK(l.get(beta::kTabPosition) == "left" && l.get(beta::kToolbar) == "split" && l.active(),
+        CHECK(l.get(beta::kTabPosition) == "left" && l.get(beta::kToolbar) == "classic" && l.get(beta::kHome) == "rail" && l.active(),
               "Installed reskin exposes its layout values without HOREYEUS_DEV");
 
         beta::Layout fallback_l;
-        fallback_l.set_installed({"classic", "abyss"});
-        fallback_l.apply_preset("abyss");
+        fallback_l.set_installed({"classic", "lagoon"});
+        fallback_l.apply_preset("lagoon");
         fallback_l.set_installed({"classic"});
         CHECK(fallback_l.preset == "classic" && !fallback_l.active(),
               "Removing an active reskin from installed set falls back to classic");
 
         beta::Layout dev_only;
-        dev_only.preset = "abyss";
+        dev_only.preset = "lagoon";
         dev_only.values.emplace_back(beta::kTabPosition, "left");
         dev_only.values.emplace_back(beta::kToolbar, "split");
         CHECK(dev_only.get(beta::kTabPosition) == "top" && !dev_only.active(),
@@ -185,9 +186,9 @@ int main(int argc, char** argv) {
         CHECK(!beta::dev_enabled() && dev_only.get(beta::kTabPosition) == "top", "HOREYEUS_DEV must be exactly 1");
         set_dev("1");
 
-        CHECK(l.apply_preset("no-such-preset").empty() && l.preset == "abyss" && l.stored(beta::kTabPosition) == "left",
+        CHECK(l.apply_preset("no-such-preset").empty() && l.preset == "lagoon" && l.stored(beta::kTabPosition) == "left",
               "Unknown preset is rejected and leaves the layout unchanged");
-        CHECK(!l.set(beta::kTabPosition, "diagonal") && l.stored(beta::kTabPosition) == "left" && l.preset == "abyss",
+        CHECK(!l.set(beta::kTabPosition, "diagonal") && l.stored(beta::kTabPosition) == "left" && l.preset == "lagoon",
               "Invalid option value is rejected");
         CHECK(!l.set("no_such_key", "classic"), "Unknown option key is rejected");
         CHECK(l.set(beta::kDensity, "compact") && l.preset == "custom" && l.get(beta::kDensity) == "compact",
@@ -198,24 +199,24 @@ int main(int argc, char** argv) {
         const std::string beta_cfg = (tmp_root / "horeyeus-base-test-beta.ini").string();
         fs::remove(beta_cfg, ec);
         horeyeus::UserConfig bc;
-        bc.beta.set_installed({"classic", "sage"});
-        bc.beta.apply_preset("sage");
+        bc.beta.set_installed({"classic", "walnut"});
+        bc.beta.apply_preset("walnut");
         bc.beta.set(beta::kNewTabButton, "toolbar");
         bc.save(beta_cfg);
         horeyeus::UserConfig bc2;
         bc2.load(beta_cfg);
-        CHECK(bc2.beta.preset == "custom" && bc2.beta.is_installed("sage") &&
-                  bc2.beta.stored(beta::kTabPosition) == "bottom" && bc2.beta.stored(beta::kTabStyle) == "pill" &&
+        CHECK(bc2.beta.preset == "custom" && bc2.beta.is_installed("walnut") &&
+                  bc2.beta.stored(beta::kTabPosition) == "bottom" && bc2.beta.stored(beta::kTabStyle) == "folder" &&
                   bc2.beta.stored(beta::kNewTabButton) == "toolbar",
               "Beta layout should survive a config.ini save/load round-trip");
         fs::remove(beta_cfg, ec);
 
         horeyeus::UserConfig bc3;
         bc3.import_config_text(bc.export_config_text());
-        CHECK(bc3.beta.stored(beta::kHome) == "cards" && bc3.beta.stored(beta::kDensity) == "comfortable",
+        CHECK(bc3.beta.stored(beta::kHome) == "shelf" && bc3.beta.stored(beta::kDensity) == "comfortable",
               "Beta layout should survive config export/import text");
         bc3.import_config_text("beta_tab_style=wobbly\nbeta_preset=not-a-preset\nbeta_bogus_key=1\n");
-        CHECK(bc3.beta.stored(beta::kTabStyle) == "pill" && bc3.beta.preset == "custom",
+        CHECK(bc3.beta.stored(beta::kTabStyle) == "folder" && bc3.beta.preset == "custom",
               "Invalid beta values in config.ini are ignored");
 
         // ==================== HOME ENGAGEMENT STATS ====================
@@ -303,17 +304,95 @@ int main(int argc, char** argv) {
                 CHECK(horeyeus::engagement_badge_new("streak3", nb, 20261220), "A badge earned today is marked New");
             }
         }
-        bc3.import_config_text("beta_preset=avionics\n");
-        CHECK(bc3.beta.preset == "avionics", "Known preset ids load from config.ini");
+        bc3.import_config_text("beta_preset=switchyard\n");
+        CHECK(bc3.beta.preset == "switchyard", "Known preset ids load from config.ini");
+
+        // ==================== MOVE FROM THE REPLACED RESKINS ====================
+        // People on a 2.2.5 reskin get its replacement: layout, colours, installed list, installer file.
+        {
+            set_dev("0");
+            for (const auto& r : beta::replaced_reskins()) {
+                const beta::Preset* to = beta::find_preset(r.id);
+                CHECK(to && !beta::find_preset(r.old_id) && beta::current_id(r.old_id) == r.id,
+                      std::string("Old reskin id has a replacement: ") + r.old_id);
+                horeyeus::UserConfig mc;
+                mc.import_config_text(std::string("theme=custom\ncustom_theme_code=PTHEME1:Old|101010|202020|303030|404040|F0F0F0|A0A0A0|505050|606060|FFFFFF|000000|80FF80|8080FF|FF8080|0\n") +
+                    "beta_preset=" + r.old_id + "\nbeta_reskins_installed=classic," + r.old_id + "\nbeta_tab_style=classic\nbeta_home=" + r.old_home +
+                    "\nbeta_voted=" + r.old_id + "|" + r.old_id + ",classic\n");
+                CHECK(mc.beta.preset == r.id && mc.beta.active() && mc.beta.is_installed(r.id) &&
+                          mc.beta.get(beta::kHome) == to->value(beta::kHome) && mc.beta.get(beta::kTabStyle) == to->value(beta::kTabStyle),
+                      std::string("Saved reskin moves to its replacement with the new layout: ") + r.old_id);
+                CHECK(mc.custom_theme_label == "Old", "Colours the user picked stay when the reskin is replaced");
+                CHECK(mc.beta.voted.empty(), "A vote for a removed reskin is not counted for its replacement");
+                horeyeus::UserConfig tc;
+                std::string enc = r.old_name;
+                while (enc.find(' ') != std::string::npos) enc.replace(enc.find(' '), 1, "%20");
+                tc.import_shared_theme("PTHEME1:" + enc + "|101010|202020|303030|404040|F0F0F0|A0A0A0|505050|606060|FFFFFF|000000|80FF80|8080FF|FF8080|0", true);
+                CHECK(horeyeus::reskin::theme_is_reskin_theme(tc), std::string("Colours of an old reskin are still known as reskin colours: ") + r.old_name);
+                tc.import_config_text(std::string("beta_preset=") + r.old_id + "\nbeta_reskins_installed=classic," + r.old_id + "\n");
+                CHECK(tc.custom_theme_label == to->name && tc.theme == horeyeus::ThemeMode::CustomShared,
+                      std::string("The old reskin's own colours become the new reskin's: ") + r.old_id);
+                horeyeus::UserConfig again;
+                again.import_config_text(tc.export_config_text());
+                CHECK(again.beta.preset == r.id && again.beta.get(beta::kHome) == to->value(beta::kHome) && again.beta.replaced_theme.empty(),
+                      "The moved reskin saves and loads as a normal one");
+                beta::Layout seed;
+                seed.consume_seed_text(std::string("installed=classic,") + r.old_id + "\nactive=" + r.old_id + "\nvote=0\n");
+                CHECK(seed.preset == r.id && seed.is_installed(r.id), std::string("Installer file with an old id picks the replacement: ") + r.old_id);
+            }
+            horeyeus::UserConfig mix;
+            mix.import_config_text("beta_preset=custom\nbeta_home=hud\nbeta_tab_style=pill\n");
+            CHECK(mix.beta.stored(beta::kHome) == "board" && mix.beta.stored(beta::kTabStyle) == "pill",
+                  "A hand-made mix keeps its options and gets today's start page");
+            set_dev("1");
+        }
+
+        // ==================== RESKIN PAGES ====================
+        // Every reskin draws the same start page blocks on the shared page design, in its own arrangement.
+        for (const auto& p : beta::presets()) {
+            horeyeus::UserConfig rc;
+            rc.beta.set_installed({p.id});
+            rc.beta.apply_preset(p.id);
+            horeyeus::BookmarkManager rbm;
+            horeyeus::HoreyeusExtension ext;
+            ext.id = "demo"; ext.name = "Demo <b>"; ext.enabled = true;
+            const std::vector<horeyeus::HoreyeusExtension> exts = {ext};
+            const std::string page = horeyeus::build_home_page_html(rbm, rc, nullptr, horeyeus::AccountSession(), &exts);
+            const bool original = std::string(p.id) == "classic";
+            CHECK(page.find(original ? "<body>" : "<body class=\"hl layout-" + p.value(beta::kHome) + "\">") != std::string::npos &&
+                      page.find("id=\"q\"") != std::string::npos && page.find("Workspace tools") != std::string::npos,
+                  std::string("Start page uses the shared page design: ") + p.id);
+            CHECK((page.find("data-ext-id=\"demo\"") != std::string::npos) == !original && page.find("Demo <b>") == std::string::npos,
+                  std::string("Extensions card on the reskin start pages, names escaped: ") + p.id);
+            const std::string done = horeyeus::finish_builtin_page(page, rc, false);
+            CHECK((done.find("horeyeus-reskin-corners") != std::string::npos) == !original, std::string("Reskin corner sizes reach the page: ") + p.id);
+            rc.corner_style = "square";
+            CHECK(horeyeus::finish_builtin_page(page, rc, false).find("horeyeus-reskin-corners") == std::string::npos &&
+                      horeyeus::reskin_control_radius(rc) == -1,
+                  "Square corners win over the reskin's corners");
+            rc.home_show_greeting = rc.home_show_sites = rc.home_show_tools = rc.home_show_driftline = false;
+            const std::string bare = horeyeus::build_home_page_html(rbm, rc);
+            CHECK(bare.find("id=\"greet\"") == std::string::npos && bare.find("Workspace tools") == std::string::npos &&
+                      bare.find("<summary>Driftline") == std::string::npos && bare.find("id=\"q\"") != std::string::npos,
+                  std::string("Start page blocks can be hidden, search stays: ") + p.id);
+        }
+        CHECK(horeyeus::corners::gtk_css("round", 1.0, 2, true).find(".tab-item") == std::string::npos &&
+                  horeyeus::corners::gtk_css("square", 1.0, -1, true).find(".tab-item") != std::string::npos,
+              "Round corners leave a tab look's own shape alone; square corners apply to it");
+        CHECK(horeyeus::corners::native_radius("round", 32, 4) == 4 && horeyeus::corners::native_radius("round", 32) == 16 &&
+                  horeyeus::corners::native_radius("square", 32, 4) == 0,
+              "Native controls follow the reskin's corners unless square or angled is chosen");
+        CHECK(horeyeus::corners::page_css("angle-l").find(".searchpill,.home-cards") != std::string::npos,
+              "Angled corners do not clip the search box and its suggestions");
 
         // ==================== PAGE ACTIONS ====================
         // Page actions routed around the bridge (page_actions.hpp): token required, batched, back stays internal.
         {
             namespace pa = horeyeus::page_actions;
             const std::string tok = "abc123";
-            auto a = pa::parse_act("horeyeus://act/?t=abc123&m=reskins_install%3Aclassic%2Cabyss&m=reskin_switch%3Aabyss&n=x1&back=horeyeus%3A%2F%2Freskins%2F", tok);
-            CHECK(a.ok && a.messages.size() == 2 && a.messages[0] == "reskins_install:classic,abyss" &&
-                      a.messages[1] == "reskin_switch:abyss" && a.back == "horeyeus://reskins/" && a.nonce == "x1",
+            auto a = pa::parse_act("horeyeus://act/?t=abc123&m=reskins_install%3Aclassic%2Clagoon&m=reskin_switch%3Alagoon&n=x1&back=horeyeus%3A%2F%2Freskins%2F", tok);
+            CHECK(a.ok && a.messages.size() == 2 && a.messages[0] == "reskins_install:classic,lagoon" &&
+                      a.messages[1] == "reskin_switch:lagoon" && a.back == "horeyeus://reskins/" && a.nonce == "x1",
                   "parse_act decodes batched messages, nonce and back page");
             CHECK(!pa::parse_act("horeyeus://act/?t=wrong&m=priv_js_toggle", tok).ok, "Wrong token must be rejected");
             CHECK(!pa::parse_act("horeyeus://act/?m=priv_js_toggle", tok).ok, "Missing token must be rejected");
@@ -327,7 +406,7 @@ int main(int argc, char** argv) {
             CHECK(rc.theme_follows_reskin, "Reskins bring their colours by default");
             rc.import_config_text("theme_follows_reskin=0\n");
             CHECK(!rc.theme_follows_reskin, "theme_follows_reskin=0 loads from config");
-            CHECK(!horeyeus::beta::preset_theme_code("abyss").empty() && horeyeus::beta::preset_theme_code("classic").empty(),
+            CHECK(!horeyeus::beta::preset_theme_code("lagoon").empty() && horeyeus::beta::preset_theme_code("classic").empty(),
                   "preset_theme_code returns reskin colours, none for Original");
             CHECK(horeyeus::corners::gtk_css("round", 1.0).find("#url-entry") != std::string::npos &&
                       horeyeus::corners::gtk_css("round", 1.0).find("999px") != std::string::npos &&
@@ -652,34 +731,34 @@ int main(int argc, char** argv) {
             fs::create_directories(seed_dir, ec);
             {
                 std::ofstream sf(reskin::seed_path(seed_dir.string()), std::ios::binary);
-                sf << "installed=classic,terracotta,abyss\nactive=abyss\nvote=1\n";
+                sf << "installed=classic,atrium,lagoon\nactive=lagoon\nvote=1\n";
             }
             horeyeus::UserConfig scfg;
             CHECK(reskin::consume_seed_file(scfg, seed_dir.string()),
                   "consume_seed_file should read and consume reskins.seed");
             CHECK(!fs::exists(reskin::seed_path(seed_dir.string())),
                   "reskins.seed must be deleted after consumption");
-            CHECK(scfg.beta.is_installed("terracotta") && scfg.beta.is_installed("abyss") &&
-                      scfg.beta.preset == "abyss" && scfg.beta.prompted && scfg.beta.vote_consent &&
-                      scfg.has_custom_theme && scfg.custom_theme_label == "Bioluminescent Abyss",
+            CHECK(scfg.beta.is_installed("atrium") && scfg.beta.is_installed("lagoon") &&
+                      scfg.beta.preset == "lagoon" && scfg.beta.prompted && scfg.beta.vote_consent &&
+                      scfg.has_custom_theme && scfg.custom_theme_label == "Sandbar Lagoon",
                   "Seed file should install picks, activate target preset/theme, and mark prompted");
             fs::remove_all(seed_dir, ec);
 
-            CHECK(!reskin::parse_vote_payload("abyss:classic,abyss").ok,
+            CHECK(!reskin::parse_vote_payload("lagoon:classic,lagoon").ok,
                   "Vote without trailing :1 consent must fail");
             CHECK(!reskin::parse_vote_payload("bogus:classic:1").ok,
                   "Vote with unknown favourite id must fail");
-            const reskin::VoteRequest vr = reskin::parse_vote_payload("abyss:classic,sage:1");
-            CHECK(vr.ok && vr.favourite == "abyss" && vr.picks.size() == 3 && vr.picks[0] == "abyss",
+            const reskin::VoteRequest vr = reskin::parse_vote_payload("lagoon:classic,walnut:1");
+            CHECK(vr.ok && vr.favourite == "lagoon" && vr.picks.size() == 3 && vr.picks[0] == "lagoon",
                   "Valid vote payload should succeed and include favourite in picks");
 
-            CHECK(reskin::build_vote_json("short", "abyss", {"abyss"}, "2.0.0").empty(),
+            CHECK(reskin::build_vote_json("short", "lagoon", {"lagoon"}, "2.0.0").empty(),
                   "Invalid vote_id must return empty JSON");
             const std::string vj = reskin::build_vote_json(
-                "0123456789abcdef0123456789abcdef", "abyss", {"abyss", "sage"}, "2.0.0");
+                "0123456789abcdef0123456789abcdef", "lagoon", {"lagoon", "walnut"}, "2.0.0");
             CHECK(vj.find("\"vote_id\":\"0123456789abcdef0123456789abcdef\"") != std::string::npos &&
-                      vj.find("\"favourite\":\"abyss\"") != std::string::npos &&
-                      vj.find("\"picks\":[\"abyss\",\"sage\"]") != std::string::npos &&
+                      vj.find("\"favourite\":\"lagoon\"") != std::string::npos &&
+                      vj.find("\"picks\":[\"lagoon\",\"walnut\"]") != std::string::npos &&
                       vj.find("\"version\":\"2.0.0\"") != std::string::npos,
                   "Vote JSON builder should produce valid JSON payload");
         }
@@ -981,7 +1060,7 @@ int main(int argc, char** argv) {
         spm.init_directories((tmp_root / "horeyeus-base-test-suggest").string());
         spm.record_history("https://duckduckgo.com/?q=rust+async+book");
         spm.record_history("https://example.org/<script>alert(1)</script>");
-        for (const char* layout : {"classic", "dock", "centered", "cards", "hud", "panels"}) {
+        for (const char* layout : {"classic", "desk", "stage", "shelf", "board", "rail"}) {
             sc.beta.set(horeyeus::beta::kHome, layout);
             const std::string html = horeyeus::build_home_page_html(sbm, sc, &spm);
             CHECK(html.find("role=\"listbox\"") != std::string::npos && html.find("id=\"q-sugg\"") != std::string::npos &&
@@ -1001,7 +1080,7 @@ int main(int argc, char** argv) {
     {
         horeyeus::UserConfig hc;
         horeyeus::BookmarkManager hbm;
-        for (const char* layout : {"classic", "dock", "centered", "cards", "hud", "panels"}) {
+        for (const char* layout : {"classic", "desk", "stage", "shelf", "board", "rail"}) {
             hc.beta.set(horeyeus::beta::kHome, layout);
             const std::string html = horeyeus::build_home_page_html(hbm, hc);
             CHECK(html.find("Driftline chat") != std::string::npos && html.find("id=\"driftline\"") != std::string::npos &&

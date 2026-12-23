@@ -20,6 +20,7 @@
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
 #include "corner_style.hpp"
+#include "page_finish.hpp"
 #include "go_udp_process.hpp"
 #include "history_suggest.hpp"
 #include "tab_drag.hpp"
@@ -1141,7 +1142,7 @@ struct BrowserApp::Impl {
     // Address-bar row shape (Themes -> Corners): round buttons and a pill address field unless the user
     // picked square or angled corners. Main thread only.
     void apply_corner_style() {
-        const bool round = horeyeus::corners::native_radius(config.corner_style, 28) >= 14;
+        const bool round = horeyeus::corners::native_radius(config.corner_style, 28, horeyeus::reskin_control_radius(config)) >= 14;
         for (NSButton* b : bar_buttons) b.bezelStyle = round ? NSBezelStyleCircular : NSBezelStyleSmallSquare;
         if (url_field && ![url_field isKindOfClass:[NSComboBox class]]) {  // a combo box draws its own rounded bezel
             url_field.bezeled = YES;
@@ -1465,6 +1466,7 @@ struct BrowserApp::Impl {
         if (!code.empty() && config.theme_follows_reskin) config.import_shared_theme(code, true);  // keep colours the user picked
         if (id == "classic" && reskin::theme_is_reskin_theme(config)) config.set_theme_by_name("obsidian");
         config.save();
+        apply_corner_style();  // the reskin brings its own corner sizes
         sync_theme_to_tabs();
         reload_reskin_pages();
         show_toast("RESKIN -> " + reskin::display_name(id));
@@ -1670,7 +1672,7 @@ struct BrowserApp::Impl {
         body = horeyeus::build_home_page_html(self.impl->bookmarks, self.impl->config, &self.impl->privacy, self.impl->account, &self.impl->extensions.all(), &eng_stats);
     }
     if (mime == "text/html")
-        body = horeyeus::ui_i18n::localize(horeyeus::corners::apply_to_page(body, self.impl->config.corner_style), self.impl->config.ui_language, host == "settings" || host == "extensions");
+        body = horeyeus::finish_builtin_page(body, self.impl->config, host == "settings" || host == "extensions");
     NSData* data = [NSData dataWithBytes:body.data() length:body.size()];
     NSURLResponse* resp = [[NSURLResponse alloc] initWithURL:urlSchemeTask.request.URL
                                                     MIMEType:[NSString stringWithUTF8String:mime.c_str()]
@@ -2030,7 +2032,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     NSView* card = [[NSView alloc] initWithFrame:NSZeroRect];
     card.translatesAutoresizingMaskIntoConstraints = NO;
     card.wantsLayer = YES;
-    card.layer.cornerRadius = std::min(horeyeus::corners::native_radius(impl->config.corner_style, 36), 18);
+    card.layer.cornerRadius = std::min(horeyeus::corners::native_radius(impl->config.corner_style, 36, horeyeus::reskin_control_radius(impl->config)), 18);
     card.layer.backgroundColor = active ? horeyeus::hy_color(p.card).CGColor : [NSColor clearColor].CGColor;
     [pill addSubview:card];
     [NSLayoutConstraint activateConstraints:@[
