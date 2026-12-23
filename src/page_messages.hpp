@@ -1,0 +1,92 @@
+#pragma once
+// Every message a built-in page may post to the browser (after the "@internal:<token>:" prefix).
+// The tests compare this list with what the pages really post and with what each port handles, so a
+// button can no longer be wired to a name that nobody listens to.
+
+#include <string>
+#include <vector>
+
+namespace horeyeus::page_messages {
+
+// ==================== MESSAGE LIST ====================
+enum Ports : unsigned { kLinux = 1, kMac = 2, kWindows = 4, kAll = 7 };
+
+// A name ending in ':' carries a payload. `ports` lists the ports that must handle it.
+struct Message { const char* name; unsigned ports; };
+
+inline const std::vector<Message>& all() {
+    static const std::vector<Message> list = {
+        // Search, startup, appearance
+        {"cfg_engine:", kAll}, {"cfg_homepage:", kAll}, {"cfg_theme:", kAll}, {"cfg_zoom:", kAll}, {"priv_scale:", kAll},
+        {"theme_import:", kAll}, {"cfg_auto_update:", kAll}, {"check_updates", kAll}, {"share_url", kAll},
+        {"cfg_engage:", kAll}, {"cfg_beta:", kAll}, {"cfg_beta_preset:", kLinux},
+        {"cfg_home_show:", kAll}, {"cfg_home_bg:", kAll}, {"cfg_home_bg_image:", kAll}, {"cfg_page_font:", kAll},
+        {"cfg_text_size:", kAll}, {"cfg_motion:", kAll}, {"cfg_restore_tabs:", kAll}, {"cfg_newtab:", kAll},
+        {"cfg_search_custom:", kAll}, {"cfg_download_dir:", kAll},
+        {"reskins_install:", kAll}, {"reskin_switch:", kAll}, {"reskin_vote:", kAll}, {"reskins_done", kAll},
+        // Privacy and saved data
+        {"cfg_strict_trk:", kAll}, {"cfg_cleantrack:", kAll}, {"cfg_tor_port:", kAll},
+        {"priv_isolate_toggle", kAll}, {"priv_tor_browser_toggle", kAll}, {"priv_js_toggle", kAll},
+        {"tor_retry", kAll}, {"tor_direct", kAll},
+        {"save_all_session", kAll}, {"remove_trackers", kAll}, {"clear_cookies", kAll}, {"purge_cache", kAll},
+        {"site_save:", kAll}, {"site_remove:", kAll}, {"site_clear_all:", kAll}, {"history_clear:", kAll},
+        {"site_ask:", kAll}, {"site_mode_set:", kAll}, {"site_mode_del:", kAll},
+        // Tabs, media, tools
+        {"cfg_popups:", kAll}, {"split_toggle", kAll}, {"cfg_smooth_media:", kAll}, {"cfg_autofs:", kAll},
+        {"cfg_vim_mode:", kAll}, {"cfg_hardware:", kAll}, {"devtools", kAll},
+        {"kb_record:", kAll}, {"kb_del:", kAll}, {"kb_reset:", kAll}, {"kb_reset_all", kAll},
+        // Downloads, bookmarks, notes
+        {"dl_clear_done:", kAll}, {"dl_cancel:", kAll}, {"bm_del_page:", kAll}, {"bm_export", kAll},
+        {"notes_sync:", kAll}, {"notes_save:", kAll},
+        // Account, extensions, config
+        {"account_sync:", kAll}, {"account_signout:", kAll},
+        {"ext_install:", kAll}, {"ext_save:", kAll}, {"ext_toggle:", kAll}, {"ext_delete:", kAll}, {"ext_action:", kAll},
+        {"cfg_store_url:", kAll}, {"cfg_forum_url:", kAll}, {"cfg_export", kAll}, {"cfg_import:", kAll},
+        {"api_call:", kWindows},  // market / forum data where the page itself cannot fetch it
+        // Driftline server on this computer
+        {"driftline_local_start", kAll}, {"driftline_local_stop", kAll},
+        // Passkeys (no store on Windows yet) and the password vault (Linux only)
+        {"passkey_delete:", kLinux | kMac}, {"pwm_toggle", kLinux},
+        {"vault_create:", kLinux}, {"vault_unlock:", kLinux}, {"vault_lock:", kLinux},
+        {"vault_add:", kLinux}, {"vault_update:", kLinux}, {"vault_delete:", kLinux},
+    };
+    return list;
+}
+
+// ==================== LOOKUPS ====================
+inline const Message* find(const std::string& name) {
+    for (const auto& m : all()) if (name == m.name) return &m;
+    return nullptr;
+}
+
+// Browser command behind the "Delete browsing data" buttons ("" for any other message).
+inline std::string data_command(const std::string& msg) {
+    if (msg == "save_all_session") return "s";
+    if (msg == "remove_trackers") return "rt";
+    if (msg == "clear_cookies") return "rc";
+    if (msg == "purge_cache") return "c";
+    return "";
+}
+
+// Names a page posts: post('x..'), toggle rows (data-post / data-msg) and the notes board's postNative('x..').
+inline std::vector<std::string> posted_by(const std::string& html) {
+    std::vector<std::string> out;
+    auto scan = [&](const std::string& mark, bool add_colon) {
+        for (size_t at = html.find(mark); at != std::string::npos; at = html.find(mark, at + 1)) {
+            size_t p = at + mark.size();
+            std::string name;
+            while (p < html.size() && ((html[p] >= 'a' && html[p] <= 'z') || html[p] == '_')) name.push_back(html[p++]);
+            if (p < html.size() && html[p] == ':') name.push_back(':');
+            else if (add_colon) name.push_back(':');
+            if (name.size() > 1) out.push_back(name);
+        }
+    };
+    scan("post('", false);
+    scan("postNative('", false);
+    scan("postNative(\"", false);
+    scan("data-msg=\"", false);
+    scan("data-post=\"", true);
+    return out;
+}
+
+} // namespace horeyeus::page_messages
