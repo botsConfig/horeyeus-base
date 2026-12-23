@@ -29,6 +29,7 @@
 #include "../src/gtk_icons.hpp"
 #include "../src/page_actions.hpp"
 #include "../src/page_messages.hpp"
+#include "../src/favicon_cache.hpp"
 #include "../src/port_common.hpp"
 #include "../src/community_pages.hpp"
 #include "../src/command_palette.hpp"
@@ -710,6 +711,65 @@ int main(int argc, char** argv) {
                       std::string(file) + " does not handle the page message '" + m.name + "'");
             }
         }
+        fs::remove_all(dir, ec);
+    }
+
+    // ==================== BOOKMARK ICON CACHE ====================
+    {
+        namespace fc = horeyeus::favicon_cache;
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_favicon_cache";
+        fs::remove_all(dir, ec);
+        fs::create_directories(fc::dir_of(dir), ec);
+        CHECK(fc::host_of("https://www.Example.com/a?b#c") == "example.com", "host_of lower-cases and strips www.");
+        CHECK(fc::host_of("http://user:pw@Sub.Example.org:8080/x") == "sub.example.org", "host_of drops credentials and port");
+        CHECK(fc::host_of("ftp://example.com/").empty() && fc::host_of("horeyeus://home/").empty() && fc::host_of("https://[::1]/").empty(),
+              "host_of only accepts http(s) host names");
+        CHECK(fc::valid_host("a-b.c9") && !fc::valid_host("") && !fc::valid_host("A.com") && !fc::valid_host("a/b") && !fc::valid_host("..%2f") &&
+                  !fc::valid_host(std::string(254, 'a')) && fc::valid_host(std::string(253, 'a')),
+              "valid_host allows [a-z0-9.-] up to 253 characters");
+        CHECK(fc::hash_name("example.com").size() == 16 && fc::hash_name("example.com") != fc::hash_name("example.org"), "hash_name is 16 hex digits");
+        CHECK(fc::hash_name("") == "cbf29ce484222325", "hash_name is FNV-1a 64 (offset basis for the empty text)");
+        CHECK(fc::path_for(dir, "../x").empty(), "path_for refuses a host that is not a plain name");
+        CHECK(fc::path_for(dir, "example.com") == fc::dir_of(dir) / (fc::hash_name("example.com") + ".png"), "path_for builds <root>/bookmark-icons/<hash>.png");
+        auto put = [&](const std::string& host, size_t bytes) {
+            std::ofstream out(fc::temp_path_for(dir, host), std::ios::binary);
+            out << std::string(bytes, 'x');
+        };
+        CHECK(!fc::has(dir, "example.com"), "no icon before one is stored");
+        put("example.com", 100);
+        CHECK(fc::commit(dir, "example.com") && fc::has(dir, "example.com"), "commit moves a small file into place");
+        CHECK(!fs::exists(fc::temp_path_for(dir, "example.com")), "commit leaves no temp file");
+        CHECK(fc::fresh(dir, "example.com") && !fc::fresh(dir, "example.com", 0), "fresh checks the age of the stored icon");
+        std::string bytes;
+        CHECK(fc::read(dir, "example.com", bytes) && bytes.size() == 100, "read returns the stored bytes");
+        put("big.example", fc::kMaxIconBytes + 1);
+        CHECK(!fc::commit(dir, "big.example") && !fc::has(dir, "big.example") && !fs::exists(fc::temp_path_for(dir, "big.example")),
+              "a file over 256 KB is rejected and removed");
+        put("empty.example", 0);
+        CHECK(!fc::commit(dir, "empty.example"), "an empty file is rejected");
+        put("keep.example", 10);
+        fc::commit(dir, "keep.example");
+        put("drop.example", 10);
+        fc::commit(dir, "drop.example");
+        { std::ofstream stray(fc::dir_of(dir) / "notes.txt"); stray << "mine"; }
+        const size_t gone = fc::prune(dir, {"keep.example", "example.com"});
+        CHECK(gone == 1 && fc::has(dir, "keep.example") && fc::has(dir, "example.com") && !fc::has(dir, "drop.example"), "prune removes icons of hosts that are not kept");
+        CHECK(fs::exists(fc::dir_of(dir) / "notes.txt"), "prune never touches files that are not icons");
+        CHECK(fc::remove(dir, "example.com") && !fc::has(dir, "example.com"), "remove deletes one icon");
+        // The pages ask only for icons that exist, and only for bookmarks.
+        horeyeus::UserConfig cfg;
+        horeyeus::BookmarkManager bm;
+        bm.init((dir / "bm").string());
+        bm.add_or_update_page("https://keep.example/page", "Keep");
+        bm.add_or_update_page("https://plain.example/", "Plain");
+        const std::set<std::string> icons = {"keep.example"};
+        const std::string bpage = horeyeus::build_bookmarks_page_html(bm, cfg, &icons);
+        CHECK(bpage.find("horeyeus://favicon/?host=keep.example") != std::string::npos, "bookmarks page shows the cached icon");
+        CHECK(bpage.find("host=plain.example") == std::string::npos, "bookmarks page does not ask for an icon that is not cached");
+        CHECK(horeyeus::build_bookmarks_page_html(bm, cfg).find("horeyeus://favicon/") == std::string::npos, "no icon host set, no icon requests");
+        const std::string hpage = horeyeus::build_home_page_html(bm, cfg, nullptr, horeyeus::AccountSession(), nullptr, nullptr, &icons);
+        CHECK(hpage.find("horeyeus://favicon/?host=keep.example") != std::string::npos && hpage.find("host=plain.example") == std::string::npos,
+              "start page tiles show cached bookmark icons only");
         fs::remove_all(dir, ec);
     }
 

@@ -44,6 +44,7 @@ inline const std::vector<Action>& actions() {
         {"read_later", "Save page to reading list", {"ctrl+shift+d"}},
         {"downloads", "Downloads", {"ctrl+j"}},
         {"history", "History", {"ctrl+h"}},
+        {"bookmarks_bar", "Show or hide the bookmarks bar", {"ctrl+shift+b"}},
         {"mute", "Mute tab", {"ctrl+m"}},
         {"print", "Print / save PDF", {"ctrl+p"}},
         {"screenshot", "Screenshot of the visible page", {"ctrl+shift+s"}},

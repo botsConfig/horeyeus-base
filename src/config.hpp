@@ -182,6 +182,7 @@ struct UserConfig {
     bool suggestion_animation_enabled = true; // suggestion lists fade in (off, or reduced motion: instant)
     bool web_suggestions_enabled = true;  // live suggestions from the search provider while typing (never in Tor mode)
     bool linux_window_buttons = true;      // Linux: macOS-style close/min/max buttons in the thin row above the tabs (on by default; off in Settings)
+    bool bookmarks_bar_enabled = false;    // Linux: row of bookmarks under the toolbar (Ctrl+Shift+B, Settings -> Tabs and browsing)
     bool theme_follows_reskin = true;   // false once the user picks colours themselves
     // Start page blocks (Settings -> Appearance -> Start page). Search always stays.
     bool home_show_greeting = true;
@@ -790,6 +791,8 @@ struct UserConfig {
                 web_suggestions_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "linux_window_buttons") {
                 linux_window_buttons = (v == "1" || v == "true" || v == "on");
+            } else if (k == "bookmarks_bar_enabled") {
+                bookmarks_bar_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "tab_min_size") {
                 set_tab_min_size(v);
             } else if (k == "tab_close_button") {
@@ -865,6 +868,7 @@ struct UserConfig {
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
+            << "bookmarks_bar_enabled=" << (bookmarks_bar_enabled ? "1" : "0") << "\n"
             << "tab_min_size=" << tab_min_size << "\n"
             << "tab_close_button=" << tab_close_button << "\n"
             << "tab_drag_mode=" << tab_drag_mode << "\n"
@@ -943,6 +947,7 @@ struct UserConfig {
             << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
             << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
             << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
+            << "bookmarks_bar_enabled=" << (bookmarks_bar_enabled ? "1" : "0") << "\n"
             << "tab_min_size=" << tab_min_size << "\n"
             << "tab_close_button=" << tab_close_button << "\n"
             << "tab_drag_mode=" << tab_drag_mode << "\n"

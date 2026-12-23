@@ -28,6 +28,7 @@
 #include "page_finish.hpp"
 #include "page_actions.hpp"
 #include "page_messages.hpp"
+#include "favicon_cache.hpp"
 #include "port_common.hpp"
 #include "tab_drag.hpp"
 #include "community_api.hpp"
@@ -284,6 +285,14 @@ std::string build_theme_css(const UserConfig& cfg) {
         << ".tab-item.tab-active .tab-mute { color: " << fg << "; }\n"
         << ".tab-mute:hover { background-color: " << tc.line << "; color: " << fg << "; }\n"
         << "#home-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(4) << "px " << px(8) << "px; }\n"
+        // Bookmarks bar: a thin row under the toolbar, same background and bottom border as the toolbar.
+        << "#bookmarks-bar { background-color: " << bar << "; border-bottom: 1px solid " << border << "; padding: " << px(2) << "px " << px(8)
+        << "px; min-height: " << px(30) << "px; }\n"
+        << ".bm-item, .bm-more { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; border-radius: " << px(6)
+        << "px; padding: 0px " << px(8) << "px; min-height: " << px(26) << "px; min-width: 0px; }\n"
+        << ".bm-item:hover, .bm-more:hover { background-color: " << card << "; }\n"
+        << ".bm-item label, .bm-more label { font-size: " << px(12) << "px; font-weight: 500; }\n"
+        << ".bm-empty { color: " << muted << "; font-size: " << px(12) << "px; }\n"
         << ".plain-btn { background-color: transparent; background-image: none; color: " << fg << "; border: 1px solid transparent; padding: " << px(4) << "px " << px(9) << "px; min-height: " << px(28) << "px; min-width: " << px(28) << "px; font-weight: 500; font-size: " << px(13) << "px; }\n"
         << ".plain-btn:hover { background-color: " << card << "; color: " << fg << "; border-color: " << border << "; }\n"
         << ".plain-btn:disabled { color: " << border << "; border-color: transparent; background-color: transparent; }\n"
@@ -438,6 +447,18 @@ void finish_scheme_with_string(WebKitURISchemeRequest* req, const std::string& b
     g_object_unref(stream);
 }
 
+// The cached icon of `host` as an image widget `side` px wide, or nullptr when there is none (or it cannot be read).
+GtkWidget* favicon_image(const std::string& root, const std::string& host, int side) {
+    if (!favicon_cache::has(root, host)) return nullptr;
+    GError* err = nullptr;
+    GdkPixbuf* pb = gdk_pixbuf_new_from_file_at_scale(favicon_cache::path_for(root, host).string().c_str(), side, side, 1, &err);
+    if (err) g_error_free(err);
+    if (!pb) return nullptr;
+    GtkWidget* img = gtk_image_new_from_pixbuf(pb);
+    g_object_unref(pb);  // the image keeps its own reference
+    return img;
+}
+
 GtkWidget* make_wrapped_lbl(const std::string& text, const char* css_cls, int max_chars = 44) {
     GtkWidget* l = gtk_label_new(text.c_str());
     if (css_cls && *css_cls) gtk_style_context_add_class(gtk_widget_get_style_context(l), css_cls);
@@ -576,6 +597,10 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
     active_tor_proxy_uri_ = "socks5://127.0.0.1:" + std::to_string(config_.tor_socks_port);
     account_ = load_account_session(UserConfig::data_root_dir());
     app_alive_flag() = std::make_shared<std::atomic<bool>>(true);
+    // Icons are kept only for sites that still have a bookmark.
+    std::set<std::string> keep;
+    for (const auto& b : bookmarks_.page_bookmarks()) keep.insert(favicon_cache::host_of(b.url));
+    favicon_cache::prune(bookmark_icon_root(), keep);
 }
 
 BrowserApp::~BrowserApp() {
@@ -645,6 +670,7 @@ void BrowserApp::apply_theme_css() {
             screen, reinterpret_cast<GtkStyleProvider*>(css_provider_), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
     for (const auto& t : tabs_) update_tab_icon(t.get());  // the interface size may have changed
+    rebuild_bookmarks_bar();                                // so may the size of the bookmark icons
 }
 
 // ==================== BETA LAYOUT AND TOOLBAR ARRANGEMENT ====================
@@ -851,6 +877,7 @@ void BrowserApp::apply_beta_layout() {
         size_tab_label(t.get());
         update_tab_label(t.get());
     }
+    apply_bookmarks_bar();  // the tab strip may have moved: the bookmarks bar stays right under the toolbar
     fit_tabs_to_window();
 }
 
@@ -1328,6 +1355,7 @@ void BrowserApp::enter_media_fullscreen(WebKitWebView* view, bool from_auto_medi
     if (tab_bar_) gtk_widget_hide(tab_bar_);
     if (win_row_) gtk_widget_hide(win_row_);
     if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
+    apply_bookmarks_bar();
     if (load_bar_) gtk_widget_hide(load_bar_);
     if (find_bar_) gtk_widget_hide(find_bar_);
     if (site_bar_) gtk_widget_hide(site_bar_);
@@ -1363,6 +1391,7 @@ void BrowserApp::leave_media_fullscreen(bool notify_js) {
         if (tab_bar_) gtk_widget_show(tab_bar_);
         if (win_row_) gtk_widget_show(win_row_);
         if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
+        apply_bookmarks_bar();
         if (window_) gtk_window_unfullscreen(reinterpret_cast<GtkWindow*>(window_));
     }
     if (notebook_ && fs_restore_notebook_) gtk_widget_show(notebook_);
@@ -1402,6 +1431,7 @@ void BrowserApp::toggle_browser_fullscreen() {
         if (tab_bar_) gtk_widget_hide(tab_bar_);
         if (win_row_) gtk_widget_hide(win_row_);
         if (home_bar_scroll_) gtk_widget_hide(home_bar_scroll_);
+        apply_bookmarks_bar();
         gtk_style_context_add_class(gtk_widget_get_style_context(window_), "horeyeus-fullscreen");
         gtk_window_fullscreen(reinterpret_cast<GtkWindow*>(window_));
         show_status_toast("FULLSCREEN ON (Press F11 or Esc to exit)", 2800);
@@ -1411,6 +1441,7 @@ void BrowserApp::toggle_browser_fullscreen() {
         if (tab_bar_) gtk_widget_show(tab_bar_);
         if (win_row_) gtk_widget_show(win_row_);
         if (home_bar_scroll_) gtk_widget_show(home_bar_scroll_);
+        apply_bookmarks_bar();
     }
 }
 
@@ -2830,6 +2861,24 @@ void BrowserApp::init_ui(const std::string& initial_url) {
 }
 
 // ==================== WINDOW CONSTRUCTION ====================
+namespace {
+
+// Fits the bookmarks bar from an idle: size-allocate must not change visibility itself.
+void bm_schedule_fit(BrowserApp* app) {
+    if (app->bm_fit_pending_) return;
+    app->bm_fit_pending_ = true;
+    struct Fit { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
+    g_idle_add(+[](gpointer p) -> gboolean {
+        std::unique_ptr<Fit> f(static_cast<Fit*>(p));
+        if (!f->alive || !f->alive->load()) return 0;
+        f->app->bm_fit_pending_ = false;
+        f->app->fit_bookmarks_bar();
+        return 0;
+    }, new Fit{app, app_alive_flag()});
+}
+
+}  // namespace
+
 void BrowserApp::build_window() {
     // ==================== TOP-LEVEL WINDOW ====================
     window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -3117,6 +3166,23 @@ void BrowserApp::build_window() {
     gtk_container_add(reinterpret_cast<GtkContainer*>(home_bar_scroll_), home_bar_);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), home_bar_scroll_, 0, 1, 0);
 
+    // ==================== BOOKMARKS BAR ====================
+    // Packed right after the toolbar scroller (apply_bookmarks_bar keeps it there when tabs move); hidden unless the
+    // setting is on. Its own scroller lets the window get narrower than all the bookmarks together.
+    bm_bar_ = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_set_name(bm_bar_, "bookmarks-bar");
+    bm_bar_scroll_ = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(reinterpret_cast<GtkScrolledWindow*>(bm_bar_scroll_), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(bm_bar_scroll_), bm_bar_);
+    gtk_widget_set_no_show_all(bm_bar_scroll_, 1);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(root_box_), bm_bar_scroll_, 0, 1, 0);
+    horeyeus_signal_connect(bm_bar_scroll_, "size-allocate", reinterpret_cast<GCallback>(+[](GtkWidget*, void* alloc, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        // Only a new width needs a new fit; a fit itself never changes the scroller's width (no resize loop).
+        if (static_cast<GtkAllocation*>(alloc)->width != app->bm_fit_width_) bm_schedule_fit(app);
+    }), this);
+    rebuild_bookmarks_bar();
+
     load_bar_ = gtk_progress_bar_new();
     gtk_widget_set_name(load_bar_, "load-bar");
     gtk_widget_set_size_request(load_bar_, -1, 3);
@@ -3303,6 +3369,7 @@ void BrowserApp::build_window() {
 
     // ==================== INITIAL VISIBILITY ====================
     gtk_widget_show_all(window_);
+    apply_bookmarks_bar();  // the bar is no_show_all: shown only when the setting is on
     if (const char* om = std::getenv("HOREYEUS_OPEN_MENU_AT_START"); om && om[0] == '1') {
         // Screenshot helper: pop the three-dots menu open shortly after start.
         struct Open { BrowserApp* app; std::shared_ptr<std::atomic<bool>> alive; };
@@ -3800,6 +3867,7 @@ void BrowserApp::update_tab_icon(BrowserTab* tab, bool reset) {
     const bool has_icon = !tab->icon_host.empty();
     gtk_widget_set_visible(tab->tab_icon, has_icon);
     gtk_widget_set_visible(tab->tab_icon_fallback, !has_icon);
+    if (!reset && has_icon) save_bookmark_icon(tab);
 }
 
 void BrowserApp::select_tab(BrowserTab* tab) {
@@ -5112,12 +5180,15 @@ void BrowserApp::toggle_bookmark_current_page() {
     const std::string& uri = current_tab_->uri;
     if (uri.rfind("horeyeus://bookmarks", 0) == 0) return;
     if (bookmarks_.is_bookmarked(uri)) {
-        bookmarks_.remove_page(uri);
-        update_bookmark_button();
-        show_status_toast("REMOVED BOOKMARK: " + uri);
+        const std::string gone = uri;  // `uri` refers to the tab and the removal below must not change it
+        bookmarks_.remove_page(gone);
+        forget_bookmark_icon(gone);
+        bookmarks_changed();
+        show_status_toast("REMOVED BOOKMARK: " + gone);
     } else {
         bookmarks_.add_or_update_page(uri, current_tab_->title);
-        update_bookmark_button();
+        save_bookmark_icon(current_tab_);  // the tab already has the site's icon
+        bookmarks_changed();
         show_status_toast("BOOKMARKED: " + uri);
     }
 }
@@ -5137,6 +5208,354 @@ void BrowserApp::update_bookmark_button() {
 void BrowserApp::export_bookmarks() {
     const std::string path = port::export_bookmarks_file(bookmarks_);
     show_status_toast(path.empty() ? "Bookmark export failed" : "EXPORTED BOOKMARKS -> " + path);
+}
+
+// ==================== BOOKMARK ICONS ====================
+std::set<std::string> BrowserApp::bookmark_icon_hosts() const {
+    std::set<std::string> out;
+    const std::string root = bookmark_icon_root();
+    for (const auto& b : bookmarks_.page_bookmarks()) {
+        const std::string host = favicon_cache::host_of(b.url);
+        if (!host.empty() && favicon_cache::has(root, host)) out.insert(host);
+    }
+    return out;
+}
+
+// Privacy: an icon is stored only for a normal tab (not Tor, not isolated) on a site that has a bookmark, never for
+// plain history. The write is skipped while the saved file is younger than a week.
+void BrowserApp::save_bookmark_icon(BrowserTab* tab) {
+    if (!tab || !tab->web_view || tab->tor_enabled || tab->isolated || tab->udp || config_.tor_whole_browser) return;
+    const std::string host = favicon_cache::host_of(tab->uri);
+    if (host.empty()) return;
+    bool bookmarked = false;
+    for (const auto& b : bookmarks_.page_bookmarks())
+        if (favicon_cache::host_of(b.url) == host) { bookmarked = true; break; }
+    if (!bookmarked) return;
+    const std::string root = bookmark_icon_root();
+    if (favicon_cache::fresh(root, host)) return;
+    // While a page loads WebKit may still hold the icon of the page before it; the next call (load finished or a
+    // new icon) saves the right one.
+    if (webkit_web_view_is_loading(tab->web_view)) return;
+    cairo_surface_t* src = webkit_web_view_get_favicon(tab->web_view);  // borrowed: never destroy
+    const int w = src ? cairo_image_surface_get_width(src) : 0, h = src ? cairo_image_surface_get_height(src) : 0;
+    if (w <= 0 || h <= 0) return;
+    std::error_code ec;
+    fs::create_directories(favicon_cache::dir_of(root), ec);
+    const std::string tmp = favicon_cache::temp_path_for(root, host).string();
+    constexpr int kMaxSide = 128;  // an icon, not a picture: bigger ones are scaled down
+    int status;
+    if (std::max(w, h) > kMaxSide) {
+        const double k = static_cast<double>(kMaxSide) / std::max(w, h);
+        const int nw = std::max(1, static_cast<int>(std::lround(w * k))), nh = std::max(1, static_cast<int>(std::lround(h * k)));
+        cairo_surface_t* out = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, nw, nh);
+        cairo_t* cr = cairo_create(out);
+        cairo_scale(cr, static_cast<double>(nw) / w, static_cast<double>(nh) / h);
+        cairo_set_source_surface(cr, src, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+        cairo_paint(cr);
+        cairo_destroy(cr);
+        status = cairo_surface_write_to_png(out, tmp.c_str());
+        cairo_surface_destroy(out);
+    } else {
+        status = cairo_surface_write_to_png(src, tmp.c_str());
+    }
+    if (status != 0 || !favicon_cache::commit(root, host)) {  // 0 = CAIRO_STATUS_SUCCESS
+        fs::remove(tmp, ec);
+        return;
+    }
+    rebuild_bookmarks_bar();  // the bar shows the new icon at once
+}
+
+// After a removal: the icon goes when no other bookmark is on the same host.
+void BrowserApp::forget_bookmark_icon(const std::string& url) {
+    const std::string host = favicon_cache::host_of(url);
+    if (host.empty()) return;
+    for (const auto& b : bookmarks_.page_bookmarks())
+        if (favicon_cache::host_of(b.url) == host) return;
+    favicon_cache::remove(bookmark_icon_root(), host);
+}
+
+void BrowserApp::bookmarks_changed() {
+    update_bookmark_button();
+    rebuild_bookmarks_bar();
+}
+
+// ==================== BOOKMARKS BAR ====================
+void BrowserApp::toggle_bookmarks_bar() {
+    config_.bookmarks_bar_enabled = !config_.bookmarks_bar_enabled;
+    config_.save();
+    apply_bookmarks_bar();
+    show_status_toast(std::string("BOOKMARKS BAR -> ") + (config_.bookmarks_bar_enabled ? "ON" : "OFF"), 2800);
+    // The switch on an open settings page follows the shortcut.
+    if (current_tab_ && current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+        load_uri_in_tab(current_tab_, "horeyeus://settings/?tab=browsing");
+}
+
+// Shows or hides the bar (setting, hidden in fullscreen like the toolbar) and keeps it directly under the toolbar,
+// wherever the tab strip is (top, bottom, left and inline placements move only the tab bar).
+void BrowserApp::apply_bookmarks_bar() {
+    if (!bm_bar_scroll_ || !root_box_ || !home_bar_scroll_) return;
+    GList* kids = gtk_container_get_children(reinterpret_cast<GtkContainer*>(root_box_));
+    int home_at = -1, bar_at = -1, i = 0;
+    for (GList* k = kids; k; k = k->next, ++i) {
+        if (k->data == home_bar_scroll_) home_at = i;
+        else if (k->data == bm_bar_scroll_) bar_at = i;
+    }
+    g_list_free(kids);
+    if (home_at >= 0 && bar_at >= 0 && bar_at != home_at + 1)
+        gtk_box_reorder_child(reinterpret_cast<GtkBox*>(root_box_), bm_bar_scroll_, bar_at < home_at ? home_at : home_at + 1);
+    const bool show = config_.bookmarks_bar_enabled && !is_window_fullscreen_ && !is_html_fullscreen_;
+    if (!show) { gtk_widget_hide(bm_bar_scroll_); return; }
+    if (!gtk_widget_get_visible(bm_bar_scroll_)) {
+        rebuild_bookmarks_bar();
+        gtk_widget_show(bm_bar_scroll_);
+    }
+}
+
+void BrowserApp::open_bookmark(const std::string& url, bool new_tab) {
+    const std::string target = normalize_user_input(url, config_);
+    if (new_tab) open_tab(target, true);
+    else navigate_active(target);
+}
+
+namespace {
+
+// Pointer handling shared by the bar's buttons and the overflow list: middle click or Ctrl+click opens a new tab,
+// right click (bar only) shows the context menu; a plain left click is the button's own "clicked".
+struct BmClick { BrowserApp* app; std::string url; bool in_bar; };
+
+gboolean bm_press(GtkWidget* w, GdkEvent* ev, gpointer d) {
+    auto* c = static_cast<BmClick*>(d);
+    if (!app_alive_flag() || !app_alive_flag()->load()) return 0;
+    guint button = 0, state = 0;
+    gdk_event_get_button(ev, &button);
+    gdk_event_get_state(ev, &state);
+    if (button == 2 || (button == 1 && (state & GDK_CONTROL_MASK))) {
+        if (!c->in_bar && c->app->bm_pop_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(c->app->bm_pop_));
+        c->app->open_bookmark(c->url, true);
+        return 1;
+    }
+    if (button == 3 && c->in_bar) { c->app->show_bookmark_menu(w, c->url); return 1; }
+    return 0;
+}
+
+void bm_connect(GtkWidget* btn, BrowserApp* app, const std::string& url, bool in_bar) {
+    g_signal_connect_data(btn, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+        auto* c = static_cast<BmClick*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        if (!c->in_bar && c->app->bm_pop_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(c->app->bm_pop_));
+        c->app->open_bookmark(c->url, false);
+    }), new BmClick{app, url, in_bar}, +[](gpointer d, void*) { delete static_cast<BmClick*>(d); }, 0);
+    g_signal_connect_data(btn, "button-press-event", reinterpret_cast<GCallback>(bm_press),
+                          new BmClick{app, url, in_bar}, +[](gpointer d, void*) { delete static_cast<BmClick*>(d); }, 0);
+}
+
+// 16 px icon of a bookmark: its cached site icon, else the globe.
+GtkWidget* bm_icon(const std::string& root, const std::string& url, int side) {
+    GtkWidget* ic = favicon_image(root, favicon_cache::host_of(url), side);
+    if (ic) return ic;
+    ic = gtk_icons::make("globe", false, side);
+    gtk_style_context_remove_class(gtk_widget_get_style_context(ic), "icon");  // its CSS size would override `side`
+    return ic;
+}
+
+std::string bm_title(const PageBookmark& b) {
+    if (!b.title.empty()) return b.title;
+    const std::string host = favicon_cache::host_of(b.url);
+    return host.empty() ? b.url : host;
+}
+
+}  // namespace
+
+void BrowserApp::rebuild_bookmarks_bar() {
+    if (!bm_bar_) return;
+    if (bm_pop_) { gtk_widget_destroy(bm_pop_); bm_pop_ = nullptr; }
+    clear_container(bm_bar_);
+    bm_buttons_.clear();
+    bm_more_btn_ = nullptr;
+    bm_fitted_ = 0;
+    bm_fit_width_ = -1;
+    if (!config_.bookmarks_bar_enabled) return;  // built when the bar is shown (apply_bookmarks_bar)
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    const int side = static_cast<int>(std::lround(16 * sc));
+    const auto& all = bookmarks_.page_bookmarks();
+    if (all.empty()) {
+        GtkWidget* empty = gtk_label_new("Bookmark a page with Ctrl+D and it shows up here");
+        gtk_style_context_add_class(gtk_widget_get_style_context(empty), "bm-empty");
+        gtk_widget_set_margin_start(empty, 4);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(bm_bar_), empty, 0, 0, 0);
+    }
+    constexpr size_t kMaxButtons = 60;  // the rest only exist in the overflow list
+    const std::string root = bookmark_icon_root();
+    for (size_t i = 0; i < all.size() && i < kMaxButtons; ++i) {
+        const PageBookmark& bm = all[i];
+        GtkWidget* b = gtk_button_new();
+        gtk_widget_set_focus_on_click(b, 0);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "bm-item");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, static_cast<gint>(std::lround(6 * sc)));
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), bm_icon(root, bm.url, side), 0, 0, 0);
+        GtkWidget* lbl = gtk_label_new(bm_title(bm).c_str());
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);  // end
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 18);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 0, 0, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        gtk_widget_set_tooltip_text(b, bm.url.c_str());
+        bm_connect(b, this, bm.url, true);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(bm_bar_), b, 0, 0, 0);
+        bm_buttons_.push_back(b);
+    }
+    // The "»" for what does not fit: always built, shown by fit_bookmarks_bar() when needed.
+    bm_more_btn_ = gtk_button_new_with_label("\xC2\xBB");
+    gtk_widget_set_focus_on_click(bm_more_btn_, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(bm_more_btn_), "bm-more");
+    gtk_widget_set_tooltip_text(bm_more_btn_, "More bookmarks");
+    gtk_widget_set_no_show_all(bm_more_btn_, 1);
+    horeyeus_signal_connect(bm_more_btn_, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        static_cast<BrowserApp*>(d)->show_bookmark_overflow();
+    }), this);
+    gtk_box_pack_end(reinterpret_cast<GtkBox*>(bm_bar_), bm_more_btn_, 0, 0, 0);
+    gtk_widget_show_all(bm_bar_);
+    gtk_widget_hide(bm_more_btn_);
+    bm_schedule_fit(this);
+}
+
+// Hides the buttons that do not fit and shows "»" instead. Runs from an idle (never inside size-allocate) and only
+// for a new width or a rebuild, so it cannot start a resize loop.
+void BrowserApp::fit_bookmarks_bar() {
+    if (!bm_bar_scroll_ || !bm_more_btn_ || !gtk_widget_get_visible(bm_bar_scroll_)) return;
+    const int avail = gtk_widget_get_allocated_width(bm_bar_scroll_);
+    if (avail <= 1) return;  // not laid out yet; the first size-allocate comes back here
+    bm_fit_width_ = avail;
+    if (bm_buttons_.empty()) return;
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    const int gap = 2, pad = static_cast<int>(std::lround(16 * sc)) + 2;
+    // A hidden widget reports no width: show everything to measure, then hide what does not fit.
+    std::vector<int> widths;
+    for (GtkWidget* b : bm_buttons_) {
+        gtk_widget_show(b);
+        gint min_w = 0, nat_w = 0;
+        gtk_widget_get_preferred_width(b, &min_w, &nat_w);
+        widths.push_back(nat_w + gap);
+    }
+    gtk_widget_show(bm_more_btn_);
+    gint more_min = 0, more_nat = 0;
+    gtk_widget_get_preferred_width(bm_more_btn_, &more_min, &more_nat);
+    int total = 0;
+    for (int w : widths) total += w;
+    const size_t bookmarks = bookmarks_.page_bookmarks().size();
+    size_t fit = widths.size();
+    if (bookmarks > bm_buttons_.size() || total > avail - pad) {
+        const int budget = avail - pad - more_nat - gap;
+        int used = 0;
+        fit = 0;
+        while (fit < widths.size() && used + widths[fit] <= budget) used += widths[fit++];
+    }
+    for (size_t i = 0; i < bm_buttons_.size(); ++i) gtk_widget_set_visible(bm_buttons_[i], i < fit);
+    gtk_widget_set_visible(bm_more_btn_, fit < bookmarks);
+    bm_fitted_ = fit;
+}
+
+// Right-click menu of a bar button, built like the other popover menus.
+void BrowserApp::show_bookmark_menu(GtkWidget* anchor, const std::string& url) {
+    if (!anchor) return;
+    if (bm_pop_) { gtk_widget_destroy(bm_pop_); bm_pop_ = nullptr; }
+    bm_pop_ = gtk_popover_new(anchor);
+    gtk_style_context_add_class(gtk_widget_get_style_context(bm_pop_), "menu-popover");
+    gtk_popover_set_position(reinterpret_cast<GtkPopover*>(bm_pop_), GTK_POS_BOTTOM);
+    GtkWidget* outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_start(outer, 4);
+    gtk_widget_set_margin_end(outer, 4);
+    gtk_widget_set_margin_top(outer, 4);
+    gtk_widget_set_margin_bottom(outer, 4);
+    gtk_widget_set_size_request(outer, static_cast<gint>(std::lround(200 * std::clamp(config_.ui_scale, 0.75, 2.0))), -1);
+    struct Act { BrowserApp* app; std::string url; int what; };
+    const struct { const char* label; const char* icon; int what; } rows[] = {
+        {"Open in new tab", "plus", 0}, {"Copy link", "copy", 1}, {"Remove bookmark", "trash", 2}};
+    for (const auto& r : rows) {
+        GtkWidget* b = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "menu-row");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        GtkWidget* ic = gtk_icons::make(r.icon, false, 18);
+        gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), ic, 0, 0, 0);
+        GtkWidget* lbl = gtk_label_new(r.label);
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        g_signal_connect_data(b, "clicked", reinterpret_cast<GCallback>(+[](GtkButton*, gpointer d) {
+            auto* a = static_cast<Act*>(d);
+            if (!app_alive_flag() || !app_alive_flag()->load()) return;
+            if (a->app->bm_pop_) gtk_popover_popdown(reinterpret_cast<GtkPopover*>(a->app->bm_pop_));
+            // Deferred: removing rebuilds the bar, which destroys the button and menu handling this click.
+            struct Later { BrowserApp* app; std::string url; int what; std::shared_ptr<std::atomic<bool>> alive; };
+            g_idle_add(+[](gpointer p) -> gboolean {
+                std::unique_ptr<Later> l(static_cast<Later*>(p));
+                if (!l->alive || !l->alive->load()) return 0;
+                BrowserApp* app = l->app;
+                if (l->what == 0) {
+                    app->open_bookmark(l->url, true);
+                } else if (l->what == 1) {
+                    app->copy_text_to_clipboard(l->url);
+                    app->show_status_toast("COPIED LINK: " + l->url, 2800);
+                } else {
+                    app->bookmarks_.remove_page(l->url);
+                    app->forget_bookmark_icon(l->url);
+                    app->bookmarks_changed();
+                    if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://bookmarks", 0) == 0)
+                        app->load_uri_in_tab(app->current_tab_, "horeyeus://bookmarks/");
+                    app->show_status_toast("REMOVED BOOKMARK: " + l->url);
+                }
+                return 0;
+            }, new Later{a->app, a->url, a->what, app_alive_flag()});
+        }), new Act{this, url, r.what}, +[](gpointer d, void*) { delete static_cast<Act*>(d); }, 0);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(outer), b, 0, 1, 0);
+    }
+    gtk_container_add(reinterpret_cast<GtkContainer*>(bm_pop_), outer);
+    gtk_widget_show_all(outer);
+    gtk_popover_popup(reinterpret_cast<GtkPopover*>(bm_pop_));
+}
+
+// "»" popover: the bookmarks the bar had no room for.
+void BrowserApp::show_bookmark_overflow() {
+    if (!bm_more_btn_) return;
+    if (bm_pop_) { gtk_widget_destroy(bm_pop_); bm_pop_ = nullptr; }
+    const double sc = std::clamp(config_.ui_scale, 0.75, 2.0);
+    const gint width = static_cast<gint>(std::lround(320 * sc));
+    bm_pop_ = gtk_popover_new(bm_more_btn_);
+    gtk_style_context_add_class(gtk_widget_get_style_context(bm_pop_), "menu-popover");
+    gtk_popover_set_position(reinterpret_cast<GtkPopover*>(bm_pop_), GTK_POS_BOTTOM);
+    GtkWidget* list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_size_request(list, width, -1);
+    const auto& all = bookmarks_.page_bookmarks();
+    const std::string root = bookmark_icon_root();
+    const int side = static_cast<int>(std::lround(16 * sc));
+    for (size_t i = bm_fitted_; i < all.size(); ++i) {
+        GtkWidget* b = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), "menu-row");
+        GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), bm_icon(root, all[i].url, side), 0, 0, 0);
+        GtkWidget* lbl = gtk_label_new(bm_title(all[i]).c_str());
+        gtk_label_set_xalign(reinterpret_cast<GtkLabel*>(lbl), 0.0f);
+        gtk_label_set_ellipsize(reinterpret_cast<GtkLabel*>(lbl), 3);
+        gtk_label_set_max_width_chars(reinterpret_cast<GtkLabel*>(lbl), 34);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), lbl, 1, 1, 0);
+        gtk_container_add(reinterpret_cast<GtkContainer*>(b), row);
+        gtk_widget_set_tooltip_text(b, all[i].url.c_str());
+        bm_connect(b, this, all[i].url, false);
+        gtk_box_pack_start(reinterpret_cast<GtkBox*>(list), b, 0, 1, 0);
+    }
+    GtkWidget* scroller = gtk_scrolled_window_new(nullptr, nullptr);
+    auto* ssw = reinterpret_cast<GtkScrolledWindow*>(scroller);
+    gtk_scrolled_window_set_policy(ssw, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_min_content_width(ssw, width);
+    gtk_scrolled_window_set_max_content_width(ssw, width);
+    gtk_scrolled_window_set_propagate_natural_height(ssw, 1);
+    gtk_scrolled_window_set_max_content_height(ssw, static_cast<gint>(std::lround(360 * sc)));
+    gtk_container_add(reinterpret_cast<GtkContainer*>(scroller), list);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(bm_pop_), scroller);
+    gtk_widget_show_all(scroller);
+    gtk_popover_popup(reinterpret_cast<GtkPopover*>(bm_pop_));
 }
 
 // ==================== PRIVACY TIER SIDEBAR ====================
@@ -5454,6 +5873,7 @@ void BrowserApp::run_action(const std::string& id) {
     else if (id == "bookmark") toggle_bookmark_current_page();
     else if (id == "downloads") open_downloads_page();
     else if (id == "history") open_history_page();
+    else if (id == "bookmarks_bar") toggle_bookmarks_bar();
     else if (id == "mute") toggle_mute_current_tab();
     else if (id == "print") print_current_page();
     else if (id == "screenshot") take_screenshot(false);
@@ -6027,7 +6447,11 @@ void BrowserApp::url_suggest_show(const std::vector<Suggestion>& rows, bool anim
         gtk_style_context_add_class(bctx, "menu-row");
         gtk_style_context_add_class(bctx, "suggest-row");
         GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-        GtkWidget* ic = gtk_icons::make(icon, false, 18);
+        // A bookmark whose site has a cached icon shows it instead of the star.
+        GtkWidget* ic = s.kind == SuggestKind::Bookmark
+            ? favicon_image(bookmark_icon_root(), favicon_cache::host_of(s.value), static_cast<int>(std::lround(18 * std::clamp(config_.ui_scale, 0.75, 2.0))))
+            : nullptr;
+        if (!ic) ic = gtk_icons::make(icon, false, 18);
         gtk_style_context_add_class(gtk_widget_get_style_context(ic), "icon-sm");
         gtk_box_pack_start(reinterpret_cast<GtkBox*>(row), ic, 0, 0, 0);
         GtkWidget* lbl = gtk_label_new(text.c_str());
@@ -6842,6 +7266,11 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("WINDOW BUTTONS -> ") + (app->config_.linux_window_buttons ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_bmbar:", 0) == 0) {
+        app->config_.bookmarks_bar_enabled = msg.substr(10) == "1";
+        app->config_.save();
+        app->apply_bookmarks_bar();
+        app->show_status_toast(std::string("BOOKMARKS BAR -> ") + (app->config_.bookmarks_bar_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_tab_min:", 0) == 0 || msg.rfind("cfg_tab_close:", 0) == 0) {
         const bool size = msg.rfind("cfg_tab_min:", 0) == 0;
         const std::string value = msg.substr(msg.find(':') + 1);
@@ -7120,7 +7549,8 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg.rfind("bm_del_page:", 0) == 0) {
         std::string url = msg.substr(12);
         app->bookmarks_.remove_page(url);
-        app->update_bookmark_button();
+        app->forget_bookmark_icon(url);
+        app->bookmarks_changed();
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://bookmarks", 0) == 0) {
             app->load_uri_in_tab(app->current_tab_, "horeyeus://bookmarks/");
         }
@@ -7465,7 +7895,8 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     }
     if (host == "home" || host.empty()) {
         const EngagementStats eng_stats = engagement_open_home(app->config_);
-        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all(), &eng_stats);
+        const std::set<std::string> icon_hosts = app->bookmark_icon_hosts();
+        std::string html = build_home_page_html(app->bookmarks_, app->config_, &app->privacy_, app->account_, &app->extensions_.all(), &eng_stats, &icon_hosts);
         send_html(html);
         return;
     }
@@ -7487,12 +7918,33 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         finish_scheme_with_string(request, "", "image/svg+xml");
         return;
     }
+    if (host == "favicon") {
+        // horeyeus://favicon/?host=<host>: the cached icon of a bookmarked site, for built-in pages only. Anything
+        // that is not a plain host name, or has no icon, is an error, so the page's <img onerror> shows the letter.
+        auto fail = [&]() {
+            webkit_uri_scheme_request_finish_error(request, g_error_new_literal(g_quark_from_static_string("horeyeus-favicon"), 404, "no icon"));
+        };
+        WebKitWebView* from = webkit_uri_scheme_request_get_web_view(request);
+        const gchar* from_uri = from ? webkit_web_view_get_uri(from) : nullptr;
+        if (!from_uri || std::string(from_uri).rfind("horeyeus://", 0) != 0) { fail(); return; }
+        std::string want;
+        const size_t qpos = uri.find("?host=");
+        if (qpos != std::string::npos) {
+            want = uri.substr(qpos + 6);
+            want = want.substr(0, want.find_first_of("&#"));
+        }
+        std::string png;
+        if (!favicon_cache::valid_host(want) || !favicon_cache::read(app->bookmark_icon_root(), want, png)) { fail(); return; }
+        finish_scheme_with_string(request, png, "image/png");
+        return;
+    }
     if (host == "creator") {
         finish_scheme_with_string(request, build_creator_arch_svg(app->config_.palette().fg), "image/svg+xml");
         return;
     }
     if (host == "bookmarks") {
-        send_html(build_bookmarks_page_html(app->bookmarks_, app->config_));
+        const std::set<std::string> icon_hosts = app->bookmark_icon_hosts();
+        send_html(build_bookmarks_page_html(app->bookmarks_, app->config_, &icon_hosts));
         return;
     }
     if (host == "reading") {

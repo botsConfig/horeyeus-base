@@ -683,6 +683,7 @@ void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* c
 const gchar* webkit_web_view_get_uri(WebKitWebView* web_view);
 const gchar* webkit_web_view_get_title(WebKitWebView* web_view);
 double webkit_web_view_get_estimated_load_progress(WebKitWebView* web_view);
+gboolean webkit_web_view_is_loading(WebKitWebView* web_view);
 void webkit_web_view_go_back(WebKitWebView* web_view);
 void webkit_web_view_go_forward(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_back(WebKitWebView* web_view);
