@@ -3115,6 +3115,15 @@ static int run_ai_net_tests() {
         bad.status = 401;
         bad.body = "invalid x-api-key sk-ant-" "api03-LEAKEDLEAKEDLEAKED";
         CHECK(ai::parse_anthropic_reply(bad).error.find("sk-ant") == std::string::npos, "an auth error never echoes the response body");
+        ai::HttpResult broke;
+        broke.status = 400;
+        broke.body = R"({"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}})";
+        CHECK(ai::parse_anthropic_reply(broke).error.find("no API credit") != std::string::npos, "an empty Anthropic balance is explained");
+        CHECK(ai::parse_anthropic_reply(broke, true).error == "AI service error 400", "a subscriber is never told to buy Anthropic credit");
+        broke.body = R"({"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too large"}})";
+        CHECK(ai::parse_anthropic_reply(broke).error == "AI service error 400: max_tokens: too large", "a refused request shows Anthropic's reason");
+        broke.body = "{\"error\":{\"message\":\"bad sk-ant-" "api03-LEAKED\"}}";
+        CHECK(ai::parse_anthropic_reply(broke).error == "AI service error 400", "a reason that holds a key is dropped");
         std::string seen_header;
         ai::HttpFn spy = [&](const ai::HttpRequest& q) { for (auto& h : q.headers) if (h.rfind("x-api-key:", 0) == 0 || h.rfind("authorization:", 0) == 0) seen_header = h; ai::HttpResult x; x.status = 200; x.body = ok.body; return x; };
         ai::call_anthropic(spy, "KEY12345678", false, "", "{}");

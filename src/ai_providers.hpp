@@ -148,7 +148,8 @@ inline Quota parse_quota(const std::map<std::string, std::string>& h) {
 }
 
 // Never puts the response body into `error` verbatim for auth failures: bodies can echo request details.
-inline Reply parse_anthropic_reply(const HttpResult& r) {
+// via_gateway: the reader has no Anthropic account, so Anthropic's own reason is not shown.
+inline Reply parse_anthropic_reply(const HttpResult& r, bool via_gateway = false) {
     Reply out;
     out.quota = parse_quota(r.headers);
     Json j;
@@ -164,7 +165,21 @@ inline Reply parse_anthropic_reply(const HttpResult& r) {
         if (r.status == 401 || r.status == 403) out.error = "not signed in or key rejected";
         else if (r.status == 429) out.error = "rate limited, try again in a minute";
         else if (r.status == 0) out.error = r.error.empty() ? "no network" : r.error;
-        else out.error = "AI service error " + std::to_string(r.status);
+        else {
+            out.error = "AI service error " + std::to_string(r.status);
+            const Json* e = parsed && !via_gateway ? j.find("error") : nullptr;
+            std::string why = e && e->is_object() ? e->get_string("message") : "";
+            if (why.find("credit balance is too low") != std::string::npos) {
+                out.error = "Your Anthropic account has no API credit. Add credit at platform.claude.com/buy_credits, then try again.";
+            } else if (!why.empty() && why.find("sk-ant") == std::string::npos) {
+                if (why.size() > 200) {
+                    std::size_t n = 200;
+                    while (n > 0 && (static_cast<unsigned char>(why[n]) & 0xC0) == 0x80) --n; // keep UTF-8 whole
+                    why = why.substr(0, n) + "...";
+                }
+                out.error += ": " + why;
+            }
+        }
         return out;
     }
     if (!parsed) { out.error = "unreadable answer"; return out; }
@@ -197,7 +212,7 @@ inline Reply call_anthropic(const HttpFn& http, const std::string& api_key, bool
     req.proxy = proxy;
     req.headers = {"content-type: application/json", std::string("anthropic-version: ") + kAnthropicVersion};
     req.headers.push_back(via_gateway ? "authorization: Bearer " + api_key : "x-api-key: " + api_key);
-    Reply r = parse_anthropic_reply(http(req));
+    Reply r = parse_anthropic_reply(http(req), via_gateway);
     passkeys::secure_wipe(req.headers.back());
     return r;
 }
