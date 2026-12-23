@@ -33,6 +33,7 @@
 #include "../src/keybinds.hpp"
 #include "../src/site_modes.hpp"
 #include "../src/tab_drag.hpp"
+#include "../src/tab_colors.hpp"
 #include "../src/updater.hpp"
 #include "../src/vault.hpp"
 #include "../src/web_suggest.hpp"
@@ -1539,6 +1540,38 @@ int main(int argc, char** argv) {
         ucfg.set_theme_by_name("obsidian");
         for (int i = 0; i < 7; ++i) ucfg.cycle_theme();
         CHECK(ucfg.theme_name() == "obsidian", "Cycling 7 times should wrap back to obsidian");
+        // Inactive tabs stand out from the strip in every shipped theme and reskin, on both strip colours.
+        auto check_tabs = [&](const horeyeus::ThemePalette& p, const std::string& name) -> int {  // 1 = a CHECK failed
+            namespace tcol = horeyeus::tabcolors;
+            for (const std::string& strip : {p.bar, p.panel}) {
+                const tcol::TabColors t = tcol::tab_colors(p, strip);
+                CHECK(tcol::contrast_ratio(t.fill, strip) >= 1.2 && tcol::contrast_ratio(t.line, strip) >= 3.0,
+                      "Inactive tab fill and border stand out from the strip: " + name);
+                CHECK(tcol::contrast_ratio(t.active, strip) >= 1.5 && t.active != t.fill && p.accent != t.line,
+                      "Active tab differs from inactive tabs: " + name);
+                CHECK(tcol::contrast_ratio(t.text, t.fill) >= 4.5 && tcol::contrast_ratio(t.accent_text, t.active) >= 4.5,
+                      "Tab titles stay readable: " + name);
+                for (const std::string& dot : {t.dot_iso, t.dot_tor, t.dot_split})
+                    CHECK(tcol::contrast_ratio(dot, t.active) >= 3.0 && tcol::contrast_ratio(dot, t.fill) >= 3.0,
+                          "Status dots are visible on active and inactive tabs: " + name);
+            }
+            return 0;
+        };
+        for (const auto& th : horeyeus::UserConfig::all_themes()) {
+            horeyeus::UserConfig tc;
+            tc.set_theme_by_name(th.first);
+            if (check_tabs(tc.palette(), th.first) != 0) return 1;
+        }
+        for (const auto& preset : horeyeus::beta::presets()) {
+            if (!*preset.theme_code) continue;
+            horeyeus::UserConfig tc;
+            CHECK(tc.import_shared_theme(preset.theme_code), std::string("Reskin colours import: ") + preset.id);
+            if (check_tabs(tc.palette(), preset.id) != 0) return 1;
+        }
+        // Imported palette whose text colour equals the strip: the fallback still gives a visible border.
+        CHECK(horeyeus::tabcolors::contrast_ratio(
+                  horeyeus::tabcolors::step_to_contrast("#777777", "#777777", "#777777", 3.0), "#777777") >= 3.0,
+              "Tab border contrast holds for odd imported palettes");
     }
 
     // ==================== PRIVACY MANAGER ====================
@@ -2140,7 +2173,8 @@ int main(int argc, char** argv) {
             if (!horeyeus::gtk_icons::parse_path(icon.d, c) || c.segs < 2 || !c.inside) all_ok = false;
         }
         CHECK(all_ok, "every embedded toolbar icon path parses inside the 24x24 grid");
-        CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && horeyeus::gtk_icons::find("puzzle") && !horeyeus::gtk_icons::find("nope"),
+        CHECK(horeyeus::gtk_icons::find("shield") && horeyeus::gtk_icons::find("ellipsis-vertical") && horeyeus::gtk_icons::find("puzzle") &&
+              horeyeus::gtk_icons::find("volume-2") && horeyeus::gtk_icons::find("volume-x") && !horeyeus::gtk_icons::find("nope"),
               "icon table lookup by name");
     }
 
