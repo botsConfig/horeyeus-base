@@ -12,6 +12,11 @@
 #include "passkeys_gtk.hpp"
 #include "passkeys_openssl.hpp"
 #include "vault.hpp"
+#include "ai_service.hpp"
+#include "ai_bridge.hpp"
+#include "ai_secrets.hpp"
+#include "debug_log.hpp"
+#include "passkeys_libsecret.hpp"
 #include "platform.hpp"
 #include "reskin_runtime.hpp"
 #include "ui_i18n.hpp"
@@ -543,6 +548,8 @@ BrowserApp::BrowserApp(PrivacyManager& privacy,
 BrowserApp::~BrowserApp() {
     if (app_alive_flag()) app_alive_flag()->store(false);
     passkeys_.reset();  // cancels open passkey ceremonies and joins their worker threads
+    ai_bridge_.reset();
+    ai_.reset();        // joins the AI worker, download and reaper threads before the secret store goes
     privacy_.shutdown_and_delete_cache();
     if (toast_source_id_) g_source_remove(toast_source_id_);
     if (shutdown_timer_id_) g_source_remove(shutdown_timer_id_);
@@ -710,7 +717,7 @@ void BrowserApp::apply_beta_layout() {
 std::vector<GtkWidget*> BrowserApp::homebar_fit_hidden() const {
     std::vector<GtkWidget*> out;
     if (homebar_fit_tier_ >= 1) out.insert(out.end(), {share_btn_, sec_badge_});
-    if (homebar_fit_tier_ >= 2) out.insert(out.end(), {forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_});
+    if (homebar_fit_tier_ >= 2) out.insert(out.end(), {forward_btn_, downloads_btn_, cmd_toggle_btn_, passwords_btn_, ai_btn_});
     if (homebar_fit_tier_ >= 3) out.insert(out.end(), {home_btn_, bookmark_btn_, privacy_btn_, extensions_btn_});
     return out;
 }
@@ -745,6 +752,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
             case I::Security: return sec_badge_;     case I::Address: return url_entry_;
             case I::Bookmark: return bookmark_btn_;  case I::Downloads: return downloads_btn_;
             case I::Share: return share_btn_;        case I::Passwords: return passwords_btn_;
+            case I::Ai: return ai_btn_;
             case I::Privacy: return privacy_btn_;    case I::Command: return cmd_toggle_btn_;
             case I::Settings: return settings_btn_;  case I::Extensions: return extensions_btn_;
             case I::Menu: return menu_btn_;          case I::InlineTabs: return tab_bar_;
@@ -771,7 +779,7 @@ void BrowserApp::arrange_toolbar(const std::string& toolbar, const std::string& 
     gtk_entry_set_width_chars(entry, (centered || inline_tabs) ? 24 : 8);
     gtk_entry_set_max_width_chars(entry, centered ? 96 : -1);
 
-    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, privacy_btn_, settings_btn_, extensions_btn_}) {
+    for (GtkWidget* w : {forward_btn_, home_btn_, sec_badge_, bookmark_btn_, passwords_btn_, ai_btn_, privacy_btn_, settings_btn_, extensions_btn_}) {
         if (w) gtk_widget_show(w);
     }
     if (cmd_toggle_btn_) {
@@ -905,6 +913,121 @@ void BrowserApp::send_reskin_vote(const std::string& payload) {
         }, new UiMsg{this, alive, ok, err, previous});
     }).detach();
 }
+
+// ==================== AI COMPANION: HIDDEN BROWSER ====================
+// Invisible browser window for the AI companion (browse_page tool).
+// A WebKit view that is never shown: private (ephemeral) session, no popups, loads one page with its scripts and hands
+// back the visible text. Everything WebKit-related runs on the GTK thread; the agent thread only waits (with a timeout).
+namespace {
+struct HiddenJob {
+    std::mutex m;
+    std::condition_variable cv;
+    bool done = false, ok = false, loaded = false;
+    std::string text, err;
+    std::string url, ua, shot;  // shot: PNG path when a picture of the page is wanted
+    WebKitWebView* view = nullptr;
+    GtkWidget* win = nullptr;   // offscreen window that gives the view a size (never on screen)
+    guint t_total = 0, t_read = 0;
+    std::shared_ptr<std::atomic<bool>> alive;
+};
+std::mutex g_hidden_mu;
+std::map<uintptr_t, std::shared_ptr<HiddenJob>> g_hidden_jobs;
+
+std::shared_ptr<HiddenJob> hidden_find(gpointer id) {
+    std::lock_guard<std::mutex> lk(g_hidden_mu);
+    auto it = g_hidden_jobs.find(reinterpret_cast<uintptr_t>(id));
+    return it == g_hidden_jobs.end() ? nullptr : it->second;
+}
+// GTK thread. Tears the view down once and wakes the waiting agent thread.
+void hidden_finish(const std::shared_ptr<HiddenJob>& job, uintptr_t id, bool ok, std::string text, std::string err) {
+    {
+        std::lock_guard<std::mutex> lk(job->m);
+        if (job->done) return;
+        job->done = true; job->ok = ok; job->text = std::move(text); job->err = std::move(err);
+    }
+    if (job->t_total) { g_source_remove(job->t_total); job->t_total = 0; }
+    if (job->t_read) { g_source_remove(job->t_read); job->t_read = 0; }
+    if (job->win) { gtk_widget_destroy(job->win); job->win = nullptr; job->view = nullptr; }
+    else if (job->view) { gtk_widget_destroy(reinterpret_cast<GtkWidget*>(job->view)); job->view = nullptr; }
+    { std::lock_guard<std::mutex> lk(g_hidden_mu); g_hidden_jobs.erase(id); }
+    job->cv.notify_all();
+}
+void hidden_start(const std::shared_ptr<HiddenJob>& job, uintptr_t id) {
+    WebKitWebContext* ctx = webkit_web_context_new_with_website_data_manager(webkit_website_data_manager_new_ephemeral());
+    job->view = reinterpret_cast<WebKitWebView*>(g_object_new(webkit_web_view_get_type(), "web-context", ctx, nullptr));
+    g_object_unref(ctx);
+    job->win = gtk_offscreen_window_new();
+    gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(job->win), 1280, 900);
+    gtk_container_add(reinterpret_cast<GtkContainer*>(job->win), reinterpret_cast<GtkWidget*>(job->view));
+    gtk_widget_show_all(job->win);
+    if (WebKitSettings* st = webkit_web_view_get_settings(job->view)) {
+        webkit_settings_set_user_agent(st, job->ua.c_str());
+        webkit_settings_set_javascript_can_open_windows_automatically(st, 0);
+    }
+    horeyeus_signal_connect(job->view, "load-changed", reinterpret_cast<GCallback>(+[](WebKitWebView*, WebKitLoadEvent ev, gpointer p) {
+        auto j = hidden_find(p);
+        if (!j || ev != WEBKIT_LOAD_FINISHED || j->loaded) return;
+        j->loaded = true;
+        // Let the page's own scripts build the content before reading it.
+        j->t_read = g_timeout_add(1800, +[](gpointer p2) -> gboolean {
+            auto j2 = hidden_find(p2);
+            if (!j2 || !j2->view) return 0;
+            j2->t_read = 0;
+            const gchar* uri = webkit_web_view_get_uri(j2->view);
+            if (!ai::is_public_http_url(uri ? uri : "", false)) {
+                hidden_finish(j2, reinterpret_cast<uintptr_t>(p2), false, "", "the page redirected to a blocked address");
+                return 0;
+            }
+            webkit_web_view_evaluate_javascript(
+                j2->view, "(function(){try{return document.body?document.body.innerText:'';}catch(_){return '';}})()", -1,
+                nullptr, nullptr, nullptr,
+                +[](GObject* src, GAsyncResult* res, gpointer p3) {
+                    auto j3 = hidden_find(p3);
+                    GError* err = nullptr;
+                    JSCValue* val = webkit_web_view_evaluate_javascript_finish(reinterpret_cast<WebKitWebView*>(src), res, &err);
+                    if (err) g_error_free(err);
+                    std::string txt;
+                    if (val && jsc_value_is_string(val)) {
+                        gchar* c = jsc_value_to_string(val);
+                        if (c) { txt = c; g_free(c); }
+                    }
+                    if (!j3) return;
+                    if (j3->shot.empty()) { hidden_finish(j3, reinterpret_cast<uintptr_t>(p3), true, std::move(txt), ""); return; }
+                    j3->text = std::move(txt);  // kept until the picture is taken
+                    webkit_web_view_get_snapshot(
+                        j3->view, WEBKIT_SNAPSHOT_REGION_FULL_DOCUMENT, WEBKIT_SNAPSHOT_OPTIONS_NONE, nullptr,
+                        +[](GObject* src2, GAsyncResult* res2, gpointer p4) {
+                            auto j4 = hidden_find(p4);
+                            if (!j4) return;
+                            GError* e2 = nullptr;
+                            cairo_surface_t* surf = webkit_web_view_get_snapshot_finish(reinterpret_cast<WebKitWebView*>(src2), res2, &e2);
+                            if (e2) g_error_free(e2);
+                            bool saved = false;
+                            if (surf) {
+                                // Very tall pages are cut off instead of eating all memory.
+                                saved = cairo_image_surface_get_height(surf) <= 20000 && cairo_surface_write_to_png(surf, j4->shot.c_str()) == 0;
+                                cairo_surface_destroy(surf);
+                            }
+                            std::string t2 = j4->text;
+                            hidden_finish(j4, reinterpret_cast<uintptr_t>(p4), saved, std::move(t2), saved ? "" : "could not take a picture of the page");
+                        },
+                        p3);
+                },
+                p2);
+            return 0;
+        }, p);
+    }), reinterpret_cast<gpointer>(id));
+    horeyeus_signal_connect(job->view, "load-failed", reinterpret_cast<GCallback>(+[](WebKitWebView*, WebKitLoadEvent, gchar*, GError*, gpointer p) -> gboolean {
+        if (auto j = hidden_find(p)) hidden_finish(j, reinterpret_cast<uintptr_t>(p), false, "", "the page could not be loaded");
+        return 1;
+    }), reinterpret_cast<gpointer>(id));
+    job->t_total = g_timeout_add(25000, +[](gpointer p) -> gboolean {
+        if (auto j = hidden_find(p)) { j->t_total = 0; hidden_finish(j, reinterpret_cast<uintptr_t>(p), false, "", "the page took too long"); }
+        return 0;
+    }, reinterpret_cast<gpointer>(id));
+    webkit_web_view_load_uri(job->view, job->url.c_str());
+}
+}  // namespace
 
 // ==================== USER AGENT, THEME SYNC AND MEDIA SETTINGS ====================
 std::string BrowserApp::build_user_agent() const {
@@ -1356,6 +1479,7 @@ void BrowserApp::check_for_updates_now() {
 #endif
     std::error_code ec;
     if (!fs::exists(launcher, ec)) {
+        debuglog::log("update", "launcher binary not found");
         show_status_toast("Check for updates on https://horeyeus.com (launcher binary not colocated).", 6000);
         return;
     }
@@ -1628,6 +1752,7 @@ void BrowserApp::rebuild_three_dots_menu() {
     add(menu_entry("Extensions", "", "layout-grid"), false, [this]() { open_tab("horeyeus://extensions/", true); });
     add(menu_entry("Extensions and themes market"), false, [this]() { open_tab("horeyeus://market/", true); });
     add(menu_entry("Forum"), false, [this]() { open_tab("horeyeus://forum/", true); });
+    add(menu_entry("Prowseir AI", "", "sparkles"), false, [this]() { open_ai_page(); });
     add(menu_entry("Passkeys", "", "key"), false, [this]() { open_tab("horeyeus://passkeys/", true); });
     if (config_.password_manager_enabled)
         add(menu_entry("Passwords", "", "lock"), false, [this]() { open_tab("horeyeus://passwords/", true); });
@@ -2299,6 +2424,64 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     vault_ = std::make_unique<Vault>(*vault_crypto_);
     vault_->set_enabled(config_.password_manager_enabled);
 
+    // AI companion: secrets live in the system keyring when there is one, else in an encrypted file.
+    ai_os_secret_ = std::make_unique<passkeys::LibsecretOsSecretStore>();
+    ai_secrets_ = std::make_unique<ai::SecretStore>(*vault_crypto_, ai_os_secret_.get(), config_.data_root_dir());
+    ai_ = std::make_unique<ai::AiService>(*ai_secrets_, config_.data_root_dir());
+    {
+        ai::BridgeHost h;
+        h.toast = [this](const std::string& t) { show_status_toast(t, 5000); };
+        h.open_tab = [this](const std::string& u) { open_tab(u, true); };
+        h.open_folder = [](const std::string& path) {
+            const pid_t child = ::fork();
+            if (child == 0) {
+                ::setsid();
+                if (::fork() != 0) ::_exit(0);
+                char* argv[] = {const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
+                ::execvp("xdg-open", argv);
+                ::_exit(127);
+            } else if (child > 0) {
+                int st = 0;
+                ::waitpid(child, &st, 0);
+            }
+        };
+        h.run_on_ui = [](std::function<void()> fn) {
+            // Called from worker threads; the work runs on the GTK main loop. The bridge checks its own alive flag.
+            g_idle_add(+[](gpointer d) -> gboolean {
+                std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(d));
+                (*f)();
+                return 0;
+            }, new std::function<void()>(std::move(fn)));
+        };
+        h.save_config = [this]() { config_.save(); };
+        h.last_page = [this]() { return ai_last_page_; };
+        ai_bridge_ = std::make_unique<ai::AiBridge>(config_, account_, *ai_, *ai_secrets_, std::move(h));
+    }
+    ai_->set_renderer([this](const std::string& url, const std::string& shot, std::string& text, std::string& err) -> bool {
+        static std::atomic<uintptr_t> next_id{1};
+        auto job = std::make_shared<HiddenJob>();
+        job->url = url;
+        job->shot = shot;
+        job->alive = app_alive_flag();
+        const uintptr_t id = next_id++;
+        struct Start { BrowserApp* app; std::shared_ptr<HiddenJob> job; uintptr_t id; };
+        { std::lock_guard<std::mutex> lk(g_hidden_mu); g_hidden_jobs[id] = job; }
+        g_idle_add(+[](gpointer d) -> gboolean {
+            std::unique_ptr<Start> st(static_cast<Start*>(d));
+            if (!st->job->alive->load()) { hidden_finish(st->job, st->id, false, "", "the browser is closing"); return 0; }
+            st->job->ua = st->app->build_user_agent();
+            hidden_start(st->job, st->id);
+            return 0;
+        }, new Start{this, job, id});
+        std::unique_lock<std::mutex> lk(job->m);
+        if (!job->cv.wait_for(lk, std::chrono::seconds(35), [&] { return job->done; })) {
+            err = "the page took too long";
+            return false;
+        }
+        text = job->text; err = job->err;
+        return job->ok;
+    });
+
     passkeys_ = std::make_unique<passkeys::GtkPasskeyBridge>(
         [this](WebKitUserContentManager* manager) {
             passkeys::GtkPasskeyBridge::Sender s;
@@ -2341,6 +2524,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     } else {
         open_tab(config_.homepage.empty() ? "horeyeus://home/" : config_.homepage, true);
     }
+    // The AI choice is offered once per options revision; it never blocks the first tab.
+    // After the restored tabs, and not when one of them is already the AI page.
+    if (ai::needs_onboarding(config_.ai_onboarded_version) && !port::opens_page(reopen, "horeyeus://ai") &&
+        !port::opens_page(privacy_.restored_tabs(), "horeyeus://ai"))
+        open_tab("horeyeus://ai/", false);
     // First run (fresh install, or first launch after updating from a build without reskins).
     if (!config_.beta.prompted) open_tab("horeyeus://reskins/", true);
     update_privacy_badge();
@@ -2564,6 +2752,8 @@ void BrowserApp::build_window() {
     passwords_btn_ = make_plain("key", "Password manager",
                                 reinterpret_cast<GCallback>(on_passwords_btn_clicked), this);
 
+    ai_btn_ = make_plain("sparkles", "Prowseir AI", reinterpret_cast<GCallback>(on_ai_btn_clicked), this);
+
     privacy_btn_ = make_icon_badge_btn("shield", "privacy-btn", "Privacy shield: trackers 0, cookies 0",
                                        reinterpret_cast<GCallback>(on_privacy_btn_clicked), this);
 
@@ -2599,6 +2789,7 @@ void BrowserApp::build_window() {
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), downloads_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), share_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), passwords_btn_, 0, 0, 0);
+    gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), ai_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), privacy_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), cmd_toggle_btn_, 0, 0, 0);
     gtk_box_pack_start(reinterpret_cast<GtkBox*>(home_bar_), settings_btn_, 0, 0, 0);
@@ -2929,6 +3120,12 @@ void BrowserApp::rebuild_tab_webview(BrowserTab* tab, bool want_isolated, bool w
     horeyeus_signal_connect(tab->web_view, "load-changed", reinterpret_cast<GCallback>(on_load_changed), this);
     horeyeus_signal_connect(tab->web_view, "load-failed", reinterpret_cast<GCallback>(on_load_failed), this);
     horeyeus_signal_connect(tab->web_view, "notify::title", reinterpret_cast<GCallback>(on_title_notify), this);
+    // Same-document moves (pushState, #hash links) fire no load-changed, so Back stayed greyed out on them.
+    horeyeus_signal_connect(tab->web_view, "notify::uri", reinterpret_cast<GCallback>(+[](GObject* obj, void*, gpointer d) {
+        auto* app = static_cast<BrowserApp*>(d);
+        if (!app_alive_flag() || !app_alive_flag()->load()) return;
+        if (app->current_tab_ && reinterpret_cast<GObject*>(app->current_tab_->web_view) == obj) app->update_nav_buttons();
+    }), this);
     horeyeus_signal_connect(tab->web_view, "notify::estimated-load-progress",
                             reinterpret_cast<GCallback>(on_progress_notify), this);
     horeyeus_signal_connect(tab->web_view, "decide-policy", reinterpret_cast<GCallback>(on_decide_policy), this);
@@ -3888,6 +4085,36 @@ void BrowserApp::open_pdf_dialog() {
     }
     g_object_unref(dlg);
     if (!path.empty()) open_tab(path_to_file_uri(path), true);
+}
+
+// ---- AI companion ---------------------------------------------------------------------------------------
+void BrowserApp::on_ai_btn_clicked(GtkButton*, gpointer data) {
+    static_cast<BrowserApp*>(data)->open_ai_page();
+}
+
+void BrowserApp::open_ai_page() {
+    if (current_tab_ && current_tab_->uri.rfind("http", 0) == 0) ai_last_page_ = current_tab_->uri;
+    for (const auto& t : tabs_) {
+        if (t->uri.rfind("horeyeus://ai", 0) == 0) { select_tab(t.get()); return; }
+    }
+    open_tab("horeyeus://ai/", true);
+}
+
+void BrowserApp::apply_ai_settings() {
+    if (ai_bridge_) ai_bridge_->apply();
+}
+
+void BrowserApp::push_ai_status(BrowserTab* tab, bool detailed) {
+    if (!ai_bridge_ || !tab || !tab->web_view) return;
+    const std::string js = ai_bridge_->status_js(detailed);
+    webkit_web_view_evaluate_javascript(tab->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+}
+
+// Messages from horeyeus://ai/ only (checked by the caller: token + horeyeus:// origin). All logic is in ai_bridge.hpp.
+void BrowserApp::handle_ai_message(BrowserTab* sender, std::string msg) {
+    if (!ai_bridge_ || !sender || !sender->web_view) { passkeys::secure_wipe(msg); return; }
+    const std::string js = ai_bridge_->handle(std::move(msg));
+    if (!js.empty()) webkit_web_view_evaluate_javascript(sender->web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
 }
 
 void BrowserApp::on_passwords_btn_clicked(GtkButton*, gpointer data) {
@@ -5571,6 +5798,8 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         bool ok = !cred_id.empty() && cred_id.size() <= 200 && app->passkeys_ && app->passkeys_->remove(cred_id, &err);
         app->show_status_toast(ok ? "PASSKEY DELETED" : ("PASSKEY NOT DELETED: " + (err.empty() ? std::string("unknown error") : err)));
         app->load_uri_in_tab(sender, "horeyeus://passkeys/");
+    } else if (trusted && msg.rfind("ai_", 0) == 0 && source_uri.rfind("horeyeus://ai", 0) == 0) {
+        app->handle_ai_message(sender, std::move(msg));
     } else if (trusted && msg.rfind("vault_", 0) == 0 && source_uri.rfind("horeyeus://passwords", 0) == 0) {
         app->handle_vault_message(msg);
         Vault::wipe(msg);
@@ -5590,6 +5819,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
             app->account_.karma = karma;
             if (!orig.empty() && orig.rfind("https://", 0) == 0) app->account_.api_origin = orig;
             save_account_session(app->account_, UserConfig::data_root_dir());
+            app->apply_ai_settings();
             app->sync_theme_to_webviews();
             app->sync_account_to_project_origins();
             if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://account", 0) == 0)
@@ -5600,6 +5830,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         }
     } else if (msg == "account_signout:") {
         app->account_ = AccountSession{};
+        app->apply_ai_settings();
         clear_account_session(UserConfig::data_root_dir());
         for (const auto& t : app->tabs_) {
             if (!t->web_view) continue;
@@ -5647,6 +5878,8 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
             app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("HOME PROGRESS AND BADGES -> ") + (app->config_.engagement_badges_enabled ? "ON" : "OFF"));
+    } else if (msg.rfind("cfg_debuglogs:", 0) == 0) {
+        if (app->ai_bridge_) app->ai_bridge_->set_debug_logs(msg.substr(14) == "1");
     } else if (msg.rfind("cfg_suganim:",0)==0) {
         app->config_.suggestion_animation_enabled=msg.substr(12)=="1";app->config_.save();
         app->apply_theme_css();  // the suggestion-row fade lives in the theme CSS
@@ -5795,7 +6028,7 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (msg == "cfg_export") {
         app->show_status_toast("CONFIG EXPORTED -> " + app->config_.export_config_to_file(), 8000);
     } else if (msg.rfind("notes_sync:", 0) == 0) {
-        if(!save_notes_store_json(msg.substr(11)))app->show_status_toast("Notes save failed");
+        if(!ai::save_notes_store_keep_ai(msg.substr(11)))app->show_status_toast("Notes save failed");
     } else if (msg.rfind("notes_save:", 0) == 0) {
         std::string saved = handle_notes_save_file_message(msg.substr(11));
         if (!saved.empty()) app->show_status_toast("SAVED NOTE FILE -> " + saved, 8000);
@@ -6174,6 +6407,7 @@ gboolean BrowserApp::on_load_failed(WebKitWebView* view, WebKitLoadEvent,
     std::string uri = failing_uri ? failing_uri : "";
     std::string msg = (error && error->message) ? error->message : "Load failed";
     if (msg.find("Load request cancelled") != std::string::npos) return 0;
+    if (error) debuglog::log("load", "load failed, code " + std::to_string(error->code));
     // An action that reloads its page interrupts the horeyeus://act/ load. Its URL carries the action
     // data (including vault passwords), so it must never be shown on an error page.
     if (uri.rfind("horeyeus://act", 0) == 0) return 1;
@@ -6230,7 +6464,9 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
     auto send_html = [&](const std::string& html) {
         finish_scheme_with_string(request,
             finish_builtin_page(html, app->config_, lang_picker) +
-                page_actions::route_script(app->config_.bridge_token),
+                // The AI page polls and streams, so it keeps the real message bridge: rerouting each post() through a
+                // horeyeus://act/ navigation would reload it every second.
+                (host == "ai" ? std::string() : page_actions::route_script(app->config_.bridge_token)),
             html_mime);
     };
 
@@ -6344,6 +6580,10 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         if (app->passkeys_) entries = app->passkeys_->list(&err);
         else err = "Prowseir Passkeys is not available.";
         send_html(build_passkeys_page_html(entries, app->config_, err));
+        return;
+    }
+    if (host == "ai") {
+        send_html(build_ai_page_html(app->config_));
         return;
     }
     if (host == "passwords") {

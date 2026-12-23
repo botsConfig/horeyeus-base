@@ -12,7 +12,7 @@ namespace horeyeus::chrome {
 // ==================== TOOLBAR ORDER ====================
 // Every control a toolbar can hold. A port skips the ones it does not have (for example Passwords).
 enum class Item {
-    Back, Forward, Reload, Home, Security, Address, Bookmark, Downloads, Share, Passwords, Privacy, Command,
+    Back, Forward, Reload, Home, Security, Address, Bookmark, Downloads, Share, Passwords, Ai, Privacy, Command,
     Settings, Extensions, Menu, InlineTabs, NewTab, SpacerLeft, SpacerRight
 };
 
@@ -47,24 +47,24 @@ inline ToolbarPlan toolbar_plan(const std::string& toolbar, const std::string& t
         if (p.centered) p.order.push_back({Item::SpacerRight, true});
     };
     if (toolbar == "split") {
-        add({Item::Settings, Item::Extensions, Item::Menu, Item::Privacy, Item::Downloads, Item::Share, Item::Passwords, Item::Command});
+        add({Item::Settings, Item::Extensions, Item::Menu, Item::Privacy, Item::Downloads, Item::Share, Item::Passwords, Item::Ai, Item::Command});
         address(true);
         add({Item::Bookmark, Item::Back, Item::Forward, Item::Reload, Item::Home});
     } else if (toolbar == "minimal") {
         add({Item::Back, Item::Reload});
         address(false);
         add({Item::Extensions, Item::Menu});
-        p.hidden = {Item::Forward, Item::Home, Item::Security, Item::Bookmark, Item::Downloads, Item::Share, Item::Passwords,
+        p.hidden = {Item::Forward, Item::Home, Item::Security, Item::Bookmark, Item::Downloads, Item::Share, Item::Passwords, Item::Ai,
                     Item::Privacy, Item::Command, Item::Settings, Item::Extensions};
     } else if (toolbar == "cockpit") {
         add({Item::Privacy, Item::Downloads, Item::Security});
         address(false);
-        add({Item::Bookmark, Item::Share, Item::Passwords, Item::Command, Item::Back, Item::Forward, Item::Reload, Item::Home,
+        add({Item::Bookmark, Item::Share, Item::Passwords, Item::Ai, Item::Command, Item::Back, Item::Forward, Item::Reload, Item::Home,
              Item::Settings, Item::Extensions, Item::Menu});
     } else {  // classic and centered
         add({Item::Back, Item::Forward, Item::Reload, Item::Home});
         address(true);
-        add({Item::Bookmark, Item::Downloads, Item::Share, Item::Passwords, Item::Privacy, Item::Command, Item::Settings,
+        add({Item::Bookmark, Item::Downloads, Item::Share, Item::Passwords, Item::Ai, Item::Privacy, Item::Command, Item::Settings,
              Item::Extensions, Item::Menu});
     }
     return p;

@@ -8,6 +8,8 @@
 #import <WebKit/WebKit.h>
 
 #include "browser_ui.hpp"
+#include "ai_bridge.hpp"
+#include "ai_service.hpp"
 #include "builtin_pages.hpp"
 #include "community_api.hpp"
 #include "community_pages.hpp"
@@ -69,6 +71,19 @@ namespace fs = std::filesystem;
 @property (nonatomic, assign) BOOL loaded;   // the shell is in; nothing else may load
 - (instancetype)initWithUrl:(const std::string&)url dataDir:(const std::string&)dir;
 - (void)stop;
+@end
+
+// ==================== AI COMPANION: HIDDEN PAGE LOADER ====================
+// Invisible page loader for the AI companion's browse_page tool (never shown, private session). Global scope: ObjC.
+@interface HoreyeusHiddenLoader : NSObject <WKNavigationDelegate>
+@property (nonatomic, strong) WKWebView* view;
+@property (nonatomic, copy) void (^done)(BOOL ok, NSString* text, NSString* err);
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL loaded;
+@property (nonatomic, strong) NSWindow* win;      // never shown: gives the view a size to render into
+@property (nonatomic, copy) NSString* shotPath;   // PNG to write, or nil
+@property (nonatomic, copy) NSString* pageText;
+- (void)startWithURL:(NSString*)url userAgent:(NSString*)ua shot:(NSString*)shot;
 @end
 
 // ==================== FILE-LOCAL HELPERS ====================
@@ -892,6 +907,54 @@ inline bool MacPromptUi::prompt(const PromptRequest& request, PromptResult& resu
 }
 
 }  // namespace mac
+
+// The AI companion keeps its secrets (own Anthropic key, gateway token) as generic passwords in the login keychain.
+class MacKeychainSecretStore final : public OsSecretStore {
+public:
+    std::string provider() const override { return "keychain"; }
+    bool available() override { return true; }
+
+    bool store(const std::string& key_id, const Bytes& secret) override {
+        if (key_id.empty() || secret.empty()) return false;
+        @autoreleasepool {
+            NSData* data = [NSData dataWithBytes:secret.data() length:secret.size()];
+            NSDictionary* query = base_query(key_id);
+            OSStatus st = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)@{(__bridge id)kSecValueData: data});
+            if (st == errSecItemNotFound) {
+                NSMutableDictionary* add = [query mutableCopy];
+                add[(__bridge id)kSecValueData] = data;
+                add[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+                st = SecItemAdd((__bridge CFDictionaryRef)add, nullptr);
+            }
+            return st == errSecSuccess;
+        }
+    }
+
+    bool load(const std::string& key_id, Bytes& secret) override {
+        secure_wipe(secret);
+        secret.clear();
+        if (key_id.empty()) return false;
+        @autoreleasepool {
+            NSMutableDictionary* q = [base_query(key_id) mutableCopy];
+            q[(__bridge id)kSecReturnData] = @YES;
+            q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+            CFTypeRef out = nullptr;
+            if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &out) != errSecSuccess || !out) return false;
+            NSData* data = (__bridge_transfer NSData*)out;
+            const uint8_t* p = static_cast<const uint8_t*>(data.bytes);
+            secret.assign(p, p + data.length);
+            return !secret.empty();
+        }
+    }
+
+private:
+    static NSDictionary* base_query(const std::string& key_id) {
+        return @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                 (__bridge id)kSecAttrService: @"org.horeyeus.ai",
+                 (__bridge id)kSecAttrAccount: [NSString stringWithUTF8String:key_id.c_str()]};
+    }
+};
+
 }  // namespace passkeys
 
 // ==================== TOOLBAR AND TAB-STRIP HELPERS ====================
@@ -997,6 +1060,59 @@ struct BrowserApp::Impl {
     std::vector<Suggestion> suggest_local;   // local rows of the text now typed (web rows are merged into these)
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);  // async UI guard
     std::unique_ptr<passkeys::mac::MacPasskeyBridge> passkey_bridge;  // Prowseir Passkeys
+    // AI companion (ai_bridge.hpp). Secrets use the encrypted-file store; declared last so they are destroyed first.
+    passkeys::mac::MacCryptoBackend ai_crypto;  // AES-GCM is not implemented there; the keychain store holds the secrets
+    passkeys::MacKeychainSecretStore ai_keychain;
+    std::unique_ptr<ai::SecretStore> ai_secrets;
+    std::unique_ptr<ai::AiService> ai_service;
+    std::unique_ptr<ai::AiBridge> ai_bridge;
+
+    void init_ai() {
+        ai_secrets = std::make_unique<ai::SecretStore>(ai_crypto, &ai_keychain, config.data_root_dir());
+        ai_service = std::make_unique<ai::AiService>(*ai_secrets, config.data_root_dir());
+        ai::BridgeHost h;
+        h.toast = [this](const std::string& t) { show_toast(t); };
+        h.open_tab = [this](const std::string& u) { if (create_tab) create_tab(u, false, false); };
+        h.open_folder = [](const std::string& path) {
+            NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
+            if (url) [[NSWorkspace sharedWorkspace] openURL:url];
+        };
+        h.run_on_ui = [](std::function<void()> fn) {
+            auto shared = std::make_shared<std::function<void()>>(std::move(fn));
+            dispatch_async(dispatch_get_main_queue(), ^{ (*shared)(); });
+        };
+        h.save_config = [this]() { config.save(); };
+        h.last_page = [this]() -> std::string {
+            for (auto it = tabs.rbegin(); it != tabs.rend(); ++it) {  // newest web page the user has open
+                NSString* scheme = (*it).URL.scheme;
+                if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
+                    return std::string((*it).URL.absoluteString.UTF8String ?: "");
+            }
+            return std::string();
+        };
+        ai_bridge = std::make_unique<ai::AiBridge>(config, account, *ai_service, *ai_secrets, std::move(h));
+        ai_service->set_renderer([this](const std::string& url, const std::string& shot, std::string& text, std::string& err) -> bool {
+            struct State { std::mutex m; std::condition_variable cv; bool done = false, ok = false; std::string text, err; };
+            auto st = std::make_shared<State>();
+            const std::string ua = build_user_agent();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                HoreyeusHiddenLoader* loader = [[HoreyeusHiddenLoader alloc] init];
+                loader.done = ^(BOOL ok, NSString* t, NSString* e) {
+                    { std::lock_guard<std::mutex> lk(st->m);
+                      st->done = true; st->ok = ok;
+                      st->text = t ? std::string(t.UTF8String ?: "") : std::string();
+                      st->err = e ? std::string(e.UTF8String ?: "") : std::string(); }
+                    st->cv.notify_all();
+                };
+                [loader startWithURL:[NSString stringWithUTF8String:url.c_str()] userAgent:[NSString stringWithUTF8String:ua.c_str()]
+                                shot:shot.empty() ? nil : [NSString stringWithUTF8String:shot.c_str()]];
+            });
+            std::unique_lock<std::mutex> lk(st->m);
+            if (!st->cv.wait_for(lk, std::chrono::seconds(35), [&] { return st->done; })) { err = "the page took too long"; return false; }
+            text = st->text; err = st->err;
+            return st->ok;
+        });
+    }
 
     // ==================== CONSTRUCTOR ====================
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
@@ -1184,7 +1300,7 @@ struct BrowserApp::Impl {
         const chrome::ToolbarPlan plan = chrome::toolbar_plan(config.beta.get(beta::kToolbar), config.beta.get(beta::kTabPosition),
                                                               config.beta.get(beta::kNewTabButton));
         const chrome::Metrics m = metrics_now();
-        // bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, new tab, extensions, settings, menu.
+        // bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, new tab, extensions, AI, settings, menu.
         auto view_of = [&](chrome::Item it) -> NSView* {
             using I = chrome::Item;
             const auto& bb = bar_buttons;
@@ -1193,7 +1309,7 @@ struct BrowserApp::Impl {
                 case I::Back: return at(0);       case I::Forward: return at(1);   case I::Reload: return at(2);
                 case I::Home: return at(3);       case I::Bookmark: return at(4);  case I::Privacy: return at(5);
                 case I::Downloads: return at(6);  case I::NewTab: return at(7);    case I::Extensions: return at(8);
-                case I::Settings: return at(9);   case I::Menu: return at(10);     case I::Address: return url_box ? url_box : url_field;
+                case I::Ai: return at(9);         case I::Settings: return at(10); case I::Menu: return at(11);     case I::Address: return url_box ? url_box : url_field;
                 case I::InlineTabs: return strip; case I::SpacerLeft: return spacer_l;
                 case I::SpacerRight: return spacer_r;
                 default: return nil;  // security badge, share, passwords and the command button live elsewhere here
@@ -1780,6 +1896,95 @@ struct BrowserApp::Impl {
 
 } // namespace horeyeus
 
+// ==================== AI COMPANION: HIDDEN PAGE LOADER IMPLEMENTATION ====================
+@implementation HoreyeusHiddenLoader
+static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKWebView holds its delegate weakly)
+- (void)startWithURL:(NSString*)url userAgent:(NSString*)ua shot:(NSString*)shot {
+    self.shotPath = shot.length ? shot : nil;
+    if (!gHiddenLoaders) gHiddenLoaders = [NSMutableSet set];
+    [gHiddenLoaders addObject:self];
+    WKWebViewConfiguration* cfg = [[WKWebViewConfiguration alloc] init];
+    cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];  // no cookies or logins of the user's tabs
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    self.view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800) configuration:cfg];
+    self.view.navigationDelegate = self;
+    self.view.customUserAgent = ua;
+    self.win = [[NSWindow alloc] initWithContentRect:NSMakeRect(-20000, -20000, 1280, 800) styleMask:NSWindowStyleMaskBorderless
+                                             backing:NSBackingStoreBuffered defer:NO];
+    self.win.releasedWhenClosed = NO;
+    self.win.contentView = self.view;  // never ordered front, so it never appears
+    NSURL* u = [NSURL URLWithString:url];
+    if (!u) { [self finishOk:NO text:nil err:@"bad address"]; return; }
+    [self.view loadRequest:[NSURLRequest requestWithURL:u]];
+    __weak HoreyeusHiddenLoader* weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [weakSelf finishOk:NO text:nil err:@"the page took too long"];
+    });
+}
+- (void)finishOk:(BOOL)ok text:(NSString*)t err:(NSString*)e {
+    if (self.finished) return;
+    self.finished = YES;
+    self.view.navigationDelegate = nil;
+    [self.view stopLoading];
+    self.view = nil;
+    [self.win close];
+    self.win = nil;
+    if (self.done) self.done(ok, t, e);
+    self.done = nil;
+    [gHiddenLoaders removeObject:self];
+}
+- (void)webView:(WKWebView*)wv decidePolicyForNavigationAction:(WKNavigationAction*)action decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
+    NSString* scheme = action.request.URL.scheme.lowercaseString;
+    handler(([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView*)wv didFinishNavigation:(WKNavigation*)nav {
+    if (self.loaded || self.finished) return;
+    self.loaded = YES;
+    __weak HoreyeusHiddenLoader* weakSelf = self;
+    // Let the page's own scripts build the content before reading it.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        HoreyeusHiddenLoader* me = weakSelf;
+        if (!me || me.finished || !me.view) return;
+        const std::string finalUrl = std::string(me.view.URL.absoluteString.UTF8String ?: "");
+        if (!horeyeus::ai::is_public_http_url(finalUrl, false)) { [me finishOk:NO text:nil err:@"the page redirected to a blocked address"]; return; }
+        [me.view evaluateJavaScript:@"(function(){try{return document.body?document.body.innerText:'';}catch(_){return '';}})()"
+                  completionHandler:^(id result, NSError* error) {
+            NSString* text = [result isKindOfClass:[NSString class]] ? result : @"";
+            if (!me.shotPath) { [me finishOk:YES text:text err:nil]; return; }
+            me.pageText = text;
+            // Make the view as tall as the page (up to a limit), give it a moment to draw, then take the picture.
+            [me.view evaluateJavaScript:@"Math.max(document.documentElement.scrollHeight, document.body?document.body.scrollHeight:0)"
+                      completionHandler:^(id h, NSError* e2) {
+                const CGFloat height = std::min<CGFloat>(std::max<CGFloat>([h isKindOfClass:[NSNumber class]] ? [h doubleValue] : 800, 800), 12000);
+                if (me.finished || !me.view) return;
+                [me.win setContentSize:NSMakeSize(1280, height)];
+                me.view.frame = NSMakeRect(0, 0, 1280, height);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (me.finished || !me.view) return;
+                    WKSnapshotConfiguration* sc = [[WKSnapshotConfiguration alloc] init];
+                    [me.view takeSnapshotWithConfiguration:sc completionHandler:^(NSImage* image, NSError* e3) {
+                        BOOL saved = NO;
+                        if (image) {
+                            NSData* tiff = [image TIFFRepresentation];
+                            NSBitmapImageRep* rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+                            NSData* png = rep ? [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+                            saved = png && [png writeToFile:me.shotPath atomically:YES];
+                        }
+                        [me finishOk:saved text:me.pageText err:saved ? nil : @"could not take a picture of the page"];
+                    }];
+                });
+            }];
+        }];
+    });
+}
+- (void)webView:(WKWebView*)wv didFailNavigation:(WKNavigation*)nav withError:(NSError*)error {
+    [self finishOk:NO text:nil err:@"the page could not be loaded"];
+}
+- (void)webView:(WKWebView*)wv didFailProvisionalNavigation:(WKNavigation*)nav withError:(NSError*)error {
+    [self finishOk:NO text:nil err:@"the page could not be loaded"];
+}
+@end
+
 // ==================== HOREYEUS:// SCHEME HANDLER ====================
 @interface HoreyeusBaseSchemeHandler : NSObject <WKURLSchemeHandler>
 @property (nonatomic, assign) horeyeus::BrowserApp::Impl* impl;
@@ -1812,6 +2017,7 @@ struct BrowserApp::Impl {
     else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
     else if (host == "notes") { body = horeyeus::build_notes_page_html(self.impl->config); }
     else if (host == "passwords") { body = horeyeus::build_unavailable_page_html(self.impl->config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here."); }
+    else if (host == "ai") { body = horeyeus::build_ai_page_html(self.impl->config); }
     else if (host == "reskins") { body = horeyeus::build_reskins_page_html(self.impl->config, !self.impl->config.beta.prompted); }
     else if (host == "passkeys") {
         std::string err;
@@ -2123,6 +2329,9 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 @end
 
 @implementation HoreyeusBaseMacController
+- (void)webView:(WKWebView*)wv didFailProvisionalNavigation:(WKNavigation*)nav withError:(NSError*)error {
+    horeyeus::debuglog::log("load", "load failed, code " + std::to_string((long)error.code));
+}
 
 // ==================== CONTROLLER: WEB VIEW CREATION ====================
 - (void)adoptWebView:(WKWebView*)wv {
@@ -3080,6 +3289,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
 }
 - (void)onJs:(id)sender { self.impl->execute_command("js"); }
 - (void)onSettings:(id)sender { self.impl->navigate("horeyeus://settings/"); }
+- (void)onAi:(id)sender { [self openPageTab:@"horeyeus://ai/" reusing:@[@"horeyeus://ai"]]; }
 - (void)onThemes:(id)sender { self.impl->navigate("horeyeus://settings/?tab=themes"); }
 - (void)onExtensions:(id)sender { self.impl->navigate("horeyeus://extensions/"); }
 - (void)onReskin:(NSMenuItem*)sender {
@@ -3172,6 +3382,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     addPage(@"History", @"clock", @"horeyeus://history/");
     addPage(@"Downloads", @"arrow.down.circle", @"horeyeus://downloads/");
     addPage(@"Notes", @"doc.text", @"horeyeus://notes/");
+    addPage(@"Prowseir AI", @"sparkles", @"horeyeus://ai/");
     addPage(@"Extensions", @"square.grid.2x2", @"horeyeus://extensions/");
     addPage(@"Market", @"bag", @"horeyeus://market/");
     addPage(@"Forum", @"bubble.left.and.bubble.right", @"horeyeus://forum/");
@@ -3433,6 +3644,13 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     else if(msg.rfind("theme_install:",0)==0 && msg.size()<=65536 && [source hasPrefix:@"https://"]) {}
     else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && horeyeus::origin_of(srcStr)==allowedProj) {}
     else return;
+    if(trusted && horeyeus::ai::AiBridge::wants(msg, srcStr)) {  // AI page: all logic is in ai_bridge.hpp
+        if(self.impl->ai_bridge) {
+            const std::string js = self.impl->ai_bridge->handle(std::move(msg));
+            if(!js.empty()) [message.webView evaluateJavaScript:[NSString stringWithUTF8String:js.c_str()] completionHandler:nil];
+        }
+        return;
+    }
     if(msg=="tor_retry") {self.impl->show_toast("Tor still blocked: no verified WKWebView SOCKS routing in this build");return;}
     if(msg=="tor_direct") {
         auto it=std::find(self.impl->tabs.begin(),self.impl->tabs.end(),message.webView);
@@ -3514,6 +3732,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         self.impl->config.smooth_media_playback=msg.substr(17)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();reply("horeyeus://settings/");
     } else if(msg.rfind("cfg_cleantrack:",0)==0) {
         self.impl->config.strip_tracking_params=msg.substr(15)=="1";self.impl->config.save();
+    } else if(msg.rfind("cfg_debuglogs:",0)==0) {
+        if(self.impl->ai_bridge) self.impl->ai_bridge->set_debug_logs(msg.substr(14)=="1");
     } else if(msg.rfind("cfg_engage:",0)==0) {
         self.impl->config.engagement_badges_enabled=msg.substr(11)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_suganim:",0)==0) {
@@ -3561,7 +3781,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     } else if (msg == "cfg_export") {
         self.impl->show_toast("Exported config -> " + self.impl->config.export_config_to_file());
     } else if (msg.rfind("notes_sync:", 0) == 0) {
-        horeyeus::save_notes_store_json(msg.substr(11));
+        horeyeus::ai::save_notes_store_keep_ai(msg.substr(11));
     } else if (msg.rfind("notes_save:", 0) == 0) {
         std::string saved = horeyeus::handle_notes_save_file_message(msg.substr(11));
         if (!saved.empty()) self.impl->show_toast("Saved note file -> " + saved);
@@ -3639,11 +3859,13 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         if (!u.empty() && !tok.empty()) {
             self.impl->account.username = u; self.impl->account.token = tok; self.impl->account.karma = k;
             horeyeus::save_account_session(self.impl->account, horeyeus::UserConfig::data_root_dir());
+            if (self.impl->ai_bridge) self.impl->ai_bridge->apply();
             if ([source hasPrefix:@"horeyeus://"]) reply("horeyeus://account/");
             self.impl->show_toast("Signed in unified account -> @" + u);
         }
     } else if (msg == "account_signout:") {
         self.impl->account = horeyeus::AccountSession{};
+        if (self.impl->ai_bridge) self.impl->ai_bridge->apply();
         horeyeus::clear_account_session(horeyeus::UserConfig::data_root_dir());
         if ([source hasPrefix:@"horeyeus://"]) reply("horeyeus://account/");
         self.impl->show_toast("Signed out of unified account");
@@ -3985,6 +4207,9 @@ BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, User
 BrowserApp::~BrowserApp() {
     if (impl_->alive) impl_->alive->store(false);
     impl_->passkey_bridge.reset();  // answers any open passkey request, closes its sheet
+    impl_->ai_bridge.reset();       // then the AI service (joins its threads) and its secret store
+    impl_->ai_service.reset();
+    impl_->ai_secrets.reset();
     impl_->privacy.shutdown_and_delete_cache();
 }
 
@@ -4083,18 +4308,20 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         impl_->privacy_btn.imagePosition = NSImageLeft;  // shield + tracker count
         impl_->downloads_btn = addBtn(@"arrow.down.circle", @"Downloads", @"\xE2\x86\x93", @selector(onDownloads:));
         impl_->downloads_btn.hidden = YES;               // shown once a download exists (update_toolbar_state)
+        addBtn(@"plus", @"New tab", @"+", @selector(onNewTab:));  // only placed when Reskins -> New tab button is "toolbar"
         addBtn(@"puzzlepiece", @"Extensions", @"Ext", @selector(onExtensionsMenu:));
+        addBtn(@"sparkles", @"Prowseir AI", @"AI", @selector(onAi:));
         addBtn(@"gearshape", @"Settings", @"\xE2\x9A\x99", @selector(onSettings:));
         addBtn(@"ellipsis", @"Menu", @"\xE2\x8B\xAE", @selector(onMenu:));
         // Narrow windows: the stack view detaches the least-used buttons first (they stay in the ⋮ menu).
-        // Order of bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, extensions, settings, menu.
+        // Order of bar_buttons: back, forward, reload, home, bookmark, privacy, downloads, new tab, extensions, AI, settings, menu.
         // (Share lives in the menu; onMenu's detached-button check uses indices 1 = forward, 3 = home.)
         bar.detachesHiddenViews = YES;
         [bar setClippingResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
         {
             auto& bb = impl_->bar_buttons;
             const float prio[] = {NSStackViewVisibilityPriorityMustHold, 500, NSStackViewVisibilityPriorityMustHold, 300,
-                                  400, 350, 450, 250, 200, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
+                                  400, 350, 450, 250, 200, 225, NSStackViewVisibilityPriorityMustHold, NSStackViewVisibilityPriorityMustHold};
             impl_->bar_prio.assign(prio, prio + sizeof(prio) / sizeof(prio[0]));
             for (size_t i = 0; i < bb.size() && i < sizeof(prio) / sizeof(prio[0]); ++i)
                 [bar setVisibilityPriority:prio[i] forView:bb[i]];
@@ -4222,6 +4449,11 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         for (const auto& u : reopen) [ctrl createTabWithUrl:[NSString stringWithUTF8String:u.c_str()] isolated:NO tor:NO];  // Settings -> Reopen last tabs
         // First run (fresh install, or first launch after updating from a build without reskins).
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
+        impl_->init_ai();
+        // The AI choice is offered once per options revision, after the restored tabs; it never blocks the first tab.
+        if (horeyeus::ai::needs_onboarding(impl_->config.ai_onboarded_version) &&
+            !horeyeus::port::opens_page(reopen, "horeyeus://ai"))
+            [ctrl createTabWithUrl:@"horeyeus://ai/" isolated:NO tor:NO];
         impl_->apply_layout();          // tab placement and toolbar order; also palette tint + tab strip (needs the first tab)
         impl_->update_toolbar_state();
         [ctrl buildMainMenu];

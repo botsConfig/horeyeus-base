@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include "keybinds.hpp"
 #include "site_modes.hpp"
 #include <deque>
@@ -24,7 +25,8 @@
 namespace horeyeus {
 
 // ==================== LINUX BROWSER TAB ====================
-namespace passkeys { class GtkPasskeyBridge; class OpenSslCryptoBackend; }
+namespace passkeys { class GtkPasskeyBridge; class OpenSslCryptoBackend; class OsSecretStore; }
+namespace ai { class AiService; class SecretStore; class AiBridge; }
 class Vault;
 
 struct GoUdpSession;
@@ -116,6 +118,12 @@ public:
     static void on_passwords_btn_clicked(GtkButton* btn, gpointer data);
     void open_pdf_dialog();
     void handle_vault_message(const std::string& msg);
+    // AI companion (ai_service.hpp): the horeyeus://ai page talks to these through the token-checked bridge.
+    static void on_ai_btn_clicked(GtkButton* btn, gpointer data);
+    void open_ai_page();
+    void handle_ai_message(BrowserTab* sender, std::string msg);
+    void push_ai_status(BrowserTab* tab, bool detailed);
+    void apply_ai_settings();
     void open_three_dots_menu();
     void open_extensions_popover();  // puzzle-piece button: installed extensions with on/off switches
     void rebuild_three_dots_menu();
@@ -337,6 +345,8 @@ private:
     GtkWidget* downloads_btn_ = nullptr;
     GtkWidget* share_btn_ = nullptr;
     GtkWidget* passwords_btn_ = nullptr;
+    GtkWidget* ai_btn_ = nullptr;
+    std::string ai_last_page_;  // last web page the user was on before opening the AI tab ("Research this page")
     GtkWidget* settings_btn_ = nullptr;
     GtkWidget* extensions_btn_ = nullptr;
     GtkWidget* extensions_popover_ = nullptr;
@@ -502,6 +512,11 @@ private:
     // Password vault (vault.hpp); vault_ refers to vault_crypto_, so keep this order.
     std::unique_ptr<passkeys::OpenSslCryptoBackend> vault_crypto_;
     std::unique_ptr<Vault> vault_;
+    // AI companion; the secret store uses vault_crypto_, so these stay below it.
+    std::unique_ptr<passkeys::OsSecretStore> ai_os_secret_;
+    std::unique_ptr<ai::SecretStore> ai_secrets_;
+    std::unique_ptr<ai::AiService> ai_;
+    std::unique_ptr<ai::AiBridge> ai_bridge_;  // shared page-message logic (ai_bridge.hpp)
 };
 
 #else
