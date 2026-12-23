@@ -6,6 +6,6 @@ NEW="$1"
 [[ "$NEW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $NEW" >&2; exit 1; }
 cd "$(dirname "$0")/../.."
 OLD="$(sed -n 's/.*kHorEyeUsVersion = "\([^"]*\)".*/\1/p' src/updater.hpp)"
-sed -i "s/${OLD//./\\.}/$NEW/g" src/updater.hpp Makefile CMakeLists.txt scripts/installers/horeyeus.iss .github/workflows/release.yml
+sed -i "s/${OLD//./\\.}/$NEW/g" src/updater.hpp Makefile CMakeLists.txt scripts/installers/horeyeus.iss .github/workflows/linux-beta.yml
 echo "$OLD -> $NEW"
-grep -n "$NEW" src/updater.hpp Makefile CMakeLists.txt scripts/installers/horeyeus.iss .github/workflows/release.yml
+grep -n "$NEW" src/updater.hpp Makefile CMakeLists.txt scripts/installers/horeyeus.iss .github/workflows/linux-beta.yml
