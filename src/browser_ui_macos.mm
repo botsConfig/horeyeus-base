@@ -953,6 +953,7 @@ struct BrowserApp::Impl {
     NSStackView* tab_strip = nil;        // pill tab strip (the NSTabView only holds the pages)
     NSLayoutConstraint* strip_h = nil;   // height of a horizontal strip (nil for the side strip)
     NSLayoutConstraint* strip_w = nil;   // width of the side strip (nil otherwise)
+    NSLayoutConstraint* strip_inline_w = nil;  // widest an inline strip may get; follows the number of tabs
     NSView* root_view = nil;             // window content view
     NSView* pages_view = nil;            // split view holding the pages
     NSView* find_view = nil;             // find field under the pages
@@ -1211,6 +1212,7 @@ struct BrowserApp::Impl {
         NSMutableArray<NSLayoutConstraint*>* c = [NSMutableArray array];
         strip_h = nil;
         strip_w = nil;
+        strip_inline_w = nil;
         if (place == chrome::Place::Top) {
             strip_h = [strip.heightAnchor constraintEqualToConstant:m.strip_h];
             [c addObjectsFromArray:@[[strip.topAnchor constraintEqualToAnchor:root.topAnchor],
@@ -1236,10 +1238,10 @@ struct BrowserApp::Impl {
                                      [pages.leadingAnchor constraintEqualToAnchor:strip.trailingAnchor],
                                      [pages.bottomAnchor constraintEqualToAnchor:find_view.topAnchor]]];
         } else {  // inline: the strip is one of the toolbar's items
-            NSLayoutConstraint* wide = [strip.widthAnchor constraintLessThanOrEqualToConstant:
+            strip_inline_w = [strip.widthAnchor constraintLessThanOrEqualToConstant:
                                             chrome::inline_strip_width(tabs.size(), chrome::plus_of(config.beta.get(beta::kNewTabButton)), m)];
             [c addObjectsFromArray:@[[bar.topAnchor constraintEqualToAnchor:root.topAnchor],
-                                     [strip.heightAnchor constraintEqualToConstant:m.button], wide,
+                                     [strip.heightAnchor constraintEqualToConstant:m.button], strip_inline_w,
                                      [pages.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
                                      [pages.bottomAnchor constraintEqualToAnchor:find_view.topAnchor]]];
         }
@@ -1541,19 +1543,22 @@ struct BrowserApp::Impl {
     }
 
     // ==================== NAVIGATION ====================
-    void navigate(const std::string& raw) {
-        WKWebView* wv = active_view();
-        if (!wv) return;
+    void navigate(const std::string& raw) { navigate_in(active_view(), raw); }
+
+    // Loads an address in one view: the active one, or the split half whose page asked for it.
+    void navigate_in(WKWebView* wv, const std::string& raw) {
+        const size_t index = index_of(wv);
+        if (!wv || index >= tabs.size()) return;
         std::string u = normalize_input_url(raw, config);
         // A goudp:// app gets a WKWebView of its own; leaving one gets an ordinary view back.
-        if ((is_goudp_url(u) || active_is_goudp()) && replace_view) {
-            replace_view(active_index(), u);
+        if ((is_goudp_url(u) || (index < tab_goudp.size() && tab_goudp[index] != nil)) && replace_view) {
+            replace_view(index, u);
             return;
         }
         NSURL* url = [NSURL URLWithString:[NSString stringWithUTF8String:u.c_str()]];
         if (url) {
             [wv loadRequest:[NSURLRequest requestWithURL:url]];
-            if (url_field) [url_field setStringValue:[NSString stringWithUTF8String:u.c_str()]];
+            if (url_field && wv == active_view()) [url_field setStringValue:[NSString stringWithUTF8String:u.c_str()]];
         }
     }
 
@@ -2332,6 +2337,8 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
     const size_t active = impl->active_index();
     const bool vertical = impl->tab_place() == horeyeus::chrome::Place::Left;
     const horeyeus::chrome::PlusAt plus = horeyeus::chrome::plus_of(impl->config.beta.get(horeyeus::beta::kNewTabButton));
+    if (impl->strip_inline_w)
+        impl->strip_inline_w.constant = horeyeus::chrome::inline_strip_width(impl->tabs.size(), plus, impl->metrics_now());
     impl->tab_pills.clear();
     if (plus == horeyeus::chrome::PlusAt::Start) [strip addArrangedSubview:[self makeStripPlusVertical:vertical palette:p]];
     for (size_t i = 0; i < impl->tabs.size(); ++i) {
@@ -3252,6 +3259,9 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         if(!target.empty()) [message.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithUTF8String:target.c_str()]]]];
         return;
     }
+    // Split screen: the half that sent the message is not always the active view. Replies load where it came from.
+    WKWebView* from=message.webView;
+    auto reply=[&](const char* page) { self.impl->navigate_in(from, page); };
     if (msg == "open_cmd") {if(self.impl->config.vim_mode_enabled)[self.impl->window makeFirstResponder:self.impl->cmd_field];}
     else if (msg == "priv_isolate_toggle") self.impl->execute_command("isolate");
     else if (msg == "priv_new_iso_tab") [self createTabWithUrl:@"horeyeus://home/" isolated:YES tor:NO];
@@ -3303,21 +3313,21 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         cfg.save();
         self.impl->sync_theme_to_tabs();
         // The reskins chooser also sends this; only Settings should jump to its Themes tab.
-        if (self.impl->active_url().rfind("horeyeus://settings", 0) == 0) self.impl->navigate("horeyeus://settings/?tab=themes");
+        if ([source hasPrefix:@"horeyeus://settings"]) reply("horeyeus://settings/?tab=themes");
     } else if (msg.rfind("theme_import:", 0) == 0 || msg.rfind("theme_install:", 0) == 0) {
         size_t off = (msg.rfind("theme_install:", 0) == 0) ? 14 : 13;
         if (self.impl->config.import_shared_theme(msg.substr(off), true)) {
             self.impl->config.save();
             self.impl->sync_theme_to_tabs();
-            if (off == 13) self.impl->navigate("horeyeus://settings/?tab=themes");
+            if (off == 13) reply("horeyeus://settings/?tab=themes");
             self.impl->show_toast("Shared theme applied -> " + self.impl->config.custom_theme_label);
         }
     } else if(msg.rfind("cfg_hardware:",0)==0) {
         self.impl->config.hardware_acceleration=msg.substr(13)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_autofs:",0)==0) {
-        self.impl->config.auto_fullscreen_videos=msg.substr(11)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();self.impl->navigate("horeyeus://settings/");
+        self.impl->config.auto_fullscreen_videos=msg.substr(11)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();reply("horeyeus://settings/");
     } else if(msg.rfind("cfg_smooth_media:",0)==0) {
-        self.impl->config.smooth_media_playback=msg.substr(17)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();self.impl->navigate("horeyeus://settings/");
+        self.impl->config.smooth_media_playback=msg.substr(17)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();reply("horeyeus://settings/");
     } else if(msg.rfind("cfg_cleantrack:",0)==0) {
         self.impl->config.strip_tracking_params=msg.substr(15)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_engage:",0)==0) {
@@ -3342,7 +3352,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         self.impl->config.import_config_text(msg.substr(11));
         self.impl->config.save();
         self.impl->sync_theme_to_tabs();
-        self.impl->navigate("horeyeus://settings/");
+        reply("horeyeus://settings/");
     } else if (msg.rfind("ext_install:", 0) == 0) {
         horeyeus::HoreyeusExtension ext = horeyeus::ExtensionsManager::parse_json_payload(msg.substr(12));
         NSAlert* alert = [[NSAlert alloc] init];
@@ -3365,7 +3375,7 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         auto saved = self.impl->extensions.install_or_update(horeyeus::ExtensionsManager::parse_json_payload(msg.substr(9)));
         NSString* njs = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_apply_script(saved).c_str()];
         for (WKWebView* wv : self.impl->web_tabs()) [wv evaluateJavaScript:njs completionHandler:nil];
-        self.impl->navigate("horeyeus://extensions/");
+        reply("horeyeus://extensions/");
     } else if (msg.rfind("ext_toggle:", 0) == 0) {
         std::string id = msg.substr(11);
         if (const auto* ex = self.impl->extensions.find(id)) {
@@ -3374,14 +3384,14 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
                 NSString* njs = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_apply_script(*up).c_str()];
                 for (WKWebView* wv : self.impl->web_tabs()) [wv evaluateJavaScript:njs completionHandler:nil];
             }
-            self.impl->navigate("horeyeus://extensions/");
+            reply("horeyeus://extensions/");
         }
     } else if (msg.rfind("ext_delete:", 0) == 0) {
         std::string id = msg.substr(11);
         self.impl->extensions.remove(id);
         NSString* rm = [NSString stringWithUTF8String:horeyeus::ExtensionsManager::build_live_remove_script(id).c_str()];
         for (WKWebView* wv : self.impl->web_tabs()) [wv evaluateJavaScript:rm completionHandler:nil];
-        self.impl->navigate("horeyeus://extensions/");
+        reply("horeyeus://extensions/");
     } else if (msg == "share_url") {
         self.impl->share_current_url();
     } else if (msg == "dl_clear_done:") {
@@ -3389,16 +3399,16 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         self.impl->downloads_changed();
     } else if (msg.rfind("site_save:", 0) == 0) {
         self.impl->privacy.save_site_data(msg.substr(10), "{}");
-        self.impl->navigate("horeyeus://settings/?tab=privacy");
+        reply("horeyeus://settings/?tab=privacy");
     } else if (msg.rfind("site_remove:", 0) == 0) {
         self.impl->privacy.remove_saved_site(msg.substr(12));
-        self.impl->navigate("horeyeus://settings/?tab=privacy");
+        reply("horeyeus://settings/?tab=privacy");
     } else if (msg == "site_clear_all:") {
         self.impl->privacy.clear_all_saved_sites();
-        self.impl->navigate("horeyeus://settings/?tab=privacy");
+        reply("horeyeus://settings/?tab=privacy");
     } else if (msg == "history_clear:") {
         self.impl->privacy.clear_history();
-        self.impl->navigate("horeyeus://history/");
+        reply("horeyeus://history/");
     } else if (msg == "driftline_local_start" && srcStr.rfind("horeyeus://home", 0) == 0) {
         self.impl->local_chatd_start();
     } else if (msg == "driftline_local_stop" && srcStr.rfind("horeyeus://home", 0) == 0) {
@@ -3412,22 +3422,22 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         if (!u.empty() && !tok.empty()) {
             self.impl->account.username = u; self.impl->account.token = tok; self.impl->account.karma = k;
             horeyeus::save_account_session(self.impl->account, horeyeus::UserConfig::data_root_dir());
-            if ([source hasPrefix:@"horeyeus://"]) self.impl->navigate("horeyeus://account/");
+            if ([source hasPrefix:@"horeyeus://"]) reply("horeyeus://account/");
             self.impl->show_toast("Signed in unified account -> @" + u);
         }
     } else if (msg == "account_signout:") {
         self.impl->account = horeyeus::AccountSession{};
         horeyeus::clear_account_session(horeyeus::UserConfig::data_root_dir());
-        if ([source hasPrefix:@"horeyeus://"]) self.impl->navigate("horeyeus://account/");
+        if ([source hasPrefix:@"horeyeus://"]) reply("horeyeus://account/");
         self.impl->show_toast("Signed out of unified account");
     } else if (msg.rfind("cfg_auto_update:", 0) == 0) {
         self.impl->config.auto_update_enabled = (msg.substr(16) == "1");
         self.impl->config.save();
-        self.impl->navigate("horeyeus://settings/");
+        reply("horeyeus://settings/");
     } else if (msg.rfind("cfg_strict_trk:", 0) == 0) {
         self.impl->config.strict_tracker_block_on_start = (msg.substr(15) == "1");
         self.impl->config.save();
-        self.impl->navigate("horeyeus://settings/?tab=privacy");
+        reply("horeyeus://settings/?tab=privacy");
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
         self.impl->config.search_engine = msg.substr(11);
         self.impl->config.save();
@@ -3456,10 +3466,10 @@ static NSPasteboardType const kHoreyeusTabPasteboardType = @"org.horeyeus.base.t
         std::string err;
         bool ok = !credId.empty() && credId.size() <= 200 && self.impl->passkey_bridge && self.impl->passkey_bridge->remove(credId, &err);
         self.impl->show_toast(ok ? "PASSKEY DELETED" : ("PASSKEY NOT DELETED: " + (err.empty() ? std::string("unknown error") : err)));
-        self.impl->navigate("horeyeus://passkeys/");
+        reply("horeyeus://passkeys/");
     } else if (msg.rfind("bm_del_page:", 0) == 0) {
         self.impl->bookmarks.remove_page(msg.substr(12));
-        self.impl->navigate("horeyeus://bookmarks/");
+        reply("horeyeus://bookmarks/");
     }
 }
 

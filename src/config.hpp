@@ -600,9 +600,12 @@ struct UserConfig {
     static std::string home_background_path() {
         return (std::filesystem::path(data_root_dir()) / "home-background.txt").string();
     }
-    // A data: address of a PNG, JPEG, WebP or GIF picture, at most 3 MB of text, base64 only.
+    // Longest saved picture, as data: address text (about 600 KB of picture). It must fit one page message
+    // (page_actions::kMaxMessageChars) and, inside the start page, WebView2's NavigateToString limit of 2 MB UTF-16.
+    static constexpr std::size_t kMaxBackgroundText = 800000;
+    // A data: address of a PNG, JPEG, WebP or GIF picture, base64 only. Settings shrinks larger pictures first.
     static bool valid_background_image(const std::string& data_url) {
-        if (data_url.size() > 3 * 1024 * 1024) return false;
+        if (data_url.size() > kMaxBackgroundText) return false;
         static const char* kTypes[] = {"data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,", "data:image/gif;base64,"};
         size_t head = 0;
         for (const char* t : kTypes) if (data_url.rfind(t, 0) == 0) head = std::string(t).size();
@@ -612,7 +615,7 @@ struct UserConfig {
     }
     static std::string load_background_image(const std::string& path) {
         std::error_code ec;
-        if (std::filesystem::file_size(path, ec) > 3 * 1024 * 1024 || ec) return {};
+        if (std::filesystem::file_size(path, ec) > kMaxBackgroundText || ec) return {};
         std::ifstream in(path, std::ios::binary);
         std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         return valid_background_image(text) ? text : std::string();

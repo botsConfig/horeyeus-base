@@ -1390,7 +1390,7 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
                           html_escape(cfg.home_background.empty() ? cfg.palette().bg : cfg.home_background) + "\">"
                           "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_home_bg:'+document.getElementById('cfg-home-bg').value)\">Use colour</button>"
                           "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"post('cfg_home_bg:')\">Theme colour</button>")
-      << settings_row("Background picture", cfg.home_background_image ? "A picture is set" : "PNG, JPEG, WebP or GIF, up to 2 MB. It stays on this computer.",
+      << settings_row("Background picture", cfg.home_background_image ? "A picture is set" : "PNG, JPEG, WebP or GIF. Large pictures are made smaller. It stays on this computer.",
                       "background picture image photo wallpaper start page",
                       std::string("<label class=\"btn file-btn\">Choose picture<input type=\"file\" accept=\"image/png,image/jpeg,image/webp,image/gif\" onchange=\"homeBgImage(this)\"></label>") +
                           (cfg.home_background_image ? "<button type=\"button\" class=\"btn btn-ghost\" onclick=\"post('cfg_home_bg_image:');setTimeout(()=>location.reload(),150)\">Remove</button>" : ""))
@@ -1447,8 +1447,20 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "function post(m){try{sessionStorage.setItem('hy_sec',JSON.stringify({s:CUR_SEC,t:Date.now()}));}catch(_){}try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function toggle(el){if(el.dataset.msg){post(el.dataset.msg);if(el.dataset.reload!=='0')setTimeout(()=>location.reload(),150);}else post(el.dataset.post+':'+(el.checked?'1':'0'));}"
         << "function choose(el){post(el.dataset.post+':'+el.value);if(el.dataset.reload==='1')setTimeout(()=>location.reload(),150);}"
-        << "function homeBgImage(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;if(f.size>2*1024*1024){alert('Pick a picture under 2 MB.');inp.value='';return;}"
-           "const r=new FileReader();r.onload=()=>{post('cfg_home_bg_image:'+String(r.result||''));setTimeout(()=>location.reload(),300);};r.readAsDataURL(f);}"
+        // Start page picture: small ones are kept as they are, larger ones are redrawn as a JPEG that fits. The port redraws
+        // this page once the picture is saved.
+        << "const PICTURE_MAX=" << UserConfig::kMaxBackgroundText << ",PICTURE_BACK=" << ExtensionsManager::js_string_literal(cfg.palette().bg) << ";"
+        << "function shrinkPicture(img){const w=img.naturalWidth,h=img.naturalHeight;if(!w||!h)return '';"
+           "const c=document.createElement('canvas'),x=c.getContext('2d');let k=Math.min(1,2560/Math.max(w,h));"
+           "for(let i=0;i<10;i++,k*=.75){c.width=Math.max(1,Math.round(w*k));c.height=Math.max(1,Math.round(h*k));"
+           "x.fillStyle=PICTURE_BACK;x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);"
+           "for(const q of [.88,.75,.6]){const u=c.toDataURL('image/jpeg',q);if(u.startsWith('data:image/jpeg;base64,')&&u.length<=PICTURE_MAX)return u;}}return '';}"
+        << "function homeBgImage(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;inp.value='';"
+           "const bad=()=>alert('This picture could not be used. Pick a PNG, JPEG, WebP or GIF under 40 MB.');"
+           "if(f.size>40*1024*1024){bad();return;}"
+           "const r=new FileReader();r.onerror=bad;r.onload=()=>{const u=String(r.result||'');"
+           "if(u.length<=PICTURE_MAX&&/^data:image\\/(png|jpeg|webp|gif);base64,./.test(u)){post('cfg_home_bg_image:'+u);return;}"
+           "const img=new Image();img.onerror=bad;img.onload=()=>{const s=shrinkPicture(img);if(s)post('cfg_home_bg_image:'+s);else bad();};img.src=u;};r.readAsDataURL(f);}"
         << "const EXT_LIST = " << exts.export_all_json() << ";"
         << "const ACTIVE_THEME_SHARE = " << ExtensionsManager::js_string_literal(cfg.export_theme_share_code()) << ";"
         << "const ACTIVE_PTHEME_TEXT = " << ExtensionsManager::js_string_literal(cfg.export_ptheme_text()) << ";"
