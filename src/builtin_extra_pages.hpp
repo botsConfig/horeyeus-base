@@ -630,12 +630,14 @@ inline std::string build_import_page_html(const std::vector<data_import::SourceP
         << "if(document.getElementById('w-hist').checked)f+='h';"
         << "const pw=document.getElementById('w-pass');if(pw&&pw.checked)f+='p';"
         << "if(!f){alert('Choose at least one kind of data to import.');return;}"
-        << "post('import_run:'+r.value+'&'+f);}"
-        << "function importCsv(){const t=document.getElementById('csv-box').value;"
-        << "if(!t.trim()){alert('Paste a passwords CSV, or choose a file.');return;}post('import_csv:'+E(t));}"
-        << "function loadCsvFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;"
-        << "const r=new FileReader();r.onload=()=>{document.getElementById('csv-box').value=String(r.result||'');};r.readAsText(f);}"
-        << "</script></head><body><main class=\"wrap\">"
+        << "post('import_run:'+r.value+'&'+f);}";
+    // The CSV helpers (and the import_csv: message) exist only where a vault can store the passwords.
+    if (vault_available)
+        out << "function importCsv(){const t=document.getElementById('csv-box').value;"
+            << "if(!t.trim()){alert('Paste a passwords CSV, or choose a file.');return;}post('import_csv:'+E(t));}"
+            << "function loadCsvFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;"
+            << "const r=new FileReader();r.onload=()=>{document.getElementById('csv-box').value=String(r.result||'');};r.readAsText(f);}";
+    out << "</script></head><body><main class=\"wrap\">"
         << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/private", pal.is_light, 112, 91)
         << "<div><h1>Import your data</h1>"
         << "<div class=\"muted\">Bring bookmarks, history and saved passwords over from another browser</div></div></div>"
