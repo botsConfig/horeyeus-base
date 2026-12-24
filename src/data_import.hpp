@@ -23,14 +23,24 @@
 #include "vault.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iterator>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -154,6 +164,16 @@ private:
 // Copy a SQLite DB (and its -wal/-shm sidecars) to a throwaway temp file so a running browser's lock does
 // not block reading, then run `row` for every row of `query`. `stmt` is passed to `row` to read columns.
 // Returns false when SQLite is unavailable or the DB cannot be opened/copied.
+// UTF-8 form of a path for SQLite (path::string() is the ANSI code page on Windows).
+inline std::string path_utf8(const fs::path& p) {
+#if defined(_WIN32)
+    const auto u = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+#else
+    return p.string();
+#endif
+}
+
 inline bool with_query(const fs::path& db, const std::string& query,
                        const std::function<void(Sqlite::sqlite3_stmt*)>& row) {
     const Sqlite& sq = Sqlite::api();
@@ -161,30 +181,38 @@ inline bool with_query(const fs::path& db, const std::string& query,
     std::error_code ec;
     if (!fs::exists(db, ec)) return false;
 
+    // pid + process-wide counter: unique across sequential and concurrent calls (a stack address is not).
+    static std::atomic<unsigned long long> counter{0};
     const fs::path tmp = platform::temp_root_dir() /
                          ("horeyeus-import-" + std::to_string(platform::current_pid()) + "-" +
-                          std::to_string(reinterpret_cast<uintptr_t>(&db)) + ".sqlite");
-    fs::copy_file(db, tmp, fs::copy_options::overwrite_existing, ec);
-    if (ec) return false;
-    for (const char* suf : {"-wal", "-shm"}) {
-        const fs::path side = db.string() + suf;
-        std::error_code e2;
-        if (fs::exists(side, e2)) fs::copy_file(side, fs::path(tmp.string() + suf),
-                                                fs::copy_options::overwrite_existing, e2);
-    }
+                          std::to_string(counter.fetch_add(1)) + ".sqlite");
+    auto with_suffix = [](fs::path p, const char* suf) { p += suf; return p; };
 
+    // Armed before the first copy so a partial/failed copy is removed on every return path.
     struct TempCleaner {
         fs::path p;
         ~TempCleaner() {
             std::error_code e;
             fs::remove(p, e);
-            fs::remove(fs::path(p.string() + "-wal"), e);
-            fs::remove(fs::path(p.string() + "-shm"), e);
+            for (const char* suf : {"-wal", "-shm"}) {
+                fs::path side = p;
+                side += suf;
+                fs::remove(side, e);
+            }
         }
     } cleaner{tmp};
 
+    fs::copy_file(db, tmp, fs::copy_options::overwrite_existing, ec);
+    if (ec) return false;
+    for (const char* suf : {"-wal", "-shm"}) {
+        const fs::path side = with_suffix(db, suf);
+        std::error_code e2;
+        if (fs::exists(side, e2)) fs::copy_file(side, with_suffix(tmp, suf),
+                                                fs::copy_options::overwrite_existing, e2);
+    }
+
     Sqlite::sqlite3* conn = nullptr;
-    if (sq.open_v2(tmp.string().c_str(), &conn, Sqlite::kOpenReadonly, nullptr) != Sqlite::kOk || !conn) {
+    if (sq.open_v2(path_utf8(tmp).c_str(), &conn, Sqlite::kOpenReadonly, nullptr) != Sqlite::kOk || !conn) {
         if (conn) sq.close(conn);
         return false;
     }
@@ -433,17 +461,22 @@ inline std::vector<ImportedLogin> parse_passwords_csv(const std::string& csv) {
         rows.push_back(std::move(row));
     }
     if (rows.empty()) return out;
+    // Strip a UTF-8 BOM (Excel/Edge exports) so the first header still matches.
+    if (!rows[0].empty() && rows[0][0].compare(0, 3, "\xEF\xBB\xBF") == 0) rows[0][0].erase(0, 3);
 
     int url_col = -1, user_col = -1, pass_col = -1;
     for (size_t i = 0; i < rows[0].size(); ++i) {
         std::string h = rows[0][i];
         std::transform(h.begin(), h.end(), h.begin(), [](unsigned char ch) { return std::tolower(ch); });
         if (url_col < 0 && (h == "url" || h == "origin" || h == "login_uri")) url_col = static_cast<int>(i);
-        else if (user_col < 0 && (h == "username" || h == "login" || h == "login_username" || h == "name"))
+        else if (user_col < 0 && (h == "username" || h == "login" || h == "login_username"))
             user_col = static_cast<int>(i);
         else if (pass_col < 0 && (h == "password" || h == "login_password")) pass_col = static_cast<int>(i);
     }
-    if (pass_col < 0) return out;  // not a recognizable passwords CSV
+    if (pass_col < 0) {  // not a recognizable passwords CSV
+        for (auto& r : rows) for (auto& f : r) Vault::wipe(f);
+        return out;
+    }
 
     for (size_t r = 1; r < rows.size(); ++r) {
         const auto& cells = rows[r];
@@ -453,6 +486,7 @@ inline std::vector<ImportedLogin> parse_passwords_csv(const std::string& csv) {
         ImportedLogin login{at(url_col), at(user_col), at(pass_col)};
         if (!login.password.empty() || !login.username.empty()) out.push_back(std::move(login));
     }
+    for (auto& r : rows) for (auto& f : r) Vault::wipe(f);  // drop the plaintext copies of the passwords
     return out;
 }
 
@@ -486,8 +520,8 @@ inline std::string chromium_keyring_secret(const std::string& app_attr) {
     schema.attributes[0] = {"application", 0};
     schema.attributes[1] = {nullptr, 0};
 
-    void* err = nullptr;
-    char* secret = lookup(&schema, nullptr, &err, "application", app_attr.c_str(), nullptr);
+    // error out-param is optional; passing NULL avoids leaking a GError we cannot free here.
+    char* secret = lookup(&schema, nullptr, nullptr, "application", app_attr.c_str(), nullptr);
     if (!secret) return {};
     std::string out(secret);
     pfree(secret);
@@ -521,7 +555,7 @@ inline bool decrypt_blob(const std::string& blob, const unsigned char key[16], s
     std::memset(iv, ' ', sizeof(iv));
     EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
     if (!ctx) return false;
-    std::string plain(ct.size(), '\0');
+    std::string plain(ct.size() + 16, '\0');  // EVP needs room for inl + one block
     int len = 0, total = 0;
     bool ok = EVP_DecryptInit_ex(ctx, EVP_aes_128_cbc(), nullptr, key, iv) == 1 &&
               EVP_DecryptUpdate(ctx, reinterpret_cast<unsigned char*>(&plain[0]), &len,
@@ -529,7 +563,7 @@ inline bool decrypt_blob(const std::string& blob, const unsigned char key[16], s
                                 static_cast<int>(ct.size())) == 1;
     if (ok) { total = len; ok = EVP_DecryptFinal_ex(ctx, reinterpret_cast<unsigned char*>(&plain[0]) + len, &len) == 1; }
     EVP_CIPHER_CTX_free(ctx);
-    if (!ok) return false;
+    if (!ok) { Vault::wipe(plain); return false; }
     total += len;
     plain.resize(total);
     out = std::move(plain);
@@ -543,7 +577,7 @@ inline bool decrypt_blob(const std::string& blob, const unsigned char key[16], s
 inline std::vector<ImportedLogin> read_chromium_logins(const SourceProfile& profile, size_t& skipped) {
     std::vector<ImportedLogin> out;
     skipped = 0;
-    const std::string secret = detail::chromium_keyring_secret(detail::keyring_app_attr(profile.browser));
+    std::string secret = detail::chromium_keyring_secret(detail::keyring_app_attr(profile.browser));
 
     unsigned char key_keyring[16], key_peanuts[16];
     const bool have_keyring = !secret.empty() && detail::derive_key(secret, key_keyring);
@@ -554,19 +588,26 @@ inline std::vector<ImportedLogin> read_chromium_logins(const SourceProfile& prof
                [&](Sqlite::sqlite3_stmt* s) {
                    const std::string url = col_text(s, 0);
                    const std::string user = col_text(s, 1);
-                   const int n = Sqlite::api().column_bytes(s, 2);
+                   // SQLite requires column_blob() before column_bytes() for a blob.
                    const void* p = Sqlite::api().column_blob(s, 2);
+                   const int n = Sqlite::api().column_bytes(s, 2);
                    if (n <= 0 || !p) return;
                    const std::string blob(reinterpret_cast<const char*>(p), static_cast<size_t>(n));
                    std::string pass;
                    bool ok = false;
-                   const std::string prefix = blob.substr(0, std::min<size_t>(3, blob.size()));
-                   if (prefix == "v11" && have_keyring) ok = detail::decrypt_blob(blob, key_keyring, pass);
-                   else if (prefix == "v10" && have_peanuts) ok = detail::decrypt_blob(blob, key_peanuts, pass);
-                   else if (prefix == "v11" && have_peanuts) ok = detail::decrypt_blob(blob, key_peanuts, pass);
-                   if (ok && !pass.empty()) out.push_back({url, user, pass});
-                   else ++skipped;
+                   // v10 = fixed "peanuts" key, v11 = keyring key. A v11 blob is never retried with the
+                   // wrong key: a bad key passes the PKCS7 check ~1/256 of the time and would import garbage.
+                   if (blob.size() >= 3) {
+                       const std::string prefix = blob.substr(0, 3);
+                       if (prefix == "v11" && have_keyring) ok = detail::decrypt_blob(blob, key_keyring, pass);
+                       else if (prefix == "v10" && have_peanuts) ok = detail::decrypt_blob(blob, key_peanuts, pass);
+                   }
+                   if (ok && !pass.empty()) out.push_back({url, user, std::move(pass)});
+                   else { Vault::wipe(pass); ++skipped; }
                });
+    Vault::wipe(secret);
+    std::memset(key_keyring, 0, sizeof(key_keyring));
+    std::memset(key_peanuts, 0, sizeof(key_peanuts));
     return out;
 }
 #endif  // __linux__
@@ -605,6 +646,9 @@ inline ImportResult apply_import(const SourceProfile& profile, bool want_bookmar
 #if defined(__linux__)
         if (!vault || !vault->unlocked()) {
             res.note = "Passwords were not imported: unlock your Prowseir vault first, then import again.";
+        } else if (profile.family == Family::Chromium && !sq.ok()) {
+            res.note = "Passwords were not imported: the system SQLite library is not available. "
+                       "Export a passwords CSV from the other browser and import that below.";
         } else if (profile.family == Family::Chromium) {
             size_t skipped = 0;
             std::vector<ImportedLogin> logins = read_chromium_logins(profile, skipped);

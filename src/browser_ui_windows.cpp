@@ -2730,6 +2730,7 @@ struct BrowserApp::Impl {
                 if(index>=0 && index<(int)profiles.size()){
                     auto res=data_import::apply_import(profiles[index], flags.find('b')!=std::string::npos,
                         flags.find('h')!=std::string::npos, false, bookmarks, privacy, nullptr);
+                    if(res.bookmarks>0)bookmarks_changed();
                     set_toast(res.error.empty()
                         ? ("Imported "+std::to_string(res.bookmarks)+" bookmarks, "+std::to_string(res.history)+" history entries")
                         : res.error);
@@ -5396,6 +5397,9 @@ static LRESULT CALLBACK horeyeus_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM l
         if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
             LRESULT r = CallWindowProcW(g_old_edit_proc, h, msg, wp, lp);
             if (msg == WM_KILLFOCUS) impl->hide_suggestions();
+            // Select the whole address on focus (like other browsers), so a click-then-type replaces it.
+            // Posted so it runs after the click's button-up, which would otherwise reset the selection.
+            if (msg == WM_SETFOCUS) PostMessageW(h, EM_SETSEL, 0, -1);
             impl->invalidate_url();
             return r;
         }

@@ -262,16 +262,20 @@ void PrivacyManager::record_history(const std::string& url) {
 
 size_t PrivacyManager::import_history(const std::vector<std::string>& urls) {
     std::set<std::string> seen(history_.begin(), history_.end());
-    size_t added = 0;
+    std::vector<std::string> fresh;
     for (const auto& url : urls) {
         if (url.empty() || url.rfind("about:", 0) == 0) continue;
         if (!seen.insert(url).second) continue;
-        history_.push_back(url);
-        ++added;
+        fresh.push_back(url);
     }
-    while (history_.size() > kMaxHistory) history_.erase(history_.begin());
+    // Imported entries are older than what the user already browsed here: put them first, and only keep as
+    // many (the newest of them) as still fit under the cap, so the existing history is never evicted.
+    const size_t room = history_.size() < kMaxHistory ? kMaxHistory - history_.size() : 0;
+    if (fresh.size() > room) fresh.erase(fresh.begin(), fresh.end() - static_cast<std::ptrdiff_t>(room));
+    if (fresh.empty()) return 0;
+    history_.insert(history_.begin(), fresh.begin(), fresh.end());
     persist_history();
-    return added;
+    return fresh.size();
 }
 
 void PrivacyManager::persist_history() const {

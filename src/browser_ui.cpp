@@ -3246,6 +3246,16 @@ void BrowserApp::build_window() {
         gtk_widget_show(mi);
         gtk_menu_shell_append(shell, mi);
     }), this);
+    // Click the address bar when it is not already focused: select all its text (like other browsers), so a
+    // click-then-type replaces the URL. Once focused, further clicks place the caret normally.
+    horeyeus_signal_connect(url_entry_, "button-press-event",
+                            reinterpret_cast<GCallback>(+[](GtkWidget* w, void*, gpointer) -> gboolean {
+                                if (gtk_widget_has_focus(w)) return 0;  // already focused: normal caret click
+                                gtk_widget_grab_focus(w);
+                                gtk_editable_select_region(reinterpret_cast<GtkEditable*>(w), 0, -1);
+                                return 1;  // consume so the click does not clear the fresh selection
+                            }),
+                            this);
     {
         // Suggestions: our own non-modal popover (same look as the menu popover), never a stock GtkEntryCompletion.
         url_suggest_pop_ = gtk_popover_new(url_entry_);

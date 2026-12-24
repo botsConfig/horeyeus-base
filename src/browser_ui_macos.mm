@@ -2480,6 +2480,11 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 - (BOOL)becomeFirstResponder {
     const BOOL ok = [super becomeFirstResponder];
     if (ok && self.onFocus) self.onFocus(YES);
+    // Select the whole address on focus (like other browsers), so a click-then-type replaces it. Deferred
+    // so it runs after the click's mouse-up, which would otherwise collapse the selection to a caret.
+    if (ok) dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.currentEditor) [self selectText:nil];  // still focused when the deferred block runs
+    });
     return ok;
 }
 @end
@@ -5236,7 +5241,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     } else if (msg == "history_clear:") {
         self.impl->privacy.clear_history();
         reply("horeyeus://history/");
-    } else if (msg.rfind("import_run:", 0) == 0 && srcStr.rfind("horeyeus://import", 0) == 0) {
+    } else if (trusted && msg.rfind("import_run:", 0) == 0 && srcStr.rfind("horeyeus://import", 0) == 0) {
         const std::string payload = msg.substr(11);
         const size_t amp = payload.find('&');
         if (amp != std::string::npos) {
