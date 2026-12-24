@@ -3,6 +3,7 @@
 // section and the Prowseir eye logo SVG. Same HTML on all ports.
 
 #include "config.hpp"
+#include "data_import.hpp"
 #include "horeyeus_logo_data.hpp"
 #include "horeyeus_mark_data.hpp"
 #include "page_art.hpp"
@@ -597,6 +598,105 @@ inline std::string build_passwords_page_html(bool exists, bool unlocked, const s
         << "Nothing is filled or saved automatically. On an https page use the menu: Page &rarr; Fill password on this page "
         << "(exact site name only). The vault stays unlocked until you press Lock or close the browser.</p></section>"
         << "<footer><span>Prowseir &middot; Passwords</span><span>by roman a. s. arco</span></footer>"
+        << "</main></body></html>";
+    return out.str();
+}
+
+// ==================== IMPORT PAGE ====================
+// horeyeus://import — import bookmarks, history and saved passwords from other installed browsers.
+// Profile detection happens in native code; the list is passed in. All actions go through the privileged
+// bridge. Passwords are only importable on Linux with the vault unlocked.
+inline std::string build_import_page_html(const std::vector<data_import::SourceProfile>& profiles,
+                                          const UserConfig& cfg, bool vault_available, bool vault_unlocked,
+                                          const std::string& status = "") {
+    const auto pal = cfg.palette();
+    std::ostringstream out;
+    out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        << "<title>Import data // Prowseir</title><style>"
+        << build_extra_page_css(pal)
+        << ".src{display:flex;align-items:flex-start;gap:10px;padding:10px;border-radius:10px;}"
+        << ".src:hover{background:rgba(127,127,127,.08);}.src .meta{flex:1;}"
+        << ".what{display:flex;gap:16px;flex-wrap:wrap;margin:8px 0;}"
+        << ".what label{display:flex;align-items:center;gap:6px;}"
+        << "textarea.csv{width:100%;min-height:120px;font-family:monospace;}"
+        << "</style><script>"
+        << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
+        << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        << "const E=encodeURIComponent;"
+        << "function runImport(){const r=document.querySelector('input[name=src]:checked');"
+        << "if(!r){alert('Choose a browser profile to import from.');return;}"
+        << "let f='';if(document.getElementById('w-bm').checked)f+='b';"
+        << "if(document.getElementById('w-hist').checked)f+='h';"
+        << "const pw=document.getElementById('w-pass');if(pw&&pw.checked)f+='p';"
+        << "if(!f){alert('Choose at least one kind of data to import.');return;}"
+        << "post('import_run:'+r.value+'&'+f);}";
+    // The CSV helpers (and the import_csv: message) exist only where a vault can store the passwords.
+    if (vault_available)
+        out << "function importCsv(){const t=document.getElementById('csv-box').value;"
+            << "if(!t.trim()){alert('Paste a passwords CSV, or choose a file.');return;}post('import_csv:'+E(t));}"
+            << "function loadCsvFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;"
+            << "const r=new FileReader();r.onload=()=>{document.getElementById('csv-box').value=String(r.result||'');};r.readAsText(f);}";
+    out << "</script></head><body><main class=\"wrap\">"
+        << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/private", pal.is_light, 112, 91)
+        << "<div><h1>Import your data</h1>"
+        << "<div class=\"muted\">Bring bookmarks, history and saved passwords over from another browser</div></div></div>"
+        << "<div class=\"actions\"><a class=\"btn\" href=\"horeyeus://home/\">Start page</a>"
+        << "<a class=\"btn\" href=\"horeyeus://settings/\">Settings</a></div></header>";
+
+    if (!status.empty())
+        out << "<section class=\"card\"><p>" << extra_html_escape(status) << "</p></section>";
+
+    out << "<section class=\"card\"><h2>Browsers found on this computer</h2>";
+    if (profiles.empty()) {
+        out << "<div class=\"empty\">" << art::img("empty/history", pal.is_light, 220, 132)
+            << "<p class=\"empty-title\">No other browsers detected</p>"
+            << "<p class=\"muted\">Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Firefox, LibreWolf, Floorp and Zen "
+            << "are detected automatically. You can still import a passwords CSV below.</p></div>";
+    } else {
+        out << "<form onsubmit=\"return false\">";
+        for (size_t i = 0; i < profiles.size(); ++i) {
+            const auto& p = profiles[i];
+            std::string tags;
+            if (p.has_bookmarks) tags += "<span class=\"badge\">bookmarks</span> ";
+            if (p.has_history) tags += "<span class=\"badge\">history</span> ";
+            if (p.has_passwords) tags += "<span class=\"badge\">passwords</span> ";
+            out << "<label class=\"src\"><input type=\"radio\" name=\"src\" value=\"" << i << "\""
+                << (i == 0 ? " checked" : "") << "><div class=\"meta\"><strong>" << extra_html_escape(p.browser)
+                << "</strong> <span class=\"muted\">&middot; " << extra_html_escape(p.profile_label)
+                << "</span><div>" << tags << "</div></div></label>";
+        }
+        out << "<div class=\"what\"><label><input type=\"checkbox\" id=\"w-bm\" checked> Bookmarks</label>"
+            << "<label><input type=\"checkbox\" id=\"w-hist\" checked> History</label>";
+        if (vault_available)
+            out << "<label><input type=\"checkbox\" id=\"w-pass\"" << (vault_unlocked ? "" : " disabled")
+                << "> Passwords" << (vault_unlocked ? "" : " (unlock the vault first)") << "</label>";
+        out << "</div><button type=\"button\" class=\"btn btn-primary\" onclick=\"runImport()\">Import selected</button>"
+            << "</form>";
+    }
+    out << "</section>";
+
+    if (vault_available) {
+        out << "<section class=\"card\"><h2>Import passwords from a CSV</h2>"
+            << "<p class=\"muted\">Works for any browser. In the other browser, export its saved passwords to a CSV "
+            << "file, then paste it here or load the file. ";
+        if (!vault_unlocked)
+            out << "<strong>Unlock your <a href=\"horeyeus://passwords/\">Prowseir vault</a> first.</strong>";
+        out << "</p>"
+            << "<textarea id=\"csv-box\" class=\"csv\" placeholder=\"name,url,username,password&#10;...\""
+            << (vault_unlocked ? "" : " disabled") << "></textarea>"
+            << "<div class=\"actions\" style=\"margin-top:8px\">"
+            << "<input type=\"file\" accept=\".csv,text/csv\" onchange=\"loadCsvFile(this)\""
+            << (vault_unlocked ? "" : " disabled") << ">"
+            << "<button type=\"button\" class=\"btn btn-primary\" onclick=\"importCsv()\""
+            << (vault_unlocked ? "" : " disabled") << ">Import CSV</button></div></section>";
+    }
+
+    out << "<section class=\"card\"><h2>About</h2><p class=\"muted\">"
+        << "Bookmarks and history are read from the other browser's own files on this computer; nothing is sent "
+        << "anywhere. Bookmark folders are flattened into one list. Imported passwords are stored in your encrypted "
+        << "Prowseir vault.</p></section>"
+        << "<footer><span>Prowseir &middot; Import</span><span>by roman a. s. arco</span></footer>"
         << "</main></body></html>";
     return out.str();
 }

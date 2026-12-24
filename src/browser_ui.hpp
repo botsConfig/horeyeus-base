@@ -140,6 +140,7 @@ public:
     static void on_passwords_btn_clicked(GtkButton* btn, gpointer data);
     void open_pdf_dialog();
     void handle_vault_message(const std::string& msg);
+    void handle_import_message(const std::string& msg);
     // AI companion (ai_service.hpp): the horeyeus://ai page talks to these through the token-checked bridge.
     static void on_ai_btn_clicked(GtkButton* btn, gpointer data);
     void open_ai_page();   // the AI in a normal tab (onboarding, "Open in a tab")

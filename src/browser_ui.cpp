@@ -3246,6 +3246,16 @@ void BrowserApp::build_window() {
         gtk_widget_show(mi);
         gtk_menu_shell_append(shell, mi);
     }), this);
+    // Click the address bar when it is not already focused: select all its text (like other browsers), so a
+    // click-then-type replaces the URL. Once focused, further clicks place the caret normally.
+    horeyeus_signal_connect(url_entry_, "button-press-event",
+                            reinterpret_cast<GCallback>(+[](GtkWidget* w, void*, gpointer) -> gboolean {
+                                if (gtk_widget_has_focus(w)) return 0;  // already focused: normal caret click
+                                gtk_widget_grab_focus(w);
+                                gtk_editable_select_region(reinterpret_cast<GtkEditable*>(w), 0, -1);
+                                return 1;  // consume so the click does not clear the fresh selection
+                            }),
+                            this);
     {
         // Suggestions: our own non-modal popover (same look as the menu popover), never a stock GtkEntryCompletion.
         url_suggest_pop_ = gtk_popover_new(url_entry_);
@@ -5107,6 +5117,52 @@ void BrowserApp::handle_vault_message(const std::string& msg) {
     show_status_toast(err.empty() ? done : err, 4000);
     for (const auto& t : tabs_)
         if (t->uri.rfind("horeyeus://passwords", 0) == 0) load_uri_in_tab(t.get(), "horeyeus://passwords/");
+}
+
+// Actions of horeyeus://import. The caller has already checked the bridge token and source page.
+void BrowserApp::handle_import_message(const std::string& msg) {
+    if (msg.size() > 24 * 1024 * 1024) return;
+    const size_t colon = msg.find(':');
+    if (colon == std::string::npos) return;
+    const std::string action = msg.substr(0, colon);
+    const std::string payload = msg.substr(colon + 1);
+    data_import::ImportResult res;
+
+    if (action == "import_run") {
+        const size_t amp = payload.find('&');
+        if (amp == std::string::npos) return;
+        const int index = std::atoi(payload.substr(0, amp).c_str());
+        const std::string flags = payload.substr(amp + 1);
+        std::vector<data_import::SourceProfile> profiles = data_import::detect_profiles();
+        if (index < 0 || index >= static_cast<int>(profiles.size())) {
+            show_status_toast("That browser profile is no longer available.", 4000);
+            return;
+        }
+        res = data_import::apply_import(profiles[index], flags.find('b') != std::string::npos,
+                                        flags.find('h') != std::string::npos,
+                                        flags.find('p') != std::string::npos, bookmarks_, privacy_,
+                                        vault_.get());
+    } else if (action == "import_csv") {
+        res = data_import::apply_passwords_csv(page_actions::url_decode(payload), vault_.get());
+    } else {
+        return;
+    }
+
+    std::string toast;
+    if (!res.error.empty()) {
+        toast = res.error;
+    } else {
+        toast = "Imported " + std::to_string(res.bookmarks) + " bookmarks, " + std::to_string(res.history) +
+                " history entries, " + std::to_string(res.passwords) + " passwords";
+        if (!res.note.empty()) toast += ". " + res.note;
+    }
+    show_status_toast(toast, 7000);
+    // Reload any open import/home/history/bookmarks tabs so they show the new data.
+    for (const auto& t : tabs_) {
+        for (const char* p : {"horeyeus://import", "horeyeus://home", "horeyeus://history", "horeyeus://bookmarks"}) {
+            if (t->uri.rfind(p, 0) == 0) { load_uri_in_tab(t.get(), t->uri); break; }
+        }
+    }
 }
 
 // ==================== SECURITY BADGE AND NAVIGATION ====================
@@ -7203,6 +7259,7 @@ void BrowserApp::palette_refill() {
         extra("Reader mode", "book-open", [this]() { toggle_reader_mode(); });
         extra("Extensions", "layout-grid", [this]() { open_tab("horeyeus://extensions/", true); });
         if (config_.password_manager_enabled) extra("Passwords", "lock", [this]() { open_tab("horeyeus://passwords/", true); });
+        extra("Import data", "download", [this]() { open_tab("horeyeus://import/", true); });
         extra("Clear browsing data", "trash", [this]() { open_settings("privacy"); });
         for (const auto& a : keybinds::actions()) {
             const std::string id = a.id;
@@ -7620,6 +7677,10 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
     } else if (trusted && msg == "pwm_toggle" && (source_uri.rfind("horeyeus://extensions", 0) == 0 ||
                                                   source_uri.rfind("horeyeus://settings", 0) == 0)) {
         app->toggle_password_manager();
+    } else if (trusted && (msg.rfind("import_run:", 0) == 0 || msg.rfind("import_csv:", 0) == 0) &&
+               source_uri.rfind("horeyeus://import", 0) == 0) {
+        app->handle_import_message(msg);
+        Vault::wipe(msg);
     } else if (msg.rfind("account_sync:", 0) == 0) {
         // ==================== ACCOUNT SIGN-IN AND SIGN-OUT ====================
         std::string payload = msg.substr(13);
@@ -8453,6 +8514,12 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
         if (unlocked && !app->vault_->load(entries)) err = "Could not read the vault file.";
         send_html(build_passwords_page_html(app->vault_ && app->vault_->exists(), unlocked, entries, app->config_, err));
         Vault::wipe(entries);
+        return;
+    }
+    if (host == "import") {
+        const bool unlocked = app->vault_ && app->vault_->unlocked();
+        send_html(build_import_page_html(data_import::detect_profiles(), app->config_,
+                                         /*vault_available=*/true, unlocked));
         return;
     }
     if (host == "notes") {

@@ -52,6 +52,8 @@ inline const std::vector<Message>& all() {
         {"passkey_delete:", kLinux | kMac}, {"pwm_toggle", kLinux},
         {"vault_create:", kLinux}, {"vault_unlock:", kLinux}, {"vault_lock:", kLinux},
         {"vault_add:", kLinux}, {"vault_update:", kLinux}, {"vault_delete:", kLinux},
+        // Import data from other browsers (bookmarks/history on all ports; passwords CSV -> vault, Linux only)
+        {"import_run:", kAll}, {"import_csv:", kLinux},
     };
     return list;
 }

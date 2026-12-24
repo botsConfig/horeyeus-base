@@ -2138,6 +2138,7 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     else if (host == "forum") { body = horeyeus::build_forum_page_html(self.impl->config, self.impl->account); }
     else if (host == "downloads") { self.impl->refresh_download_progress(); body = horeyeus::build_downloads_page_html(self.impl->downloads, self.impl->config); }
     else if (host == "history") { body = horeyeus::build_history_page_html(self.impl->privacy.history(), self.impl->config); }
+    else if (host == "import") { body = horeyeus::build_import_page_html(horeyeus::data_import::detect_profiles(), self.impl->config, /*vault_available=*/false, /*vault_unlocked=*/false); }
     else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
     else if(host=="tor-blocked") {body=horeyeus::build_tor_blocked_page_html(self.impl->config);}
     else if (host == "notes") { horeyeus::ai::notes_page_opened(); body = horeyeus::build_notes_page_html(self.impl->config); }
@@ -2479,6 +2480,11 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 - (BOOL)becomeFirstResponder {
     const BOOL ok = [super becomeFirstResponder];
     if (ok && self.onFocus) self.onFocus(YES);
+    // Select the whole address on focus (like other browsers), so a click-then-type replaces it. Deferred
+    // so it runs after the click's mouse-up, which would otherwise collapse the selection to a caret.
+    if (ok) dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.currentEditor) [self selectText:nil];  // still focused when the deferred block runs
+    });
     return ok;
 }
 @end
@@ -4671,6 +4677,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     addPage(@"History", @"clock", @"horeyeus://history/");
     addPage(@"Downloads", @"arrow.down.circle", @"horeyeus://downloads/");
     addPage(@"Reading list", @"book", @"horeyeus://reading/");
+    addPage(@"Import data", @"square.and.arrow.down", @"horeyeus://import/");
     addPage(@"Notes", @"doc.text", @"horeyeus://notes/");
     addAction(@"Prowseir AI", @"sparkles", @"ai_panel", -1);
     addPage(@"Extensions", @"square.grid.2x2", @"horeyeus://extensions/");
@@ -5234,6 +5241,23 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     } else if (msg == "history_clear:") {
         self.impl->privacy.clear_history();
         reply("horeyeus://history/");
+    } else if (trusted && msg.rfind("import_run:", 0) == 0 && srcStr.rfind("horeyeus://import", 0) == 0) {
+        const std::string payload = msg.substr(11);
+        const size_t amp = payload.find('&');
+        if (amp != std::string::npos) {
+            const int index = std::atoi(payload.substr(0, amp).c_str());
+            const std::string flags = payload.substr(amp + 1);
+            auto profiles = horeyeus::data_import::detect_profiles();
+            if (index >= 0 && index < (int)profiles.size()) {
+                auto res = horeyeus::data_import::apply_import(
+                    profiles[index], flags.find('b') != std::string::npos, flags.find('h') != std::string::npos,
+                    false, self.impl->bookmarks, self.impl->privacy, nullptr);
+                self.impl->show_toast(res.error.empty()
+                    ? ("Imported " + std::to_string(res.bookmarks) + " bookmarks, " + std::to_string(res.history) + " history entries")
+                    : res.error);
+            }
+        }
+        reply("horeyeus://import/");
     } else if (msg == "driftline_local_start" && srcStr.rfind("horeyeus://home", 0) == 0) {
         self.impl->local_chatd_start();
     } else if (msg == "driftline_local_stop" && srcStr.rfind("horeyeus://home", 0) == 0) {
