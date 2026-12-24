@@ -45,6 +45,11 @@ public:
     void observe_third_party_hosts(const std::vector<std::string>& hosts);
     void record_history(const std::string& url);
     void clear_history();
+    // Merge imported URLs (oldest first) into the history list, de-duplicated, then persist to disk.
+    // Returns how many were newly added.
+    size_t import_history(const std::vector<std::string>& urls);
+    void persist_history() const;
+    static constexpr size_t kMaxHistory = 5000;
 
     // Per-site data saving (persists site cookies & localStorage across restarts; cache still auto-deletes)
     static std::string extract_site_host(const std::string& url);

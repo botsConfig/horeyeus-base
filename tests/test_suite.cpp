@@ -40,6 +40,7 @@
 #include "../src/tab_colors.hpp"
 #include "../src/updater.hpp"
 #include "../src/vault.hpp"
+#include "../src/data_import.hpp"
 #include "../src/web_suggest.hpp"
 
 #include <cmath>
@@ -59,6 +60,7 @@ namespace fs = std::filesystem;
 
 static int g_passed = 0;
 static int run_vault_tests();
+static int run_data_import_tests();
 static int run_ai_tests();
 static int run_ai_net_tests();
 static int run_debug_log_tests();
@@ -825,6 +827,7 @@ int main(int argc, char** argv) {
             horeyeus::build_passkeys_page_html(keys, cfg, ""),
             horeyeus::build_passwords_page_html(false, false, {}, cfg, ""), horeyeus::build_passwords_page_html(true, false, {}, cfg, ""),
             horeyeus::build_passwords_page_html(true, true, vault, cfg, ""),
+            horeyeus::build_import_page_html({}, cfg, true, true),
             horeyeus::build_market_page_html(cfg), horeyeus::build_forum_page_html(cfg, in), horeyeus::build_ai_page_html(cfg)};
         size_t seen = 0;
         for (const auto& pg : pages)
@@ -2863,6 +2866,7 @@ int main(int argc, char** argv) {
     }
 
     if (run_vault_tests() != 0) return 1;
+    if (run_data_import_tests() != 0) return 1;
     if (run_ai_tests() != 0) return 1;
     if (run_ai_net_tests() != 0) return 1;
     if (run_debug_log_tests() != 0) return 1;
@@ -3063,6 +3067,82 @@ static int run_vault_tests() {
               page.find("TOPSECRET") == std::string::npos,
           "passwords page escapes values and never contains passwords");
 #endif
+    return 0;
+}
+
+static int run_data_import_tests() {
+    namespace di = horeyeus::data_import;
+
+    // Chromium passwords CSV (standard export header order).
+    {
+        const std::string csv =
+            "name,url,username,password,note\n"
+            "Example,https://example.com/,alice,\"p,a\"\"ss\",hello\n"
+            "Multi,https://b.test/,bob,\"line1\nline2\",\n";
+        auto logins = di::parse_passwords_csv(csv);
+        CHECK(logins.size() == 2, "CSV: two records parsed");
+        CHECK(logins[0].host == "https://example.com/" && logins[0].username == "alice" &&
+                  logins[0].password == "p,a\"ss",
+              "CSV: quoted comma and escaped quote decoded");
+        CHECK(logins[1].password == "line1\nline2", "CSV: embedded newline inside quotes kept");
+    }
+
+    // Firefox CSV (login_uri / login_username / login_password header names).
+    {
+        const std::string csv =
+            "\"url\",\"username\",\"password\"\n\"https://c.test\",\"carol\",\"pw\"\n";
+        auto logins = di::parse_passwords_csv(csv);
+        CHECK(logins.size() == 1 && logins[0].username == "carol" && logins[0].password == "pw",
+              "CSV: fully quoted header and row");
+    }
+
+    // A CSV with no password column yields nothing.
+    {
+        auto logins = di::parse_passwords_csv("a,b\n1,2\n");
+        CHECK(logins.empty(), "CSV: no password column -> empty");
+    }
+
+    // Chromium Bookmarks JSON tree is flattened, folders dropped, urls kept with titles.
+    {
+        const std::string json = R"({"roots":{"bookmark_bar":{"type":"folder","children":[
+            {"type":"url","name":"A","url":"https://a.test/"},
+            {"type":"folder","name":"sub","children":[{"type":"url","name":"B","url":"https://b.test/"}]}
+        ]},"other":{"type":"folder","children":[{"type":"url","name":"C","url":"https://c.test/"}]}}})";
+        horeyeus::passkeys::Json root;
+        CHECK(horeyeus::passkeys::JsonParser(json, 50).parse(root), "bookmarks JSON parses");
+        std::vector<di::ImportedBookmark> out;
+        for (const auto& [k, v] : root.find("roots")->members) di::collect_chromium_bookmarks(v, out);
+        CHECK(out.size() == 3, "bookmarks: three urls collected across nested folders");
+        bool a = false, b = false, c = false;
+        for (const auto& bm : out) {
+            if (bm.url == "https://a.test/" && bm.title == "A") a = true;
+            if (bm.url == "https://b.test/" && bm.title == "B") b = true;
+            if (bm.url == "https://c.test/" && bm.title == "C") c = true;
+        }
+        CHECK(a && b && c, "bookmarks: titles and urls preserved");
+    }
+
+    // import_history de-duplicates, skips about:, persists, and reports the added count.
+    {
+        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_import_history";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        horeyeus::PrivacyManager pm;
+        pm.init_directories(dir.string());
+        const size_t added = pm.import_history({"https://x.test/", "about:blank", "https://x.test/", "https://y.test/"});
+        CHECK(added == 2, "import_history: de-dupes and skips about:");
+        CHECK(std::ifstream(dir / "history.txt").good(), "import_history: persisted history.txt");
+        fs::remove_all(dir, ec);
+    }
+
+    // The import page offers CSV import only when a vault is available.
+    {
+        horeyeus::UserConfig cfg;
+        const std::string with = horeyeus::build_import_page_html({}, cfg, true, true);
+        const std::string without = horeyeus::build_import_page_html({}, cfg, false, false);
+        CHECK(with.find("import_csv:") != std::string::npos, "import page: CSV import shown when vault available");
+        CHECK(without.find("import_csv:") == std::string::npos, "import page: no CSV import without a vault");
+    }
     return 0;
 }
 

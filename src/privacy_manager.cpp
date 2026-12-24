@@ -149,7 +149,7 @@ bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (!line.empty()) history_.push_back(line);
-            if (history_.size() > 500) history_.erase(history_.begin());
+            if (history_.size() > kMaxHistory) history_.erase(history_.begin());
         }
     }
 
@@ -257,7 +257,29 @@ void PrivacyManager::record_history(const std::string& url) {
     if (url.empty() || url.rfind("about:", 0) == 0) return;
     if (!history_.empty() && history_.back() == url) return;
     history_.push_back(url);
-    if (history_.size() > 500) history_.erase(history_.begin());
+    if (history_.size() > kMaxHistory) history_.erase(history_.begin());
+}
+
+size_t PrivacyManager::import_history(const std::vector<std::string>& urls) {
+    std::set<std::string> seen(history_.begin(), history_.end());
+    size_t added = 0;
+    for (const auto& url : urls) {
+        if (url.empty() || url.rfind("about:", 0) == 0) continue;
+        if (!seen.insert(url).second) continue;
+        history_.push_back(url);
+        ++added;
+    }
+    while (history_.size() > kMaxHistory) history_.erase(history_.begin());
+    persist_history();
+    return added;
+}
+
+void PrivacyManager::persist_history() const {
+    if (saved_dir_.empty()) return;
+    std::error_code ec;
+    fs::create_directories(saved_dir_, ec);
+    std::ofstream out(fs::path(saved_dir_) / "history.txt", std::ios::trunc);
+    for (const auto& u : history_) out << u << "\n";
 }
 
 void PrivacyManager::clear_history() {

@@ -130,6 +130,7 @@ constexpr int kIdMenuDl = 2002;
 constexpr int kIdMenuHistory = 2003;
 constexpr int kIdMenuBm = 2004;
 constexpr int kIdMenuNotes = 2005;
+constexpr int kIdMenuImport = 2047;
 constexpr int kIdMenuAccount = 2006;
 constexpr int kIdMenuSaveSite = 2007;
 constexpr int kIdMenuPrint = 2008;
@@ -1395,6 +1396,7 @@ struct BrowserApp::Impl {
         add(L"Bookmarks", false, kIdMenuBm, L"\xE734");
         add(L"Reading list", false, kIdMenuReading, L"\xE8F1");
         add(L"History", false, kIdMenuHistory, L"\xE81C");
+        add(L"Import data", false, kIdMenuImport, L"\xE896");
         add(L"Downloads", false, kIdMenuDl, L"\xE896");
         add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
         add(L"Prowseir AI", false, kIdMenuAi, L"\xE8BD", keys("ai_panel"));
@@ -1876,6 +1878,7 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config);
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
+            else if (u.find("horeyeus://import") == 0) html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false);
             else if (u.find("horeyeus://notes") == 0) { ai::notes_page_opened(); html = build_notes_page_html(config); }  // the page now holds what the companion wrote
             else if (u.find("horeyeus://passwords") == 0) html = build_unavailable_page_html(config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here.");
             else if (u.find("horeyeus://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
@@ -2717,6 +2720,23 @@ struct BrowserApp::Impl {
         if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
         if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
         if(msg=="history_clear:") {privacy.clear_history();navigate_tab(tab,"horeyeus://history/");return;}
+        if(msg.rfind("import_run:",0)==0 && tab->url.rfind("horeyeus://import",0)==0) {
+            const std::string payload=msg.substr(11);
+            const size_t amp=payload.find('&');
+            if(amp!=std::string::npos){
+                const int index=std::atoi(payload.substr(0,amp).c_str());
+                const std::string flags=payload.substr(amp+1);
+                auto profiles=data_import::detect_profiles();
+                if(index>=0 && index<(int)profiles.size()){
+                    auto res=data_import::apply_import(profiles[index], flags.find('b')!=std::string::npos,
+                        flags.find('h')!=std::string::npos, false, bookmarks, privacy, nullptr);
+                    set_toast(res.error.empty()
+                        ? ("Imported "+std::to_string(res.bookmarks)+" bookmarks, "+std::to_string(res.history)+" history entries")
+                        : res.error);
+                }
+            }
+            navigate_tab(tab,"horeyeus://import/");return;
+        }
         if(msg=="driftline_local_start" && tab->url.rfind("horeyeus://home",0)==0) {local_chatd_start();return;}
         if(msg=="driftline_local_stop" && tab->url.rfind("horeyeus://home",0)==0) {
             if(local_chatd)local_chatd->stop(false);
@@ -5637,6 +5657,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuHistory) impl->open_page("horeyeus://history/");
             else if (id == kIdMenuBm) impl->open_page("horeyeus://bookmarks/");
             else if (id == kIdMenuNotes) impl->open_page("horeyeus://notes/");
+            else if (id == kIdMenuImport) impl->open_page("horeyeus://import/");
             else if (id == kIdMenuAi) impl->open_ai_panel();
             else if (id == kIdMenuAccount) impl->open_page("horeyeus://settings/?tab=account");
             else if (id == kIdMenuSaveSite) {
