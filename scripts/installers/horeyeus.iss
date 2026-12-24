@@ -11,7 +11,7 @@
   #define AppName "Prowseir"
 #endif
 #ifndef AppVersion
-  #define AppVersion "2.6.3"
+  #define AppVersion "2.6.4"
 #endif
 #ifndef AppExe
   #define AppExe "horeyeus-launcher.exe"
