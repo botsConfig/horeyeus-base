@@ -2588,6 +2588,9 @@ struct BrowserApp::Impl {
         else if (id == "pin_tab") toggle_pin_tab(cur);
         else if (id == "palette") toggle_palette();
         else if (id == "read_later") save_current_to_reading_list();
+        else if (id == "save_page") save_page_as();  // [save] A56
+        else if (id == "save_pdf") save_page_pdf();  // [save] A65
+        // port-check: hidden caret_browsing  (A85: WebView2 has no caret browsing switch; part 0 skips it)
         else if (id == "bookmarks_bar") toggle_bookmarks_bar();
         else if (id == "screenshot") take_screenshot(false);
         else if (id == "screenshot_full") take_screenshot(true);
