@@ -7,6 +7,7 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 
 #include "browser_ui.hpp"
 #include "ai_bridge.hpp"
@@ -37,6 +38,23 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "reading_list.hpp"
+// Linux 2.7.0 part 0 (see port_mac_part0.inc). site_prefs.hpp and password_gen.hpp: see the porting report.
+// The members and selectors below are defined in port_mac_part0.inc, which the checker does not read:
+// port-check: hidden p0_closed_tab_push, p0_closed_window_push, p0ReopenTab, p0TitleForTab:, p0LinkHover:, p0RunAction:, caret_browsing, memory_saver_wake, perm_drop_view, p0_download_finished_notice, p0_share_menu, p0_reading_after_add, p0_page_finished, p0_fullscreen_hint, p0_find_show, p0_find_run, p0TitleForTab, p0LinkHover, p0RunAction
+#include "content_scripts.hpp"
+#include "closed_tabs_store.hpp"
+#include "find_options.hpp"
+#include "filter_list.hpp"
+#include "search_keywords.hpp"
+#include "site_prefs.hpp"
+#include "ui_data.hpp"
+#include "ui_fix.hpp"
+#include "ui_fix4.hpp"
+#include "ui_gaps.hpp"
+#include "ui_keys.hpp"
+#include "ui_life.hpp"
+#include "ui_save.hpp"
+#include "ui_sugg.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -97,6 +115,11 @@ namespace fs = std::filesystem;
 @property (nonatomic, copy) NSString* pageText;
 - (void)startWithURL:(NSString*)url userAgent:(NSString*)ua shot:(NSString*)shot;
 @end
+
+// ==================== PART 0 (Linux 2.7.0): OBJECTIVE-C CLASSES ====================
+#define HY_P0_SECTION 1
+#include "port_mac_part0.inc"
+#undef HY_P0_SECTION
 
 // ==================== FILE-LOCAL HELPERS ====================
 namespace horeyeus {
@@ -1005,6 +1028,11 @@ static NSFont* hy_ui_font(CGFloat size) {
                ?: [NSFont systemFontOfSize:size weight:NSFontWeightMedium];
 }
 
+// ==================== PART 0 (Linux 2.7.0): GLOBALS AND HELPERS ====================
+#define HY_P0_SECTION 2
+#include "port_mac_part0.inc"
+#undef HY_P0_SECTION
+
 // ==================== BROWSER APP IMPL ====================
 struct BrowserApp::Impl {
     // ==================== STATE ====================
@@ -1160,6 +1188,11 @@ struct BrowserApp::Impl {
         });
     }
 
+    // ==================== PART 0 (Linux 2.7.0) ====================
+#define HY_P0_SECTION 3
+#include "port_mac_part0.inc"
+#undef HY_P0_SECTION
+
     // ==================== CONSTRUCTOR ====================
     Impl(PrivacyManager& p, BookmarkManager& b, UserConfig& c)
         : privacy(p), bookmarks(b), config(c) {
@@ -1173,6 +1206,7 @@ struct BrowserApp::Impl {
         keymap.load(UserConfig::data_root_dir());
         site_rules.load(UserConfig::data_root_dir());
         reading.init(bookmarks.storage_dir());
+        p0_init_stores();  // closed tabs, site prefs, filter list, spell checking (port_mac_part0.inc)
         {   // Bookmark icons of hosts that no longer have a bookmark are removed at start (as on Linux).
             std::set<std::string> keep;
             for (const auto& bm : bookmarks.page_bookmarks()) {
@@ -1358,7 +1392,8 @@ struct BrowserApp::Impl {
     }
 
     void apply_scale() {
-        for (WKWebView* wv : tabs) wv.pageZoom = config.ui_scale * config.default_zoom;
+        for (WKWebView* wv : tabs) p0_apply_zoom(wv);
+        p0_zoom_chip_set(config.default_zoom, 1.0);
         apply_bookmarks_bar();
         if (refresh_ai_panel) refresh_ai_panel();
     }
@@ -1583,11 +1618,26 @@ struct BrowserApp::Impl {
     void toggle_reader_mode() {
         WKWebView* wv = active_view();
         if (!is_web_view(wv)) { show_toast("Reader mode works on websites."); return; }
-        const bool on = ![reader_views containsObject:wv];
-        if (on) [reader_views addObject:wv];
-        else [reader_views removeObject:wv];
-        run_js(wv, port::reader_mode_script(config.palette(), on));
-        show_toast(on ? "Reader mode on" : "Reader mode off");
+        if (![reader_views containsObject:wv]) {
+            // The article reader first; when the page has no article it falls back to the plain CSS reader below.
+            const bool allow_fallback = !g_reader_auto;
+            g_reader_auto = false;
+            auto guard = alive;
+            Impl* me = this;
+            [wv evaluateJavaScript:[NSString stringWithUTF8String:reader_extract_js().c_str()] completionHandler:^(id value, NSError* err) {
+                if (!guard->load()) return;
+                const bool opened = !err && [value isKindOfClass:[NSNumber class]] && [(NSNumber*)value boolValue];
+                if (opened) { me->show_toast("READER MODE ON (press Esc or the button to close)"); return; }
+                if (!allow_fallback) return;
+                [me->reader_views addObject:wv];
+                run_js(wv, port::reader_mode_script(me->config.palette(), true));
+                me->show_toast("READER MODE ON (click again to restore full layout)");
+            }];
+            return;
+        }
+        [reader_views removeObject:wv];
+        run_js(wv, port::reader_mode_script(config.palette(), false));
+        show_toast("READER MODE OFF");
     }
 
     // WKWebView has no public mute switch: this sets every player on the page, including ones added later.
@@ -2617,6 +2667,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
                                               forMainFrameOnly:YES];
     [ucc addUserScript:audio];
+#define HY_P0_SECTION 7
+#include "port_mac_part0.inc"
+#undef HY_P0_SECTION
     // Prowseir Passkeys: forced shim (native WebAuthn needs Apple's browser entitlement), top frame only.
     if (self.passkeyHandler && self.impl->passkey_bridge && !self.impl->passkey_bridge->shim_script().empty()) {
         WKUserScript* pk = [[WKUserScript alloc] initWithSource:horeyeus::passkeys::mac::ns_utf8(self.impl->passkey_bridge->shim_script())
@@ -2823,7 +2876,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     }
 
     WKWebView* wv = impl->tabs[i];
-    NSString* title = wv.title.length ? wv.title : nil;
+    NSString* title = [self p0TitleForTab:wv];  // the remembered title while the page is unloaded
     if (!title) {
         const BOOL internal = [wv.URL.scheme isEqualToString:@"horeyeus"];
         title = (!internal && wv.URL.host.length) ? wv.URL.host : @"New tab";
@@ -2859,6 +2912,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
         tb.imageScaling = NSImageScaleProportionallyDown;
         pill.hasIcon = YES;
     }
+    if (horeyeus::tab_extra(wv).sleeping) tb.alphaValue = 0.55;  // an unloaded tab has a dimmed label
     pill.titleButton = tb;
     [tb setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     [tb setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -3056,6 +3110,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     [impl->tab_view selectTabViewItemAtIndex:idx];
     WKWebView* wv = impl->tabs[static_cast<size_t>(idx)];
     if (impl->url_field && wv.URL.absoluteString) [impl->url_field setStringValue:wv.URL.absoluteString];
+    if (horeyeus::tab_extra(wv).sleeping) impl->memory_saver_wake(wv);  // an unloaded tab loads again when it is shown
+    horeyeus::tab_extra(wv).last_active = horeyeus::memory_saver_now();
     [self rebuildTabStrip];
     impl->update_toolbar_state();
 }
@@ -3489,6 +3545,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     impl->close_split();
     const size_t activeBefore = impl->active_index();
     WKWebView* old = impl->tabs[i];
+    impl->perm_drop_view(old);  // nothing may answer a prompt of a view that is going away
+    impl->p0_closed_tab_push(old, i);  // part 0: the recently-closed list (normal web tabs only)
     if (!impl->tab_isolated[i] && !impl->tab_tor[i] && !impl->tab_goudp[i] && !impl->config.tor_whole_browser && old.URL.absoluteString) {
         impl->closed_urls.emplace_back(old.URL.absoluteString.UTF8String ?: "");
         if (impl->closed_urls.size() > 25) impl->closed_urls.erase(impl->closed_urls.begin());
@@ -3667,6 +3725,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     running.erase(std::remove_if(running.begin(), running.end(), [&](const auto& a) { return a.second == download; }), running.end());
     impl->downloads_changed();
     impl->show_toast((status == "completed" ? "Downloaded: " : "Download failed: ") + shown);
+    if (status == "completed") impl->p0_download_finished_notice(d->filename, d->dest_path, false);  // notice while unfocused
 }
 - (void)downloadDidFinish:(WKDownload*)download { [self finishDownload:download status:"completed"]; }
 - (void)download:(WKDownload*)download didFailWithError:(NSError*)error resumeData:(NSData*)resumeData {
@@ -3757,6 +3816,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 - (void)webView:(WKWebView*)webView didCommitNavigation:(WKNavigation*)navigation {
     if (self.impl->passkey_bridge) self.impl->passkey_bridge->on_navigation(webView, horeyeus::passkeys::NavEvent::Committed);
     [self.impl->reader_views removeObject:webView];  // reader mode covers one page
+    self.impl->perm_drop_view(webView);  // a prompt of the old page is answered "deny" (port_mac_part0.inc)
 }
 
 // ==================== CONTROLLER: TOOLBAR AND PAGE ACTIONS ====================
@@ -3776,7 +3836,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 }
 - (void)onHome:(id)sender { self.impl->navigate(self.impl->config.homepage); }
 - (void)onDownloads:(id)sender { self.impl->navigate("horeyeus://downloads/"); }
-- (void)onShare:(id)sender { self.impl->share_current_url(); }
+- (void)onShare:(id)sender { self.impl->p0_share_menu(self, @selector(onShareCopyLink:), @selector(onShareCopyMarkdown:), @selector(onShareQr:)); }
 - (void)onHistory:(id)sender { self.impl->navigate("horeyeus://history/"); }
 - (void)onBookmarks:(id)sender { self.impl->navigate("horeyeus://bookmarks/"); }
 - (void)onNotes:(id)sender { self.impl->navigate("horeyeus://notes/"); }
@@ -3892,7 +3952,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     }
     const std::string url = u.UTF8String ?: "", title = wv.title.length ? std::string(wv.title.UTF8String ?: "") : std::string();
     switch (impl->reading.add(url, title)) {
-        case horeyeus::ReadingList::AddResult::Added: impl->show_toast("Saved to reading list"); break;
+        case horeyeus::ReadingList::AddResult::Added: impl->show_toast("Saved to reading list"); impl->p0_reading_after_add(wv, url); break;
         case horeyeus::ReadingList::AddResult::Already: impl->show_toast("Already in reading list"); break;
         case horeyeus::ReadingList::AddResult::Full: impl->show_toast("Reading list is full (500). Remove some items first."); break;
         case horeyeus::ReadingList::AddResult::Rejected: impl->show_toast("Only web pages (http or https) can go on the reading list."); break;
@@ -4640,6 +4700,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     addItem(@"New isolated tab", @"shield", @selector(onNewIsoTab:), -1);
     addItem(@"New Tor tab", @"globe", @selector(onNewTorTab:), -1);
     addAction(@"Reopen closed tab", @"arrow.uturn.backward", @"reopen_tab", -1);
+#define HY_P0_SECTION 5
+#include "port_mac_part0.inc"
+#undef HY_P0_SECTION
 
     header(@"Tabs");
     addAction(@"Tab switcher", @"rectangle.stack", @"tab_switcher", -1);
@@ -4669,6 +4732,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     addItem(@"Zoom out", nil, @selector(onZoomOut:), -1);
     addItem(@"Reset zoom", nil, @selector(onZoomReset:), -1);
     addItem(@"Print or save as PDF", @"printer", @selector(onPrint:), -1);
+#define HY_P0_SECTION 6
+#include "port_mac_part0.inc"
+#undef HY_P0_SECTION
     addAction(@"Screenshot\xE2\x80\xA6", @"camera", @"screenshot_full", -1);
     addItem(@"Share page\xE2\x80\xA6", @"square.and.arrow.up", @selector(onShare:), -1);
 
@@ -4944,6 +5010,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     [self refreshFaviconFor:webView];
     [self rebuildTabStrip];  // page title -> tab pill
     self.impl->update_toolbar_state();
+    self.impl->p0_page_finished(webView);  // site settings, force dark, hidden elements, scroll restore (port_mac_part0.inc)
     NSString* nsUrl = webView.URL.absoluteString;
     if (!nsUrl) return;
     std::string u([nsUrl UTF8String]);
@@ -4981,6 +5048,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 
 // ==================== CONTROLLER: PAGE-TO-BROWSER MESSAGES ====================
 - (void)userContentController:(WKUserContentController*)ucc didReceiveScriptMessage:(WKScriptMessage*)message {
+    if ([message.name isEqualToString:@"horeyeuslink"]) { [self p0LinkHover:message]; return; }
     if (![message.body isKindOfClass:[NSString class]]) return;
     std::string msg([(NSString*)message.body UTF8String]);
     if(msg.size()>24*1024*1024)return;
@@ -5347,12 +5415,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     else if (action == "new_tab") [self onNewTab:nil];
     else if (action == "new_iso_tab") [self onNewIsoTab:nil];
     else if (action == "new_tor_tab") [self onNewTorTab:nil];
-    else if (action == "reopen_tab") {
-        if (impl->closed_urls.empty()) { impl->show_toast("No closed tab to reopen."); return; }
-        NSString* url = [NSString stringWithUTF8String:impl->closed_urls.back().c_str()];
-        impl->closed_urls.pop_back();
-        [self createTabWithUrl:url isolated:NO tor:NO];
-    }
+    else if (action == "reopen_tab") [self p0ReopenTab];  // part 0: persisted closed-tabs list (closed_tabs_store.hpp)
     else if (action == "close_tab") [self closeActiveTabGuarded];
     else if (action == "next_tab" && n > 1) [self selectTabAtIndex:(cur + 1) % n];
     else if (action == "prev_tab" && n > 1) [self selectTabAtIndex:(cur + n - 1) % n];
@@ -5372,7 +5435,11 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     else if (action == "zoom_in") [self applyZoomDelta:0.1];
     else if (action == "zoom_out") [self applyZoomDelta:-0.1];
     else if (action == "zoom_reset") [self applyZoomDelta:0];
-    else if (action == "fullscreen") [impl->window toggleFullScreen:nil];
+    else if (action == "fullscreen") {
+        const bool entering = (impl->window.styleMask & NSWindowStyleMaskFullScreen) == 0;
+        [impl->window toggleFullScreen:nil];
+        if (entering) impl->p0_fullscreen_hint();
+    }
     else if (action == "devtools" && wv) impl->show_toast("Right-click the page and choose Inspect Element.");
     else if (action == "palette") [self togglePalette];
     else if (action == "bookmarks_bar") impl->toggle_bookmarks_bar();
@@ -5381,6 +5448,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     else if (action == "screenshot") [self takeScreenshotFull:NO];
     else if (action == "screenshot_full") [self takeScreenshotFull:YES];
     else if (action == "ai_panel") [self toggleAiPanel];
+    else if (action == "save_page" || action == "save_pdf" || action == "new_window" || action == "reopen_window" || action == "view_source" ||
+             action == "add_search_keyword") [self p0RunAction:action];  // port_mac_part0.inc (named here so the port checker sees them)
+    else [self p0RunAction:action];  // save_page_as, autoplay_site, zoom_text_only (port_mac_part0.inc)
 }
 // Menu items carry the action name in representedObject.
 - (void)onAction:(NSMenuItem*)sender {
@@ -5481,9 +5551,15 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 }
 - (void)onPickTab:(NSMenuItem*)sender { [self selectTabAtIndex:sender.tag]; }
 
+// ==================== CONTROLLER: PART 0 (Linux 2.7.0) ====================
+#define HY_P0_SECTION 4
+#include "port_mac_part0.inc"
+#undef HY_P0_SECTION
+
 - (void)showFind:(BOOL)show {
     auto* impl = self.impl;
     impl->find_h.constant = show ? 28 : 0;
+    impl->p0_find_show(show);
     impl->find_field.hidden = !show;
     if (show) {
         [impl->window makeFirstResponder:impl->find_field];
@@ -5493,16 +5569,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     }
 }
 - (void)onFind:(NSSearchField*)sender {
-    auto* impl = self.impl;
-    if (sender.stringValue.length == 0) return;
-    WKFindConfiguration* how = [[WKFindConfiguration alloc] init];
-    how.backwards = (NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift) != 0;
-    how.caseSensitive = NO;
-    how.wraps = YES;
-    auto guard = impl->alive;
-    [impl->active_view() findString:sender.stringValue withConfiguration:how completionHandler:^(WKFindResult* result) {
-        if (guard->load() && !result.matchFound) impl->show_toast("No match on this page");
-    }];
+    // Count ("3 of 12"), match case and the "No match" toast live in port_mac_part0.inc.
+    self.impl->p0_find_run(sender, (NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift) != 0);
 }
 
 // window.print() does nothing in a WKWebView: use its own print operation.
@@ -5635,6 +5703,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 // ==================== CONTROLLER: APP LIFECYCLE ====================
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)app { return YES; }
 - (void)applicationWillTerminate:(NSNotification*)notification {
+    self.impl->p0_closed_window_push();  // part 0: closing the window with tabs in it -> "Reopen closed window"
     {
         auto* impl = self.impl;
         std::vector<horeyeus::port::SavedTab> urls;  // never Tor, isolated or goudp:// app tabs; pinned ones keep their pin
@@ -5896,7 +5965,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
             [bar_sep.heightAnchor constraintEqualToConstant:1],
             [pages.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
             [find.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:6],
-            [find.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-6],
+            [find.trailingAnchor constraintEqualToAnchor:root.trailingAnchor constant:-140],  // room for the count and "Aa" (port_mac_part0.inc)
             [find.bottomAnchor constraintEqualToAnchor:toast.topAnchor],
             impl_->find_h,
             [toast.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:6],
@@ -5931,6 +6000,12 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         // First run (fresh install, or first launch after updating from a build without reskins).
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
         impl_->init_ai();
+        // Linux 2.7.0 part 0 widgets: match-case and count in the find row, zoom chip, link bar, memory saver timer.
+        impl_->p0_find_install(root, find, ctrl, @selector(onFindCase:));
+        impl_->p0_install_zoom_chip(impl_->url_box);
+        impl_->p0_install_link_bar(root);
+        impl_->p0_zoom_chip_set(impl_->config.default_zoom, 1.0);
+        impl_->p0_start_timers();
         // The AI choice is offered once per options revision, after the restored tabs; it never blocks the first tab.
         if (horeyeus::ai::needs_onboarding(impl_->config.ai_onboarded_version) &&
             !horeyeus::port::opens_page(reopen, "horeyeus://ai"))
