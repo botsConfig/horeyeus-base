@@ -896,9 +896,11 @@ static int run_pkg2_round2_tests() {
     // ---- B98: default browser ----
     {
         const std::string html = horeyeus::build_settings_page_html(cfg, em, "general", &pm);
+#if defined(__linux__)  // the "make default" row (xdg-settings) exists on Linux only
         CHECK(pkg2_has(html, "Make Prowseir the default browser") && pkg2_has(html, "onclick=\"setDefaultBrowser()\">Make default</button>") && pkg2_has(html, "const DEFAULT_BROWSER_MSG='set-default-browser'") &&
                   pkg2_has(html, "post(DEFAULT_BROWSER_MSG)"),
               "B98: the settings row posts set-default-browser");
+#endif
         CHECK(!pkg2_has(html, "post('set-default-browser"), "B98: the dashed name is built in the script (the whitelist scan reads only [a-z_])");
     }
 
