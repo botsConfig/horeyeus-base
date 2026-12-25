@@ -35,6 +35,7 @@
 #include <wincodec.h>
 #include <wrl.h>
 #include <shellapi.h>
+#include <commdlg.h>
 #include "WebView2.h"
 
 #include "ai_bridge.hpp"
@@ -63,6 +64,19 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "updater.hpp"
+#include "ui_tabs.hpp"
+#include "ui_keys.hpp"
+#include "ui_sugg.hpp"
+#include "ui_gaps.hpp"
+#include "ui_data.hpp"
+#include "ui_fix3.hpp"
+#include "ui_save.hpp"
+#include "tab_groups.hpp"
+#include "search_keywords.hpp"
+#include "content_scripts.hpp"
+#include "site_prefs.hpp"
+#include "closed_tabs_store.hpp"
+#include "reading_list.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -70,6 +84,8 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <ctime>
+#include <functional>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -77,6 +93,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <vector>
@@ -1116,23 +1133,23 @@ struct BrowserApp::Impl {
     bool suggestions_shown() const { return suggest_wnd && IsWindowVisible(suggest_wnd) && !suggest_items.empty(); }
 
     void update_suggestions() {
+        if (p2_sugg_changed()) return;  // [sugg] B93: our own inline completion is not a new text (part 2)
         // Only what the user typed: SetWindowText (the browser showing an address) clears EM_GETMODIFY.
         if (!suggest_wnd || !url_edit || GetFocus() != url_edit || !SendMessageW(url_edit, EM_GETMODIFY, 0, 0)) {
             hide_suggestions();
             return;
         }
-        wchar_t b[2048] = {};
-        GetWindowTextW(url_edit, b, 2047);
-        const std::string typed = to_utf8(b);
+        const std::string typed = p2_sugg_typed_text();  // without the selected inline completion
         std::vector<SuggestBookmark> marks;
         for (const auto& bm : bookmarks.page_bookmarks()) marks.push_back(SuggestBookmark{bm.url, bm.title});
         suggest_local = suggest_combined(privacy.history(), marks, typed, 8);
+        p2_add_keyword_hint(suggest_local, typed);  // [sugg] A97
         if (suggest_local.empty()) hide_suggestions();
         else show_suggestion_rows(suggest_local);
         // Live suggestions from the search provider (setting on, never in Tor mode): fetched off the UI thread;
         // on_web_suggest_done merges them in if this is still the newest text.
         const unsigned long long gen = ++suggest_gen;
-        if (!web_suggest_wanted(config, typed)) return;
+        if (!web_suggest_wanted(config, typed) || !p2_web_suggest_ok(typed)) return;
         HWND target = hwnd;
         const std::string engine = config.search_engine;
         std::thread([target, gen, typed, engine]() {
@@ -1169,15 +1186,14 @@ struct BrowserApp::Impl {
         }
         if (d.gen != suggest_gen || suggest_sel >= 0 || !suggest_wnd || !url_edit || GetFocus() != url_edit ||
             !SendMessageW(url_edit, EM_GETMODIFY, 0, 0)) return;
-        wchar_t b[2048] = {};
-        GetWindowTextW(url_edit, b, 2047);
-        if (to_utf8(b) != d.typed) return;
+        if (p2_sugg_typed_text() != d.typed) return;
         const std::vector<Suggestion> merged = suggest_merge_web(suggest_local, d.web, d.typed, 8);
         if (!merged.empty()) show_suggestion_rows(merged);
     }
 
     void show_suggestion_rows(const std::vector<Suggestion>& rows) {
         suggest_items = rows;
+        p2_mark_switch_rows(rows);  // [sugg] B63
         suggest_sel = -1;
         if (!IsWindowVisible(suggest_wnd)) {  // opening
             if (config.suggestion_animation_enabled && client_animations_on()) {
@@ -1208,9 +1224,13 @@ struct BrowserApp::Impl {
     void pick_suggestion(int index) {
         if (index < 0 || index >= static_cast<int>(suggest_items.size())) return;
         const std::string url = suggest_items[static_cast<size_t>(index)].value;
+        const bool to_switch = p2_row_is_switch(static_cast<size_t>(index));
         hide_suggestions();
         SetWindowTextW(url_edit, to_wide(url).c_str());
-        navigate(url);
+        if (to_switch && p2_pick_switch(index, url)) return;  // [sugg] B63: the tab that has this page opens
+        std::optional<std::string> kw;  // [sugg] A97: the "Search Wikipedia for ..." row expands its keyword
+        if (suggest_items[static_cast<size_t>(index)].kind == SuggestKind::Recommended) kw = expand_keyword(parse_keywords(config.search_keywords), url);
+        navigate(kw ? *kw : url);
         if (cur && cur->controller) cur->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
 
@@ -1232,6 +1252,7 @@ struct BrowserApp::Impl {
             else if (it.kind == SuggestKind::Bookmark && is_history_web_url(it.value) && it.label != it.value)
                 text = it.label + "  \xE2\x80\x94  " + it.value;
             HICON bicon = it.kind == SuggestKind::Bookmark ? bm_icon(it.value) : nullptr;
+            if (p2_row_is_switch(i)) text += "  \xE2\x80\x94  Switch to tab";  // [sugg] B63
             std::wstring label = search ? L"\x2315  " + to_wide(text)
                                  : (it.kind == SuggestKind::Bookmark && !bicon) ? L"\x2605  " + to_wide(text) : to_wide(text);
             if (bicon) {
@@ -1377,7 +1398,7 @@ struct BrowserApp::Impl {
             if (std::find(gone.begin(), gone.end(), kIdHome) != gone.end()) add(L"Home", false, kIdHome, L"\xE80F");
         }
         const std::string host = PrivacyManager::extract_site_host(cur_url());
-        add(L"Bookmark this page", bookmarks.is_bookmarked(cur_url()), kIdBookmark, L"\xE734", keys("bookmark"));
+        add(L"Bookmark this page", bookmarks.find_equivalent(cur_url()) != nullptr, kIdBookmark, L"\xE734", keys("bookmark"));
         const bool saved = !host.empty() && privacy.is_site_saved(host);
         add(host.empty() ? std::wstring(L"Save site data (open a site first)") : L"Always save data for " + to_wide(host),
             saved, kIdMenuSaveSite, L"\xE72E");
@@ -1799,10 +1820,15 @@ struct BrowserApp::Impl {
     void update_badges() {
         if (!hwnd) return;
         const std::string& u = cur_url();
-        sec_kind = (u.rfind("https://", 0) == 0 || is_goudp_url(u)) ? 1 : (u.rfind("http://", 0) == 0 ? 2 : 0);
-        SetWindowTextW(GetDlgItem(hwnd, kIdSec), is_goudp_url(u) ? L"goudp"
-                                                 : sec_kind == 1 ? L"Secure" : (sec_kind == 2 ? L"Not secure" : L"Local"));
-        SetWindowTextW(GetDlgItem(hwnd, kIdBookmark), bookmarks.is_bookmarked(u) ? L"\x2605" : L"\x2606");
+        // [fix] security state as on Linux (addrbar::security_state): Driftline / Secure / Local / Not secure
+        const addrbar::Security sec = addrbar::security_state(is_goudp_url(u) ? std::string("goudp://") : u, false);
+        sec_kind = (sec == addrbar::Security::Driftline || sec == addrbar::Security::Secure) ? 1 : (sec == addrbar::Security::NotSecure ? 2 : 0);
+        SetWindowTextW(GetDlgItem(hwnd, kIdSec), sec == addrbar::Security::Driftline ? L"Driftline"
+                                                 : sec == addrbar::Security::Secure ? L"Secure"
+                                                 : sec == addrbar::Security::NotSecure ? L"Not secure" : L"Local");
+        // [data] an address that differs only by http/https, www., a trailing slash or a #fragment is the same bookmark
+        SetWindowTextW(GetDlgItem(hwnd, kIdBookmark), bookmarks.find_equivalent(u) ? L"\x2605" : L"\x2606");
+        p2_bmbar_follow();  // [data] bookmarks bar mode "new tab only" follows the shown tab
         // Shield glyph (drawn by draw_item) + the tracker count; the menu shows the full counts. Empty when none seen.
         const auto& st = privacy.stats();
         SetWindowTextW(GetDlgItem(hwnd, kIdPrivacy),
@@ -1813,13 +1839,16 @@ struct BrowserApp::Impl {
     void toggle_bookmark() {
         const std::string u = cur_url();
         if (!cur || u.empty() || u.rfind("horeyeus://bookmarks", 0) == 0) return;
-        if (bookmarks.is_bookmarked(u)) {
-            bookmarks.remove_page(u);
-            forget_bookmark_icon(u);
-            set_toast("BOOKMARK REMOVED");
+        if (const PageBookmark* equiv = bookmarks.find_equivalent(u)) {  // [data] B94: removal can be undone
+            const std::string gone = equiv->url;  // a copy: the removal changes the list `equiv` points into
+            bookmarks.remove_page(gone);
+            forget_bookmark_icon(gone);
+            bookmarks_changed();
+            show_status_toast_action("REMOVED BOOKMARK: " + gone, "Undo", [this]() { undo_bookmark_removal(); });
+            return;
         } else {
             bookmarks.add_or_update_page(u, cur->title.empty() ? u : cur->title);
-            set_toast("BOOKMARKED");
+            set_toast("BOOKMARKED: " + u);
             fetch_favicon(cur);  // the page's own icon is stored once it arrives (save_bookmark_icon)
             fetch_missing_bookmark_icons();
         }
@@ -1875,7 +1904,7 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://reading") == 0) html = build_reading_page_html(reading, config);
             else if (u.find("horeyeus://market") == 0) html = build_market_page_html(config);
             else if (u.find("horeyeus://forum") == 0) html = build_forum_page_html(config, account);
-            else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config);
+            else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config, UserConfig::path_to_utf8(config.download_folder(platform::downloads_dir())), &p2_dl_live);
             else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
             else if (u.find("horeyeus://import") == 0) html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false);
@@ -2157,7 +2186,19 @@ struct BrowserApp::Impl {
             config.save();
             sync_theme_to_webview();
             set_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (config.smooth_media_playback ? "ON" : "OFF"));
-        } else if (cmd == "b") { bookmarks.add_or_update_page(cur_url(), cur_url()); bookmarks_changed(); set_toast("BOOKMARKED"); }
+        } else if (cmd.rfind("engine ", 0) == 0 && cmd.find_first_not_of(' ', 7) != std::string::npos) {  // [fix] :engine <name>
+            std::string arg = cmd.substr(cmd.find_first_not_of(' ', 7));
+            while (!arg.empty() && std::isspace(static_cast<unsigned char>(arg.back()))) arg.pop_back();
+            if (!is_known_engine(arg)) {
+                set_toast("Unknown search engine \"" + arg + "\". Known engines: " + known_engines_hint());
+            } else {
+                std::string eng = arg;
+                for (auto& ch : eng) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                config.search_engine = eng;
+                config.save();
+                set_toast("SEARCH ENGINE -> " + eng);
+            }
+        } else if (cmd == "b") { toggle_bookmark(); }
         else if (cmd == "bms") navigate("horeyeus://bookmarks/");
         else if (cmd == "home") navigate(config.homepage);
         else if (cmd == "settings") navigate("horeyeus://settings/");
@@ -2400,7 +2441,23 @@ struct BrowserApp::Impl {
         op->get_Uri(&uri);
         args->get_ResultFilePath(&path);
         const std::string suggested = path ? to_utf8(path) : "";
-        const std::filesystem::path dest = port::unique_download_path(config.download_folder(platform::downloads_dir()), suggested.substr(suggested.find_last_of("\\/") + 1));
+        // [sugg] B54: the suggested name keeps letters of every alphabet; "../", device names and control characters are made safe.
+        std::filesystem::path dest = sugg_safe_download_path(config.download_folder(platform::downloads_dir()), suggested.substr(suggested.find_last_of("\\/") + 1));
+        if (config.ask_download_location && !p2_ask_download_path(dest)) {  // [save] "ask where to save each download"; Cancel = no download
+            DownloadItemInfo gone;
+            gone.id = next_download_id++;
+            gone.url = uri ? to_utf8(uri) : "";
+            gone.filename = UserConfig::path_to_utf8(dest.filename());  // the row and the toast carry the suggested name
+            gone.status = "canceled";
+            CoTaskMemFree(uri);
+            CoTaskMemFree(path);
+            args->put_Cancel(TRUE);
+            args->put_Handled(TRUE);
+            downloads.push_back(gone);
+            downloads_changed();
+            set_toast("Download cancelled: " + gone.filename);
+            return;
+        }
         DownloadItemInfo item;
         item.id = next_download_id++;
         item.url = uri ? to_utf8(uri) : "";
@@ -2423,6 +2480,7 @@ struct BrowserApp::Impl {
                 o->get_TotalBytesToReceive(&total);
                 d->bytes = static_cast<uint64_t>(std::max<INT64>(0, got));
                 d->progress = total > 0 ? std::clamp(static_cast<double>(got) / static_cast<double>(total), 0.0, 1.0) : 0.0;
+                p2_download_progress(id, got, total);  // [save] live size and speed on the downloads page
                 return S_OK;
             }).Get(), &token);
         op->add_StateChanged(Callback<ICoreWebView2StateChangedEventHandler>(
@@ -2430,19 +2488,21 @@ struct BrowserApp::Impl {
                 DownloadItemInfo* d = *ia ? find_download(id) : nullptr;
                 COREWEBVIEW2_DOWNLOAD_STATE state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
                 if (!d || !o || FAILED(o->get_State(&state)) || state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS) return S_OK;
+                const bool ok = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
                 if (d->status == "downloading") {
-                    const bool ok = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
-                    d->status = ok ? "completed" : "failed: interrupted";
+                    d->status = ok ? "completed" : "failed: " + p2_download_failure(o);  // [save] the reason, not just "interrupted"
                     if (ok) d->progress = 1.0;
-                    set_toast((ok ? "Downloaded: " : "Download failed: ") + d->dest_path);
                 }
+                const bool canceled = d->status == "canceled";
                 active_downloads.erase(std::remove_if(active_downloads.begin(), active_downloads.end(),
                                                       [&](const auto& a) { return a.first == id; }), active_downloads.end());
+                const DownloadItemInfo finished = *d;
+                p2_download_finished(finished, ok && finished.status == "completed", canceled);  // [gaps] B91: toast with "Open", taskbar flash
                 downloads_changed();
                 return S_OK;
             }).Get(), &token);
         downloads_changed();
-        set_toast(config.download_dir.empty() ? "Downloading to your Downloads folder..." : "Downloading to " + config.download_dir + "...");
+        set_toast("Downloading to " + UserConfig::path_to_utf8(dest.parent_path()) + "...");  // [fix] after the destination is chosen
     }
 
     void cancel_download(const std::string& id) {
@@ -2470,7 +2530,7 @@ struct BrowserApp::Impl {
         invalidate_tabbar();
     }
 
-    void navigate_typed(const std::string& raw) {
+    void navigate_typed_inner(const std::string& raw) {  // the old navigate_typed; navigate_typed (part 2 file) expands keywords first
         const std::string url = normalize_url(raw, config);
         const std::string host = is_goudp_url(url) ? std::string() : site_modes::host_of_url(url);
         // The project's own site (account, forum, extensions market) shares the account session with the browser; in an
@@ -2541,6 +2601,7 @@ struct BrowserApp::Impl {
 
     void run_action(const std::string& id) {
         if (id != "ai_panel" && ai_panel_visible()) close_ai_panel();  // any other action takes over from the drop-down
+        if (p2_run_action(id)) return;  // actions added in 2.7.0 (port_win_part2.inc): tab_search, new_window, hard_reload ...
         if (id == "tab_switcher") show_tab_switcher();
         else if (id == "new_tab") open_tab(config.new_tab_url(), true);
         else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true);
@@ -2600,7 +2661,7 @@ struct BrowserApp::Impl {
         const bool right_alt = (GetKeyState(VK_RMENU) & 0x8000) != 0, altgr = port::is_altgr(ctrl, right_alt);
         const bool win = ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
         auto run = [&](const std::string& action) {
-            if (palette_visible() && action != "palette") return;  // no browser shortcut while the palette is open
+            if (palette_visible() && action != "palette" && action != "tab_search") return;  // no browser shortcut while the palette is open
             const auto& list = keybinds::actions();
             for (size_t i = 0; i < list.size(); ++i) if (action == list[i].id) PostMessageW(hwnd, kMsgAction, i, 0);
         };
@@ -2962,6 +3023,7 @@ struct BrowserApp::Impl {
         t->controller.Reset();
         tabs.erase(tabs.begin() + idx);
         hover_tab = -1; hover_close = false;
+        hover_card_hide();  // [tabs] A75
         if (tabs.empty()) {
             cur = nullptr;
             open_tab("horeyeus://home/", true);
@@ -3184,6 +3246,9 @@ struct BrowserApp::Impl {
                 }).Get());
         if (FAILED(hr)) screenshot_capture(t, dest, before, false);
     }
+
+    // ==================== PORT 2.7.0, PART 2 (tabs, keys, suggestions, data, life, save, gaps, fix) ====================
+#include "port_win_part2.inc"
 
     // ==================== BOOKMARK ICONS ====================
     // A bookmarked site's icon is kept as a small PNG (favicon_cache.hpp) for the start page, the bookmarks page and the
@@ -3543,7 +3608,7 @@ struct BrowserApp::Impl {
     HWND bmbar = nullptr;
     int bmbar_hover = -1;  // slot index under the pointer, -2 for »
     bool bmbar_tracking = false;
-    int bmbar_height() const { return (config.bookmarks_bar_enabled && !is_fullscreen) ? px(30) : 0; }
+    int bmbar_height() const { return (p2_bmbar_wanted() && !is_fullscreen) ? px(30) : 0; }  // [data] bar modes always / new tab only / never (part 2 file)
     void bmbar_changed() { if (bmbar && IsWindowVisible(bmbar)) InvalidateRect(bmbar, nullptr, FALSE); }
     void apply_bookmarks_bar() {
         clear_bm_icons();  // sized for the current UI scale
@@ -3677,19 +3742,14 @@ struct BrowserApp::Impl {
             ctx_begin();
             ctx_add(L"Open in new tab", [this, url]() { open_bookmark(url, true); }, false, L"\xE710");
             ctx_add(L"Copy link", [this, url]() { copy_text_win32(hwnd, url); set_toast("COPIED LINK: " + url); }, false, L"\xE71B");
-            ctx_add(L"Remove bookmark", [this, url]() {
-                bookmarks.remove_page(url);
-                forget_bookmark_icon(url);
-                bookmarks_changed();
-                if (cur && cur->url.rfind("horeyeus://bookmarks", 0) == 0) navigate_tab(cur, "horeyeus://bookmarks/");
-                set_toast("REMOVED BOOKMARK: " + url);
-            }, false, L"\xE74D");
+            ctx_add(L"Remove bookmark", [this, url]() { p2_remove_bookmark_with_undo(url); }, false, L"\xE74D");  // [data] B94: with Undo
             POINT at{x, y};
             ClientToScreen(bmbar, &at);
             ctx_show(at);
             return;
         }
-        open_bookmark(url, button == 1 || ctrl);
+        if (button == 1 || ctrl) { open_bookmark_background(url); return; }  // [tabs] B72: middle / Ctrl+click opens behind the current tab
+        open_bookmark(url, false);
     }
 
     // ==================== COMMAND PALETTE ====================
@@ -3735,6 +3795,7 @@ struct BrowserApp::Impl {
 
     void palette_refill() {
         if (!palette_edit) return;
+        if (p2_tab_search_mode) { tab_search_refill(); return; }  // [tabs] A54: Ctrl+Shift+E lists only the open tabs
         wchar_t buf[512] = {};
         GetWindowTextW(palette_edit, buf, 511);
         const std::string raw = to_utf8(buf);
@@ -3890,7 +3951,9 @@ struct BrowserApp::Impl {
 
     void toggle_palette() {
         if (palette_visible()) { close_palette(); return; }
-        if (!hwnd || !palette_wnd || !palette_edit) return;
+        if (!hwnd || !palette_wnd || !palette_edit) { p2_tab_search_pending = false; return; }
+        p2_tab_search_mode = p2_tab_search_pending;  // [tabs] A54: the same popup lists only the open tabs
+        p2_tab_search_pending = false;
         hide_suggestions();
         hide_menu();
         close_ai_panel();
@@ -3907,6 +3970,7 @@ struct BrowserApp::Impl {
     }
     void close_palette(bool give_back_focus = true) {
         if (!palette_visible()) return;
+        p2_tab_search_mode = false;
         ShowWindow(palette_wnd, SW_HIDE);
         if (give_back_focus && hwnd) SetForegroundWindow(hwnd);
     }
@@ -4119,7 +4183,8 @@ struct BrowserApp::Impl {
                 if(!*ta || t->goudp_view)return S_OK;
                 LPWSTR raw=nullptr;args->get_Uri(&raw);const std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
                 BOOL user=FALSE;args->get_IsUserInitiated(&user);
-                if(!config.allow_popups && !user) {set_toast("Pop-up blocked (allow pop-up windows in Settings)");return S_OK;}
+                if(p2_open_all_popup(t, u)) return S_OK;  // [data] B50: "Open all in tabs" on the bookmarks page
+                if(!p2_popups_allowed(t) && !user) {set_toast("POP-UP BLOCKED (change it for this site in Site settings, or in Settings)");return S_OK;}  // [untagged] per-site pop-up choice
                 if(is_goudp_url(u) || u.rfind("horeyeus://",0)==0) {  // apps only on a click, built-in pages only from built-in pages
                     if(user && (is_goudp_url(u) || t->internal_doc))open_tab(u,true,t->isolated,t->tor);
                     return S_OK;
@@ -4275,12 +4340,19 @@ struct BrowserApp::Impl {
                                                                                    : std::vector<port::SavedTab>{};
                     std::vector<std::string> reopen;
                     for (const auto& st : saved) reopen.push_back(st.url);
+                    const size_t want_sel = p2_restore_selected(reopen.size());  // [fix3] 4: the tab that was selected at exit (and drops stale tab groups)
                     if(!config.beta.prompted) open_tab("horeyeus://reskins/", true);
                     else if(!reopen.empty()) {  // Reopen last tabs; pinned ones come first and are pinned again
+                        std::vector<WinTab*> restored;
+                        std::vector<uint64_t> restored_ids;
                         for (size_t i = 0; i < saved.size(); ++i) {
                             WinTab* nt = open_tab(saved[i].url, i == 0);
                             if (nt && saved[i].pinned) set_tab_pinned(nt, true, false);
+                            restored.push_back(nt);
+                            restored_ids.push_back(nt ? static_cast<uint64_t>(nt->id) : 0);
                         }
+                        if (want_sel > 0 && want_sel < restored.size() && restored[want_sel]) select_tab(restored[want_sel]);
+                        tab_groups_load(restored_ids);  // [tabs] A55: groups come back by position
                     }
                     else open_tab(initial_url.empty() ? config.homepage : initial_url, true);
                     // The AI choice is offered once per options revision; it never blocks the first tab.
@@ -4936,7 +5008,7 @@ struct BrowserApp::Impl {
                 auto gl = btn_glyph.find(id);
                 if (gl != btn_glyph.end() && id != kIdPrivacy) label = gl->second;
                 if (id == kIdBookmark) {
-                    const bool on = cur && bookmarks.is_bookmarked(cur->url);
+                    const bool on = cur && bookmarks.find_equivalent(cur->url) != nullptr;
                     label = icons_fluent ? (on ? L"\xE735" : L"\xE734") : std::wstring(buf);  // legacy: window text is the star
                 }
                 if (id == kIdPrivacy) {
@@ -5229,6 +5301,7 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
         case WM_TIMER:
             if (wp == kTabAnimTimer) { impl->tab_anim_step(); return 0; }
             if (wp == kTabSlideTimer) { impl->tab_slide_step(); return 0; }
+            if (impl->p2_hover_timer(wp)) return 0;  // [tabs] A75: the hover card opens
             return DefWindowProcW(h, msg, wp, lp);
         case WM_MOUSEWHEEL:
         case WM_MOUSEHWHEEL: {
@@ -5273,17 +5346,21 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
                 impl->tab_tracking = true;
             }
             if (hit.tab != impl->hover_tab || hit.close != impl->hover_close || hit.speaker != impl->hover_speaker || hit.plus != impl->hover_plus) {
+                const bool tab_changed = hit.tab != impl->hover_tab;
                 impl->hover_tab = hit.tab; impl->hover_close = hit.close; impl->hover_speaker = hit.speaker; impl->hover_plus = hit.plus;
+                if (tab_changed) impl->hover_card_arm(hit.tab >= 0 ? impl->tabs[static_cast<size_t>(hit.tab)].get() : nullptr);  // [tabs] A75: restarts the delay, or hides the card
                 InvalidateRect(h, nullptr, FALSE);
             }
             return 0;
         }
         case WM_MOUSELEAVE:
+            impl->hover_card_hide();
             impl->tab_tracking = false;
             impl->hover_tab = -1; impl->hover_close = false; impl->hover_speaker = false; impl->hover_plus = false;
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         case WM_LBUTTONDOWN: {
+            impl->hover_card_hide();
             auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (hit.tab >= 0) {
                 WinTab* t = impl->tabs[static_cast<size_t>(hit.tab)].get();
@@ -5325,6 +5402,7 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
             if (impl->tab_drag.pressed) impl->tab_drag_reset();  // capture lost (Alt+Tab, another window): nothing moves
             return 0;
         case WM_MBUTTONUP: {
+            impl->hover_card_hide();
             auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (hit.tab >= 0) {
                 WinTab* t = impl->tabs[static_cast<size_t>(hit.tab)].get();
@@ -5333,6 +5411,7 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
             return 0;
         }
         case WM_RBUTTONUP: {
+            impl->hover_card_hide();
             auto hit = impl->hit_test(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
             if (hit.tab >= 0) {
                 POINT at{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -5369,6 +5448,7 @@ static LRESULT CALLBACK horeyeus_btn_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp
 static LRESULT CALLBACK horeyeus_edit_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     auto* impl = reinterpret_cast<BrowserApp::Impl*>(GetWindowLongPtrW(GetParent(h), GWLP_USERDATA));
     if (impl && GetDlgCtrlID(h) == kIdUrl) {
+        if (impl->p2_edit_hook(h, msg, wp, lp)) return 0;  // [keys] B40 / B41 / A35: Ctrl+Enter, Alt+Enter, Paste and go
         if (msg == WM_KEYDOWN && (wp == VK_DOWN || wp == VK_UP) && impl->suggestions_shown()) {
             impl->move_suggestion(wp == VK_DOWN ? 1 : -1);
             return 0;
@@ -5619,7 +5699,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 impl->navigate_tab(impl->cur, "horeyeus://home/");  // leaves the app
             else if (id == kIdBack) impl->go_step(impl->cur, -1);
             else if (id == kIdFwd) impl->go_step(impl->cur, 1);
-            else if (id == kIdReload) impl->reload_tab(impl->cur);
+            else if (id == kIdReload) impl->p2_reload_clicked();  // [keys] B82: Shift+click reloads without the cache
             else if (id == kIdHome) impl->navigate(impl->config.homepage);
             else if (id == kIdBookmark) impl->toggle_bookmark();
             else if (id == kIdAiBtn) impl->toggle_ai_panel();
@@ -5742,6 +5822,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             std::vector<port::SavedTab> saved;  // never Tor, isolated or goudp:// app tabs; pinned ones are marked
             for (const auto& tb : impl->tabs) if (!tb->isolated && !tb->tor && !tb->goudp_view) saved.push_back({tb->url, tb->pinned});
             port::save_open_session(impl->config, saved, UserConfig::data_root_dir());
+            impl->p2_on_destroy();  // [life] [tabs] [fix] closed window list, selected tab, tab groups, recovery lock (port_win_part2.inc)
         }
             *impl->alive = false;
             KillTimer(hwnd, kIconFetchTimer);
