@@ -149,4 +149,3 @@ private:
     bool ok_ = false;
 };
 
-#include "port_win_part1_stubs_ns.inc"  // PART 0 STUBS: delete this line when part 0 is merged

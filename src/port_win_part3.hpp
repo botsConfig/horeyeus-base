@@ -1,15 +1,9 @@
 // Windows port of the Linux 2.7.0 "part 3" features (page-message handlers, load hooks, built-in pages).
 // This header holds the includes and the pure (no Win32, no WebView2) helpers; the member functions live in
 // port_win_part3.inc, which browser_ui_windows.cpp includes inside BrowserApp::Impl.
-// Everything here is in namespace horeyeus::p3win so it cannot clash with names the other parts add to the port file.
+// Everything here is in namespace horeyeus::p3win. Helpers that part 0 already has (is_web_uri, sessions_dir, session_url_ok,
+// cookie_site_key, force_dark_*_js, TabExtra) are used from port_win_part0.hpp.
 #pragma once
-
-// tools_pages.hpp (shared header) calls the POSIX gmtime_r, which MSVC does not have: map it to gmtime_s here, before that
-// header is read. (A real fix belongs in tools_pages.hpp; see the report.)
-#if defined(_WIN32) && !defined(gmtime_r)
-#include <time.h>
-#define gmtime_r(timer, result) (gmtime_s((result), (timer)) == 0 ? (result) : nullptr)
-#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -52,10 +46,6 @@
 
 namespace horeyeus {
 namespace p3win {
-
-inline bool is_web_uri(const std::string& uri) {
-    return uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0;
-}
 
 // The string members of a flat JSON object ({"a":"b"}); false for anything else (other value types, too deep, too long).
 inline bool json_string_members(const std::string& payload, std::map<std::string, std::string>& out) {
@@ -123,38 +113,6 @@ inline std::string site_css_js(const std::string& css) {
     return "(function(){try{var D=document,css=" + content_scripts_detail::js_literal(css) +
            ";try{var sh=new CSSStyleSheet();sh.replaceSync(css);D.adoptedStyleSheets=D.adoptedStyleSheets.concat([sh]);return;}catch(_){}"
            "var s=D.createElement('style');s.textContent=css;(D.head||D.documentElement).appendChild(s);}catch(_){}})()";
-}
-
-// Forced dark mode: the browser decides per page (guard script) and then adds or removes one style sheet.
-inline std::string force_dark_apply_js() {
-    return "(function(){try{var D=document;if(window.__horeyeusFD)return;var css=" +
-           content_scripts_detail::js_literal(force_dark_css()) +
-           ";try{var sh=new CSSStyleSheet();sh.replaceSync(css);D.adoptedStyleSheets=D.adoptedStyleSheets.concat([sh]);window.__horeyeusFD=sh;return;}catch(_){}"
-           "var s=D.createElement('style');s.textContent=css;(D.head||D.documentElement).appendChild(s);window.__horeyeusFD=s;}catch(_){}})()";
-}
-inline std::string force_dark_remove_js() {
-    return "(function(){try{var h=window.__horeyeusFD;if(!h)return;"
-           "if(typeof CSSStyleSheet!=='undefined'&&h instanceof CSSStyleSheet){document.adoptedStyleSheets=document.adoptedStyleSheets.filter(function(x){return x!==h;});}"
-           "else if(h.parentNode){h.parentNode.removeChild(h);}window.__horeyeusFD=null;}catch(_){}})()";
-}
-
-// Named sessions live in <data_root>/sessions. Only ordinary web tabs are saved.
-inline std::string sessions_dir() { return (std::filesystem::path(UserConfig::data_root_dir()) / "sessions").string(); }
-inline bool session_url_ok(const std::string& u) {
-    return u.size() < 4096 && (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0);
-}
-
-// Cookie manager. The site key of a cookie is its domain without leading dots and "www.", lower-case.
-inline std::string cookie_site_key(const std::string& domain) {
-    std::string d = domain;
-    while (!d.empty() && d.front() == '.') d.erase(d.begin());
-    for (auto& ch : d) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    if (d.rfind("www.", 0) == 0) d.erase(0, 4);
-    return d;
-}
-inline bool cookie_domain_under(const std::string& key, const std::string& site) {
-    return key == site || (key.size() > site.size() && key.compare(key.size() - site.size(), site.size(), site) == 0 &&
-                           key[key.size() - site.size() - 1] == '.');
 }
 
 // A Windows path ("C:/dir/a b.mhtml", forward slashes, UTF-8) as a file:// address.
@@ -250,15 +208,6 @@ inline std::string shortcuts_rows_json(const Keymap& km) {
     rows += "]";
     return rows;
 }
-
-// Per-tab state of this part (kept beside WinTab, keyed by WinTab::id).
-struct TabExtra {
-    std::map<std::string, int> scroll;  // page address -> last scroll y (memory only)
-    bool back_forward = false;          // the navigation now running is a back / forward step
-    int64_t last_pw_ms = 0;             // last password offer (rate limit)
-    int64_t picker_until_ms = 0;        // the element picker may answer until then (0 = not running)
-    std::string last_site_zoom_url;     // address the per-site zoom was last applied for
-};
 
 // Page titles remembered for the history page (memory only).
 inline ui_fix4::HistoryTitles g_history_titles;

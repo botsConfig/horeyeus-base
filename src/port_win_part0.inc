@@ -424,7 +424,7 @@ void tab_attach_part0(WinTab* t) {
     ICoreWebView2* wvp = t->webview.Get();
     EventRegistrationToken token{};
     ComPtr<ICoreWebView2Settings> st;
-    if (SUCCEEDED(wvp->get_Settings(&st)) && st) st->put_IsStatusBarEnabled(TRUE);  // [keys] A31: WebView2's own bubble shows the hovered link
+    if (SUCCEEDED(wvp->get_Settings(&st)) && st) st->put_IsStatusBarEnabled(FALSE);  // [keys] A31: the hovered link shows in the link bar (p1_link_set), not in WebView2's bubble
     if (t->goudp_view) return;  // an app tab gets none of this
     // Web pages only (the guard in web_pages_only_js): scroll position memory, and video speed keys in every frame.
     const std::string deferred_pre = "(function(){function r(){try{";
@@ -468,38 +468,6 @@ void tab_navigation_completed_part0(WinTab* t, bool ok) {
         const auto hit = ex.scroll.find(t->url);
         if (hit != ex.scroll.end() && hit->second > 0) t->webview->ExecuteScript(to_wide(scroll_restore_js(hit->second)).c_str(), nullptr);
     }
-}
-// The page's "scroll-pos:{"y":N}" message (a handler for it goes in handle_message): at most 200 addresses are kept.
-void note_scroll_pos(WinTab* t, const std::string& payload, const std::string& page_uri) {
-    if (!t || private_tab_part0(t) || page_uri.empty()) return;
-    std::map<std::string, std::string> unused;
-    passkeys::Json j;
-    if (payload.size() > 256 || !passkeys::json_parse(payload, j, 3) || !j.is_object()) return;
-    const passkeys::Json* y = j.find("y");
-    if (!y || !y->is_number()) return;
-    TabExtra& ex = t->extra;
-    if (ex.scroll.size() >= 200 && !ex.scroll.count(page_uri)) ex.scroll.erase(ex.scroll.begin());
-    ex.scroll[page_uri] = static_cast<int>(std::clamp(y->number, 0.0, 100000000.0));
-}
-
-// ==================== ZOOM CHIP (B60) ====================
-// The chip is drawn inside the address bar frame, at its right end; the address edit gives it the room (layout, paint_main).
-std::string zoom_chip_txt;
-RECT zoom_chip_rc{0, 0, 0, 0};
-int zoom_chip_width() const { return zoom_chip_txt.empty() ? 0 : px(52); }
-void keys_zoom_chip_set(double zoom, double default_zoom) {
-    const std::string txt = zoom_chip_text(zoom, default_zoom);
-    if (txt == zoom_chip_txt) return;
-    zoom_chip_txt = txt;
-    layout();
-}
-void paint_zoom_chip(HDC dc) {
-    if (zoom_chip_txt.empty() || url_outer.right <= url_outer.left) return;
-    const int cw = zoom_chip_width(), ch = std::min<int>(url_outer.bottom - url_outer.top - px(8), px(22));
-    const int cy = (url_outer.top + url_outer.bottom - ch) / 2;
-    zoom_chip_rc = RECT{url_outer.right - px(8) - cw, cy, url_outer.right - px(8), cy + ch};
-    round_box(dc, zoom_chip_rc, ctl_radius(ch), col.card, col.border, 1, col.bg);
-    draw_text_rc(dc, to_wide(zoom_chip_txt), zoom_chip_rc, col.fg, bold_font, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 // ==================== SHARE MENU (A95) ====================
@@ -699,6 +667,84 @@ void clear_cookies_at_exit() {
         if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
         else MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
     }
+}
+
+// ==================== PAGE INFO AND VIEW SOURCE (run_action "page_info" / "view_source") ====================
+// Linux: run_action page_info / view_source. The pages (horeyeus://page-info/, horeyeus://source/) are built by part 3 from
+// g_page_info_* and g_source_*; these fill the state and open (or reload) the one page tab.
+void open_or_reload_page(const char* prefix, const std::string& url) {
+    for (const auto& t : tabs) if (t->url.rfind(prefix, 0) == 0) { select_tab(t.get()); navigate_tab(t.get(), url); return; }
+    open_tab(url, true);
+}
+void page_info_open() {
+    if (!cur || !cur->webview) return;
+    WinTab* tab = cur;
+    const std::string url = tab->url;
+    g_page_info_target = url.size() > 2048 ? std::string() : url;
+    g_page_info_failed = p3_on_error_page(tab);
+    g_page_info_tls = (is_web_uri(url) && url.rfind("https://", 0) == 0 && !g_page_info_failed) ? tls_summary_for(tab) : std::string();
+    g_page_info_cookies = 0;
+    const std::string host = SitePrefs::host_of(url);
+    if (host.empty() || tab->goudp_view) { open_or_reload_page("horeyeus://page-info", "horeyeus://page-info/"); return; }
+    std::shared_ptr<bool> ia = alive;
+    p3_list_cookies(tab->webview.Get(), L"", [this, host, ia](ComPtr<ICoreWebView2CookieManager>, std::vector<P3Cookie>& cookies) {
+        if (!*ia) return;
+        int n = 0;
+        for (const auto& c : cookies) {
+            std::string dom = c.row.domain;
+            while (!dom.empty() && dom.front() == '.') dom.erase(dom.begin());
+            for (auto& ch : dom) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (dom == host || (dom.size() > host.size() && dom.compare(dom.size() - host.size(), host.size(), host) == 0 &&
+                                dom[dom.size() - host.size() - 1] == '.') ||
+                (host.size() > dom.size() && host.compare(host.size() - dom.size(), dom.size(), dom) == 0 &&
+                 host[host.size() - dom.size() - 1] == '.'))
+                ++n;
+        }
+        g_page_info_cookies = n;
+        open_or_reload_page("horeyeus://page-info", "horeyeus://page-info/");
+    });
+}
+// WebKit hands over the main resource; WebView2 has no such call, so the DevTools protocol gives the main frame id
+// (Page.getFrameTree) and then its document as received (Page.getResourceContent).
+void view_source_open() {
+    if (!cur || !cur->webview) return;
+    const std::string url = cur->url;
+    if (!source_viewable(url)) { set_toast("The source of this page cannot be shown: only web and file pages have a viewable source."); return; }
+    const int id = cur->id;
+    std::shared_ptr<bool> ta = cur->alive, ia = alive;
+    cur->webview->CallDevToolsProtocolMethod(L"Page.getFrameTree", L"{}",
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([this, id, ta, ia, url](HRESULT hr, LPCWSTR json) -> HRESULT {
+            if (!*ia || !*ta) return S_OK;
+            WinTab* t = find_tab_id(id);
+            if (!t || !t->webview) return S_OK;
+            std::string frame;
+            passkeys::Json j;
+            if (SUCCEEDED(hr) && json && passkeys::json_parse(to_utf8(json), j, 64) && j.is_object()) {
+                const passkeys::Json* ft = j.find("frameTree");
+                const passkeys::Json* fr = ft ? ft->find("frame") : nullptr;
+                const passkeys::Json* fid = fr ? fr->find("id") : nullptr;
+                if (fid && fid->is_string()) frame = fid->string;
+            }
+            if (frame.empty()) { set_toast("This page has not loaded yet."); return S_OK; }
+            const std::string params = "{\"frameId\":" + passkeys::json_quote(frame) + ",\"url\":" + passkeys::json_quote(url) + "}";
+            t->webview->CallDevToolsProtocolMethod(L"Page.getResourceContent", to_wide(params).c_str(),
+                Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([this, ta, ia, url](HRESULT hr2, LPCWSTR body) -> HRESULT {
+                    if (!*ia || !*ta) return S_OK;
+                    passkeys::Json r;
+                    const passkeys::Json* content = nullptr;
+                    if (SUCCEEDED(hr2) && body && passkeys::json_parse(to_utf8(body), r, 4) && r.is_object()) content = r.find("content");
+                    if (!content || !content->is_string()) { set_toast("The source of this page is not available."); return S_OK; }
+                    const passkeys::Json* b64 = r.find("base64Encoded");
+                    std::string data = (b64 && b64->type == passkeys::Json::Type::Bool && b64->boolean) ? platform::base64_decode(content->string) : content->string;
+                    const bool cut = data.size() > kSourceCap;
+                    if (cut) { data.resize(kSourceCap); data += "\n... (shown up to 5 MB, the page is larger)\n"; }
+                    g_source_text = std::move(data);
+                    g_source_url = url;
+                    open_or_reload_page("horeyeus://source", "horeyeus://source/");
+                    return S_OK;
+                }).Get());
+            return S_OK;
+        }).Get());
 }
 
 // ==================== MENU ENTRIES ====================

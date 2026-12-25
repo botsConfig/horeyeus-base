@@ -8,28 +8,14 @@
 //   g_closed_tabs, closed_tabs_save()         part 0 (closed-tab store)
 //   g_page_info_target / _tls / _cookies / _failed, g_source_url, g_source_text, g_qr_url   the menu actions that open those pages
 
-    // ----- per-tab state of this part, a small helper set -----
-    std::map<int, p3win::TabExtra> p3_extra;
     // Page-info and error-page state kept per tab id (not part of TabExtra because it holds no history).
     std::set<int> p3_error_tabs;            // tabs now showing the built-in error page ("Not secure" badge)
     std::map<int, std::string> p3_https_chosen;  // tab id -> https address the browser chose itself (typed without a scheme)
-    std::string p3_last_typed_raw, p3_last_typed_url;
-    long long p3_last_typed_at = 0;
     bool p3_from_bar = false;               // the next navigate_tab comes from the address bar (navigate_typed)
     std::string p3_zoom_host;               // not per tab: only used to skip needless zoom changes (see p3_apply_zoom)
 
     static int64_t p3_now_ms() { return static_cast<int64_t>(GetTickCount64()); }
 
-    p3win::TabExtra& p3_ex(WinTab* t) {
-        if (p3_extra.size() > 64) {  // forget closed tabs
-            for (auto it = p3_extra.begin(); it != p3_extra.end();) {
-                bool live = false;
-                for (auto& x : tabs) if (x->id == it->first) { live = true; break; }
-                if (live) ++it; else it = p3_extra.erase(it);
-            }
-        }
-        return p3_extra[t->id];
-    }
     bool p3_tab_alive(const WinTab* t) const {
         for (const auto& x : tabs) if (x.get() == t) return true;
         return false;
@@ -182,7 +168,7 @@
         namespace d = tools_pages_detail;
         if (u.find("horeyeus://cookies") == 0) { p3_cookies_page(t, u, false); html = p3_placeholder_html(); return true; }
         if (u.find("horeyeus://privacy-report") == 0) { p3_cookies_page(t, u, true); html = p3_placeholder_html(); return true; }
-        if (u.find("horeyeus://sessions") == 0) { html = sessions_html(list_sessions(p3win::sessions_dir()), &config); return true; }
+        if (u.find("horeyeus://sessions") == 0) { html = sessions_html(list_sessions(sessions_dir()), &config); return true; }
         if (u.find("horeyeus://shortcuts") == 0) { html = shortcuts_help_html(p3win::shortcuts_rows_json(keymap), &config); return true; }
         if (u.find("horeyeus://source") == 0) { html = source_view_html(g_source_url, g_source_text, &config); return true; }
         if (u.find("horeyeus://qr") == 0) {  // the address is the last "QR code" share choice, kept in memory only
@@ -248,21 +234,21 @@
     // ----- scroll position, element picker, strong password (messages from the page's own script) -----
     void p3_scroll_pos(WinTab* tab, const std::string& body, const std::string& source) {
         // Plain web content: never trusted, only ever a number that is remembered in memory.
-        if (body.size() > 64 || !p3win::is_web_uri(source) || tab->udp) return;
+        if (body.size() > 64 || !is_web_uri(source) || tab->udp) return;
         int y = 0;
         if (!p3win::parse_scroll_y(body, y)) return;
-        p3win::TabExtra& ex = p3_ex(tab);
+        TabExtra& ex = tab_extra(tab);
         if (ex.scroll.size() >= 200 && !ex.scroll.count(source)) ex.scroll.erase(ex.scroll.begin());
         ex.scroll[source] = y;
     }
 
     // Starts the element picker on the shown tab (menu action "Hide an element on this page").
     void p3_start_element_picker() {
-        if (!cur || !cur->webview || cur->goudp_view || !p3win::is_web_uri(cur->url) || p3_private(cur)) {
+        if (!cur || !cur->webview || cur->goudp_view || !is_web_uri(cur->url) || p3_private(cur)) {
             set_toast("Open a normal website first to hide an element on it.");
             return;
         }
-        p3_ex(cur).picker_until_ms = p3_now_ms() + 120000;  // a few minutes at most
+        tab_extra(cur).picker_until_ms = p3_now_ms() + 120000;  // a few minutes at most
         p3_run(cur, element_picker_js());
         set_toast("Click the element to hide (Esc cancels).");
     }
@@ -270,8 +256,8 @@
     void p3_hide_element(WinTab* tab, const std::string& payload, const std::string& source) {
         // Posted by the element picker the user started from the menu, for the page of the sending tab: the host must be that
         // page's own host and the selector must pass the same checks as when it is applied.
-        if (payload.size() > 400 || tab->udp || p3_private(tab) || !p3win::is_web_uri(source)) return;
-        p3win::TabExtra& ex = p3_ex(tab);
+        if (payload.size() > 400 || tab->udp || p3_private(tab) || !is_web_uri(source)) return;
+        TabExtra& ex = tab_extra(tab);
         if (ex.picker_until_ms == 0 || p3_now_ms() > ex.picker_until_ms) return;
         std::map<std::string, std::string> f;
         if (!p3win::json_string_members(payload, f) || !f.count("host") || !f.count("selector")) return;
@@ -292,8 +278,8 @@
     // "Use a strong password" of a sign-up form on an ordinary web page (untrusted): only the tab shown, only with the password
     // manager on, at most one answer per 300 ms; the payload is ignored (20 characters, with symbols).
     void p3_password_web(WinTab* tab, const std::string& msg, const std::string& source) {
-        if (msg.size() > 200 || tab != cur || tab->udp || !config.password_manager_enabled || !p3win::is_web_uri(source)) return;
-        p3win::TabExtra& ex = p3_ex(tab);
+        if (msg.size() > 200 || tab != cur || tab->udp || !config.password_manager_enabled || !is_web_uri(source)) return;
+        TabExtra& ex = tab_extra(tab);
         const int64_t now_ms = p3_now_ms();
         if (now_ms - ex.last_pw_ms < 300) return;
         ex.last_pw_ms = now_ms;
@@ -308,7 +294,7 @@
         if (payload.size() > 200) return;
         const int len = std::clamp(p3win::json_int_field(payload, "length", 20), 8, 64);
         const bool symbols = payload.find("\"symbols\":false") == std::string::npos;
-        p3win::TabExtra& ex = p3_ex(tab);
+        TabExtra& ex = tab_extra(tab);
         const int64_t now_ms = p3_now_ms();
         if (now_ms - ex.last_pw_ms < 150) return;
         ex.last_pw_ms = now_ms;
@@ -362,7 +348,7 @@
         for (size_t i = 0; i < downloads.size(); ++i) if (std::to_string(downloads[i].id) == id) { at = i; break; }
         if (at >= downloads.size()) return;
         const DownloadItemInfo old = downloads[at];
-        if (old.status.rfind("failed", 0) != 0 || !p3win::is_web_uri(old.url) || old.url.size() > 8192) return;
+        if (old.status.rfind("failed", 0) != 0 || !is_web_uri(old.url) || old.url.size() > 8192) return;
         downloads.erase(downloads.begin() + static_cast<std::ptrdiff_t>(at));  // the new attempt takes its place
         downloads_changed();
         open_tab(old.url, false);
@@ -373,35 +359,12 @@
     void p3_apply_zoom(WinTab* t) {
         if (!t || !t->controller || t->goudp_view) return;
         double want = config.default_zoom;
-        if (!p3_private(t) && p3win::is_web_uri(t->url)) {
+        if (!p3_private(t) && is_web_uri(t->url)) {
             const std::optional<double> z = g_site_prefs.zoom(SitePrefs::host_of(t->url));
             if (z) want = *z;
         }
         t->controller->put_ZoomFactor(config.ui_scale * std::clamp(want, 0.5, 2.5));
     }
-    // Per-site user agent (the page chooses nothing: the engine setting follows the site the navigation goes to).
-    void p3_apply_site_view_settings(WinTab* t, const std::string& uri) {
-        if (!t || !t->webview || t->goudp_view) return;
-        ComPtr<ICoreWebView2Settings> st;
-        ComPtr<ICoreWebView2Settings2> s2;
-        if (FAILED(t->webview->get_Settings(&st)) || !st || FAILED(st.As(&s2)) || !s2) return;
-        std::string ua = build_user_agent();
-        if (p3win::is_web_uri(uri) && !p3_private(t)) {
-            const std::string site_ua = g_site_prefs.user_agent(SitePrefs::host_of(uri));
-            if (!site_ua.empty()) ua = site_ua;
-        }
-        s2->put_UserAgent(to_wide(ua).c_str());
-    }
-    // Pop-ups of a script without a click: the site's own choice first, then the global setting.
-    bool p3_popups_allowed(WinTab* t) const {
-        if (!p3_private(t) && p3win::is_web_uri(t->url)) {
-            const Perm p = g_site_prefs.permission(SitePrefs::host_of(t->url), "popups");
-            if (p == Perm::Allow) return true;
-            if (p == Perm::Block) return false;
-        }
-        return config.allow_popups;
-    }
-
     void p3_site_pref(WinTab* tab, bool clearing, const std::string& payload) {
         std::map<std::string, std::string> f;
         if (!p3win::json_string_members(payload, f)) return;
@@ -445,7 +408,7 @@
             if (!t->webview || t->udp || p3_private(t.get())) continue;
             if (SitePrefs::host_of(t->url) != host) continue;
             p3_apply_zoom(t.get());
-            p3_apply_site_view_settings(t.get(), t->url);
+            apply_site_view_settings(t.get(), t->url);  // part 0: user agent, autoplay
         }
         (void)tab;
         set_toast("Site settings for " + host + ": " + what_changed + (what_changed == "user_agent" ? " (reload the site to use it)" : ""));
@@ -457,12 +420,12 @@
         if (payload.size() > 1024 || !p3win::json_string_members(payload, f) || !f.count("name")) return;
         const std::string name = sanitize_session_name(f["name"]);
         if (name.empty()) { set_toast("Give the session a name first."); return; }
-        const std::string dir = p3win::sessions_dir();
+        const std::string dir = sessions_dir();
         if (verb_colon == "session-save:") {
             std::vector<SessionTab> list;
             for (const auto& t : tabs) {
                 if (!t->webview || p3_private(t.get()) || t->goudp_view) continue;
-                if (!p3win::session_url_ok(t->url)) continue;
+                if (!session_url_ok(t->url)) continue;
                 list.push_back({t->url, t->title.size() > 300 ? t->title.substr(0, 300) : t->title, t->pinned});
             }
             if (list.empty()) { set_toast("There are no web tabs to save yet."); return; }
@@ -479,7 +442,7 @@
         size_t opened = 0;
         for (const auto& st : load_named_session(dir, name)) {
             if (opened >= 100) break;
-            if (!p3win::session_url_ok(st.url)) continue;
+            if (!session_url_ok(st.url)) continue;
             WinTab* nt = open_tab(st.url, opened == 0);
             if (nt && st.pinned) set_tab_pinned(nt, true, false);
             ++opened;
@@ -492,7 +455,7 @@
         // The site and name only select among the cookies the manager itself lists.
         std::map<std::string, std::string> f;
         if (payload.size() > 1024 || !p3win::json_string_members(payload, f) || !f.count("domain") || !tab->webview) return;
-        const std::string site = p3win::cookie_site_key(f["domain"]);
+        const std::string site = cookie_site_key(f["domain"].c_str());
         const std::string name = f.count("name") ? f["name"] : std::string();
         if (site.empty() || site.size() > 253) return;
         std::shared_ptr<bool> ia = alive;
@@ -501,12 +464,12 @@
             // One cookie: prefer the one on exactly that domain, else any on the site. A whole site: every cookie under it.
             bool exact = false;
             if (!name.empty())
-                for (const auto& c : cookies) if (p3win::cookie_site_key(c.row.domain) == site && c.row.name == name) exact = true;
+                for (const auto& c : cookies) if (cookie_site_key(c.row.domain.c_str()) == site && c.row.name == name) exact = true;
             int removed = 0;
             for (const auto& c : cookies) {
-                const std::string key = p3win::cookie_site_key(c.row.domain);
-                const bool hit = name.empty() ? p3win::cookie_domain_under(key, site)
-                                              : (exact ? key == site : p3win::cookie_domain_under(key, site)) && name == c.row.name;
+                const std::string key = cookie_site_key(c.row.domain.c_str());
+                const bool hit = name.empty() ? cookie_domain_under(key, site)
+                                              : (exact ? key == site : cookie_domain_under(key, site)) && name == c.row.name;
                 if (hit && c.ref) { jar->DeleteCookie(c.ref.Get()); ++removed; }
             }
             update_badges();
@@ -568,7 +531,7 @@
             std::error_code gec;
             fs::remove(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", gec);
         }
-        if (what.count("history")) clear_autosaves(p3win::sessions_dir());  // the autosaves hold open-tab addresses
+        if (what.count("history")) clear_autosaves(sessions_dir());  // the autosaves hold open-tab addresses
         if (what.count("closed_tabs")) {
             if (span_s > 0) g_closed_tabs.clear_since(since); else g_closed_tabs.clear();
             closed_tabs_save();
@@ -622,7 +585,7 @@
         size_t added = 0, known = 0;
         for (const PageBookmark& b : parse_netscape_bookmarks(html)) {
             if (added >= 2000) break;
-            if (!p3win::is_web_uri(b.url) || b.url.size() > 2048 || b.url.find_first_of("\t\r\n") != std::string::npos) continue;
+            if (!is_web_uri(b.url) || b.url.size() > 2048 || b.url.find_first_of("\t\r\n") != std::string::npos) continue;
             if (bookmarks.find_equivalent(b.url)) { ++known; continue; }
             if (!bookmarks.add_or_update_page(b.url, b.title)) continue;
             bookmarks.move_to_folder(b.url, "Imported");
@@ -685,24 +648,10 @@
             p3_refresh_pages("horeyeus://bookmarks");
         }
     }
-    // Undo of the last bookmark removal (the command ":undo"; Windows has no clickable toast).
-    bool undo_bookmark_removal() {
-        if (!bookmarks.restore_last_removed()) return false;
-        bookmarks_changed();
-        p3_refresh_pages("horeyeus://bookmarks");
-        set_toast("Bookmark restored");
-        return true;
-    }
-
     // ----- reading list -----
     // reading_remove: also deletes the offline copy (only a regular .mhtml file directly inside reading_offline).
     void p3_delete_offline_copy(const std::string& path) {
-        if (path.empty()) return;
-        std::error_code ec;
-        const fs::path dir = fs::path(bookmarks.storage_dir()) / "reading_offline";
-        const fs::path p = p3_path(path).lexically_normal();
-        if (p.parent_path() != dir.lexically_normal() || p.extension() != ".mhtml") return;
-        if (fs::is_regular_file(fs::symlink_status(p, ec)) && !ec) fs::remove(p, ec);
+        delete_offline_copy(UserConfig::path_to_utf8(UserConfig::path_from_utf8(bookmarks.storage_dir()) / "reading_offline"), path);
     }
     void p3_reading_open_offline(WinTab* tab, const std::string& payload) {
         // The path comes only from the list (offline_path_of(url)), never from the message.
@@ -759,25 +708,6 @@
         }
         set_toast(tor_was_on ? "Settings reset. Tor for the whole browser stays active until you restart." : "Settings reset to the defaults.");
     }
-    void p3_force_dark_apply(WinTab* t) {
-        if (!t || !t->webview || t->goudp_view || !p3win::is_web_uri(t->url)) return;
-        std::shared_ptr<bool> ta = t->alive;
-        t->webview->ExecuteScript(to_wide(force_dark_guard_js()).c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-            [this, t, ta](HRESULT hr, LPCWSTR result) -> HRESULT {
-                if (!*ta || FAILED(hr) || !result || !config.force_dark_web) return S_OK;
-                if (std::wstring(result) != L"true") return S_OK;  // the guard says the page is already dark
-                if (!t->webview || !p3win::is_web_uri(t->url)) return S_OK;
-                p3_run(t, p3win::force_dark_apply_js());
-                return S_OK;
-            }).Get());
-    }
-    void p3_force_dark_changed() {
-        for (const auto& t : tabs) {
-            if (!t->webview || t->goudp_view || !p3win::is_web_uri(t->url)) continue;
-            if (config.force_dark_web) p3_force_dark_apply(t.get());
-            else p3_run(t.get(), p3win::force_dark_remove_js());
-        }
-    }
     void p3_search_keywords(const std::string& payload) {
         // Rows are validated by parse_search_keywords_payload; an empty payload goes back to the built-in keywords ("").
         std::vector<SearchKeyword> list;
@@ -815,7 +745,7 @@
 
     // ----- Ctrl+click / middle-click on a link: a background tab with the privacy of the tab the click was in -----
     bool p3_background_link(WinTab* t, const std::string& u, bool user) {
-        if (!user || !p3win::is_web_uri(u) || t->goudp_view || t->internal_doc) return false;
+        if (!user || !is_web_uri(u) || t->goudp_view || t->internal_doc) return false;
         unsigned mods = 0;
         if (GetKeyState(VK_SHIFT) & 0x8000) mods |= ui_life::kModShift;
         if (GetKeyState(VK_CONTROL) & 0x8000) mods |= ui_life::kModCtrl;
@@ -839,15 +769,14 @@
     }
     // A navigation to a web address starts (NavigationStarting).
     void p3_on_nav_start(WinTab* t, const std::string& u) {
-        if (!p3win::is_web_uri(u)) return;
-        p3_ex(t).back_forward = t->native_step;  // a back / forward step opens the page at its old scroll position
+        if (!is_web_uri(u)) return;
+        tab_extra(t).back_forward = t->native_step;  // a back / forward step opens the page at its old scroll position
         p3_error_tabs.erase(t->id);              // a new address ends the error page's "Not secure" mark
-        t->reader = false;
-        p3_apply_site_view_settings(t, u);
+        t->reader = false;  // the user agent and autoplay are set by tab_navigation_starting_part0
     }
     // The page committed (ContentLoading): its own zoom, and the elements the user hid on that site.
     void p3_on_commit(WinTab* t) {
-        if (!t || !t->webview || t->goudp_view || !p3win::is_web_uri(t->url)) return;
+        if (!t || !t->webview || t->goudp_view || !is_web_uri(t->url)) return;
         const std::string host = SitePrefs::host_of(t->url);
         if (p3_https_chosen.count(t->id) && !p3_error_tabs.count(t->id)) p3_https_chosen[t->id].clear();  // a page that loaded ends the https offer
         if (!p3_private(t)) {
@@ -863,17 +792,11 @@
     // The page finished loading (NavigationCompleted, successful).
     void p3_on_loaded(WinTab* t) {
         if (!t || !t->webview || t->goudp_view) return;
-        if (config.bookmarks_bar_mode_effective() == "new_tab_only") apply_bookmarks_bar();  // navigation off/onto the start page
-        if (!p3win::is_web_uri(t->url)) return;
+        // bookmarks bar "new tab only": p2_bmbar_follow (update_badges)
+        if (!is_web_uri(t->url)) return;
         if (!p3_private(t) && t == cur && !t->reader && is_web(t) && g_site_prefs.reader_default(SitePrefs::host_of(t->url)))
             toggle_reader_mode();
-        if (config.force_dark_web) p3_force_dark_apply(t);
-        p3win::TabExtra& ex = p3_ex(t);
-        if (ex.back_forward) {
-            ex.back_forward = false;
-            const auto hit = ex.scroll.find(t->url);
-            if (hit != ex.scroll.end() && hit->second > 0) p3_run(t, scroll_restore_js(hit->second));
-        }
+        // forced dark mode and the scroll position after back/forward: tab_navigation_completed_part0 (part 0)
     }
     // The page title changed: remembered for the history page (same conditions as recording the visit).
     void p3_on_title(WinTab* t) {
@@ -886,13 +809,8 @@
     }
 
     // ----- load errors -----
-    // What the user typed in the address bar (for the error page's search link and the "https chosen" offer).
+    // The "https chosen" offer: whether the browser added https:// to what was typed in the address bar.
     void p3_note_typed(WinTab* t, const std::string& raw, const std::string& resolved, bool from_address_bar) {
-        if (from_address_bar) {
-            p3_last_typed_raw = raw.substr(0, 400);
-            p3_last_typed_url = resolved;
-            p3_last_typed_at = static_cast<long long>(std::time(nullptr));
-        }
         // An https address the browser chose itself (no scheme typed): remembered so a refused or timed-out connection can
         // offer the plain http address instead (never for a typed https:// or a link).
         const size_t sch = raw.find("://");
@@ -904,8 +822,8 @@
     // The load-error page, with the search offer when the failed address is what the user just typed.
     std::string p3_error_html(WinTab* t, const std::string& reason) {
         p3_error_tabs.insert(t->id);
-        const std::string typed = sugg_typed_for_error(t->url, p3_last_typed_url, p3_last_typed_raw,
-                                                       static_cast<long long>(std::time(nullptr)), p3_last_typed_at);
+        const std::string typed = sugg_typed_for_error(t->url, g_sugg.last_url, g_sugg.last_raw,
+                                                       static_cast<long long>(std::time(nullptr)), g_sugg.last_at);
         if (typed.empty()) return build_load_error_page_html(config, t->url, reason);
         return build_load_error_page_html(config, t->url, reason, typed, settings_engine_name(config),
                                           config.search_url_for(url_encode(typed)));

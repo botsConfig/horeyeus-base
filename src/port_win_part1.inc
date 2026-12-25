@@ -3,12 +3,9 @@
     // between rebuild_three_dots_menu and tab_group_new (browser_ui.cpp): menu rows, forget site, tab menu rows, unload tab,
     // crash recovery, recently closed, tab groups, page context-menu entries, permissions, link bar, zoom chip, start-up and
     // timers. Names that exist on Linux keep their Linux names; helpers of this part start with p1_.
-    // Functions of other parts that this file calls (declared nowhere here, see port_win_part1_stubs*.inc for stand-ins):
-    //   part 0: tab_extra, memory_saver_now / _wake / _put_to_sleep, g_closed_tabs, closed_tabs_save / _load, g_site_prefs,
-    //           site_prefs_save / _load, apply_site_view_settings, g_restore_defer_shown, filter_list_reload, g_filter_loaded
-    //   part 2: tab_group_new, tab_groups_load, tab_move_to_index, hover_card_arm / hover_card_hide, run_action ids
-    //           (fill_address, save_offline, hide_element, copy_text_link, print_selection, copy_markdown, add_search_keyword,
-    //           clear_data, view_source, page_info)
+    // Uses from part 0: tab_extra, memory_saver_* (WebView2 TrySuspend/Resume), g_closed_tabs, closed_tabs_save, g_site_prefs,
+    // site_prefs_save, apply_site_view_settings, g_restore_defer_shown; from part 2: tab_group_new, tab_groups_load,
+    // tab_move_to_index, hover_card_*; from part 3: p3win::g_history_titles.
 
     // ---------- state (same names as the Linux members) ----------
     TabGroups tab_groups_;                // [tabs] A55: the model (tab_groups.hpp); a WinTab's id is the tab id
@@ -187,7 +184,7 @@
         tab = find_tab_id(id);  // the question is modal: the tab may be gone
         if (!tab) return;
         const size_t history_removed = privacy.remove_history_for_host(site);
-        g_history_titles.keep_only(privacy.history());  // [fix4] 3
+        p3win::g_history_titles.keep_only(privacy.history());  // [fix4] 3
         for (const auto& h : ui_data::site_prefs_hosts_for(g_site_prefs, site)) g_site_prefs.clear(h);
         site_prefs_save();
         g_closed_tabs = ui_data::closed_tabs_without_host(g_closed_tabs, site);
@@ -200,9 +197,6 @@
 
     // ==================== TAB MENU ROWS ====================
     // Windows menus have no submenus: a titled divider and the rows below it stand for the Linux submenu.
-    void p1_apply_site_view(WinTab* t) {
-        if (t && t->webview) apply_site_view_settings(t, t->url, false, false, build_user_agent(), config.allow_popups);
-    }
     // After "Pin tab": per-site user agent and per-site extension switches.
     void p1_tab_menu_site_rows(WinTab* t) {
         const int id = t->id;
@@ -217,7 +211,7 @@
                     g_site_prefs.set_user_agent(site, up.ua);
                     site_prefs_save();
                     WinTab* x = find_tab_id(id);
-                    p1_apply_site_view(x);
+                    if (x) apply_site_view_settings(x, x->url);
                     set_toast("User agent for " + site + ": " + up.label);
                     if (x) reload_tab(x);
                 });
@@ -287,6 +281,7 @@
         std::set<int> met;
         for (const auto& t : tabs) {
             const std::optional<int> g = tab_groups_.group_of(static_cast<uint64_t>(t->id));
+            t->extra.grouped = g.has_value();  // [tabs] A55: the strip draws the accent border from this (paint_tabbar)
             if (!g) { t->group_hidden = false; continue; }
             const bool first = met.insert(*g).second;
             t->group_hidden = !strip_vertical() && !uitabs::group_tab_visible(tab_groups_.collapsed(*g), first, t.get() == cur);
@@ -305,7 +300,6 @@
         }
         return std::string();
     }
-    bool p1_tab_grouped(const WinTab* t) const { return tab_groups_.group_of(static_cast<uint64_t>(t->id)).has_value(); }
 
     void tab_group_assign(WinTab* tab, int group) {
         if (!p1_alive(tab) || tab->pinned) return;
@@ -405,7 +399,7 @@
         }
         memory_saver_wake(t);
         lx.last_active = memory_saver_now();
-        if (config.bookmarks_bar_mode_effective() == "new_tab_only") apply_bookmarks_bar();
+        // bookmarks bar "new tab only": p2_bmbar_follow (update_badges)
     }
     // setup_tab: a lazy tab does not load yet (its view stays empty until it is first selected).
     bool p1_lazy_skip_load(WinTab* t) { return tab_extra(t).lazy; }
@@ -431,7 +425,6 @@
             closed_tabs_save();
         }
         tab_groups_.unassign(static_cast<uint64_t>(t->id));
-        p0_extras.erase(t->id);
     }
     void reopen_closed_tab() {
         std::optional<ClosedTab> ct = g_closed_tabs.pop();
@@ -828,38 +821,6 @@
         }
     }
 
-    // Web pages: camera, microphone, location and notifications follow the stored site choice. Block denies, Allow allows; "ask"
-    // leaves the decision to WebView2's own permission prompt (the nearest native feature to Linux's question bar). goudp://
-    // apps and built-in pages are left alone; Tor tabs, empty hosts and private-mode needs deny. An isolated tab asks every
-    // time and remembers nothing on this side.
-    void p1_on_permission(int tab_id, ICoreWebView2PermissionRequestedEventArgs* args) {
-        if (!args) return;
-        LPWSTR uri_w = nullptr;
-        args->get_Uri(&uri_w);
-        const std::string uri = uri_w ? to_utf8(uri_w) : std::string();
-        CoTaskMemFree(uri_w);
-        if (!is_web_uri(uri)) return;
-        COREWEBVIEW2_PERMISSION_KIND pk = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
-        args->get_PermissionKind(&pk);
-        std::string kind;
-        switch (pk) {
-            case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE: kind = "microphone"; break;
-            case COREWEBVIEW2_PERMISSION_KIND_CAMERA: kind = "camera"; break;
-            case COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION: kind = "location"; break;
-            case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS: kind = "notifications"; break;
-            default: return;  // other kinds keep WebView2's default
-        }
-        WinTab* tab = find_tab_id(tab_id);
-        if (tab && tab->goudp_view) return;
-        const std::string host = SitePrefs::host_of(uri);
-        const bool tor = tab && (tab->tor || config.tor_whole_browser);
-        if (!tab || tor || host.empty()) { args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY); return; }
-        if (tab->isolated) return;  // asks every time (WebView2's prompt)
-        const Perm p = g_site_prefs.permission(host, kind);
-        if (p == Perm::Block) args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-        else if (p == Perm::Allow) args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
-    }
-
     // Events of one tab's view that belong to this part. Called from setup_tab for every view except a goudp:// app's.
     void p1_setup_tab_events(WinTab* t, ICoreWebView2Controller* ctrl) {
         const int id = t->id;
@@ -872,11 +833,7 @@
                     if (*ta) if (WinTab* x = find_tab_id(id)) p1_extend_context_menu(x, args);
                     return S_OK;
                 }).Get(), &token);
-        t->webview->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
-            [this, id, ta](ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* args) -> HRESULT {
-                if (*ta) p1_on_permission(id, args);
-                return S_OK;
-            }).Get(), &token);
+        // permission requests: tab_permission_requested (part 0, registered by tab_attach_part0)
         // [keys] A31: the address of the hovered link, only for the visible tab
         ComPtr<ICoreWebView2_12> w12;
         if (SUCCEEDED(t->webview.As(&w12)) && w12)
@@ -922,10 +879,7 @@
     // Replaces the first-tab logic of init_webview: reopen last tabs (selected tab, unloaded others, groups), start-up page,
     // first run, and the AI choice once per options revision.
     void p1_open_startup_tabs() {
-        closed_tabs_load(UserConfig::data_root_dir(), config);
-        site_prefs_load(UserConfig::data_root_dir());
-        g_filter_loaded = [this](bool, const std::string& message) { if (!message.empty()) set_toast(message); };
-        filter_list_reload(config);
+        // closed tabs and site settings are loaded by part0_load_profile() (init_webview); there is no filter list on Windows
         const bool first_run = !config.beta.prompted;
         if (!config.restore_tabs) {  // [fix] item 9: with "reopen my tabs" off, no saved tab groups are left behind
             std::error_code gec;
@@ -990,4 +944,3 @@
         life_recovery_end();
     }
 
-#include "port_win_part1_stubs.inc"  // PART 0 / PART 2 STUBS: delete this line when parts 0 and 2 are merged

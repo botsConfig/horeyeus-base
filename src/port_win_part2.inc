@@ -462,16 +462,6 @@ void tab_groups_load(const std::vector<uint64_t>& new_tab_ids_in_session_order) 
     tab_groups_refresh();
 }
 
-// Start of the session restore: with "reopen my tabs" off no saved tab groups are left behind. Returns the position of the
-// tab that was selected at exit (default 0), see p2_on_destroy.
-size_t p2_restore_selected(size_t tab_count) {
-    if (!config.restore_tabs) {
-        std::error_code gec;
-        fs::remove(fs::path(UserConfig::data_root_dir()) / "open-tab-groups.txt", gec);
-    }
-    return fix3::read_selected(port::open_tabs_path(UserConfig::data_root_dir()), tab_count).value_or(0);
-}
-
 // Clean exit (called from WM_DESTROY right after the session file is written): closed windows, selected tab, tab groups,
 // recovery lock. Private tabs never reach any of these files.
 void p2_on_destroy() {
@@ -677,14 +667,6 @@ bool p2_run_action(const std::string& id) {
 // ==================== SAVE FOR OFFLINE READING (fix3 5a) ====================
 // Linux saves the page as MHTML through WebKit. WebView2 has no such call; the nearest is the DevTools protocol command
 // Page.captureSnapshot with format mhtml, written to the same reading_offline folder.
-static void p2_delete_offline_copy(const std::string& dir, const std::string& path) {
-    if (path.empty() || dir.empty()) return;
-    std::error_code ec;
-    const fs::path p = UserConfig::path_from_utf8(path).lexically_normal();
-    if (p.parent_path() != UserConfig::path_from_utf8(dir).lexically_normal() || p.extension() != ".mhtml") return;
-    if (fs::is_regular_file(fs::symlink_status(p, ec)) && !ec) fs::remove(p, ec);
-}
-
 void p2_save_offline() {
     if (!cur || !cur->webview || p2_private_tab(cur) || cur->goudp_view || !p2_is_web_url(cur->url)) {
         set_toast("Offline copies work for normal web pages (not private or Tor tabs).");
@@ -701,7 +683,7 @@ void p2_save_offline() {
     for (const auto& it : reading.items()) if (it.url == url) { listed = true; break; }
     if (!listed) {
         const auto r = reading.add(url, cur->title);
-        for (const std::string& gone : reading.take_evicted_offline_paths()) p2_delete_offline_copy(UserConfig::path_to_utf8(dir), gone);
+        for (const std::string& gone : reading.take_evicted_offline_paths()) delete_offline_copy(UserConfig::path_to_utf8(dir), gone);
         if (r != ReadingList::AddResult::Added) {
             set_toast(r == ReadingList::AddResult::Full ? "Reading list is full (500)." : "This page cannot go on the reading list.");
             return;
@@ -746,28 +728,6 @@ void p2_save_offline() {
 }
 
 // ==================== SEARCH KEYWORDS (A97, "add search keyword") ====================
-// Short keyword for a search address: the name part of the host ("search.brave.com" -> "brave"), lower case, letters, digits
-// and '-', at most 12, made unique among the existing keys.
-static std::string p2_keyword_key_for_host(const std::string& host, const std::vector<SearchKeyword>& existing) {
-    std::vector<std::string> labels;
-    std::string part;
-    for (char c : host) { if (c == '.') { labels.push_back(part); part.clear(); } else part.push_back(c); }
-    labels.push_back(part);
-    std::string base = labels.size() >= 2 ? labels[labels.size() - 2] : labels[0];
-    if (labels.size() >= 3 && labels.back().size() == 2 && base.size() <= 3) base = labels[labels.size() - 3];
-    std::string key;
-    for (char c : base) {
-        const char l = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-        if ((l >= 'a' && l <= 'z') || (l >= '0' && l <= '9') || l == '-') key.push_back(l);
-    }
-    if (key.size() > 12) key.resize(12);
-    if (key.empty()) key = "site";
-    auto taken = [&](const std::string& k) { for (const auto& e : existing) if (e.key == k) return true; return false; };
-    std::string out = key;
-    for (int n = 2; taken(out) && n < 100; ++n) out = key + std::to_string(n);
-    return taken(out) ? std::string() : out;
-}
-
 void p2_add_search_keyword() {
     if (!is_web(cur)) return;
     const std::string page = cur->url;
@@ -792,7 +752,7 @@ void p2_add_search_keyword() {
         if (!kw) { set_toast("This search box cannot be added (it needs a plain GET search)."); return; }
         std::vector<SearchKeyword> list = parse_keywords(config.search_keywords);
         SearchKeyword add = *kw;
-        add.key = p2_keyword_key_for_host(add.name, list);
+        add.key = keyword_key_for_host(add.name, list);
         if (add.key.empty() || add.url_template.size() > 1800) { set_toast("Could not make a keyword for this site."); return; }
         show_status_toast_action("Add search keyword \"" + add.key + "\" for " + add.name + "? Then type \"" + add.key + " words\" in the address bar.",
                                  "Add", [this, add]() {
@@ -879,11 +839,6 @@ bool p2_sugg_changed() {
 void p2_add_keyword_hint(std::vector<Suggestion>& rows, const std::string& typed) {
     if (const auto hint = keyword_hint(parse_keywords(config.search_keywords), typed))
         rows.insert(rows.begin(), Suggestion{SuggestKind::Recommended, *hint, typed});
-}
-
-// Web suggestions are not asked for in private (Tor or isolated) tabs.
-bool p2_web_suggest_ok(const std::string& typed) const {
-    return should_query_web_suggest(typed, cur && (cur->tor || cur->isolated));
 }
 
 // B63: the open tab a "Switch to tab" row stands for: not the current tab, never a Tor or isolated one.
@@ -983,18 +938,6 @@ bool p2_open_all_popup(const WinTab* opener, const std::string& want) {
     static ui_data::OpenAllBurst burst;
     if (ui_data::open_all_address_ok(want) && burst.allow(static_cast<int64_t>(GetTickCount64()))) open_tab(want, false);
     return true;  // no new window either way
-}
-
-// A site with its own pop-up choice (Site settings) wins over the global switch; isolated and Tor tabs never have one.
-bool p2_popups_allowed(const WinTab* opener) const {
-    bool ok = config.allow_popups;
-    if (!opener || p2_private_tab(opener)) return ok;
-    const std::string h = SitePrefs::host_of(opener->url);
-    if (h.empty()) return ok;
-    const Perm p = g_site_prefs.permission(h, "popups");
-    if (p == Perm::Allow) ok = true;
-    else if (p == Perm::Block) ok = false;
-    return ok;
 }
 
 // ==================== DOWNLOADS: DESTINATION, LIVE NUMBERS, FINISH ====================

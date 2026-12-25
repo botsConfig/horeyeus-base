@@ -661,16 +661,6 @@ std::string extract_json_str_win(const std::string& json, const std::string& key
 }
 
 #include "port_win_part1_ns.inc"  // [2.7.0 port, part 1] helpers of the Linux 2.7.0 features (anonymous namespace)
-// ---- 2.7.0 port, part 3: shared state that another part DEFINES (same names as browser_ui.cpp) ----
-extern SitePrefs g_site_prefs;          // defined in part 0 (site settings store, loaded at start-up)
-void site_prefs_save();                 // defined in part 0
-extern ClosedTabsStore g_closed_tabs;   // defined in part 0 (recently closed tabs)
-void closed_tabs_save();                // defined in part 0
-extern std::string g_page_info_target, g_page_info_tls;  // defined in part 0/1 (the Page info menu action fills them)
-extern int g_page_info_cookies;                           // defined in part 0/1
-extern bool g_page_info_failed;                           // defined in part 0/1
-extern std::string g_source_url, g_source_text;           // defined in part 0/1 (View source fills them)
-extern std::string g_qr_url;                              // defined in part 0/1 (QR code share fills it)
 
 } // namespace
 
@@ -1185,7 +1175,6 @@ struct BrowserApp::Impl {
         // Live suggestions from the search provider (setting on, never in Tor mode): fetched off the UI thread;
         // on_web_suggest_done merges them in if this is still the newest text.
         const unsigned long long gen = ++suggest_gen;
-        if (!web_suggest_wanted(config, typed) || !p2_web_suggest_ok(typed)) return;
         if (!web_suggest_wanted(config, typed) || !should_query_web_suggest(typed, cur && p3_private(cur))) return;  // 2.7.0: some typed text is never sent
         HWND target = hwnd;
         const std::string engine = config.search_engine;
@@ -1850,7 +1839,7 @@ struct BrowserApp::Impl {
             x += width_of(id) + gap;
         }
         const int eh = std::min(url_text_h, url_h - 4);
-        MoveWindow(url_edit, url_outer.left + px(12), uby + (url_h - eh) / 2, (url_outer.right - url_outer.left) - px(24) - zoom_chip_width(), eh, TRUE);  // [keys] B60: room for the zoom chip
+        MoveWindow(url_edit, url_outer.left + px(12), uby + (url_h - eh) / 2, (url_outer.right - url_outer.left) - px(24) - p1_zoom_reserved(), eh, TRUE);  // [keys] B60: room for the zoom chip
         if (bmbar) {
             if (bm_h > 0) { MoveWindow(bmbar, 0, tool_y + home_h, w, bm_h, TRUE); ShowWindow(bmbar, SW_SHOW); InvalidateRect(bmbar, nullptr, FALSE); }
             else ShowWindow(bmbar, SW_HIDE);
@@ -1964,7 +1953,6 @@ struct BrowserApp::Impl {
             else if (u.find("horeyeus://market") == 0) html = build_market_page_html(config);
             else if (u.find("horeyeus://forum") == 0) html = build_forum_page_html(config, account);
             else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config, UserConfig::path_to_utf8(config.download_folder(platform::downloads_dir())), &p2_dl_live);
-            else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
             else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
             else if (u.find("horeyeus://import") == 0) html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false);
             else if (u.find("horeyeus://notes") == 0) { ai::notes_page_opened(); html = build_notes_page_html(config); }  // the page now holds what the companion wrote
@@ -2266,7 +2254,6 @@ struct BrowserApp::Impl {
             }
         } else if (cmd == "b") { toggle_bookmark(); }
         else if (cmd == "bms") navigate("horeyeus://bookmarks/");
-        else if (cmd == "undo") { if (!undo_bookmark_removal()) set_toast("Nothing to undo"); }
         else if (cmd == "home") navigate(config.homepage);
         else if (cmd == "settings") navigate("horeyeus://settings/");
         else if (cmd == "c") {
@@ -2595,10 +2582,7 @@ struct BrowserApp::Impl {
 
     void navigate_typed_inner(const std::string& raw) {  // the old navigate_typed; navigate_typed (part 2 file) expands keywords first
         const std::string url = normalize_url(raw, config);
-        p3_last_typed_raw = raw.substr(0, 400);  // 2.7.0: the error page offers a search for what was typed
-        p3_last_typed_url = url;
-        p3_last_typed_at = static_cast<long long>(std::time(nullptr));
-        p3_from_bar = true;
+        p3_from_bar = true;  // 2.7.0: the https offer (what was typed is kept in g_sugg by navigate_typed)
         const std::string host = is_goudp_url(url) ? std::string() : site_modes::host_of_url(url);
         // The project's own site (account, forum, extensions market) shares the account session with the browser; in an
         // isolated or Tor tab that session is missing, so a site rule or the "how to open" question never applies to it.
@@ -2668,8 +2652,12 @@ struct BrowserApp::Impl {
 
     void run_action(const std::string& id) {
         if (id != "ai_panel" && ai_panel_visible()) close_ai_panel();  // any other action takes over from the drop-down
-        if (p2_run_action(id)) return;  // actions added in 2.7.0 (port_win_part2.inc): tab_search, new_window, hard_reload ...
-        if (id == "tab_switcher") show_tab_switcher();
+        // actions added in 2.7.0, implemented in port_win_part2.inc (p2_run_action)
+        if (id == "tab_search" || id == "new_window" || id == "reopen_window" || id == "move_tab_right" || id == "move_tab_left" ||
+            id == "close_window" || id == "quit_app" || id == "hard_reload" || id == "clear_data" || id == "save_offline" ||
+            id == "hide_element" || id == "copy_text_link" || id == "print_selection" || id == "copy_markdown" ||
+            id == "add_search_keyword" || id == "fill_address") p2_run_action(id);
+        else if (id == "tab_switcher") show_tab_switcher();
         else if (id == "new_tab") open_tab(config.new_tab_url(), true);
         else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true);
         else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
@@ -2679,6 +2667,8 @@ struct BrowserApp::Impl {
         else if (id == "palette") toggle_palette();
         else if (id == "read_later") save_current_to_reading_list();
         else if (id == "save_page") save_page_as();  // [save] A56
+        else if (id == "page_info") page_info_open();      // port_win_part0.inc
+        else if (id == "view_source") view_source_open();  // port_win_part0.inc
         else if (id == "save_pdf") save_page_pdf();  // [save] A65
         // port-check: hidden caret_browsing  (A85: WebView2 has no caret browsing switch; part 0 skips it)
         else if (id == "bookmarks_bar") toggle_bookmarks_bar();
@@ -2946,7 +2936,7 @@ struct BrowserApp::Impl {
         else if(msg.rfind("cfg_import:",0)==0) {config.import_config_text(msg.substr(11));layout();apply_scale();}
         else if(msg.rfind("notes_sync:",0)==0) {if(!ai::save_notes_store_keep_ai(msg.substr(11)))set_toast("Notes save failed");else p3_notes_adopt(tab);}
         else if(msg.rfind("notes_save:",0)==0) {if(handle_notes_save_file_message(msg.substr(11)).empty())set_toast("Note export failed");}
-        else if(msg.rfind("bm_del_page:",0)==0) {const std::string du=msg.substr(12);bookmarks.remove_page(du);forget_bookmark_icon(du);bookmarks_changed();navigate_tab(tab,"horeyeus://bookmarks/");set_toast("DELETED BOOKMARK: "+du+" (undo with the :undo command)");}
+        else if(msg.rfind("bm_del_page:",0)==0) {const std::string du=msg.substr(12);bookmarks.remove_page(du);forget_bookmark_icon(du);bookmarks_changed();navigate_tab(tab,"horeyeus://bookmarks/");show_status_toast_action("DELETED BOOKMARK: "+du,"Undo",[this](){undo_bookmark_removal();});}  // [data] B94
         else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
             bool install=msg.rfind("ext_install:",0)==0;
             auto ext=ExtensionsManager::parse_json_payload(msg.substr(install?12:9));
@@ -4241,7 +4231,7 @@ struct BrowserApp::Impl {
                 if(u.rfind("horeyeus://",0)==0) {args->put_Cancel(TRUE);navigate_tab(t,u);return S_OK;}
                 if(!parse_web_address(u).valid || config.tor_whole_browser || t->tor) {args->put_Cancel(TRUE);return S_OK;}
                 t->url=u;apply_js_policy(t);tab_navigation_starting_part0(t,u);
-                p3_on_nav_start(t,u);  // 2.7.0: back/forward flag, per-site user agent
+                p3_on_nav_start(t,u);  // 2.7.0: back/forward flag, error-page mark, reader off
                 if(t==cur){set_address(u);update_badges();}
                 invalidate_tabbar();
                 return S_OK;
@@ -4253,8 +4243,7 @@ struct BrowserApp::Impl {
                 LPWSTR raw=nullptr;args->get_Uri(&raw);const std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
                 BOOL user=FALSE;args->get_IsUserInitiated(&user);
                 if(p2_open_all_popup(t, u)) return S_OK;  // [data] B50: "Open all in tabs" on the bookmarks page
-                if(!p2_popups_allowed(t) && !user) {set_toast("POP-UP BLOCKED (change it for this site in Site settings, or in Settings)");return S_OK;}  // [untagged] per-site pop-up choice
-                if(!user && !p3_popups_allowed(t)) {set_toast("Pop-up blocked (allow pop-up windows in Settings)");return S_OK;}
+                if(!site_allows_popups(t) && !user) {set_toast("POP-UP BLOCKED (change it for this site in Site settings, or in Settings)");return S_OK;}  // [untagged] per-site pop-up choice
                 if(is_goudp_url(u) || u.rfind("horeyeus://",0)==0) {  // apps only on a click, built-in pages only from built-in pages
                     if(user && (is_goudp_url(u) || t->internal_doc))open_tab(u,true,t->isolated,t->tor);
                     return S_OK;
@@ -4584,7 +4573,7 @@ struct BrowserApp::Impl {
         if (starts("cfg_force_dark:")) {
             config.force_dark_web = (arg("cfg_force_dark:") == "1");
             config.save();
-            p3_force_dark_changed();  // open web tabs follow at once
+            force_dark_setting_changed();  // open web tabs follow at once
             set_toast(std::string("DARK WEBSITES -> ") + (config.force_dark_web ? "ON" : "OFF"));
             return true;
         }
@@ -5323,7 +5312,6 @@ struct BrowserApp::Impl {
         const bool focused = GetFocus() == url_edit;  // accent only on the address focus ring
         round_box(dc, url_outer, corners::native_radius(config.corner_style, url_outer.bottom - url_outer.top, corner_px()), col.bg,
                   focused ? col.accent : col.border, focused ? 2 : 1, col.bar);
-        paint_zoom_chip(dc);  // [keys] B60
     }
 
     // ==================== LINUX 2.7.0 PART 0 (port_win_part0.hpp / .inc) ====================
@@ -5928,6 +5916,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
         case WM_SIZE: impl->hide_suggestions(); impl->layout(); return 0;
         case WM_CLOSE:  // [2.7.0 port, part 1] several tabs and no "reopen my tabs": ask first
             if (!impl->p1_close_ok()) return 0;
+            impl->clear_cookies_at_exit();  // [2.7.0 port, part 0] Settings -> Privacy, while the tabs are still alive
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_TIMER:
             if (impl->p1_timer(wp)) return 0;  // [2.7.0 port, part 1] crash recovery, autosave, memory saver

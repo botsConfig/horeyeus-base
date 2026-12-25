@@ -300,23 +300,6 @@ struct SuggState {
     bool intranet_bar_shown = false;   // the ask bar now shows our "Did you mean" question
 };
 SuggState g_sugg;
-// What the user typed in the address bar: the edit text without a still-selected inline completion. `sel_start` and `sel_end`
-// are the selection in characters (code points) of `now`.
-[[maybe_unused]] std::string sugg_typed_text(const std::string& now_text, size_t sel_start, size_t sel_end) {
-    std::string now = now_text;
-    if (!g_sugg.completed_full.empty() && now == g_sugg.completed_full && sel_start == g_sugg.completed_typed_chars &&
-        sel_end == sugg_codepoints(now)) {
-        size_t bytes = 0, chars = 0;
-        while (bytes < now.size() && chars < g_sugg.completed_typed_chars) {
-            ++bytes;
-            while (bytes < now.size() && (static_cast<unsigned char>(now[bytes]) & 0xC0) == 0x80) ++bytes;
-            ++chars;
-        }
-        now.resize(bytes);
-    }
-    return now;
-}
-
 // Short keyword for a search address: the name part of the host ("search.brave.com" -> "brave"), lower case, letters, digits
 // and '-', at most 12, made unique among the existing keys.
 [[maybe_unused]] std::string keyword_key_for_host(const std::string& host, const std::vector<SearchKeyword>& existing) {
