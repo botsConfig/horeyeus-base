@@ -3,7 +3,7 @@
 // config, tabs, cur, hwnd, set_toast, open_tab, navigate_tab and the rest. The pure helpers are in port_win_part3.hpp
 // (namespace horeyeus::p3win). The message dispatch itself (with the message names) is in browser_ui_windows.cpp.
 //
-// Shared state this part READS and that another part DEFINES (declared before Impl in browser_ui_windows.cpp):
+// Shared state this part READS and that part 0 DEFINES (port_win_part0.hpp, included before Impl):
 //   g_site_prefs, site_prefs_save()           part 0 (loads the file at start-up)
 //   g_closed_tabs, closed_tabs_save()         part 0 (closed-tab store)
 //   g_page_info_target / _tls / _cookies / _failed, g_source_url, g_source_text, g_qr_url   the menu actions that open those pages
