@@ -27,6 +27,8 @@
 @property (nonatomic, strong) id state;                // WKWebView.interactionState while sleeping (macOS 12)
 @property (nonatomic, copy) NSString* pending_uri;     // address and title shown while the page is not loaded
 @property (nonatomic, copy) NSString* pending_title;
+@property (nonatomic, assign) uint64_t tab_id;         // stable id of the tab (tab groups), never 0 once fetched
+@property (nonatomic, assign) double zoom;             // page zoom of this tab before the interface scale, 0 = the default
 @end
 @implementation HoreyeusTabExtra
 - (instancetype)init {
@@ -169,15 +171,6 @@ void site_prefs_load(const std::string& root) {
     g_site_prefs = SitePrefs::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
 }
 
-// ---- downloads: live total and speed ----
-// Set by init_ui: sends the current download list to every open downloads tab. force=false is throttled; every state
-// change passes force=true. (defined in part 3 / filled by the download delegate)
-std::function<void(bool)> g_downloads_push;
-DownloadLiveMap g_download_live;                                        // id -> total size and speed of running downloads
-std::map<uint64_t, std::pair<int64_t, uint64_t>> g_download_sample;     // id -> time (monotonic us) and bytes of the last sample
-std::set<uint64_t> g_download_private;                                  // downloads of isolated or Tor tabs
-void download_live_forget(uint64_t id) { g_download_live.erase(id); g_download_sample.erase(id); }
-
 // ---- per-view extras ----
 int64_t memory_saver_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -186,14 +179,13 @@ const void* const kTabExtraKey = &kTabExtraKey;
 HoreyeusTabExtra* tab_extra(WKWebView* view) {
     HoreyeusTabExtra* e = objc_getAssociatedObject(view, kTabExtraKey);
     if (!e) {
+        static uint64_t next_id = 0;
         e = [[HoreyeusTabExtra alloc] init];
+        e.tab_id = ++next_id;
         objc_setAssociatedObject(view, kTabExtraKey, e, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return e;
 }
-
-// true while a session is restored with a selected tab other than the first: no tab counts as the shown one yet.
-bool g_restore_defer_shown = false;
 
 // A page with typed-in text (fields changed from their defaults, editable areas) stays loaded.
 const char* memory_saver_unsaved_js() {
@@ -204,8 +196,7 @@ const char* memory_saver_unsaved_js() {
            "else if(x.isContentEditable&&(x.textContent||'').trim().length>0)return true;}return false;}catch(_){return true;}})()";
 }
 
-// ---- forced dark mode ----
-bool g_force_dark_on = false;
+// ---- forced dark mode (applied after a page finished: port_mac_part3.inc on_finish) ----
 std::string force_dark_apply_js() {
     return "(function(){try{var D=document;if(window.__horeyeusFD)return;var css=" +
            content_scripts_detail::js_literal(force_dark_css()) +
@@ -293,8 +284,8 @@ std::string tls_summary_for(WKWebView* view) {
 // View source: the text of the last page asked for. Memory only, replaced by the next request, 5 MB at most.
 std::string g_source_url, g_source_text;
 // Session-only toggles and the address shown on horeyeus://qr/ (memory only, never written to disk).
-// g_caret_browsing is kept for the shared menu code; WKWebView has no public caret browsing switch (see report).
-bool g_caret_browsing = false, g_zoom_text_only = false;
+// WKWebView has no public caret browsing switch: the caret_browsing action says so (port_mac_part2.inc).
+bool g_zoom_text_only = false;
 std::string g_qr_url;
 constexpr size_t kSourceCap = 5u * 1024u * 1024u;
 
@@ -430,29 +421,6 @@ std::string keyword_key_for_host(const std::string& host, const std::vector<Sear
     return taken(out) ? std::string() : out;
 }
 
-// Removes an offline reading copy, only when it is a regular .mhtml file directly inside the offline folder.
-void delete_offline_copy(const std::string& dir, const std::string& path) {
-    if (path.empty() || dir.empty()) return;
-    std::error_code ec;
-    const fs::path p = fs::path(path).lexically_normal();
-    if (p.parent_path() != fs::path(dir).lexically_normal() || p.extension() != ".mhtml") return;
-    if (fs::is_regular_file(fs::symlink_status(p, ec)) && !ec) fs::remove(p, ec);
-}
-
-// Address-bar suggestion state (shared with the suggestion wiring of the other parts).
-struct SuggState {
-    std::string prev_text;
-    bool setting = false;
-    std::string completed_full;
-    size_t completed_typed_chars = 0;
-    unsigned long long idle_gen = 0;
-    std::vector<bool> switch_rows;
-    std::string last_raw, last_url;
-    long long last_at = 0;
-    bool intranet_bar_shown = false;
-};
-SuggState g_sugg;
-
 // Notices: a desktop notification (NSUserNotification) with up to one extra button. Handlers run on the main thread.
 // Callers capture the `alive` flag themselves.
 struct NoticeAction { std::string key, label; std::function<void()> run; };
@@ -508,7 +476,6 @@ void notice_window_if_unfocused(NSWindow* window) {
     NSTextField* p0_find_count = nil;      // "3 of 12" in the find row
     NSButton* p0_find_case = nil;          // "Aa" match-case toggle in the find row
     NSTextField* p0_zoom_chip = nil;       // "125%" chip at the right end of the address pill
-    NSTextField* p0_link_bar = nil;        // link address on hover (bottom left of the window)
     NSAlert* p0_ask_alert = nil;           // the question shown by ask_bar_show
     dispatch_source_t p0_timer = nil;      // memory saver, once a minute
 
@@ -516,7 +483,6 @@ void notice_window_if_unfocused(NSWindow* window) {
     void p0_init_stores() {
         closed_tabs_load(UserConfig::data_root_dir(), config);
         site_prefs_load(UserConfig::data_root_dir());
-        g_force_dark_on = config.force_dark_web;
         apply_spell_to_context(config);
         g_filter_loaded = [this](bool changed, const std::string& message) {
             if (!message.empty()) show_toast(message);
@@ -541,12 +507,15 @@ void notice_window_if_unfocused(NSWindow* window) {
                (i < tab_goudp.size() && tab_goudp[i]);
     }
 
-    // ---- site view settings (minimum font, user agent, popups, autoplay) ----
-    void apply_site_view_settings(WKWebView* wv) {
+    // ---- site view settings (minimum font, user agent, popups, autoplay, zoom) ----
+    // `target` is the address a navigation goes to (decided before it starts); "" = the page the view shows now, which also
+    // gets the autoplay script and its zoom.
+    void apply_site_view_settings(WKWebView* wv, const std::string& target = std::string()) {
         if (!wv) return;
         const size_t idx = index_of(wv);
         if (idx >= tabs.size() || (idx < tab_goudp.size() && tab_goudp[idx])) return;
-        const std::string url = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
+        const std::string url = !target.empty() ? target
+                                : wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
         const bool web = is_web_uri(url);
         const bool isolated = idx < tab_isolated.size() && tab_isolated[idx];
         const bool tor = (idx < tab_tor.size() && tab_tor[idx]) || config.tor_whole_browser;
@@ -558,20 +527,28 @@ void notice_window_if_unfocused(NSWindow* window) {
         const Perm popups = host.empty() ? Perm::Ask : g_site_prefs.permission(host, "popups");
         wv.configuration.preferences.javaScriptCanOpenWindowsAutomatically =
             (popups == Perm::Allow ? YES : popups == Perm::Block ? NO : (config.allow_popups ? YES : NO));
+        if (!target.empty()) return;
         if (!host.empty() && g_site_prefs.permission(host, "autoplay") == Perm::Block) run_js(wv, autoplay_block_js());
         p0_apply_zoom(wv);
     }
 
+    // The zoom of one tab before the interface scale: its own (a remembered site zoom or a zoom step), else the default.
+    double p0_tab_zoom(WKWebView* wv) const {
+        const double z = wv ? tab_extra(wv).zoom : 0.0;
+        return std::clamp(z > 0 ? z : config.default_zoom, 0.5, 2.5);
+    }
     // Zoom of one view: page zoom, or text only (private text zoom) when "Zoom text only" is on.
     void p0_apply_zoom(WKWebView* wv) {
-        const double z = config.ui_scale * config.default_zoom;
+        if (!wv) return;
+        const double tz = p0_tab_zoom(wv);
         if (!g_zoom_text_only) {
-            wv.pageZoom = z;
+            wv.pageZoom = config.ui_scale * tz;
             @try { [wv setValue:@1.0 forKey:@"_textZoom"]; } @catch (NSException*) {}
-            return;
+        } else {
+            wv.pageZoom = config.ui_scale;
+            @try { [wv setValue:@(tz) forKey:@"_textZoom"]; } @catch (NSException*) {}
         }
-        wv.pageZoom = config.ui_scale;
-        @try { [wv setValue:@(config.default_zoom) forKey:@"_textZoom"]; } @catch (NSException*) {}
+        if (wv == active_view()) p0_zoom_chip_set(tz, config.default_zoom);
     }
 
     // "125%" chip while the zoom differs from the default (nothing at 100%).
@@ -692,33 +669,6 @@ void notice_window_if_unfocused(NSWindow* window) {
         }];
     }
 
-    // ---- link address on hover ----
-    void p0_install_link_bar(NSView* root) {
-        if (!root || p0_link_bar) return;
-        NSTextField* lb = [NSTextField labelWithString:@""];
-        lb.translatesAutoresizingMaskIntoConstraints = NO;
-        lb.font = [NSFont systemFontOfSize:12];
-        lb.drawsBackground = YES;
-        lb.backgroundColor = [NSColor windowBackgroundColor];
-        lb.textColor = [NSColor labelColor];
-        lb.lineBreakMode = NSLineBreakByTruncatingMiddle;
-        lb.hidden = YES;
-        [root addSubview:lb positioned:NSWindowAbove relativeTo:nil];
-        [NSLayoutConstraint activateConstraints:@[
-            [lb.leadingAnchor constraintEqualToAnchor:root.leadingAnchor constant:6],
-            [lb.bottomAnchor constraintEqualToAnchor:root.bottomAnchor constant:-30],
-            [lb.widthAnchor constraintLessThanOrEqualToConstant:520],
-        ]];
-        p0_link_bar = lb;
-    }
-    void p0_link_hover(const std::string& url) {
-        if (!p0_link_bar) return;
-        const std::string shown = link_hover_text(url);
-        if (shown.empty()) { p0_link_bar.hidden = YES; return; }
-        p0_link_bar.stringValue = [NSString stringWithUTF8String:shown.c_str()] ?: @"";
-        p0_link_bar.hidden = NO;
-    }
-
     // Script that reports the link under the pointer (separate handler "horeyeuslink": no page-message names involved).
     static const char* link_hover_script() {
         return "(function(){try{if(window.__hyLink)return;window.__hyLink=1;var last='';var send=function(u){if(u===last)return;last=u;"
@@ -741,18 +691,23 @@ void notice_window_if_unfocused(NSWindow* window) {
         if (refresh_tabs) refresh_tabs();
     }
     // Wake-up: the history comes back and the page loads again (a plain load of the remembered address when no state).
+    // A tab restored from a session that was never loaded (lazy) loads its pending address the same way.
     void memory_saver_wake(WKWebView* wv) {
         if (!wv) return;
         HoreyeusTabExtra* ex = tab_extra(wv);
-        if (!ex.sleeping) return;
+        if (!ex.sleeping && !ex.lazy) return;
         ex.sleeping = NO;
+        ex.lazy = NO;
         ex.last_active = memory_saver_now();
         ex.back_forward = YES;  // the scroll position of the page comes back as after Back
         id st = ex.state;
         NSString* uri = ex.pending_uri;
         ex.state = nil;
+        ex.pending_uri = nil;
+        ex.pending_title = nil;
+        NSURL* target = uri.length ? [NSURL URLWithString:uri] : nil;
         if (st) wv.interactionState = st;
-        else if (uri.length) [wv loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:uri]]];
+        else if (target) [wv loadRequest:[NSURLRequest requestWithURL:target]];
         if (refresh_tabs) refresh_tabs();
     }
     // Once a minute: background web tabs idle for the chosen time (Settings -> unload_idle_tabs_minutes) are unloaded.
@@ -818,51 +773,6 @@ void notice_window_if_unfocused(NSWindow* window) {
         const std::string pending = ex.pending_uri.length ? std::string(ex.pending_uri.UTF8String ?: "") : std::string();
         const std::string view_uri = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
         return ui_life::session_address(view_uri, pending, unloaded, view_uri);
-    }
-
-    // ---- forced dark mode, hidden elements, reader default, scroll restore: after a page finished ----
-    void p0_page_finished(WKWebView* wv) {
-        if (!wv) return;
-        const size_t idx = index_of(wv);
-        if (idx >= tabs.size() || (idx < tab_goudp.size() && tab_goudp[idx])) return;
-        const std::string url = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
-        apply_site_view_settings(wv);
-        if (!is_web_uri(url)) return;
-        const std::string site = SitePrefs::host_of(url);
-        if (!site.empty() && !p0_tab_private(idx)) {
-            const std::string css = element_hide_css(g_site_prefs.hidden_selectors(site));
-            if (!css.empty()) run_js(wv, site_css_js(css));
-        }
-        g_force_dark_on = config.force_dark_web;
-        if (g_force_dark_on) {
-            auto guard = alive;
-            [wv evaluateJavaScript:[NSString stringWithUTF8String:force_dark_guard_js().c_str()] completionHandler:^(id value, NSError* err) {
-                if (!guard->load() || err || ![value isKindOfClass:[NSNumber class]] || ![(NSNumber*)value boolValue] || !g_force_dark_on) return;
-                run_js(wv, force_dark_apply_js());
-            }];
-        }
-        HoreyeusTabExtra* ex = tab_extra(wv);
-        if (ex.back_forward) {
-            ex.back_forward = NO;
-            NSNumber* y = ex.scroll[[NSString stringWithUTF8String:url.c_str()]];
-            if (y && y.intValue > 0) run_js(wv, scroll_restore_js(y.intValue));
-        }
-        if (!site.empty() && wv == active_view() && !p0_tab_private(idx) && g_site_prefs.reader_default(site) &&
-            ![reader_views containsObject:wv]) {
-            g_reader_auto = true;
-            toggle_reader_mode();
-            g_reader_auto = false;
-        }
-    }
-    // Settings -> force dark websites changed: every web tab follows at once.
-    void p0_force_dark_changed() {
-        g_force_dark_on = config.force_dark_web;
-        for (WKWebView* wv : web_tabs()) {
-            const std::string u = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
-            if (!is_web_uri(u)) continue;
-            if (g_force_dark_on) p0_page_finished(wv);
-            else run_js(wv, force_dark_remove_js());
-        }
     }
 
     // ---- ask question (Linux "ask bar"): a sheet with the yes button and Cancel ----
@@ -1079,8 +989,7 @@ void notice_window_if_unfocused(NSWindow* window) {
             const int words = ui_data::reading_words_clamped([(NSNumber*)value doubleValue]);
             if (words > 0) me->reading.set_words(url, words);
         }];
-        const std::string offline = (fs::path(bookmarks.storage_dir()) / "reading_offline").string();
-        for (const std::string& gone : reading.take_evicted_offline_paths()) delete_offline_copy(offline, gone);
+        for (const std::string& gone : reading.take_evicted_offline_paths()) p3::delete_offline_copy(this, gone);
     }
 
     // ---- share menu: Copy link / Copy as Markdown link / QR code ----
@@ -1133,18 +1042,6 @@ void notice_window_if_unfocused(NSWindow* window) {
                            : "Autoplay blocked on " + host + " (media starts after a click; reload the page)");
     }
 
-    // Recently closed tabs and windows (closed_tabs_store.hpp, kept across restarts when the setting allows).
-    void p0_closed_tab_push(WKWebView* v, size_t i) {
-        if (!v || i >= tabs.size()) return;
-        const bool iso = i < tab_isolated.size() && tab_isolated[i];
-        const bool tor = (i < tab_tor.size() && tab_tor[i]) || config.tor_whole_browser;
-        const std::string uri = std::string(v.URL.absoluteString.UTF8String ?: "");
-        if (!closed_tab_storable(uri, iso, tor)) return;
-        std::string title = std::string(v.title.UTF8String ?: "");
-        if (title == "New Tab") title.clear();
-        g_closed_tabs.push({uri, title, i < tab_pinned.size() && tab_pinned[i], static_cast<int>(i), static_cast<int64_t>(std::time(nullptr))});
-        closed_tabs_save();
-    }
     // Closing the whole window: the tabs can come back together (Reopen closed window).
     void p0_closed_window_push() {
         std::vector<ClosedTab> win;
@@ -1152,9 +1049,10 @@ void notice_window_if_unfocused(NSWindow* window) {
         for (size_t i = 0; i < tabs.size(); ++i) {
             const bool iso = i < tab_isolated.size() && tab_isolated[i];
             const bool tor = (i < tab_tor.size() && tab_tor[i]) || config.tor_whole_browser;
-            const std::string uri = std::string(tabs[i].URL.absoluteString.UTF8String ?: "");
-            if (!closed_tab_storable(uri, iso, tor)) continue;
-            std::string title = std::string(tabs[i].title.UTF8String ?: "");
+            const std::string uri = life_session_address(tabs[i]);  // an unloaded tab keeps its pending address
+            if (!closed_tab_storable(uri, iso, tor) || (i < tab_goudp.size() && tab_goudp[i])) continue;
+            HoreyeusTabExtra* ex = tab_extra(tabs[i]);
+            std::string title = std::string((((ex.sleeping || ex.lazy) && ex.pending_title.length) ? ex.pending_title : tabs[i].title).UTF8String ?: "");
             if (title == "New Tab") title.clear();
             win.push_back({uri, title, i < tab_pinned.size() && tab_pinned[i], static_cast<int>(i), now});
         }
@@ -1197,50 +1095,6 @@ void notice_window_if_unfocused(NSWindow* window) {
     horeyeus::g_qr_url = u;
     // horeyeus://qr/ is served by the page part's scheme handler; an open qr tab is reused.
     [self openPageTab:@"horeyeus://qr/" reusing:@[@"horeyeus://qr"]];
-}
-
-// Reopen closed tab: newest entry of the persisted list.
-- (void)p0ReopenTab {
-    auto* impl = self.impl;
-    std::optional<horeyeus::ClosedTab> ct = horeyeus::g_closed_tabs.pop();
-    if (!ct) { impl->show_toast("No recently closed tabs"); return; }
-    horeyeus::closed_tabs_save();
-    [self createTabWithUrl:[NSString stringWithUTF8String:ct->url.c_str()] isolated:NO tor:NO];
-    if (ct->pinned && !impl->tabs.empty()) [self setPinned:YES atIndex:static_cast<NSInteger>(impl->active_index()) announce:NO];
-    impl->show_toast("REOPENED TAB: " + ct->url);
-}
-
-// Reopen closed window: the tabs of the last closed window, in their old order.
-- (void)p0ReopenWindow {
-    auto* impl = self.impl;
-    std::optional<std::vector<horeyeus::ClosedTab>> w = horeyeus::g_closed_tabs.pop_window();
-    if (!w) { impl->show_toast("No closed window to reopen."); return; }
-    horeyeus::closed_tabs_save();
-    std::vector<horeyeus::ClosedTab> sorted = *w;
-    std::stable_sort(sorted.begin(), sorted.end(), [](const horeyeus::ClosedTab& a, const horeyeus::ClosedTab& b) { return a.index < b.index; });
-    for (const auto& ct : sorted) {
-        [self createTabWithUrl:[NSString stringWithUTF8String:ct.url.c_str()] isolated:NO tor:NO];
-        if (ct.pinned && !impl->tabs.empty()) [self setPinned:YES atIndex:static_cast<NSInteger>(impl->active_index()) announce:NO];
-    }
-    impl->show_toast("REOPENED WINDOW: " + std::to_string(sorted.size()) + " tab(s)");
-}
-
-// New Window: a second process with one home tab, started the way a torn-off tab is.
-- (void)p0NewWindow {
-    auto* impl = self.impl;
-    const std::string url = impl->config.homepage.empty() ? std::string("horeyeus://home/") : impl->config.homepage;
-    const std::string exe = (horeyeus::platform::executable_dir() / "horeyeus-base").string();
-    NSString* exePath = [NSString stringWithUTF8String:exe.c_str()];
-    NSString* arg = [NSString stringWithUTF8String:url.c_str()];
-    BOOL started = NO;
-    if (exePath && arg && [[NSFileManager defaultManager] isExecutableFileAtPath:exePath]) {
-        NSTask* task = [[NSTask alloc] init];
-        task.executableURL = [NSURL fileURLWithPath:exePath];
-        task.arguments = @[arg];
-        NSError* err = nil;
-        started = [task launchAndReturnError:&err];
-    }
-    if (!started) impl->show_toast("Could not open a new window.");
 }
 
 // View page source: the page is fetched again (same cookies) and shown on horeyeus://source/ (served by the pages part).
@@ -1325,42 +1179,58 @@ void notice_window_if_unfocused(NSWindow* window) {
     }];
 }
 
+// Page info: the address, the certificate summary, the error-page mark and the cookie count of the shown page are taken now
+// (horeyeus://page-info/ re-checks them when it is served by port_mac_part3.inc), then the page-info tab opens.
+- (void)p0PageInfo {
+    auto* impl = self.impl;
+    WKWebView* wv = impl->active_view();
+    if (!wv) return;
+    const std::string url = impl->life_session_address(wv);
+    horeyeus::g_page_info_target = url.size() > 2048 ? std::string() : url;
+    horeyeus::g_page_info_failed = horeyeus::p3::view_shows_error_page(wv);
+    horeyeus::g_page_info_tls = (url.rfind("https://", 0) == 0 && !horeyeus::g_page_info_failed) ? horeyeus::tls_summary_for(wv) : std::string();
+    horeyeus::g_page_info_cookies = 0;
+    const std::string host = horeyeus::SitePrefs::host_of(url);
+    __weak HoreyeusBaseMacController* weakSelf = self;
+    if (host.empty() || !horeyeus::is_web_uri(url)) { [self openPageTab:@"horeyeus://page-info/" reusing:@[@"horeyeus://page-info"]]; return; }
+    auto guard = impl->alive;
+    WKHTTPCookieStore* store = wv.configuration.websiteDataStore.httpCookieStore;
+    [store getAllCookies:^(NSArray<NSHTTPCookie*>* cookies) {
+        HoreyeusBaseMacController* me = weakSelf;
+        if (!me || !guard->load()) return;
+        int n = 0;
+        for (NSHTTPCookie* ck in cookies) {
+            const std::string key = horeyeus::cookie_site_key(ck.domain.UTF8String);
+            if (horeyeus::cookie_domain_under(key, host) || horeyeus::cookie_domain_under(host, key)) ++n;
+        }
+        if (horeyeus::g_page_info_target == url) horeyeus::g_page_info_cookies = n;
+        [me openPageTab:@"horeyeus://page-info/" reusing:@[@"horeyeus://page-info"]];
+    }];
+}
+
 // Actions that belong to this part (called from -runAction: for ids it does not know). Returns YES when handled.
 - (BOOL)p0RunAction:(const std::string&)action {
     auto* impl = self.impl;
     if (action == "save_page_as" || action == "save_page") { impl->save_page_as(); return YES; }
-    if (action == "reopen_tab") { [self p0ReopenTab]; return YES; }
-    if (action == "reopen_window") { [self p0ReopenWindow]; return YES; }
-    if (action == "new_window") { [self p0NewWindow]; return YES; }
     if (action == "add_search_keyword") { [self p0AddSearchKeyword]; return YES; }
+    if (action == "page_info") { [self p0PageInfo]; return YES; }
     if (action == "view_source") { [self p0ViewSource]; return YES; }
     if (action == "save_pdf") { impl->save_page_pdf(); return YES; }
     if (action == "autoplay_site") { impl->p0_toggle_autoplay_here(); return YES; }
     if (action == "zoom_text_only") {
         horeyeus::g_zoom_text_only = !horeyeus::g_zoom_text_only;
         for (WKWebView* wv : impl->web_tabs()) impl->p0_apply_zoom(wv);
-        impl->show_toast(std::string("ZOOM TEXT ONLY -> ") + (horeyeus::g_zoom_text_only ? "ON" : "OFF"));
+        impl->show_toast(horeyeus::g_zoom_text_only ? "Zoom text only on" : "Zoom text only off");
         return YES;
     }
     return NO;
 }
 
-// Link under the pointer (handler "horeyeuslink").
+// Link under the pointer (handler "horeyeuslink"): the bar and the page context menu of port_mac_part1.inc.
 - (void)p0LinkHover:(WKScriptMessage*)message {
-    if (![message.body isKindOfClass:[NSString class]] || message.webView != self.impl->active_view()) return;
+    if (![message.body isKindOfClass:[NSString class]] || !message.webView) return;
     const std::string u = [(NSString*)message.body UTF8String] ?: "";
-    self.impl->p0_link_hover(u.size() > 4096 ? std::string() : u);
-}
-
-// The tab shows the remembered title while its page is unloaded.
-- (NSString*)p0TitleForTab:(WKWebView*)wv {
-    HoreyeusTabExtra* ex = horeyeus::tab_extra(wv);
-    if ((ex.sleeping || ex.lazy) && ex.pending_title.length) return ex.pending_title;
-    if ((ex.sleeping || ex.lazy) && ex.pending_uri.length) {
-        const std::string t = horeyeus::ui_life::lazy_tab_title(ex.pending_uri.UTF8String ?: "");
-        return [NSString stringWithUTF8String:t.c_str()];
-    }
-    return wv.title.length ? wv.title : nil;
+    [self p1LinkHover:message.webView href:(u.size() > 4096 ? std::string() : u)];
 }
 
 #elif HY_P0_SECTION == 5
@@ -1374,7 +1244,6 @@ void notice_window_if_unfocused(NSWindow* window) {
     addAction(@"Save page as\xE2\x80\xA6", @"square.and.arrow.down", @"save_page_as", -1);
     addAction(@"Save as PDF\xE2\x80\xA6", @"doc.richtext", @"save_pdf", -1);
     addAction(@"View page source", @"chevron.left.forwardslash.chevron.right", @"view_source", -1);
-    addAction(@"Add search keyword from the focused search box", nil, @"add_search_keyword", -1);
     addAction(@"Page info", @"info.circle", @"page_info", -1);
     addAction(@"Zoom text only", @"textformat.size", @"zoom_text_only", horeyeus::g_zoom_text_only ? 1 : 0);
     {

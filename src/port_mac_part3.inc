@@ -3,13 +3,11 @@
 // complete there, so its methods can be called). It opens its own namespace horeyeus::p3; the prototypes that the
 // controller, the scheme handler and the Impl call are declared near the top of browser_ui_macos.mm.
 //
-// Depends on (defined in another part of the 2.7.0 port, same names as src/browser_ui.cpp):
-//   part 0: TabExtra + tab_extra(WKWebView*) (fields scroll, back_forward, last_pw_ms, picker_until_ms),
-//           g_closed_tabs + closed_tabs_save(), g_site_prefs + site_prefs_save(),
-//           g_page_info_target / g_page_info_tls / g_page_info_cookies / g_page_info_failed,
-//           g_source_url / g_source_text, g_qr_url
-//   shared header fix: password_gen.hpp (includes <openssl/rand.h>; needs a portable random source on macOS)
-// Everything else (cookies, downloads, sessions, files, filter list, spell check, history titles) is native in here.
+// Uses from port_mac_part0.inc (namespace horeyeus, same names as src/browser_ui.cpp): tab_extra(WKWebView*) (HoreyeusTabExtra),
+// g_closed_tabs + closed_tabs_save(), g_site_prefs + site_prefs_save(), g_page_info_*, g_source_url / g_source_text, g_qr_url,
+// apply_site_view_settings / p0_apply_zoom (Impl), filter_list_reload + g_filter, apply_spell_to_context, force dark scripts,
+// sessions_dir / session_url_ok, gaps_open_download (Impl). From port_mac_part2.inc: p2::g_download_private, show_toast_action.
+// Owned here: page messages, built-in pages, load hooks, cookies, history titles (memory only).
 
 #import <objc/runtime.h>
 
@@ -33,20 +31,6 @@
 #include "ui_life.hpp"
 #include "ui_save.hpp"
 #include "ui_sugg.hpp"
-
-// A button of the toast row ("Undo"): the target must stay alive, so the button owns it (associated object).
-@interface HoreyeusP3Action : NSObject
-@property (nonatomic, copy) void (^block)(void);
-- (void)fire:(id)sender;
-@end
-
-@implementation HoreyeusP3Action
-- (void)fire:(id)sender {
-    void (^b)(void) = self.block;
-    self.block = nil;
-    if (b) b();
-}
-@end
 
 namespace horeyeus {
 namespace p3 {
@@ -76,23 +60,15 @@ static void eval_js(WKWebView* wv, const std::string& js) {
     if (wv && !js.empty()) [wv evaluateJavaScript:nss(js) completionHandler:nil];
 }
 static std::string url_of(WKWebView* wv) { return wv ? stdstr(wv.URL.absoluteString) : std::string(); }
-static NSMapTable<WKWebView*, NSString*>* lazy_urls();  // tabs opened from a session that never loaded yet (below)
-// The address of a tab; a lazy tab that has not loaded yet reports the address it will load.
+// The address of a tab; a tab that is unloaded or was never loaded (memory saver, lazy restore) reports its pending address.
 static std::string tab_url(WKWebView* wv) {
-    NSString* lazy = wv ? [lazy_urls() objectForKey:wv] : nil;
-    return lazy ? stdstr(lazy) : url_of(wv);
+    if (!wv) return std::string();
+    HoreyeusTabExtra* ex = tab_extra(wv);
+    return ((ex.sleeping || ex.lazy) && ex.pending_uri.length) ? stdstr(ex.pending_uri) : url_of(wv);
 }
 
-// The string members of a JSON object text (false for anything else: not an object, other value types, too deep).
-static bool json_members(const std::string& payload, std::map<std::string, std::string>& out) {
-    passkeys::Json j;
-    if (payload.size() > 4096 || !passkeys::json_parse(payload, j, 4) || !j.is_object()) return false;
-    for (const auto& m : j.members) {
-        if (!m.second.is_string()) return false;
-        out[m.first] = m.second.string;
-    }
-    return true;
-}
+// The string members of a JSON object text (false for anything else): json_string_members of port_mac_part0.inc.
+static bool json_members(const std::string& payload, std::map<std::string, std::string>& out) { return json_string_members(payload, out); }
 
 // Is the view a tab of ours, and what kind: index in impl->tabs (tabs.size() when not a tab).
 static bool tab_private(Impl* impl, size_t i) {
@@ -111,11 +87,6 @@ static ui_fix4::HistoryTitles& history_titles() {  // memory only
     static ui_fix4::HistoryTitles t;
     return t;
 }
-static NSMapTable<WKWebView*, NSString*>* lazy_urls() {  // tabs opened from a session that never loaded yet
-    static NSMapTable<WKWebView*, NSString*>* t = [NSMapTable weakToStrongObjectsMapTable];
-    return t;
-}
-static bool g_lazy_hold = false;  // set while a lazy tab is added: the selection that addTabWithView makes must not load it
 static NSMapTable<WKWebView*, NSNumber*>* error_marks() {  // 1 = error page loading, 2 = error page committed
     static NSMapTable<WKWebView*, NSNumber*>* t = [NSMapTable weakToStrongObjectsMapTable];
     return t;
@@ -160,38 +131,6 @@ static std::string choose_path(const std::string& title, bool save, const std::s
     return std::string();
 }
 
-// Text with a button in the toast row; the button goes away after 6 seconds or when it is used.
-static void toast_action(Impl* impl, const std::string& text, const std::string& label, std::function<void()> fn) {
-    impl->show_toast(text);
-    NSTextField* tl = impl->toast_label;
-    if (!tl || !tl.superview) return;
-    static NSButton* current = nil;
-    if (current) { [current removeFromSuperview]; current = nil; }
-    HoreyeusP3Action* act = [[HoreyeusP3Action alloc] init];
-    NSButton* b = [NSButton buttonWithTitle:nss(label) target:act action:@selector(fire:)];
-    b.bezelStyle = NSBezelStyleInline;
-    b.translatesAutoresizingMaskIntoConstraints = NO;
-    objc_setAssociatedObject(b, "hy_p3_action", act, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak NSButton* weakB = b;
-    act.block = ^{
-        fn();
-        NSButton* bb = weakB;
-        if (bb) [bb removeFromSuperview];
-        if (current == bb) current = nil;
-    };
-    [tl.superview addSubview:b];
-    [NSLayoutConstraint activateConstraints:@[
-        [b.trailingAnchor constraintEqualToAnchor:tl.superview.trailingAnchor constant:-12],
-        [b.centerYAnchor constraintEqualToAnchor:tl.centerYAnchor]]];
-    current = b;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        NSButton* bb = weakB;
-        if (!bb) return;
-        [bb removeFromSuperview];
-        if (current == bb) current = nil;
-    });
-}
-
 // ==================== TABS ====================
 // Opens an address as a new tab. foreground=false keeps the tab that was shown selected.
 static WKWebView* open_tab(HoreyeusBaseMacController* c, const std::string& url, bool foreground, bool iso, bool tor, bool pinned = false) {
@@ -210,73 +149,11 @@ static WKWebView* open_tab(HoreyeusBaseMacController* c, const std::string& url,
     return wv;
 }
 
-// [life] A76: a tab restored from a session loads when it is first shown.
-static WKWebView* open_lazy_tab(HoreyeusBaseMacController* c, const std::string& url, bool pinned) {
-    Impl* impl = c.impl;
-    WKWebView* wv = [c makeWebViewIsolated:NO tor:NO];
-    g_lazy_hold = true;
-    [c addTabWithView:wv isolated:NO tor:NO];
-    g_lazy_hold = false;
-    [lazy_urls() setObject:nss(url) forKey:wv];
-    if (pinned) {
-        const size_t idx = impl->index_of(wv);
-        if (idx < impl->tabs.size()) [c setPinned:YES atIndex:static_cast<NSInteger>(idx) announce:NO];
-    }
-    return wv;
-}
-
-void tab_selected(HoreyeusBaseMacController* c, NSTabView* tabView, NSTabViewItem* item) {
-    (void)c;
-    (void)tabView;
-    if (g_lazy_hold || !item) return;
-    WKWebView* wv = (WKWebView*)item.view;
-    if (![wv isKindOfClass:[WKWebView class]]) return;
-    NSString* u = [lazy_urls() objectForKey:wv];
-    if (!u) return;
-    [lazy_urls() removeObjectForKey:wv];
-    NSURL* url = [NSURL URLWithString:u];
-    if (url) [wv loadRequest:[NSURLRequest requestWithURL:url]];
-}
-
-// ==================== PER-VIEW SETTINGS ====================
-// Smallest text size, user agent and pop-ups of the site a view shows (never for private tabs).
-static void apply_view_settings(Impl* impl, WKWebView* wv, const std::string& url, bool priv) {
-    if (!wv) return;
-    const bool web = is_web(url);
-    wv.configuration.preferences.minimumFontSize = static_cast<CGFloat>(ui_fix::min_font_for_page(web, impl->config.min_font_size));
-    const bool use_prefs = web && !priv;
-    const std::string host = use_prefs ? SitePrefs::host_of(url) : std::string();
-    const std::string ua = use_prefs ? g_site_prefs.user_agent(host) : std::string();
-    wv.customUserAgent = nss(ua.empty() ? impl->build_user_agent() : ua);
-    const Perm popups = host.empty() ? Perm::Ask : g_site_prefs.permission(host, "popups");
-    const bool allow = popups == Perm::Allow ? true : popups == Perm::Block ? false : impl->config.allow_popups;
-    wv.configuration.preferences.javaScriptCanOpenWindowsAutomatically = allow ? YES : NO;
-}
-
+// ==================== PER-VIEW SETTINGS, FORCED DARK MODE ====================
+// Smallest text size, user agent, pop-ups and zoom of every tab (Impl::apply_site_view_settings of port_mac_part0.inc).
 static void apply_all_view_settings(Impl* impl) {
-    for (size_t i = 0; i < impl->tabs.size(); ++i) {
-        if (tab_is_goudp(impl, i)) continue;
-        apply_view_settings(impl, impl->tabs[i], url_of(impl->tabs[i]), tab_private(impl, i));
-    }
+    for (size_t i = 0; i < impl->tabs.size(); ++i) impl->apply_site_view_settings(impl->tabs[i]);
 }
-
-// ==================== FORCED DARK MODE, HIDDEN ELEMENTS ====================
-static std::string dark_apply_js() {
-    return "(function(){try{var D=document;if(window.__horeyeusFD)return;var css=" + js_lit(force_dark_css()) +
-           ";try{var sh=new CSSStyleSheet();sh.replaceSync(css);D.adoptedStyleSheets=D.adoptedStyleSheets.concat([sh]);window.__horeyeusFD=sh;return;}catch(_){}"
-           "var s=D.createElement('style');s.textContent=css;(D.head||D.documentElement).appendChild(s);window.__horeyeusFD=s;}catch(_){}})()";
-}
-static std::string dark_remove_js() {
-    return "(function(){try{var h=window.__horeyeusFD;if(!h)return;"
-           "if(typeof CSSStyleSheet!=='undefined'&&h instanceof CSSStyleSheet){document.adoptedStyleSheets=document.adoptedStyleSheets.filter(function(x){return x!==h;});}"
-           "else if(h.parentNode){h.parentNode.removeChild(h);}window.__horeyeusFD=null;}catch(_){}})()";
-}
-static std::string site_css_js(const std::string& css) {
-    return "(function(){try{var D=document,css=" + js_lit(css) +
-           ";try{var sh=new CSSStyleSheet();sh.replaceSync(css);D.adoptedStyleSheets=D.adoptedStyleSheets.concat([sh]);return;}catch(_){}"
-           "var s=D.createElement('style');s.textContent=css;(D.head||D.documentElement).appendChild(s);}catch(_){}})()";
-}
-static std::string web_only(const std::string& script) { return "if(/^https?:$/.test(location.protocol)){" + script + "\n}"; }
 
 static void force_dark_apply(Impl* impl, WKWebView* wv) {
     if (!wv || !is_web(url_of(wv))) return;
@@ -287,79 +164,8 @@ static void force_dark_apply(Impl* impl, WKWebView* wv) {
         if (!v || err || !alive || !alive->load() || !impl->config.force_dark_web) return;
         if (![result isKindOfClass:[NSNumber class]] || ![(NSNumber*)result boolValue]) return;
         if (!is_web(url_of(v))) return;
-        eval_js(v, dark_apply_js());
+        eval_js(v, force_dark_apply_js());
     }];
-}
-
-// ==================== ADBLOCK: THE USER'S FILTER LIST AS A WKContentRuleList ====================
-static WKContentRuleList* g_rules = nil;
-static NSHashTable<WKUserContentController*>* g_uccs = nil;  // weak: every content controller that was given the rule list
-static uint64_t g_rules_gen = 0;
-
-static void rules_apply_to_all() {
-    for (WKUserContentController* ucc in g_uccs.allObjects) {
-        [ucc removeAllContentRuleLists];
-        if (g_rules) [ucc addContentRuleList:g_rules];
-    }
-}
-
-static void filter_reload(Impl* impl) {
-    const uint64_t gen = ++g_rules_gen;
-    const UserConfig& cfg = impl->config;
-    if (!cfg.adblock_enabled || !cfg.filter_list_file_exists()) {
-        const bool had = g_rules != nil;
-        g_rules = nil;
-        rules_apply_to_all();
-        if (had) impl->show_toast("Filter list: blocking is off.");
-        else if (cfg.adblock_enabled) impl->show_toast("Filter list: choose a file that exists in Settings -> Privacy.");
-        return;
-    }
-    const std::string path = cfg.filter_list_path;
-    auto alive = impl->alive;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        std::string json, error;
-        size_t skipped = 0, rules = 0;
-        std::error_code ec;
-        const auto size = pfs::file_size(path, ec);
-        if (ec || size > 20u * 1024u * 1024u) {
-            error = ec ? "The filter list could not be read." : "The filter list is larger than 20 MB.";
-        } else {
-            std::ifstream in(path, std::ios::binary);
-            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            json = abp_to_content_rules_json(text, 50000, &skipped);
-            rules = count_rules(json);
-            if (rules == 0) error = "The filter list holds no rules this browser can use.";
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (!alive || !alive->load() || gen != g_rules_gen) return;
-            if (!error.empty()) { impl->show_toast(error); return; }
-            [[WKContentRuleListStore defaultStore] compileContentRuleListForIdentifier:@"prowseir-list"
-                                                                encodedContentRuleList:nss(json)
-                                                                     completionHandler:^(WKContentRuleList* list, NSError* err) {
-                if (!alive || !alive->load() || gen != g_rules_gen) return;
-                if (!list) {
-                    impl->show_toast("The filter list was refused: " + (err ? stdstr(err.localizedDescription) : std::string("unknown error")));
-                    return;
-                }
-                g_rules = list;
-                rules_apply_to_all();
-                for (WKWebView* wv : impl->tabs) if ([wv.URL.scheme hasPrefix:@"http"]) [wv reload];
-                impl->show_toast("Filter list loaded: " + std::to_string(rules) + " rules" +
-                                 (skipped ? ", " + std::to_string(skipped) + " not supported" : std::string()));
-            }];
-        });
-    });
-}
-
-// Spell check: the system's continuous spell checking, for web views started after the change.
-static void spell_apply(Impl* impl) {
-    NSUserDefaults* d = [NSUserDefaults standardUserDefaults];
-    [d setBool:(impl->config.spell_check ? YES : NO) forKey:@"WebContinuousSpellCheckingEnabled"];
-    const std::string langs = UserConfig::sanitize_spell_languages(impl->config.spell_check_languages);
-    if (!langs.empty()) {
-        const std::string first = langs.substr(0, langs.find(','));
-        [[NSSpellChecker sharedSpellChecker] setLanguage:nss(first)];
-    }
 }
 
 // ==================== COOKIES ====================
@@ -461,9 +267,6 @@ static void send_task(id<WKURLSchemeTask> task, const std::string& body, const s
 static void send_html(Impl* impl, id<WKURLSchemeTask> task, const std::string& html) {
     send_task(task, finish_builtin_page(html, impl->config, false), "text/html");
 }
-
-static std::string sessions_dir() { return (pfs::path(UserConfig::data_root_dir()) / "sessions").string(); }
-static bool session_url_ok(const std::string& u) { return u.size() < 4096 && is_web(u); }
 
 static std::string shortcut_rows(Impl* impl) {
     auto q = [](const std::string& v) {
@@ -582,7 +385,7 @@ bool serve_page(HoreyeusBaseSchemeHandler* h, id<WKURLSchemeTask> task, const st
     }
     if (host == "downloads") {
         impl->refresh_download_progress();
-        send_html(impl, task, build_downloads_page_html(impl->downloads, cfg, cfg.download_folder(platform::downloads_dir()).string(), nullptr));
+        send_html(impl, task, build_downloads_page_html(impl->downloads, cfg, cfg.download_folder(platform::downloads_dir()).string(), &p2::g_download_live));
         return true;
     }
     if (host == "onboarding" || host == "reskins") {
@@ -630,8 +433,7 @@ int policy_hook(HoreyeusBaseMacController* c, WKWebView* wv, WKNavigationAction*
         // The navigation under way is a back/forward step: the page opens at the scroll position it was left at.
         tab_extra(wv).back_forward = action.navigationType == WKNavigationTypeBackForward;
         // Per-site settings for the site this navigation goes to (not for loads a script started on its own).
-        if (action.navigationType != WKNavigationTypeOther && !tab_is_goudp(impl, ti))
-            apply_view_settings(impl, wv, uri, tab_private(impl, ti));
+        if (action.navigationType != WKNavigationTypeOther && !tab_is_goudp(impl, ti)) impl->apply_site_view_settings(wv, uri);
     }
     // [life] A43: Cmd+click and middle-click on a link open a background tab (Shift: in front), with the privacy mode of the tab
     // the click was in. Command counts as Ctrl on this port. Only a link click counts.
@@ -664,15 +466,15 @@ void on_commit(HoreyeusBaseMacController* c, WKWebView* wv) {
     if (tab_is_goudp(impl, i)) return;
     const bool priv = tab_private(impl, i);
     if (is_web(u) && !priv) {
+        // The remembered zoom of the site, else the default (a zoom step of the page before is not carried to another site).
         const std::optional<double> z = g_site_prefs.zoom(SitePrefs::host_of(u));
-        const double want = z ? std::clamp(*z, 0.5, 2.5) : std::clamp(impl->config.default_zoom, 0.5, 2.5);
-        const double now = wv.pageZoom / (impl->config.ui_scale > 0 ? impl->config.ui_scale : 1.0);
-        if (std::fabs(want - now) > 1e-6) {
-            wv.pageZoom = impl->config.ui_scale * want;
-            if (wv == impl->active_view() && z) impl->show_toast("Zoom " + std::to_string(static_cast<int>(std::round(want * 100))) + "% (remembered for this site)");  // [keys] B60
-        }
+        const double before = impl->p0_tab_zoom(wv);
+        tab_extra(wv).zoom = z ? std::clamp(*z, 0.5, 2.5) : 0.0;
+        const double want = impl->p0_tab_zoom(wv);
+        if (std::fabs(want - before) > 1e-6 && wv == impl->active_view() && z)
+            impl->show_toast("Zoom " + std::to_string(static_cast<int>(std::round(want * 100))) + "% (remembered for this site)");  // [keys] B60
     }
-    apply_view_settings(impl, wv, u, priv);
+    impl->apply_site_view_settings(wv);  // text size, user agent, pop-ups, autoplay, zoom
     if (is_web(u) && !priv) {
         const std::string site = SitePrefs::host_of(u);
         const std::string css = site.empty() ? std::string() : element_hide_css(g_site_prefs.hidden_selectors(site));
@@ -698,16 +500,19 @@ void on_finish(HoreyeusBaseMacController* c, WKWebView* wv) {
             if (!site.empty()) {
                 const std::string css = element_hide_css(g_site_prefs.hidden_selectors(site));
                 if (!css.empty()) eval_js(wv, site_css_js(css));
-                if (wv == impl->active_view() && ![impl->reader_views containsObject:wv] && g_site_prefs.reader_default(site))
+                if (wv == impl->active_view() && ![impl->reader_views containsObject:wv] && g_site_prefs.reader_default(site)) {
+                    g_reader_auto = true;  // started by the site setting: no plain CSS reader when the page has no article
                     impl->toggle_reader_mode();
+                    g_reader_auto = false;
+                }
             }
         }
         if (impl->config.force_dark_web) force_dark_apply(impl, wv);
-        TabExtra& ex = tab_extra(wv);
+        HoreyeusTabExtra* ex = tab_extra(wv);
         if (ex.back_forward) {
-            ex.back_forward = false;
-            const auto hit = ex.scroll.find(u);
-            if (hit != ex.scroll.end() && hit->second > 0) eval_js(wv, scroll_restore_js(hit->second));
+            ex.back_forward = NO;
+            NSNumber* y = ex.scroll[nss(u)];
+            if (y && y.intValue > 0) eval_js(wv, scroll_restore_js(y.intValue));
         }
     }
     if (wv == impl->active_view() && impl->config.bookmarks_bar_mode_effective() == "new_tab_only") impl->apply_bookmarks_bar();
@@ -758,50 +563,19 @@ bool load_failed_hook(HoreyeusBaseMacController* c, WKWebView* wv, NSError* erro
 }
 
 // ==================== USER SCRIPTS OF A NEW WEB VIEW ====================
+// Scroll memory, the video speed keys and the filter list are added by port_mac_part0.inc (section 7).
 void add_user_scripts(WKUserContentController* ucc, Impl* impl) {
     if (!ucc || !impl) return;
-    // Web pages only: scroll position memory, and the "Use a strong password" button of sign-up forms.
-    WKUserScript* scroll = [[WKUserScript alloc] initWithSource:nss(web_only(scroll_save_js()))
-                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
-                                               forMainFrameOnly:YES];
-    [ucc addUserScript:scroll];
+    // Web pages only: the "Use a strong password" button of sign-up forms.
     if (impl->config.password_manager_enabled) {
-        WKUserScript* pw = [[WKUserScript alloc] initWithSource:nss(web_only(new_password_offer_js()))
+        WKUserScript* pw = [[WKUserScript alloc] initWithSource:nss(web_pages_only_js(new_password_offer_js()))
                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
                                                forMainFrameOnly:YES];
         [ucc addUserScript:pw];
     }
-    if (!g_uccs) g_uccs = [NSHashTable weakObjectsHashTable];
-    [g_uccs addObject:ucc];
-    if (g_rules) [ucc addContentRuleList:g_rules];
-}
-
-// ==================== DOWNLOADS ====================
-static NSMutableSet<NSNumber*>* private_downloads() {  // ids of downloads that ran in an isolated or Tor tab
-    static NSMutableSet<NSNumber*>* s = [NSMutableSet set];
-    return s;
-}
-void note_download(Impl* impl, WKDownload* download, uint64_t id) {
-    WKWebView* src = nil;
-    if (@available(macOS 11.3, *)) src = download.webView;
-    const size_t i = src ? impl->index_of(src) : impl->tabs.size();
-    if (i < impl->tabs.size() && (impl->tab_isolated[i] || impl->tab_tor[i])) [private_downloads() addObject:@(id)];
 }
 
 // ==================== OTHER HOOKS ====================
-void bookmark_removed(HoreyeusBaseMacController* c, const std::string& url) {  // [data] B94: Undo in the toast row
-    Impl* impl = c.impl;
-    auto alive = impl->alive;
-    toast_action(impl, "DELETED BOOKMARK: " + url, "Undo", [impl, alive]() {
-        if (!alive || !alive->load()) return;
-        if (impl->bookmarks.restore_last_removed()) {
-            impl->bookmarks_changed();
-            reload_pages(impl, "horeyeus://bookmarks");
-            impl->show_toast("Bookmark restored.");
-        }
-    });
-}
-
 void history_cleared(Impl* impl) { history_titles().keep_only(impl->privacy.history()); }
 
 void notes_synced(HoreyeusBaseMacController* c, WKWebView* from) {  // Notes tabs learn the stored revision
@@ -815,7 +589,7 @@ void notes_synced(HoreyeusBaseMacController* c, WKWebView* from) {  // Notes tab
 void blocked_resources(Impl* impl, WKWebView* from, const std::vector<std::string>& hosts) {  // [data] A48
     const size_t i = impl->index_of(from);
     if (i >= impl->tabs.size() || tab_private(impl, i)) return;
-    if (!g_rules && !impl->config.strict_tracker_block_on_start) return;
+    if (!g_filter && !impl->config.strict_tracker_block_on_start) return;
     for (const auto& host : hosts)
         if (PrivacyManager::is_tracker_domain(host)) impl->privacy.note_blocked(host);
 }
@@ -861,15 +635,16 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         for (; q < body.size() && body[q] >= '0' && body[q] <= '9' && digits < 12; ++q, ++digits) y = y * 10 + (body[q] - '0');
         if (digits == 0) return true;
         y = std::clamp<long long>(y, 0, 10000000);
-        TabExtra& ex = tab_extra(from);
-        if (ex.scroll.size() >= 200 && !ex.scroll.count(source)) ex.scroll.erase(ex.scroll.begin());
-        ex.scroll[source] = static_cast<int>(y);
+        HoreyeusTabExtra* ex = tab_extra(from);
+        NSString* key = nss(source);
+        if (ex.scroll.count >= 200 && !ex.scroll[key]) [ex.scroll removeObjectForKey:ex.scroll.allKeys.firstObject];
+        ex.scroll[key] = @(static_cast<int>(y));
         return true;
     }
     if (is("hide-element:")) {
         // Posted by the element picker the user started from the menu (a few minutes at most), for the page of the sending tab.
         if (msg.size() > 400 || !main_frame || !known_tab || tab_is_goudp(impl, fi) || tab_private(impl, fi) || !is_web(source)) return true;
-        TabExtra& ex = tab_extra(from);
+        HoreyeusTabExtra* ex = tab_extra(from);
         const int64_t now_ms = mono_ms();
         if (ex.picker_until_ms == 0 || now_ms > ex.picker_until_ms) return true;
         std::map<std::string, std::string> f;
@@ -893,7 +668,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         // password manager on, 20 characters with symbols, the payload is ignored), and the passwords page (length 8-64, symbols on/off).
         const std::string payload = msg.substr(18);
         if (payload.size() > 200 || !known_tab || !main_frame) return true;
-        TabExtra& ex = tab_extra(from);
+        HoreyeusTabExtra* ex = tab_extra(from);
         const int64_t now_ms = mono_ms();
         if (from_page("horeyeus://passwords")) {
             const int len = std::clamp(extract_json_num(payload, "length", 20), 8, 64);
@@ -944,22 +719,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         } else if (hit->status != "completed" || hit->dest_path.empty()) {
             toast("That download is not finished.");
         } else {
-            std::error_code fec;
-            const pfs::path dest(hit->dest_path);
-            if (!pfs::exists(dest, fec)) {
-                toast("The file is gone: " + dest.filename().string());
-            } else {
-                NSURL* file = [NSURL fileURLWithPath:nss(dest.string())];
-                std::string ext = dest.extension().string();
-                for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                static const char* kRisky[] = {".app", ".command", ".sh", ".pkg", ".dmg", ".jar", ".exe", ".bat", ".cmd", ".com", ".scr", ".ps1",
-                                               ".terminal", ".workflow", ".action", ".scpt", ".run", ".bin"};
-                bool risky = false;
-                for (const char* r : kRisky) if (ext == r) risky = true;
-                if (show_it) [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[file]];
-                else if (risky) toast("Programs are not opened from here; use Show in folder.");
-                else [[NSWorkspace sharedWorkspace] openURL:file];
-            }
+            impl->gaps_open_download(hit->dest_path, show_it);  // file-gone check, programs only shown in Finder
         }
         return true;
     }
@@ -971,7 +731,8 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         if (at >= impl->downloads.size()) return true;
         const DownloadItemInfo old = impl->downloads[at];
         if (old.status.rfind("failed", 0) != 0 || !is_web(old.url) || old.url.size() > 8192) return true;
-        if ([private_downloads() containsObject:@(old.id)]) { toast("This download came from a private tab: open the link there again."); return true; }
+        if (p2::g_download_private.count(old.id)) { toast("This download came from a private tab: open the link there again."); return true; }
+        p2::g_download_private.erase(old.id);
         NSURL* u = [NSURL URLWithString:nss(old.url)];
         if (!u) return true;
         impl->downloads.erase(impl->downloads.begin() + static_cast<std::ptrdiff_t>(at));  // the new attempt takes its place
@@ -1034,8 +795,8 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
             const std::string tu = url_of(impl->tabs[i]);
             if (SitePrefs::host_of(tu) != host) continue;
             const std::optional<double> z = g_site_prefs.zoom(host);
-            impl->tabs[i].pageZoom = cfg.ui_scale * std::clamp(z ? *z : cfg.default_zoom, 0.5, 2.5);
-            apply_view_settings(impl, impl->tabs[i], tu, false);
+            tab_extra(impl->tabs[i]).zoom = z ? std::clamp(*z, 0.5, 2.5) : 0.0;
+            impl->apply_site_view_settings(impl->tabs[i]);
         }
         toast("Site settings for " + host + ": " + what_changed + (what_changed == "user_agent" ? " (reload the site to use it)" : ""));
         return true;
@@ -1072,7 +833,8 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
                 for (const auto& st : load_named_session(dir, name)) {  // [life] A76: the first tab loads, the others when first selected
                     if (opened >= 100) break;
                     if (!session_url_ok(st.url)) continue;
-                    WKWebView* nt = opened == 0 ? open_tab(c, st.url, true, false, false, st.pinned) : open_lazy_tab(c, st.url, st.pinned);
+                    WKWebView* nt = opened == 0 ? open_tab(c, st.url, true, false, false, st.pinned) : [c p1OpenLazy:nss(st.url)];
+                    if (opened > 0 && nt && st.pinned) [c setPinned:YES atIndex:static_cast<NSInteger>(impl->index_of(nt)) announce:NO];
                     if (opened == 0) first = nt;
                     ++opened;
                 }
@@ -1423,8 +1185,8 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         impl->apply_bookmarks_bar();
         impl->apply_popup_setting();
         apply_all_view_settings(impl);
-        spell_apply(impl);
-        filter_reload(impl);
+        apply_spell_to_context(impl->config);
+        filter_list_reload(impl->config, impl->alive);
         for (WKWebView* wv : impl->tabs) if ([wv.URL.scheme isEqualToString:@"horeyeus"]) [wv reload];
         toast(tor_was_on ? "Settings reset. Tor for the whole browser stays active until you restart." : "Settings reset to the defaults.");
         return true;
@@ -1455,7 +1217,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
             cfg.spell_check_languages = UserConfig::sanitize_spell_languages(msg.substr(16));
         }
         cfg.save();
-        spell_apply(impl);
+        apply_spell_to_context(impl->config);
         toast(std::string("SPELL CHECK -> ") + (cfg.spell_check ? "ON" : "OFF"));
         return true;
     }
@@ -1465,7 +1227,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         cfg.adblock_enabled = v;
         cfg.save();
         if (v && cfg.filter_list_path.empty()) toast("Blocking is on: now choose your filter list file below.");
-        filter_reload(impl);
+        filter_list_reload(impl->config, impl->alive);
         return true;
     }
     if (is("cfg_filter_list:")) {
@@ -1474,7 +1236,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         cfg.filter_list_path = v;
         cfg.save();
         if (!v.empty() && !cfg.filter_list_file_exists()) toast("That file does not exist or is not a regular file.");
-        filter_reload(impl);
+        filter_list_reload(impl->config, impl->alive);
         return true;
     }
     if (is("cfg_force_dark:")) {
@@ -1484,7 +1246,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         for (size_t i = 0; i < impl->tabs.size(); ++i) {
             if (tab_is_goudp(impl, i) || !is_web(url_of(impl->tabs[i]))) continue;
             if (cfg.force_dark_web) force_dark_apply(impl, impl->tabs[i]);
-            else eval_js(impl->tabs[i], dark_remove_js());
+            else eval_js(impl->tabs[i], force_dark_remove_js());
         }
         toast(std::string("DARK WEBSITES -> ") + (cfg.force_dark_web ? "ON" : "OFF"));
         return true;

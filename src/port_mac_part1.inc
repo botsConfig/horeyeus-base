@@ -8,11 +8,13 @@
 // browser_ui_macos.mm, its methods are defined below. Page-message names are NOT handled here (this part adds only `link_hover:`,
 // which is matched in the port file itself).
 //
-// Dependencies on the other mac parts (merger: set the macro to 1 once that part's code is above this include):
-//   PORT_MAC_P0_DEPS  part 0 defines: g_closed_tabs, closed_tab_storable, closed_tabs_save/load, g_site_prefs, site_prefs_save/load,
-//                     memory_saver_unsaved_js, memory_saver_now, g_history_titles (all inside namespace horeyeus or global).
-//   PORT_MAC_P2_DEPS  part 2 defines: tab_groups_save/tab_groups_load (saving groups next to the session).
-// With the macros at 0 this file brings its own small versions (namespace horeyeus::hyp1) so it stands alone.
+// Uses from the other mac parts (all above this include):
+//   port_mac_part0.inc: g_closed_tabs, closed_tab_storable, closed_tabs_save, g_site_prefs, site_prefs_save (loaded once by
+//     Impl::p0_init_stores), tab_extra(view) (HoreyeusTabExtra: tab id, lazy / sleeping state, pending address and title),
+//     Impl::memory_saver_put_to_sleep / memory_saver_wake / life_session_address, the memory saver timer, the camera and
+//     microphone prompt and the "horeyeuslink" hover script (it calls -p1LinkHover:href:).
+//   port_mac_part2.inc: Impl::tab_groups_save / tab_groups_load (the model is Impl::tab_groups_).
+//   port_mac_part3.inc: p3::history_cleared (history titles).
 #include "closed_tabs_store.hpp"
 #include "sessions_store.hpp"
 #include "site_prefs.hpp"
@@ -34,122 +36,33 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#ifndef PORT_MAC_P0_DEPS
-#define PORT_MAC_P0_DEPS 0
-#endif
-#ifndef PORT_MAC_P2_DEPS
-#define PORT_MAC_P2_DEPS 0
+#if !defined(PORT_MAC_P0_DEPS) || !PORT_MAC_P0_DEPS
+#error "port_mac_part1.inc needs port_mac_part0.inc above it (PORT_MAC_P0_DEPS 1)"
 #endif
 
 // ==================== PART 1: C++ STATE AND HELPERS ====================
 namespace horeyeus {
 namespace hyp1 {
 
-#if !PORT_MAC_P0_DEPS
-// ---- stand-in for part 0 (closed tabs, site prefs, memory saver script) ----
-ClosedTabsStore g_closed_tabs;
-std::string g_closed_tabs_path;
-const UserConfig* g_closed_tabs_cfg = nullptr;
-bool closed_tab_storable(const std::string& uri, bool isolated, bool tor) {
-    if (isolated || tor) return false;
-    return ui_life::closed_tab_address_ok(uri);
-}
-bool closed_tabs_may_persist() {
-    return g_closed_tabs_cfg && ui_life::closed_tabs_may_persist(g_closed_tabs_cfg->restore_tabs, g_closed_tabs_cfg->tor_whole_browser);
-}
-void closed_tabs_save() {
-    if (g_closed_tabs_path.empty()) return;
-    std::error_code ec;
-    if (!closed_tabs_may_persist() || (g_closed_tabs.items().empty() && g_closed_tabs.windows().empty())) {
-        fs::remove(g_closed_tabs_path, ec);
-        return;
-    }
-    fs::create_directories(fs::path(g_closed_tabs_path).parent_path(), ec);
-    platform::write_private_file(g_closed_tabs_path, g_closed_tabs.serialize());
-}
-void closed_tabs_load(const std::string& root, const UserConfig& cfg) {
-    g_closed_tabs_path = (fs::path(root) / "closed_tabs.txt").string();
-    g_closed_tabs_cfg = &cfg;
-    if (!closed_tabs_may_persist()) {
-        std::error_code ec;
-        fs::remove(g_closed_tabs_path, ec);
-        return;
-    }
-    std::ifstream in(g_closed_tabs_path, std::ios::binary);
-    if (!in) return;
-    g_closed_tabs = ClosedTabsStore::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
-}
-SitePrefs g_site_prefs;
-std::string g_site_prefs_path;
-void site_prefs_save() {
-    if (g_site_prefs_path.empty()) return;
-    std::error_code ec;
-    fs::create_directories(fs::path(g_site_prefs_path).parent_path(), ec);
-    platform::write_private_file(g_site_prefs_path, g_site_prefs.serialize());
-}
-void site_prefs_load(const std::string& root) {
-    g_site_prefs_path = (fs::path(root) / "site_prefs.ini").string();
-    std::ifstream in(g_site_prefs_path, std::ios::binary);
-    if (!in) return;
-    g_site_prefs = SitePrefs::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
-}
-// True when a text field or an editable area of the page holds typed-in text (the tab is then not unloaded).
-std::string memory_saver_unsaved_js() {
-    return "(function(){try{var e=document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button])"
-           ":not([type=checkbox]):not([type=radio]):not([type=search]),textarea,[contenteditable=true]');"
-           "for(var i=0;i<e.length;i++){var x=e[i];if(x.isContentEditable){if(String(x.innerText||'').length>0&&x===document.activeElement)return true;continue}"
-           "if(x.value!==undefined&&String(x.value).length>0&&x.value!==x.defaultValue)return true}}catch(_){}return false})()";
-}
-int64_t memory_saver_now() { return static_cast<int64_t>(std::time(nullptr)); }
-#else
-// Part 0 defines these (namespace horeyeus, possibly in an unnamed namespace); the merger adjusts the names if they differ.
+// Defined by port_mac_part0.inc (namespace horeyeus, unnamed namespace).
 using ::horeyeus::g_closed_tabs;
 using ::horeyeus::closed_tab_storable;
 using ::horeyeus::closed_tabs_save;
-using ::horeyeus::closed_tabs_load;
 using ::horeyeus::g_site_prefs;
 using ::horeyeus::site_prefs_save;
-using ::horeyeus::site_prefs_load;
 using ::horeyeus::memory_saver_unsaved_js;
 using ::horeyeus::memory_saver_now;
-#endif
+using ::horeyeus::sessions_dir;
+using ::horeyeus::session_url_ok;
 
-// ---- per tab state (keyed by the WKWebView; erased when the tab is removed) ----
-struct TabState {
-    uint64_t id = 0;
-    bool lazy = false;      // restored in the background, the page was never loaded
-    bool sleeping = false;  // unloaded by the user or the memory saver
-    std::string pending_url, pending_title;
-    int64_t last_active = 0;
-};
-inline std::map<const void*, TabState>& states() {
-    static std::map<const void*, TabState> m;
-    return m;
-}
-inline uint64_t& next_tab_id() {
-    static uint64_t n = 0;
-    return n;
-}
-inline TabState& state_of(WKWebView* wv) {
-    TabState& s = states()[(__bridge const void*)wv];
-    if (s.id == 0) {
-        s.id = ++next_tab_id();
-        s.last_active = static_cast<int64_t>(std::time(nullptr));
-    }
-    return s;
-}
+// ---- per tab state: HoreyeusTabExtra of port_mac_part0.inc (one record per WKWebView, freed with it) ----
+inline uint64_t tab_id_of(WKWebView* wv) { return tab_extra(wv).tab_id; }  // tab groups (A55) key on it
 inline bool unloaded(WKWebView* wv) {
-    auto it = states().find((__bridge const void*)wv);
-    return it != states().end() && (it->second.lazy || it->second.sleeping);
+    HoreyeusTabExtra* e = tab_extra(wv);
+    return e.lazy || e.sleeping;
 }
 inline bool g_suppress_wake = false;  // while a lazy tab is added, its own selection must not load it
 
-inline TabGroups g_groups;  // tab groups (A55); ids are TabState::id
-
-inline std::string sessions_dir() { return (fs::path(UserConfig::data_root_dir()) / "sessions").string(); }
-inline bool session_url_ok(const std::string& u) {
-    return u.size() < 4096 && (u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0);
-}
 inline std::string str_of(NSString* s) { return s ? std::string(s.UTF8String ?: "") : std::string(); }
 inline NSString* ns_of(const std::string& s) { return [NSString stringWithUTF8String:s.c_str()] ?: @""; }
 
@@ -323,20 +236,7 @@ static NSColor* p1_group_color(int idx) {
     WKWebView* wv = impl->active_view();
     const std::string uri = horeyeus::hyp1::str_of(wv.URL.absoluteString);
     const bool web = uri.rfind("http://", 0) == 0 || uri.rfind("https://", 0) == 0;
-    const size_t ai = impl->active_index();
-    const bool priv = ai < impl->tab_isolated.size() && (impl->tab_isolated[ai] || impl->tab_tor[ai] || impl->tab_goudp[ai]);
-    const std::string host = horeyeus::SitePrefs::host_of(uri);
-    if (!priv && !impl->config.tor_whole_browser && web && !host.empty()) {
-        // [save] A86: autoplay per site (the same switch as in Site settings); a blocked site needs a click before media plays.
-        const bool blocked = horeyeus::hyp1::g_site_prefs.permission(host, "autoplay") == horeyeus::Perm::Block;
-        p1_add(m, blocked ? @"Allow autoplay on this site" : @"Block autoplay on this site", ^{
-            using horeyeus::hyp1::g_site_prefs;
-            g_site_prefs.set_permission(host, "autoplay", blocked ? horeyeus::Perm::Allow : horeyeus::Perm::Block);
-            horeyeus::hyp1::site_prefs_save();
-            impl->show_toast(blocked ? "Autoplay allowed on " + host
-                                     : "Autoplay blocked on " + host + " (media starts after a click; reload the page)");
-        });
-    }
+    // [save] A86 autoplay per site: the entry is part 0's (after "Save as PDF", as on Linux).
     if (impl->config.autofill_enabled && !impl->config.autofill_profile.empty() && web)
         p1_add(m, @"Fill address form", ^{ [self runAction:"fill_address"]; });
     p1_add(m, @"Save page for offline reading", ^{ [self runAction:"save_offline"]; });
@@ -399,9 +299,7 @@ static NSColor* p1_group_color(int idx) {
         return;
     using namespace horeyeus::hyp1;
     const size_t history_removed = impl->privacy.remove_history_for_host(site);
-#if PORT_MAC_P0_DEPS
-    horeyeus::g_history_titles.keep_only(impl->privacy.history());  // [fix4] 3
-#endif
+    horeyeus::p3::history_cleared(impl);  // [fix4] 3: the history titles follow
     for (const auto& h : horeyeus::ui_data::site_prefs_hosts_for(g_site_prefs, site)) g_site_prefs.clear(h);
     site_prefs_save();
     g_closed_tabs = horeyeus::ui_data::closed_tabs_without_host(g_closed_tabs, site);
@@ -482,13 +380,13 @@ static NSColor* p1_group_color(int idx) {
     if (!impl->tab_pinned[i]) {  // [tabs] A55: a pinned tab is never grouped
         [m addItem:[NSMenuItem separatorItem]];
         p1_add(m, @"Add to new group...", ^{ WKWebView* t = weak; if (t) [self p1GroupNewForView:t]; });
-        const std::vector<int> group_ids = horeyeus::hyp1::g_groups.groups();
+        const std::vector<int> group_ids = self.impl->tab_groups_.groups();
         if (!group_ids.empty()) {
             NSMenu* sub = [[NSMenu alloc] initWithTitle:@"Add to group"];
             size_t shown = 0;
             for (int g : group_ids) {
                 if (++shown > 20) break;
-                p1_add(sub, horeyeus::hyp1::ns_of(horeyeus::uitabs::group_chip_label(horeyeus::hyp1::g_groups.name(g))), ^{
+                p1_add(sub, horeyeus::hyp1::ns_of(horeyeus::uitabs::group_chip_label(self.impl->tab_groups_.name(g))), ^{
                     WKWebView* t = weak;
                     if (t) [self p1GroupAssign:t group:g];
                 });
@@ -497,11 +395,11 @@ static NSColor* p1_group_color(int idx) {
             head.submenu = sub;
             [m addItem:head];
         }
-        if (horeyeus::hyp1::g_groups.group_of(horeyeus::hyp1::state_of(wv).id))
+        if (self.impl->tab_groups_.group_of(horeyeus::hyp1::tab_id_of(wv)))
             p1_add(m, @"Remove from group", ^{
                 WKWebView* t = weak;
                 if (!t) return;
-                horeyeus::hyp1::g_groups.unassign(horeyeus::hyp1::state_of(t).id);
+                self.impl->tab_groups_.unassign(horeyeus::hyp1::tab_id_of(t));
                 [self rebuildTabStrip];
             });
     }
@@ -509,10 +407,7 @@ static NSColor* p1_group_color(int idx) {
 
 // The address of a tab as a session would keep it: an unloaded tab reports its pending address.
 - (std::string)p1AddressOfView:(WKWebView*)wv {
-    const std::string view_uri = horeyeus::hyp1::str_of(wv.URL.absoluteString);
-    auto it = horeyeus::hyp1::states().find((__bridge const void*)wv);
-    const bool unl = it != horeyeus::hyp1::states().end() && (it->second.lazy || it->second.sleeping);
-    return horeyeus::ui_life::session_address(view_uri, unl ? it->second.pending_url : std::string(), unl, view_uri);
+    return self.impl->life_session_address(wv);
 }
 
 // "Reload tab" of an unloaded tab shows it (which loads it). True = handled.
@@ -524,38 +419,22 @@ static NSColor* p1_group_color(int idx) {
     return YES;
 }
 
-// ---- unload (A77) and the memory saver ----
+// ---- unload (A77) and the memory saver: one mechanism, Impl::memory_saver_put_to_sleep / memory_saver_wake (part 0) ----
 - (void)p1PutToSleep:(WKWebView*)wv {
-    using namespace horeyeus::hyp1;
-    TabState& s = state_of(wv);
-    s.pending_url = str_of(wv.URL.absoluteString);
-    s.pending_title = str_of(wv.title);
-    s.sleeping = true;
     [wv stopLoading];
-    [wv loadHTMLString:@"" baseURL:nil];
-    [self rebuildTabStrip];
+    self.impl->memory_saver_put_to_sleep(wv);  // history kept as interactionState, about:blank shown, title and address stay
 }
 
 // Loads what an unloaded or never loaded tab stands for. Called when the tab is shown.
 - (void)p1Wake:(WKWebView*)wv {
-    using namespace horeyeus::hyp1;
-    auto it = states().find((__bridge const void*)wv);
-    if (it == states().end() || !(it->second.lazy || it->second.sleeping)) return;
-    const std::string url = it->second.pending_url;
-    it->second.lazy = false;
-    it->second.sleeping = false;
-    it->second.pending_url.clear();
-    it->second.pending_title.clear();
-    it->second.last_active = static_cast<int64_t>(std::time(nullptr));
-    NSURL* u = url.empty() ? nil : [NSURL URLWithString:ns_of(url)];
-    if (u) [wv loadRequest:[NSURLRequest requestWithURL:u]];
-    [self rebuildTabStrip];
+    self.impl->memory_saver_wake(wv);
 }
 
 - (void)p1TabShown:(WKWebView*)wv {
     if (!wv || horeyeus::hyp1::g_suppress_wake) return;
     if (self.impl->link_bar) self.impl->link_bar.hidden = YES;  // the hovered-link bar belongs to the tab that was shown
-    horeyeus::hyp1::state_of(wv).last_active = static_cast<int64_t>(std::time(nullptr));
+    horeyeus::tab_extra(wv).last_active = horeyeus::memory_saver_now();
+    self.impl->p0_zoom_chip_set(self.impl->p0_tab_zoom(wv), self.impl->config.default_zoom);  // the chip shows this tab's zoom
     self.impl->apply_bookmarks_bar();  // the bar's "new tab only" mode follows the shown tab (config.bookmarks_bar_mode_effective)
     if (horeyeus::hyp1::unloaded(wv)) {
         __weak WKWebView* weak = wv;
@@ -620,19 +499,15 @@ static NSColor* p1_group_color(int idx) {
     const bool priv = impl->tab_isolated[i] || impl->tab_tor[i] || impl->tab_goudp[i] || impl->config.tor_whole_browser;
     const std::string uri = [self p1AddressOfView:wv];
     if (!closed_tab_storable(uri, impl->tab_isolated[i], impl->tab_tor[i] || impl->tab_goudp[i] || impl->config.tor_whole_browser) || priv) return;
-    TabState& s = state_of(wv);
-    std::string title = (s.sleeping || s.lazy) ? s.pending_title : str_of(wv.title);
+    HoreyeusTabExtra* ex = horeyeus::tab_extra(wv);
+    std::string title = (ex.sleeping || ex.lazy) ? str_of(ex.pending_title) : str_of(wv.title);
     g_closed_tabs.push({uri, title, static_cast<bool>(impl->tab_pinned[i]), static_cast<int>(i), static_cast<int64_t>(std::time(nullptr))});
     closed_tabs_save();
 }
 
 // The tab was removed: its group membership and state go.
 - (void)p1TabRemoved:(WKWebView*)wv {
-    using namespace horeyeus::hyp1;
-    auto it = states().find((__bridge const void*)wv);
-    if (it == states().end()) return;
-    g_groups.unassign(it->second.id);
-    states().erase(it);
+    self.impl->tab_groups_.unassign(horeyeus::hyp1::tab_id_of(wv));
 }
 
 - (void)p1ReopenClosedTab {
@@ -760,10 +635,10 @@ static NSColor* p1_group_color(int idx) {
 
 // ---- tab pills: pending title of an unloaded tab (A76), tooltip (B51) ----
 - (NSString*)p1TitleForView:(WKWebView*)wv {
-    auto it = horeyeus::hyp1::states().find((__bridge const void*)wv);
-    if (it == horeyeus::hyp1::states().end() || !(it->second.lazy || it->second.sleeping)) return nil;
-    const std::string t = it->second.pending_title.empty() ? horeyeus::ui_life::lazy_tab_title(it->second.pending_url) : it->second.pending_title;
-    return horeyeus::hyp1::ns_of(t);
+    HoreyeusTabExtra* ex = horeyeus::tab_extra(wv);
+    if (!(ex.lazy || ex.sleeping)) return nil;
+    if (ex.pending_title.length) return ex.pending_title;
+    return horeyeus::hyp1::ns_of(horeyeus::ui_life::lazy_tab_title(horeyeus::hyp1::str_of(ex.pending_uri)));
 }
 - (NSString*)p1TooltipForView:(WKWebView*)wv title:(NSString*)title {
     return horeyeus::hyp1::ns_of(horeyeus::ui_gaps::tab_tooltip_dash(horeyeus::hyp1::str_of(title), [self p1AddressOfView:wv]));
@@ -778,30 +653,30 @@ static NSColor* p1_group_color(int idx) {
     if (!strip || impl->tab_pills.size() != impl->tabs.size()) return;
     const size_t active = impl->active_index();
     for (size_t i = 0; i < impl->tabs.size(); ++i)
-        if (impl->tab_pinned[i] && g_groups.group_of(state_of(impl->tabs[i]).id)) g_groups.unassign(state_of(impl->tabs[i]).id);
+        if (impl->tab_pinned[i] && self.impl->tab_groups_.group_of(horeyeus::hyp1::tab_id_of(impl->tabs[i]))) self.impl->tab_groups_.unassign(horeyeus::hyp1::tab_id_of(impl->tabs[i]));
     std::set<int> met;
     for (size_t i = 0; i < impl->tabs.size(); ++i) {
         NSView* pill = impl->tab_pills[i];
-        const std::optional<int> g = g_groups.group_of(state_of(impl->tabs[i]).id);
+        const std::optional<int> g = self.impl->tab_groups_.group_of(horeyeus::hyp1::tab_id_of(impl->tabs[i]));
         if (!g) { pill.hidden = NO; continue; }
         const bool first = met.insert(*g).second;
-        const bool collapsed = g_groups.collapsed(*g);
+        const bool collapsed = self.impl->tab_groups_.collapsed(*g);
         pill.hidden = !horeyeus::uitabs::group_tab_visible(collapsed, first, i == active);
         if (!first) continue;
         const int gid = *g;
-        const std::string label = horeyeus::fix3::chip_text(horeyeus::uitabs::group_chip_label(g_groups.name(gid)), collapsed);
+        const std::string label = horeyeus::fix3::chip_text(horeyeus::uitabs::group_chip_label(self.impl->tab_groups_.name(gid)), collapsed);
         NSButton* chip = [NSButton buttonWithTitle:ns_of(label) target:nil action:nil];
         chip.bordered = NO;
         chip.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
-        chip.contentTintColor = p1_group_color(g_groups.color_index(gid));
+        chip.contentTintColor = p1_group_color(self.impl->tab_groups_.color_index(gid));
         chip.attributedTitle = [[NSAttributedString alloc] initWithString:ns_of(label) attributes:@{
-            NSForegroundColorAttributeName: p1_group_color(g_groups.color_index(gid)),
+            NSForegroundColorAttributeName: p1_group_color(self.impl->tab_groups_.color_index(gid)),
             NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold]}];
         chip.toolTip = @"Collapse or expand this group";
         chip.translatesAutoresizingMaskIntoConstraints = NO;
         HoreyeusP1Act* act = [[HoreyeusP1Act alloc] init];
         act.block = ^{
-            g_groups.set_collapsed(gid, !g_groups.collapsed(gid));
+            self.impl->tab_groups_.set_collapsed(gid, !self.impl->tab_groups_.collapsed(gid));
             [self rebuildTabStrip];
         };
         chip.target = act;
@@ -817,13 +692,13 @@ static NSColor* p1_group_color(int idx) {
     auto* impl = self.impl;
     const size_t cur = impl->index_of(wv);
     if (cur >= impl->tabs.size() || impl->tab_pinned[cur]) return;
-    const uint64_t id = state_of(wv).id;
-    g_groups.assign(id, group);
-    const std::optional<int> now = g_groups.group_of(id);
+    const uint64_t id = horeyeus::hyp1::tab_id_of(wv);
+    self.impl->tab_groups_.assign(id, group);
+    const std::optional<int> now = self.impl->tab_groups_.group_of(id);
     if (!now || *now != group) return;  // the group is gone
     std::vector<size_t> others;
     for (size_t i = 0; i < impl->tabs.size(); ++i)
-        if (i != cur && g_groups.group_of(state_of(impl->tabs[i]).id) == group) others.push_back(i);
+        if (i != cur && self.impl->tab_groups_.group_of(horeyeus::hyp1::tab_id_of(impl->tabs[i])) == group) others.push_back(i);
     const size_t slot = horeyeus::uitabs::group_join_slot(cur, others);
     if (slot != cur && slot < impl->tabs.size()) [self moveTabFrom:cur to:slot animate:NO];
     else [self rebuildTabStrip];
@@ -842,7 +717,7 @@ static NSColor* p1_group_color(int idx) {
     a.window.initialFirstResponder = f;
     if ([a runModal] != NSAlertFirstButtonReturn) return;
     const std::string name = horeyeus::uitabs::clean_group_name(str_of(f.stringValue));
-    const int g = g_groups.create(name);
+    const int g = self.impl->tab_groups_.create(name);
     if (g > 0) [self p1GroupAssign:wv group:g];
 }
 
@@ -852,10 +727,10 @@ static NSColor* p1_group_color(int idx) {
     auto* impl = self.impl;
     WKWebView* prev = impl->active_view();
     WKWebView* wv = [self makeWebViewIsolated:NO tor:NO];
-    TabState& s = state_of(wv);
-    s.lazy = true;
-    s.pending_url = str_of(url);
-    s.pending_title = horeyeus::ui_life::lazy_tab_title(s.pending_url);
+    HoreyeusTabExtra* ex = horeyeus::tab_extra(wv);
+    ex.lazy = YES;
+    ex.pending_uri = url;
+    ex.pending_title = ns_of(horeyeus::ui_life::lazy_tab_title(str_of(url)));
     g_suppress_wake = true;
     [self addTabWithView:wv isolated:NO tor:NO];
     g_suppress_wake = false;
@@ -874,8 +749,7 @@ static NSColor* p1_group_color(int idx) {
         std::error_code gec;
         fs::remove(fs::path(root) / "open-tab-groups.txt", gec);
     }
-    hyp1::closed_tabs_load(root, impl->config);
-    hyp1::site_prefs_load(root);
+    // closed tabs and site prefs: loaded once by Impl::p0_init_stores (port_mac_part0.inc)
     const std::vector<port::SavedTab> saved = initial_url.empty() ? port::load_open_session(impl->config, root) : std::vector<port::SavedTab>{};
     std::vector<std::string> reopen;
     for (const auto& t : saved) reopen.push_back(t.url);
@@ -886,12 +760,15 @@ static NSColor* p1_group_color(int idx) {
         // The tab that was selected at exit comes back selected; only that tab loads, the others load when first selected.
         const size_t want_sel = fix3::read_selected(port::open_tabs_path(root), reopen.size()).value_or(0);
         WKWebView* sel = nil;
+        std::vector<uint64_t> restored_ids;  // [tabs] A55: tab groups come back by position (session order)
         for (size_t i = 0; i < reopen.size(); ++i) {
             WKWebView* t = (i == want_sel) ? [self createTabWithUrl:hyp1::ns_of(reopen[i]) isolated:NO tor:NO]
                                            : [self p1OpenLazy:hyp1::ns_of(reopen[i])];
             if (i == want_sel) sel = t;
             if (t && saved[i].pinned) [self setPinned:YES atIndex:static_cast<NSInteger>(impl->index_of(t)) announce:NO];
+            restored_ids.push_back(t ? hyp1::tab_id_of(t) : 0);
         }
+        impl->tab_groups_load(restored_ids);
         const size_t at = sel ? impl->index_of(sel) : impl->tabs.size();
         if (at < impl->tabs.size()) [self selectTabAtIndex:static_cast<NSInteger>(at)];
     } else if (!first_run) {
@@ -1054,53 +931,7 @@ static NSColor* p1_group_color(int idx) {
         }
         autosave_session(hyp1::sessions_dir(), tabs);
     }];
-    // Memory saver (Settings -> Browsing): background web tabs idle for the chosen time are unloaded.
-    [NSTimer scheduledTimerWithTimeInterval:60.0 repeats:YES block:^(NSTimer* t) {
-        HoreyeusBaseMacController* me = weak_self;
-        if (!alive || !alive->load() || !me) { [t invalidate]; return; }
-        auto* im = me.impl;
-        const int64_t now = hyp1::memory_saver_now();
-        const int minutes = im->config.unload_idle_tabs_minutes;
-        std::vector<port::TabActivity> acts;
-        std::vector<WKWebView*> by_id;  // TabActivity::id - 1
-        WKWebView* cur = im->active_view();
-        for (size_t i = 0; i < im->tabs.size(); ++i) {
-            WKWebView* v = im->tabs[i];
-            hyp1::TabState& ex = hyp1::state_of(v);
-            if (v == cur) ex.last_active = now;
-            if (!UserConfig::valid_unload_idle_minutes(minutes) || minutes <= 0) continue;
-            const std::string u = hyp1::str_of(v.URL.absoluteString);
-            // Never: goudp:// tabs, isolated and Tor tabs, built-in pages, a page that is loading or the split-screen pane.
-            if (im->tab_goudp[i] || im->tab_isolated[i] || im->tab_tor[i] || !(u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0) ||
-                v == im->split_view || v.loading)
-                continue;
-            port::TabActivity a;
-            a.id = by_id.size() + 1;
-            a.last_active = ex.last_active;
-            a.pinned = im->tab_pinned[i];
-            a.playing_audio = [im->playing_views containsObject:v];
-            a.loaded = !(ex.sleeping || ex.lazy);
-            a.is_current = v == cur;
-            acts.push_back(a);
-            by_id.push_back(v);
-        }
-        for (uint64_t id : port::tabs_to_unload(acts, now, minutes)) {
-            if (id == 0 || id > by_id.size()) continue;
-            __weak WKWebView* weak = by_id[id - 1];
-            [by_id[id - 1] evaluateJavaScript:hyp1::ns_of(hyp1::memory_saver_unsaved_js()) completionHandler:^(id result, NSError* err) {
-                WKWebView* v = weak;
-                HoreyeusBaseMacController* me2 = weak_self;
-                if (!v || !me2 || !alive->load()) return;
-                if ([result isKindOfClass:[NSNumber class]] && [result boolValue]) return;  // typed-in text stays loaded
-                auto* im2 = me2.impl;
-                const size_t at = im2->index_of(v);
-                if (at >= im2->tabs.size() || v == im2->active_view() || v == im2->split_view || im2->tab_pinned[at] || v.loading ||
-                    [im2->playing_views containsObject:v])
-                    return;
-                [me2 p1PutToSleep:v];
-            }];
-        }
-    }];
+    // The memory saver (Settings -> Browsing) runs on part 0's timer (Impl::p0_start_timers).
 }
 
 // ---- closing the window with several tabs (Settings: confirm closing many tabs) ----
@@ -1121,61 +952,6 @@ static NSColor* p1_group_color(int idx) {
     if (r != NSAlertSecondButtonReturn) return NO;  // cancelled: keep the window
     if (never) { impl->config.confirm_close_tabs = false; impl->config.save(); }
     return YES;
-}
-
-// ---- camera and microphone requests of web pages (permission-request, A66) ----
-// A stored site choice decides; otherwise one question per request (at most 6 waiting), optionally remembered in Site settings.
-// Isolated tabs ask every time and remember nothing; Tor, Driftline and built-in pages never get the devices.
-// Notifications and location have no WKWebView delegate on macOS: they stay with the system (LINUX-ONLY here).
-- (void)webView:(WKWebView*)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin*)origin initiatedByFrame:(WKFrameInfo*)frame
-           type:(WKMediaCaptureType)type decisionHandler:(void (^)(WKPermissionDecision decision))decisionHandler API_AVAILABLE(macos(12.0)) {
-    using namespace horeyeus;
-    auto* impl = self.impl;
-    const std::string scheme = hyp1::str_of(origin.protocol);
-    if (scheme != "http" && scheme != "https") { decisionHandler(WKPermissionDecisionPrompt); return; }  // built-in pages: WebKit's default
-    const size_t at = impl->index_of(webView);
-    std::string host = hyp1::str_of(origin.host);
-    host = SitePrefs::host_of(scheme + "://" + host + "/");
-    const bool private_tab = at >= impl->tabs.size() || impl->tab_tor[at] || impl->tab_goudp[at] || impl->config.tor_whole_browser;
-    std::vector<std::string> kinds;
-    std::string what;
-    if (type == WKMediaCaptureTypeCamera) { kinds = {"camera"}; what = "use your camera"; }
-    else if (type == WKMediaCaptureTypeMicrophone) { kinds = {"microphone"}; what = "use your microphone"; }
-    else { kinds = {"camera", "microphone"}; what = "use your camera and microphone"; }
-    if (private_tab || host.empty()) { decisionHandler(WKPermissionDecisionDeny); return; }
-    const bool store = !impl->tab_isolated[at];
-    bool any_block = false, all_allow = store;
-    if (store) {
-        for (const auto& k : kinds) {
-            const Perm p = hyp1::g_site_prefs.permission(host, k);
-            if (p == Perm::Block) any_block = true;
-            if (p != Perm::Allow) all_allow = false;
-        }
-    }
-    if (any_block) { decisionHandler(WKPermissionDecisionDeny); return; }
-    if (all_allow) { decisionHandler(WKPermissionDecisionGrant); return; }
-    static int waiting = 0;
-    if (waiting >= 6 || !impl->window) { decisionHandler(WKPermissionDecisionDeny); return; }
-    ++waiting;
-    NSAlert* a = [[NSAlert alloc] init];
-    a.messageText = hyp1::ns_of(host + " wants to " + what);
-    [a addButtonWithTitle:@"Allow"];
-    [a addButtonWithTitle:@"Block"];
-    if (store) {
-        a.showsSuppressionButton = YES;
-        a.suppressionButton.title = @"Remember this choice for this site";
-        a.suppressionButton.state = NSControlStateValueOn;
-    }
-    auto alive = impl->alive;
-    [a beginSheetModalForWindow:impl->window completionHandler:^(NSModalResponse r) {
-        --waiting;
-        const bool allow = r == NSAlertFirstButtonReturn;
-        if (alive && alive->load() && store && a.suppressionButton.state == NSControlStateValueOn) {
-            for (const auto& k : kinds) hyp1::g_site_prefs.set_permission(host, k, allow ? Perm::Allow : Perm::Block);
-            hyp1::site_prefs_save();
-        }
-        decisionHandler(allow ? WKPermissionDecisionGrant : WKPermissionDecisionDeny);
-    }];
 }
 
 // ---- link hover bar (A31) ----

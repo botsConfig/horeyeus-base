@@ -48,44 +48,15 @@ static BOOL gP2TabSearch = NO;
 // ==================================================================================================================
 #elif PORT_MAC_P2_SECTION == 1
 
-// ---- CROSS-PART DECLARATIONS -------------------------------------------------------------------------------------
-// Names that Linux defines in browser_ui.cpp outside part 2 and that the other mac parts port with the same names.
-// MERGER: delete each line whose definition already comes earlier in this file (parts 0 / 1); keep nothing twice.
-//   part 0: g_site_prefs, site_prefs_save, g_closed_tabs, closed_tab_storable, closed_tabs_save, keyword_key_for_host,
-//           Impl::life_recovery_end (called in applicationWillTerminate)
-//   part 1: Impl::tab_groups_ (TabGroups), Impl::tab_groups_refresh() (called from tab_groups_load)
-extern SitePrefs g_site_prefs;                                                                  // defined in part 0
-void site_prefs_save();                                                                         // defined in part 0
-extern ClosedTabsStore g_closed_tabs;                                                           // defined in part 0
-bool closed_tab_storable(const std::string& uri, bool isolated, bool tor);                      // defined in part 0
-void closed_tabs_save();                                                                        // defined in part 0
-std::string keyword_key_for_host(const std::string& host, const std::vector<SearchKeyword>& existing);  // defined in part 0
-
+// Names of the other parts used here (all defined above this section, port_mac_part0.inc section 2): g_site_prefs,
+// site_prefs_save, g_closed_tabs, closed_tab_storable, closed_tabs_save, tab_extra (HoreyeusTabExtra); from the Impl:
+// apply_site_view_settings / p0_apply_zoom / p0_tab_zoom, gaps_open_download, p0_download_finished_notice, life_session_address.
 namespace p2 {
 
 inline bool is_web_uri(const std::string& u) { return u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0; }
 
-// Only ordinary web and file pages show their source (built-in pages hold passwords and chats).
-constexpr size_t kSourceCap = 5u * 1024u * 1024u;
-inline bool source_viewable(const std::string& url) {
-    return url.size() < 2048 && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 || url.rfind("file://", 0) == 0);
-}
-// View source: the text of the last page asked for. Memory only, replaced by the next request (served as horeyeus://source/).
-inline std::string g_source_url, g_source_text;
-
 inline int64_t now_ms() {
     return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-
-// Element picker ("Hide element" action): one view may post hide-element: for a few minutes after the picker was started.
-// The bridge handler for "hide-element:" (part 3) calls picker_take(view) and drops the message when it returns false.
-inline const void* g_picker_view = nullptr;
-inline int64_t g_picker_until_ms = 0;
-inline void picker_start(const void* view) { g_picker_view = view; g_picker_until_ms = now_ms() + 120000; }
-inline bool picker_take(const void* view) {
-    if (!view || view != g_picker_view || g_picker_until_ms == 0 || now_ms() > g_picker_until_ms) return false;
-    g_picker_until_ms = 0;  // one click per start
-    return true;
 }
 
 // Live numbers of the running downloads (total size and speed), for the downloads page. Memory only.
@@ -105,33 +76,6 @@ inline void download_live_update(uint64_t id, uint64_t bytes, uint64_t total_uni
         live.speed = live.speed > 0 ? live.speed * 0.6 + inst * 0.4 : inst;
         smp = {t, bytes};
     }
-}
-
-// [data] B50 / [save] B91: open a finished download, or show it in Finder. Programs and scripts are never opened from here.
-inline void open_download(const std::string& path, bool reveal) {
-    if (path.empty()) return;
-    NSString* p = [NSString stringWithUTF8String:path.c_str()];
-    if (!p) return;
-    NSURL* u = [NSURL fileURLWithPath:p];
-    if (reveal || !ui_gaps::download_openable(fs::path(path).filename().string())) {
-        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[u]];
-        return;
-    }
-    [[NSWorkspace sharedWorkspace] openURL:u];
-}
-
-// A desktop notification (file name only) for a finished download while the window is not in front. NSUserNotification is
-// looked up by name at run time: it is deprecated, and nothing here may stop the build or the app if it is gone.
-inline void notify_download(const std::string& file_name) {
-    const NoticeText n = download_notice_text(file_name);
-    Class cNote = NSClassFromString(@"NSUserNotification");
-    Class cCenter = NSClassFromString(@"NSUserNotificationCenter");
-    if (!cNote || !cCenter) { [NSApp requestUserAttention:NSInformationalRequest]; return; }
-    id note = [[cNote alloc] init];
-    [note setValue:[NSString stringWithUTF8String:n.summary.c_str()] forKey:@"title"];
-    [note setValue:[NSString stringWithUTF8String:n.body.c_str()] forKey:@"informativeText"];
-    id center = [cCenter performSelector:NSSelectorFromString(@"defaultUserNotificationCenter")];
-    if (center) [center performSelector:NSSelectorFromString(@"deliverNotification:") withObject:note];
 }
 
 // [sugg] A97 / A35: a typed "keyword words" or bookmark keyword becomes the address it stands for. `expanded` tells whether it did.
@@ -208,18 +152,6 @@ inline void eval_js_bool(WKWebView* wv, const std::string& js, std::shared_ptr<s
     }];
 }
 
-// ---- reading list offline copies -----------------------------------------------------------------------------------
-// Removes an offline copy that lies inside `dir` (never anything else).
-inline void delete_offline_copy(const std::string& dir, const std::string& path) {
-    std::error_code ec;
-    const fs::path base = fs::weakly_canonical(fs::path(dir), ec);
-    const fs::path file = fs::weakly_canonical(fs::path(path), ec);
-    if (ec || base.empty() || file.empty()) return;
-    const std::string b = base.string(), f = file.string();
-    if (f.size() <= b.size() || f.compare(0, b.size(), b) != 0 || f[b.size()] != '/') return;
-    fs::remove(file, ec);
-}
-
 }  // namespace p2
 
 // ==================================================================================================================
@@ -227,13 +159,11 @@ inline void delete_offline_copy(const std::string& dir, const std::string& path)
 
     // ==================== PORT PART 2 (2.7.0): MEMBER FUNCTIONS ====================
     // A tab has no id of its own on macOS: the address of its web view stands for it (stable while the tab lives).
-    uint64_t p2_tab_id(size_t i) const {
-        return i < tabs.size() ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>((__bridge const void*)tabs[i])) : 0;
-    }
-    bool p2_tab_saveable(size_t i) const {
+    // The id of a tab (tab groups) is the one kept in its HoreyeusTabExtra (port_mac_part0.inc).
+    uint64_t p2_tab_id(size_t i) const { return i < tabs.size() ? tab_extra(tabs[i]).tab_id : 0; }
+    bool p2_tab_saveable(size_t i) {
         if (i >= tabs.size() || p2_tab_private(i) || (i < tab_goudp.size() && tab_goudp[i])) return false;
-        NSString* u = tabs[i].URL.absoluteString;
-        return u && port::reopenable_url(std::string(u.UTF8String ?: ""));
+        return port::reopenable_url(life_session_address(tabs[i]));  // an unloaded tab keeps its pending address
     }
 
     void p2_offer_intranet(const std::string& raw_input, const std::string& url) {
@@ -316,19 +246,6 @@ inline void delete_offline_copy(const std::string& dir, const std::string& path)
         text.resize(static_cast<size_t>(in.gcount()));
         tab_groups_ = TabGroups::parse_by_position(text, new_tab_ids_in_session_order);
         tab_groups_refresh();
-    }
-
-    // Per-site zoom memory: a page of a remembered site shows at its own zoom (never for isolated or Tor tabs, never for
-    // built-in pages). `zoom` is the page zoom before the interface scale, as Linux keeps it in the tab.
-    void p2_apply_site_zoom(WKWebView* wv, size_t i) {
-        if (!wv || p2_tab_private(i)) return;
-        const std::string url = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
-        const std::string host = SitePrefs::host_of(url);
-        if (host.empty()) return;
-        if (const auto z = g_site_prefs.zoom(host)) wv.pageZoom = std::clamp(*z, 0.5, 2.5) * config.ui_scale;
-    }
-    void p2_apply_site_zooms() {
-        for (size_t i = 0; i < tabs.size(); ++i) p2_apply_site_zoom(tabs[i], i);
     }
 
 // ==================================================================================================================
@@ -433,17 +350,15 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
         [self openPageTab:@"horeyeus://clear-data/" reusing:@[@"horeyeus://clear-data"]];
         return YES;
     }
-    if (action == "view_source") { [self p2ViewSource]; return YES; }
-    if (action == "save_page") { [self p2SavePage:NO]; return YES; }
-    if (action == "save_pdf") { [self p2SavePage:YES]; return YES; }
+    // view_source, save_page, save_pdf, add_search_keyword, page_info, zoom_text_only: port_mac_part0.inc (-p0RunAction:)
     if (action == "save_offline") { [self p2SaveOffline]; return YES; }
-    if (action == "add_search_keyword") { [self p2AddSearchKeyword]; return YES; }
     if (action == "hide_element") {
         if (!wv || !horeyeus::p2::is_web_uri(curUrl) || priv) {
             impl->show_toast("Hiding elements works on normal web pages (not private or Tor tabs).");
             return YES;
         }
-        horeyeus::p2::picker_start((__bridge const void*)wv);
+        // hide-element: from this view is accepted for two minutes (checked in port_mac_part3.inc)
+        horeyeus::tab_extra(wv).picker_until_ms = horeyeus::p2::now_ms() + 120000;
         horeyeus::p2::eval_js_bool(wv, horeyeus::element_picker_js(), alive, [impl](bool running) {
             impl->show_toast(running ? "Click the element to hide. Esc cancels." : "The element picker could not start on this page.");
         });
@@ -483,11 +398,9 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
         });
         return YES;
     }
-    if (action == "page_info" || action == "caret_browsing" || action == "zoom_text_only") {
-        // No WKWebView equivalent (caret browsing, text-only zoom) or no mac page yet (page info): said plainly, never silent.
-        impl->show_toast(action == "page_info" ? "Page info is not available on macOS yet."
-                         : action == "caret_browsing" ? "Caret browsing is not available on macOS."
-                                                      : "Zoom text only is not available on macOS.");
+    if (action == "caret_browsing") {
+        // No WKWebView equivalent: said plainly, never silent.
+        impl->show_toast("Caret browsing is not available on macOS.");
         return YES;
     }
     return NO;
@@ -528,8 +441,10 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     const std::string raw = self.paletteField.stringValue.UTF8String ?: "";
     std::vector<horeyeus::uitabs::TabEntry> entries;
     for (WKWebView* wv : impl->tabs) {
-        const std::string url = wv.URL.absoluteString.UTF8String ?: "";
-        const std::string title = wv.title.length ? std::string(wv.title.UTF8String ?: "") : url;
+        const std::string url = impl->life_session_address(wv);  // an unloaded tab is listed by its pending address and title
+        HoreyeusTabExtra* ex = horeyeus::tab_extra(wv);
+        NSString* t = ((ex.sleeping || ex.lazy) && ex.pending_title.length) ? ex.pending_title : wv.title;
+        const std::string title = t.length ? std::string(t.UTF8String ?: "") : url;
         entries.push_back({title, url});
     }
     std::vector<Row> rows;
@@ -582,12 +497,15 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     if (idx < 0 || static_cast<size_t>(idx) >= impl->tabs.size()) return;
     const size_t i = static_cast<size_t>(idx);
     WKWebView* wv = impl->tabs[i];
-    const std::string uri = wv.URL.absoluteString.UTF8String ?: "";
+    HoreyeusTabExtra* ex = horeyeus::tab_extra(wv);
+    const bool unloaded = ex.sleeping || ex.lazy;  // memory saver / lazy restore: no page to take a picture of
+    const std::string uri = impl->life_session_address(wv);
     const bool isolated = i < impl->tab_isolated.size() && impl->tab_isolated[i];
     const bool tor = (i < impl->tab_tor.size() && impl->tab_tor[i]) || impl->config.tor_whole_browser;
     if (gP2HoverPop) { [gP2HoverPop close]; gP2HoverPop = nil; }
 
-    const std::string title = wv.title.length ? std::string(wv.title.UTF8String ?: "") : uri;
+    NSString* shownTitle = (unloaded && ex.pending_title.length) ? ex.pending_title : wv.title;
+    const std::string title = shownTitle.length ? std::string(shownTitle.UTF8String ?: "") : uri;
     // [gaps] B51: the second line is the address (middle-ellipsised; a built-in page only by its name), else the host as before
     std::string host = uri.rfind("file://", 0) == 0 ? std::string("Local file") : horeyeus::uitabs::hover_host(uri);
     if (uri.rfind("file://", 0) != 0) {
@@ -610,7 +528,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
         [views addObject:hl];
     }
     NSImageView* img = nil;
-    if (horeyeus::uitabs::hover_snapshot_allowed(uri, isolated, tor)) {
+    if (!unloaded && horeyeus::uitabs::hover_snapshot_allowed(uri, isolated, tor)) {
         if (!gP2Thumbs) gP2Thumbs = [NSMapTable weakToStrongObjectsMapTable];
         if (!gP2ThumbDates) gP2ThumbDates = [NSMapTable weakToStrongObjectsMapTable];
         NSImage* cached = [gP2Thumbs objectForKey:wv];
@@ -692,8 +610,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     WKWebView* wv = impl->tabs.empty() ? nil : impl->active_view();
     if (!wv) return;
     const size_t i = impl->active_index();
-    const double scale = impl->config.ui_scale > 0 ? impl->config.ui_scale : 1.0;
-    const double current = std::clamp(wv.pageZoom / scale, 0.5, 2.5);
+    const double current = impl->p0_tab_zoom(wv);
     const bool reset = delta == 0;
     const double zoom = reset ? std::clamp(impl->config.default_zoom, 0.5, 2.5) : std::clamp(current + delta, 0.5, 2.5);
     const bool remember = !impl->p2_tab_private(i);
@@ -704,16 +621,9 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
         else horeyeus::g_site_prefs.set_zoom(zhost, zoom);
         horeyeus::site_prefs_save();
     }
-    wv.pageZoom = std::clamp(zoom * scale, 0.5, 3.0);
+    horeyeus::tab_extra(wv).zoom = reset ? 0.0 : zoom;
+    impl->p0_apply_zoom(wv);  // page zoom (or text only), and the zoom chip
     impl->show_toast("ZOOM: " + std::to_string(static_cast<int>(std::round(zoom * 100.0))) + "%");
-}
-
-// Called when a page of a tab starts to show (didCommitNavigation): the site's remembered zoom comes back.
-- (void)p2AfterCommit:(WKWebView*)wv {
-    auto* impl = self.impl;
-    const NSInteger idx = [self indexOfTabView:wv];
-    if (idx < 0) return;
-    impl->p2_apply_site_zoom(wv, static_cast<size_t>(idx));
 }
 
 // ---------------------------------------------------------------- downloads
@@ -768,71 +678,22 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
 - (void)p2DownloadFinished:(const std::string&)dest name:(const std::string&)name downloadId:(uint64_t)did {
     auto* impl = self.impl;
     horeyeus::p2::download_live_forget(did);
-    const bool priv = horeyeus::p2::g_download_private.count(did) > 0;
-    horeyeus::p2::g_download_private.erase(did);
+    const bool priv = horeyeus::p2::g_download_private.count(did) > 0;  // stays marked: download-retry refuses it (as on Linux)
     if (!dest.empty()) {
         auto guard = impl->alive;
         const std::string tdest = dest;
-        impl->show_toast_action("DOWNLOADED: " + tdest, "Open", [guard, tdest]() {
-            if (guard && guard->load()) horeyeus::p2::open_download(tdest, false);
+        impl->show_toast_action("DOWNLOADED: " + tdest, "Open", [impl, guard, tdest]() {
+            if (guard && guard->load()) impl->gaps_open_download(tdest, false);
         }, 7000);
     } else {
         impl->show_toast("DOWNLOADED: " + name);
     }
-    if (!NSApp.isActive || !impl->window.isKeyWindow) {
-        if (priv) [NSApp requestUserAttention:NSInformationalRequest];
-        else horeyeus::p2::notify_download(dest.empty() ? name : dest);
-    }
+    // While the window is not in front: a notice with Open / Show in folder (file name only); a private download only
+    // flags the window (port_mac_part0.inc).
+    impl->p0_download_finished_notice(name, dest, priv);
 }
 
 // ---------------------------------------------------------------- saving and viewing pages
-// "Save page as" keeps the page as a web archive and "Save as PDF" prints it to a PDF (WebKitGTK writes MHTML; WKWebView's
-// own formats are the nearest). Both ask for the file with a save panel in the download folder.
-- (void)p2SavePage:(BOOL)pdf {
-    auto* impl = self.impl;
-    WKWebView* wv = impl->tabs.empty() ? nil : impl->active_view();
-    if (!wv) return;
-    const size_t i = impl->active_index();
-    const std::string url = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
-    if ((i < impl->tab_goudp.size() && impl->tab_goudp[i]) || url.rfind("goudp://", 0) == 0 || url.rfind("go://", 0) == 0) {
-        impl->show_toast("This page cannot be saved.");
-        return;
-    }
-    const std::string title = wv.title ? std::string(wv.title.UTF8String ?: "") : std::string();
-    const std::string suggested = horeyeus::page_save_name(title, url, pdf ? ".pdf" : ".webarchive");
-    NSSavePanel* panel = [NSSavePanel savePanel];
-    panel.title = pdf ? @"Save as PDF" : @"Save page as";
-    panel.canCreateDirectories = YES;
-    NSString* dir = [NSString stringWithUTF8String:impl->config.download_folder(horeyeus::platform::downloads_dir()).string().c_str()];
-    NSString* fname = [NSString stringWithUTF8String:suggested.c_str()];
-    if (dir) panel.directoryURL = [NSURL fileURLWithPath:dir];
-    if (fname) panel.nameFieldStringValue = fname;
-    auto guard = impl->alive;
-    __weak WKWebView* weakView = wv;
-    [panel beginSheetModalForWindow:impl->window completionHandler:^(NSModalResponse r) {
-        if (!guard->load() || r != NSModalResponseOK || !panel.URL) return;
-        WKWebView* v = weakView;
-        if (!v) return;
-        NSURL* target = panel.URL;
-        const std::string file = target.path.UTF8String ?: "";
-        impl->show_toast(pdf ? "Saving the PDF..." : "Saving the page...");
-        void (^finish)(NSData*, NSError*) = ^(NSData* data, NSError* error) {
-            if (!guard->load()) return;
-            BOOL ok = NO;
-            if (!error && data.length > 0) ok = [data writeToURL:target options:NSDataWritingAtomic error:nil];
-            if (ok) impl->show_toast((pdf ? "SAVED PDF: " : "SAVED PAGE: ") + file);
-            else impl->show_toast(pdf ? "The PDF could not be saved." : "The page could not be saved.");
-        };
-        if (pdf) {
-            if (@available(macOS 11.0, *)) [v createPDFWithConfiguration:nil completionHandler:finish];
-            else impl->show_toast("The PDF could not be saved.");
-        } else {
-            if (@available(macOS 11.0, *)) [v createWebArchiveDataWithCompletionHandler:finish];
-            else impl->show_toast("The page could not be saved.");
-        }
-    }];
-}
-
 // "Save for offline reading": the page goes on the reading list and its web archive is kept next to it.
 - (void)p2SaveOffline {
     auto* impl = self.impl;
@@ -851,7 +712,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     for (const auto& it : impl->reading.items()) if (it.url == url) { listed = true; break; }
     if (!listed) {
         const auto r = impl->reading.add(url, title);
-        for (const std::string& gone : impl->reading.take_evicted_offline_paths()) horeyeus::p2::delete_offline_copy(dir.string(), gone);
+        for (const std::string& gone : impl->reading.take_evicted_offline_paths()) horeyeus::p3::delete_offline_copy(impl, gone);
         if (r != horeyeus::ReadingList::AddResult::Added) {
             impl->show_toast(r == horeyeus::ReadingList::AddResult::Full ? "Reading list is full (500)." : "This page cannot go on the reading list.");
             return;
@@ -881,92 +742,6 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     }
 }
 
-// View source: the page's own text, fetched again by the page (5 MB at most) and shown on horeyeus://source/.
-- (void)p2ViewSource {
-    auto* impl = self.impl;
-    WKWebView* wv = impl->tabs.empty() ? nil : impl->active_view();
-    if (!wv) return;
-    const std::string url = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
-    if (!horeyeus::p2::source_viewable(url)) {
-        impl->show_toast("The source of this page cannot be shown: only web and file pages have a viewable source.");
-        return;
-    }
-    if (wv.loading) { impl->show_toast("This page has not loaded yet."); return; }
-    auto guard = impl->alive;
-    __weak HoreyeusBaseMacController* weakSelf = self;
-    NSString* js = @"const r = await fetch(location.href, {credentials: 'same-origin'}); return await r.text();";
-    if (@available(macOS 11.0, *)) {
-        [wv callAsyncJavaScript:js arguments:@{} inFrame:nil inContentWorld:[WKContentWorld pageWorld]
-              completionHandler:^(id result, NSError* error) {
-            HoreyeusBaseMacController* me = weakSelf;
-            if (!guard->load() || !me) return;
-            if (error || ![result isKindOfClass:[NSString class]]) { impl->show_toast("The source of this page is not available."); return; }
-            std::string text = std::string(((NSString*)result).UTF8String ?: "");
-            const bool cut = text.size() > horeyeus::p2::kSourceCap;
-            if (cut) {
-                text.resize(horeyeus::p2::kSourceCap);
-                while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
-                if (!text.empty() && (static_cast<unsigned char>(text.back()) & 0x80)) text.pop_back();
-                text += "\n... (shown up to 5 MB, the page is larger)\n";
-            }
-            horeyeus::p2::g_source_url = url;
-            horeyeus::p2::g_source_text = std::move(text);
-            [me openPageTab:@"horeyeus://source/" reusing:@[@"horeyeus://source"]];
-        }];
-    } else {
-        impl->show_toast("The source of this page is not available.");
-    }
-}
-
-// Adds the search box the user clicked into as an address bar keyword ("w rust" searches that site). Asks first.
-- (void)p2AddSearchKeyword {
-    auto* impl = self.impl;
-    WKWebView* wv = impl->tabs.empty() ? nil : impl->active_view();
-    const std::string page = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
-    if (!wv || !horeyeus::p2::is_web_uri(page)) return;
-    __weak WKWebView* weakView = wv;
-    horeyeus::p2::eval_js_text(wv, horeyeus::search_form_info_js(), impl->alive, [impl, page, weakView](bool has, std::string json) {
-        auto no = [impl]() { impl->show_toast("Click into a website's search box first, then try again."); };
-        WKWebView* view = weakView;
-        const std::string nowUri = (view && view.URL.absoluteString) ? std::string(view.URL.absoluteString.UTF8String ?: "") : std::string();
-        if (!has || json.size() > 8192 || nowUri.empty() || page != nowUri) { no(); return; }
-        horeyeus::passkeys::Json j;
-        if (!horeyeus::passkeys::json_parse(json, j, 6) || !j.is_object()) { no(); return; }
-        std::string action, method, field;
-        std::vector<std::pair<std::string, std::string>> others;
-        for (const auto& m : j.members) {
-            if (m.first == "action" && m.second.is_string()) action = m.second.string;
-            else if (m.first == "method" && m.second.is_string()) method = m.second.string;
-            else if (m.first == "field" && m.second.is_string()) field = m.second.string;
-            else if (m.first == "others" && m.second.type == horeyeus::passkeys::Json::Type::Array)
-                for (const auto& pair : m.second.items)
-                    if (pair.type == horeyeus::passkeys::Json::Type::Array && pair.items.size() == 2 && pair.items[0].is_string() &&
-                        pair.items[1].is_string() && others.size() < 40)
-                        others.emplace_back(pair.items[0].string, pair.items[1].string);
-        }
-        const auto kw = horeyeus::keyword_from_form(action, method, field, others);
-        if (!kw) { impl->show_toast("This search box cannot be added (it needs a plain GET search)."); return; }
-        std::vector<horeyeus::SearchKeyword> list = horeyeus::parse_keywords(impl->config.search_keywords);
-        horeyeus::SearchKeyword add = *kw;
-        add.key = horeyeus::keyword_key_for_host(add.name, list);
-        if (add.key.empty() || add.url_template.size() > 1800) { impl->show_toast("Could not make a keyword for this site."); return; }
-        auto guard = impl->alive;
-        impl->show_toast_action("Add search keyword \"" + add.key + "\" for " + add.name + "? Then type \"" + add.key + " words\" in the address bar.", "Add",
-                                [impl, guard, add]() {
-            if (!guard || !guard->load()) return;
-            std::vector<horeyeus::SearchKeyword> cur = horeyeus::parse_keywords(impl->config.search_keywords);
-            for (const auto& e : cur)
-                if (e.key == add.key || e.url_template == add.url_template) { impl->show_toast("That keyword already exists."); return; }
-            cur.push_back(add);
-            const std::string text = horeyeus::serialize_keywords(cur);
-            if (text.size() > horeyeus::UserConfig::kMaxSearchKeywordsText) { impl->show_toast("The keyword list is full."); return; }
-            impl->config.search_keywords = text;
-            impl->config.save();
-            impl->show_toast("Search keyword \"" + add.key + "\" added (rename it in Settings > Search)");
-        }, 20000);
-    });
-}
-
 @end
 
 #elif PORT_MAC_P2_SECTION == 5
@@ -985,34 +760,6 @@ void BrowserApp::Impl::navigate_typed(const std::string& raw_in) {
     const std::string raw = p2::expand_typed(raw_in, config, bookmarks, expanded);
     navigate_typed_core(raw);
     if (!expanded) p2_offer_intranet(raw_in, normalize_input_url(raw_in, config));
-}
-
-// [life] A76 / B92: the session file written at exit; the selected tab is one extra line (fix3 item 4).
-void BrowserApp::Impl::p2_save_session_extras() {
-    std::vector<uitabs::SessionTabInfo> strip;
-    for (size_t i = 0; i < tabs.size(); ++i)
-        strip.push_back({p2_tab_id(i), i < tab_pinned.size() && tab_pinned[i], p2_tab_saveable(i)});
-    if (!tabs.empty())
-        if (const auto at = fix3::selected_position(uitabs::session_order(strip), p2_tab_id(active_index())))
-            fix3::append_selected(port::open_tabs_path(UserConfig::data_root_dir()), *at);
-    tab_groups_save();
-}
-
-// Closing the window with tabs in it: they can come back together (Reopen closed window).
-void BrowserApp::Impl::p2_push_closed_window() {
-    std::vector<ClosedTab> win;
-    const int64_t now = static_cast<int64_t>(std::time(nullptr));
-    for (size_t i = 0; i < tabs.size(); ++i) {
-        NSString* u = tabs[i].URL.absoluteString;
-        const std::string url = u ? std::string(u.UTF8String ?: "") : std::string();
-        if (!closed_tab_storable(url, i < tab_isolated.size() && tab_isolated[i], (i < tab_tor.size() && tab_tor[i]) || config.tor_whole_browser) ||
-            (i < tab_goudp.size() && tab_goudp[i]))
-            continue;
-        std::string title = tabs[i].title ? std::string(tabs[i].title.UTF8String ?: "") : std::string();
-        win.push_back({url, title == "New Tab" ? std::string() : title, i < tab_pinned.size() && tab_pinned[i], static_cast<int>(i), now});
-    }
-    if (!win.empty()) g_closed_tabs.push_window(std::move(win));
-    closed_tabs_save();  // writes the list only while restore_tabs is on; otherwise removes the file at a clean exit
 }
 
 #else
