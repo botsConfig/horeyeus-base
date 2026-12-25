@@ -79,6 +79,9 @@
 #include "ui_fix3.hpp"  // [fix3]
 #include "ui_fix4.hpp"  // [fix4]
 #include "ui_tabs.hpp"
+#include "sessions_store.hpp"
+#include "tab_groups.hpp"
+#include <ole2.h>
 
 #include <algorithm>
 #include <cctype>
@@ -447,6 +450,7 @@ struct WinTab {
     HICON favicon = nullptr;     // website icon (ICoreWebView2_15); not drawn on built-in pages
     bool audible = false;        // the page is playing sound: the tab shows a speaker button
     bool pinned = false;         // pinned group at the start of the strip: icon only, no close button (chrome_layout.hpp)
+    bool group_hidden = false;   // [tabs] A55: in a collapsed tab group: tab_geom gives it no room
     double slide_from = 0;       // rearranging: offset along the strip that eases back to 0 (tab_drag.hpp)
     ULONGLONG slide_start = 0;
     TabExtra extra;              // memory-only state of Linux 2.7.0 part 0 (memory saver, scroll, group mark, ...)
@@ -647,6 +651,8 @@ std::string extract_json_str_win(const std::string& json, const std::string& key
     return {};
 }
 
+#include "port_win_part1_ns.inc"  // [2.7.0 port, part 1] helpers of the Linux 2.7.0 features (anonymous namespace)
+
 } // namespace
 
 // ==================== BROWSER WINDOW IMPLEMENTATION ====================
@@ -737,7 +743,6 @@ struct BrowserApp::Impl {
     std::shared_ptr<GoUdpProcess> local_chatd;
     std::string local_chatd_addr;  // its goudp:// address once it is up
     uint64_t local_chatd_serial = 0;
-    std::vector<std::string> closed_tabs;  // capped at 30, like Linux closed_tabs_stack_
     std::string fallback_url = "horeyeus://home/";
     // AI companion (ai_bridge.hpp). Secrets: Windows crypto + DPAPI; declared early, destroyed explicitly in ~BrowserApp.
     passkeys::WinCryptoBackend ai_crypto;
@@ -1358,6 +1363,7 @@ struct BrowserApp::Impl {
     // ==================== MENU ITEMS ====================
     void build_menu() {
         menu_rows.clear();
+        ctx_actions.clear();  // [2.7.0 port, part 1] rows added by p1_menu_row run through ctx_actions
         int column = 0;
         auto group = [&](const wchar_t* title, int col_index) {
             column = col_index;
@@ -1429,6 +1435,7 @@ struct BrowserApp::Impl {
             add(autoplay_blocked_here() ? L"Allow autoplay on this site" : L"Block autoplay on this site", false, kIdMenuP0Autoplay);
         add(L"Screenshot\x2026", false, kIdMenuScreenshot, L"\xE722", keys("screenshot_full"));
         add(L"Share page\x2026", false, kIdShare, L"\xE72D");
+        p1_menu_page_rows(column);
 
         group(L"Library", 0);
         add(L"Bookmarks", false, kIdMenuBm, L"\xE734");
@@ -1447,7 +1454,7 @@ struct BrowserApp::Impl {
         add(L"Tor for the whole browser", config.tor_whole_browser, kIdMenuTor, L"\xE774");
         add(L"JavaScript blocker", config.js_blocker_enabled, kIdMenuJs, L"\xE756");
         add(L"Site modes (isolated, Tor, standard)\x2026", false, kIdMenuSiteModes);
-        add(L"Delete browsing data\x2026", false, kIdPrivacy, L"\xE74D");
+        p1_menu_privacy_rows(column);  // site settings, cookie manager, privacy report, forget this site, delete browsing data
         {
             const auto& st = privacy.stats();  // full counts (the bar button shows only the tracker count; no panel on this port)
             add(std::to_wstring(static_cast<unsigned long long>(st.observed_trackers)) + L" trackers seen, " +
@@ -1473,7 +1480,7 @@ struct BrowserApp::Impl {
         add(L"All settings", false, kIdMenuSettings, L"\xE713");
         add(L"View or edit config", false, kIdMenuConfig);
         add(L"Extensions (.pext)", false, kIdMenuExtSettings);
-        add(L"Keyboard shortcuts", false, kIdMenuShortcuts);
+        p1_menu_help_rows(column);  // saved sessions, restore previous session, keyboard shortcuts
         add(L"Documentation", false, kIdMenuDocs, L"\xE897");
         add(L"Contact and support", false, kIdMenuContact);
         add(L"Check for updates", false, kIdMenuUpdates, L"\xE895");
@@ -1830,6 +1837,7 @@ struct BrowserApp::Impl {
         place_pages(wrc);
         if (engine_lbl) MoveWindow(engine_lbl, pages_left + px(24), pages_top + px(24), std::max(100, w - pages_left - 2 * px(24)), std::max(40, web_h - 2 * px(24)), TRUE);
         MoveWindow(toast_lbl, 6, h - bot_h + 2, w - 12, 18, TRUE);
+        p1_layout_chrome(pages_left, pages_bottom, w);  // [2.7.0 port, part 1] zoom chip and link bar
         MoveWindow(cmd_edit, 4, h - 28, w - 66, 24, TRUE);
         MoveWindow(GetDlgItem(hwnd, kIdRunCmd), w - 58, h - 28, 54, 24, TRUE);
         RECT row{0, 0, w, tool_y + home_h};  // caption row too: its buttons move with the width
@@ -1851,6 +1859,8 @@ struct BrowserApp::Impl {
         SetWindowTextW(GetDlgItem(hwnd, kIdPrivacy),
                        st.observed_trackers ? std::to_wstring(static_cast<unsigned long long>(st.observed_trackers)).c_str() : L"");
         for (int id : {kIdSec, kIdBookmark, kIdPrivacy}) InvalidateRect(GetDlgItem(hwnd, id), nullptr, TRUE);
+        p1_link_set(std::string());  // [2.7.0 port, part 1] the hovered-link bar belongs to the page that was shown
+        p1_zoom_update();
     }
 
     void toggle_bookmark() {
@@ -2166,13 +2176,16 @@ struct BrowserApp::Impl {
             privacy.remove_all_cookies({}, [this](const std::string& st) { set_toast(st); });
         } else if (cmd == "isolate" || cmd == "iso") {
             config.isolate_tabs = !config.isolate_tabs;
+            config.save();  // [2.7.0 port, part 1] kept for the next start
             set_toast(config.isolate_tabs ? "TAB ISOLATION ON (new tabs get a private profile of their own)" : "TAB ISOLATION OFF");
         } else if (cmd == "tor") {
             config.tor_whole_browser = !config.tor_whole_browser;
+            config.save();  // [2.7.0 port, part 1] kept for the next start
             if(config.tor_whole_browser)navigate(cur_url());
             set_toast(config.tor_whole_browser ? "TOR BLOCKED (FAIL-CLOSED): SOCKS routing unavailable in this build" : "TOR MODE OFF");
         } else if (cmd == "js" || cmd == "jsblock") {
             config.js_blocker_enabled = !config.js_blocker_enabled;
+            config.save();  // [2.7.0 port, part 1] kept for the next start
             apply_js_policy();
             if (wv() && cur_url().rfind("horeyeus://", 0) != 0) wv()->Reload();
             set_toast(config.js_blocker_enabled ? "JS BLOCKER ON" : "JS BLOCKER OFF");
@@ -2346,6 +2359,7 @@ struct BrowserApp::Impl {
         WinTab* second = nullptr;
         if (tabs.size() > 1) second = tabs[static_cast<size_t>(i + 1 < static_cast<int>(tabs.size()) ? i + 1 : i - 1)].get();
         else second = open_tab("horeyeus://home/", false);
+        p1_split_prepare(second);  // [2.7.0 port, part 1] an unloaded tab loads before it is shown
         split = second;
         layout();
         set_toast("Split screen on. Click the second tab to leave it.");
@@ -2926,13 +2940,16 @@ struct BrowserApp::Impl {
     void select_tab(WinTab* t) {
         if (!t) return;
         if (is_auto_media_fs && t != cur) set_fullscreen(false, false);
+        p1_select_before(t);  // [2.7.0 port, part 1]
         cur = t;
         if (t == split) split = nullptr;  // showing the right half's own tab ends split screen
         SetWindowTextW(url_edit, to_wide(t->url).c_str());
+        p1_select_after(t);  // a restored tab loads on its first showing; an unloaded one wakes
         layout();
         reveal_tab(t);
         if (t->controller) t->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
         update_badges();
+        if (tab_groups_.groups().size()) tab_groups_refresh();  // a collapsed group keeps the open tab visible
         invalidate_tabbar();
     }
 
@@ -2963,6 +2980,7 @@ struct BrowserApp::Impl {
             anim_start = GetTickCount64();
             SetTimer(tabbar, kTabAnimTimer, 15, nullptr);
         }
+        p1_open_hook(t, switch_to);  // [2.7.0 port, part 1] a restored tab starts unloaded
         if (switch_to || !cur) select_tab(t);
         else tabs_changed();
         std::shared_ptr<bool> ta = t->alive;
@@ -2989,10 +3007,7 @@ struct BrowserApp::Impl {
         if (idx < 0) return;
         if (t == split) split = nullptr;
         t->finish_opener(nullptr);
-        if (!t->url.empty() && !t->isolated && !t->tor && !config.tor_whole_browser && t->url != "horeyeus://tor-blocked/") {
-            closed_tabs.push_back(t->url);
-            if (closed_tabs.size() > 30) closed_tabs.erase(closed_tabs.begin());
-        }
+        p1_closing(t, idx);  // [2.7.0 port, part 1] "recently closed" entry (place, pin, time) and group membership
         const bool was_cur = (t == cur);
         if (was_cur && is_auto_media_fs) set_fullscreen(false, false);
         *t->alive = false;  // late callbacks must not touch this tab
@@ -3025,12 +3040,7 @@ struct BrowserApp::Impl {
         open_tab(url, true);
     }
 
-    void reopen_closed_tab() {
-        if (closed_tabs.empty()) { set_toast("No closed tab to reopen"); return; }
-        std::string u = closed_tabs.back();
-        closed_tabs.pop_back();
-        open_tab(u, true);
-    }
+    // reopen_closed_tab(): see port_win_part1.inc (the "recently closed" list is g_closed_tabs).
 
     // ==================== PINNED TABS ====================
     // Pinned tabs form a group at the start of the strip (chrome_layout.hpp): the website icon only, a fixed small
@@ -3118,12 +3128,15 @@ struct BrowserApp::Impl {
         ctx_begin();
         ctx_add(t->pinned ? L"Unpin tab" : L"Pin tab", [this, tab_of]() { toggle_pin_tab(tab_of()); }, false, L"\xE718");
         ctx_sep();
-        ctx_add(L"Reload tab", [this, tab_of]() { if (WinTab* x = tab_of()) reload_tab(x); }, false, L"\xE72C");
+        p1_tab_menu_site_rows(t);  // [2.7.0 port, part 1] user agent and extensions for this site
+        ctx_add(L"Reload tab", [this, tab_of]() { p1_reload_from_menu(tab_of()); }, false, L"\xE72C");  // an unloaded tab loads instead
+        ctx_add(L"Unload tab", [this, tab_of]() { unload_tab(tab_of()); });
         ctx_add(L"Duplicate tab", [this, tab_of]() { if (WinTab* x = tab_of()) open_tab(x->url, true, x->isolated, x->tor); }, false, L"\xE8C8");
         ctx_add(L"Copy link", [this, tab_of]() {
             WinTab* x = tab_of();
             if (x && !x->url.empty()) { copy_text_win32(hwnd, x->url); set_toast("Link copied."); }
         }, false, L"\xE71B");
+        p1_tab_menu_group_rows(t);  // [2.7.0 port, part 1] add to / remove from a tab group
         ctx_sep();
         ctx_add(L"Close tab", [this, tab_of]() { close_tab_guarded(tab_of()); }, false, L"\xE711");
         ctx_add(L"Close other tabs", [this, tab_of]() { close_other_tabs(tab_of()); });
@@ -4096,6 +4109,7 @@ struct BrowserApp::Impl {
             wvp->ExecuteScript(to_wide(build_boot_flags_js()).c_str(), nullptr);
         }
         tab_attach_part0(t);  // Linux 2.7.0 part 0: scripts, permission prompts, notifications, certificate events
+        if (!t->goudp_view) p1_setup_tab_events(t, ctrl);  // [2.7.0 port, part 1] page menu entries, permissions, link bar, zoom chip
         wvp->add_ContainsFullScreenElementChanged(
             Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
                 [this, t, ta](ICoreWebView2* sender, IUnknown*) -> HRESULT {
@@ -4177,7 +4191,7 @@ struct BrowserApp::Impl {
             [this, t, ta](ICoreWebView2* sender, IUnknown*) -> HRESULT {
                 if (!*ta) return S_OK;
                 LPWSTR title = nullptr;
-                if (sender && SUCCEEDED(sender->get_DocumentTitle(&title)) && title) t->title = to_utf8(title);
+                if (sender && SUCCEEDED(sender->get_DocumentTitle(&title)) && title && !p1_asleep(t)) t->title = to_utf8(title);  // an unloaded tab keeps its title
                 CoTaskMemFree(title);
                 invalidate_tabbar();
                 return S_OK;
@@ -4200,7 +4214,7 @@ struct BrowserApp::Impl {
         ComPtr<ICoreWebView2_15> w15;
         if (SUCCEEDED(t->webview.As(&w15)) && w15) {
             w15->add_FaviconChanged(Callback<ICoreWebView2FaviconChangedEventHandler>(
-                [this, t, ta](ICoreWebView2*, IUnknown*) -> HRESULT { if (*ta) fetch_favicon(t); return S_OK; }).Get(),&token);
+                [this, t, ta](ICoreWebView2*, IUnknown*) -> HRESULT { if (*ta && !p1_asleep(t)) fetch_favicon(t); return S_OK; }).Get(),&token);
         }
         wvp->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
             [this, t, ta](ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
@@ -4268,6 +4282,7 @@ struct BrowserApp::Impl {
             apply_js_policy(t);
             if (t->finish_opener(wvp)) return;  // WebView2 loads the pop-up's address itself
         }
+        if (p1_lazy_skip_load(t)) return;  // [2.7.0 port, part 1] a restored tab loads when it is first shown (select_tab)
         navigate_tab(t, t->url);
     }
 
@@ -4316,23 +4331,10 @@ struct BrowserApp::Impl {
                     if (!*ia) return S_OK;
                     if (FAILED(hr) || !created_env) { engine_failed(FAILED(hr) ? hr : E_FAIL); return S_OK; }
                     env = created_env;
-                    // First run (fresh install, or first launch after updating from a build without reskins).
-                    const std::vector<port::SavedTab> saved = initial_url.empty() ? port::load_open_session(config, UserConfig::data_root_dir())
-                                                                                   : std::vector<port::SavedTab>{};
-                    std::vector<std::string> reopen;
-                    for (const auto& st : saved) reopen.push_back(st.url);
-                    if(!config.beta.prompted) open_tab("horeyeus://reskins/", true);
-                    else if(!reopen.empty()) {  // Reopen last tabs; pinned ones come first and are pinned again
-                        for (size_t i = 0; i < saved.size(); ++i) {
-                            WinTab* nt = open_tab(saved[i].url, i == 0);
-                            if (nt && saved[i].pinned) set_tab_pinned(nt, true, false);
-                        }
-                    }
-                    else open_tab(initial_url.empty() ? config.homepage : initial_url, true);
-                    // The AI choice is offered once per options revision; it never blocks the first tab.
-                    if(ai::needs_onboarding(config.ai_onboarded_version) && !port::opens_page(reopen, "horeyeus://ai")) open_tab("horeyeus://ai/", false);
+                    p1_open_startup_tabs();  // [2.7.0 port, part 1] restore (lazily), start-up page, first run, AI choice
                     prune_bookmark_icons();
                     SetTimer(hwnd, kIconFetchTimer, 6000, nullptr);  // not while the first page is loading
+                    p1_after_start();  // [2.7.0 port, part 1] data files, crash recovery, timers
                     return S_OK;
                 }).Get());
         if (FAILED(started)) engine_failed(started);
@@ -4646,6 +4648,7 @@ struct BrowserApp::Impl {
             int x = g.lo;
             for (size_t i = 0; i < tabs.size() && i < g.tabs.size(); ++i) {
                 const WinTab* t = tabs[i].get();
+                if (t->group_hidden) { g.tabs[i] = RECT{x, 0, x, height}; g.closes[i] = g.tabs[i]; continue; }  // [2.7.0 port, part 1] collapsed group
                 const bool speaker = !t->pinned && t != cur && (t->audible || is_muted(t));
                 const int w = t->pinned ? pinned_w : (t == cur ? fit.active : fit.tab) + (speaker ? speaker_extra : 0);
                 g.tabs[i] = RECT{x, 0, x + w, height};
@@ -4905,7 +4908,7 @@ struct BrowserApp::Impl {
                 if (!first.empty()) draw_text_rc(dc, to_wide(first), pill, text, bold_font, DT_CENTER | DT_VCENTER);
             }
             if (!parts.show_title) return;
-            std::string label = tab->title.empty() ? tab->url : tab->title;
+            std::string label = p1_tab_label_prefix(tab) + (tab->title.empty() ? tab->url : tab->title);  // [2.7.0 port, part 1] group chip text first
             if (lk.mono_caps) for (char& ch : label) if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 32);
             RECT tr{text_left, pill.top, parts.text.right, pill.bottom};
             if (tr.right - tr.left > px(16))
@@ -5020,8 +5023,9 @@ struct BrowserApp::Impl {
         paint_zoom_chip(dc);  // [keys] B60
     }
 
-    // ==================== LINUX 2.7.0 PART 0 (port_win_part0.hpp / .inc) ====================
-#include "port_win_part0.inc"
+    // ==================== LINUX 2.7.0 PART 0 (port_win_part0.hpp / .inc) =============#include "port_win_part0.inc"
+=======
+#include "port_win_part1.inc"  // [2.7.0 port, part 1] members for the Linux 2.7.0 features between the three-dots menu and tab groups
 };
 
 // ==================== SUGGESTION POPUP WINDOW PROC ====================
@@ -5358,6 +5362,8 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
                 SetCapture(h);
             } else if (hit.plus) {
                 impl->open_tab(impl->config.new_tab_url(), true);
+            } else {
+                impl->tab_strip_press(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, 1);  // [2.7.0 port, part 1] double click on the empty strip
             }
             return 0;
         }
@@ -5383,6 +5389,8 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
             if (hit.tab >= 0) {
                 WinTab* t = impl->tabs[static_cast<size_t>(hit.tab)].get();
                 if (!t->pinned) impl->close_tab(t);  // a pinned tab is not closed by accident
+            } else if (!hit.plus) {
+                impl->tab_strip_press(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, 2);  // [2.7.0 port, part 1] middle click on the empty strip
             }
             return 0;
         }
@@ -5392,6 +5400,10 @@ static LRESULT CALLBACK horeyeus_tabbar_proc(HWND h, UINT msg, WPARAM wp, LPARAM
                 POINT at{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 ClientToScreen(h, &at);
                 impl->show_tab_menu(impl->tabs[static_cast<size_t>(hit.tab)].get(), at);
+            } else if (hit.plus) {
+                impl->p1_plus_right_click(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});  // [2.7.0 port, part 1] recently closed tabs
+            } else {
+                impl->tab_strip_press(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}, 3);   // [2.7.0 port, part 1] recently closed tabs
             }
             return 0;
         }
@@ -5576,6 +5588,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         }
         case WM_LBUTTONDOWN: {
+            if (impl->p1_main_click(GET_X_LPARAM(lp), GET_Y_LPARAM(lp))) return 0;  // [2.7.0 port, part 1] security badge, zoom chip
             RECT rc{}; GetClientRect(hwnd, &rc);
             const int k = impl->caption_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), rc.right);
             if (k == 0) return DefWindowProcW(hwnd, msg, wp, lp);
@@ -5602,7 +5615,11 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             impl->pressed_caption = 0;
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_SIZE: impl->hide_suggestions(); impl->layout(); return 0;
+        case WM_CLOSE:  // [2.7.0 port, part 1] several tabs and no "reopen my tabs": ask first
+            if (!impl->p1_close_ok()) return 0;
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_TIMER:
+            if (impl->p1_timer(wp)) return 0;  // [2.7.0 port, part 1] crash recovery, autosave, memory saver
             if (wp == kIconFetchTimer) {
                 KillTimer(hwnd, kIconFetchTimer);
                 impl->fetch_missing_bookmark_icons();
@@ -5651,6 +5668,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
         }
         case WM_CTLCOLORSTATIC: {
             HDC dc = reinterpret_cast<HDC>(wp);
+            if (HBRUSH pb = impl->p1_ctlcolor(reinterpret_cast<HWND>(lp), dc)) return reinterpret_cast<LRESULT>(pb);  // [2.7.0 port, part 1]
             if (impl->br_bg && impl->engine_lbl && reinterpret_cast<HWND>(lp) == impl->engine_lbl) {
                 SetTextColor(dc, impl->col.fg);
                 SetBkColor(dc, impl->col.bg);
@@ -5802,6 +5820,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             for (const auto& tb : impl->tabs) if (!tb->isolated && !tb->tor && !tb->goudp_view) saved.push_back({tb->url, tb->pinned});
             port::save_open_session(impl->config, saved, UserConfig::data_root_dir());
         }
+            impl->p1_on_destroy();  // [2.7.0 port, part 1] timers, drop target, crash-recovery lock
             *impl->alive = false;
             KillTimer(hwnd, kIconFetchTimer);
             impl->close_ai_panel();
@@ -5951,6 +5970,8 @@ void BrowserApp::init_ui(const std::string& initial_url) {
                                      WS_CHILD | WS_VISIBLE, 0, 0, 600, 18, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdToast)), wc.hInstance, nullptr);
     impl_->engine_lbl = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_CENTER, 0, 0, 100, 100,
                                       impl_->hwnd, nullptr, wc.hInstance, nullptr);
+    impl_->p1_create_chrome(wc.hInstance);  // [2.7.0 port, part 1] link bar, zoom chip
+    impl_->p1_register_drop_target();       // links and text dropped on the tab strip
     impl_->rebuild_chrome();
     impl_->layout();
     impl_->init_webview();
