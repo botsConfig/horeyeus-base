@@ -556,6 +556,7 @@ static NSColor* p1_group_color(int idx) {
     if (!wv || horeyeus::hyp1::g_suppress_wake) return;
     if (self.impl->link_bar) self.impl->link_bar.hidden = YES;  // the hovered-link bar belongs to the tab that was shown
     horeyeus::hyp1::state_of(wv).last_active = static_cast<int64_t>(std::time(nullptr));
+    self.impl->apply_bookmarks_bar();  // the bar's "new tab only" mode follows the shown tab (config.bookmarks_bar_mode_effective)
     if (horeyeus::hyp1::unloaded(wv)) {
         __weak WKWebView* weak = wv;
         dispatch_async(dispatch_get_main_queue(), ^{ WKWebView* t = weak; if (t) [self p1Wake:t]; });  // after the selection finished
