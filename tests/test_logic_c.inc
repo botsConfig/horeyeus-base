@@ -13,10 +13,12 @@ struct J {
     char type = 0;  // 'n' null, 'b' bool, '#' number, 's' string, 'a' array, 'o' object
     std::string str;
     std::vector<J> arr;
-    std::vector<std::pair<std::string, J>> obj;
+    // Object members as two parallel vectors: std::vector<std::pair<std::string, J>> needs J complete (clang rejects it).
+    std::vector<std::string> obj_keys;
+    std::vector<J> obj_vals;
     const J* get(const std::string& k) const {
-        for (const auto& kv : obj)
-            if (kv.first == k) return &kv.second;
+        for (size_t n = 0; n < obj_keys.size(); ++n)
+            if (obj_keys[n] == k) return &obj_vals[n];
         return nullptr;
     }
 };
@@ -89,7 +91,8 @@ struct JParser {
                 ++i;
                 J v;
                 if (!value(v, depth + 1)) return false;
-                out.obj.emplace_back(std::move(k), std::move(v));
+                out.obj_keys.push_back(std::move(k));
+                out.obj_vals.push_back(std::move(v));
                 ws();
                 if (i < s.size() && s[i] == ',') {
                     ++i;

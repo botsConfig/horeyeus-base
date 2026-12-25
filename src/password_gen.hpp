@@ -1,9 +1,9 @@
 #pragma once
 
-// Password generator and strength meter. Pure logic over OpenSSL RAND_bytes (libcrypto is
-// already linked on Linux, see passkeys_openssl.hpp). No GTK.
+// Password generator and strength meter. Pure logic over the operating system's secure random source
+// (platform::secure_random_bytes, so it builds on Linux, macOS and Windows). No GTK.
 
-#include <openssl/rand.h>
+#include "platform.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -28,7 +28,7 @@ inline bool uniform(size_t n, size_t& out) {
     const unsigned limit = static_cast<unsigned>(256 - (256 % n));
     for (int tries = 0; tries < 10000; ++tries) {
         unsigned char b = 0;
-        if (RAND_bytes(&b, 1) != 1) return false;
+        if (!platform::secure_random_bytes(&b, 1)) return false;
         if (b < limit) {
             out = b % n;
             return true;

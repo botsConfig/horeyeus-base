@@ -15,6 +15,7 @@
 
 #include "builtin_extra_pages.hpp"
 #include "passkeys.hpp"
+#include "platform.hpp"
 
 #include <algorithm>
 #include <array>
@@ -110,7 +111,7 @@ inline std::string utc_text(long long t) {
     if (t <= 0) return "";
     std::time_t tt = static_cast<std::time_t>(t);
     std::tm tmv{};
-    if (!gmtime_r(&tt, &tmv)) return "";
+    if (!platform::utc_time_safe(tt, tmv)) return "";
     char buf[40];
     if (std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M UTC", &tmv) == 0) return "";
     return buf;

@@ -4,12 +4,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iomanip>
+#include <locale>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -138,14 +142,53 @@ inline std::string json_escape(const std::string& s) {
     return out;
 }
 
+// Floating point text conversion. std::to_chars / std::from_chars for double need macOS 13.3 or newer, and the
+// browser supports macOS 12, so Apple builds use the locale-independent stream versions below. They give the same
+// text for the values stored here (zoom 0.5 .. 2.5); the *_portable ones are always compiled so a test can check them.
+inline std::string num_to_string_portable(double v) {
+    if (!std::isfinite(v)) return "1";
+    for (int prec = 1; prec <= 17; ++prec) {
+        std::ostringstream o;
+        o.imbue(std::locale::classic());
+        o << std::setprecision(prec) << v;
+        const std::string text = o.str();
+        double back = 0;
+        std::istringstream in(text);
+        in.imbue(std::locale::classic());
+        if ((in >> back) && back == v) return text;
+    }
+    return "1";
+}
+
+inline bool parse_double_portable(const std::string& s, double& out) {
+    if (s.empty()) return false;
+    const unsigned char c0 = static_cast<unsigned char>(s[0]);
+    if (!(std::isdigit(c0) || c0 == '-' || c0 == '.')) return false;  // no spaces, no '+', like from_chars
+    std::istringstream in(s);
+    in.imbue(std::locale::classic());
+    double v = 0;
+    if (!(in >> v)) return false;
+    if (in.peek() != std::char_traits<char>::eof()) return false;
+    if (!std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
 inline std::string num_to_string(double v) {
+#if defined(__APPLE__)
+    return num_to_string_portable(v);
+#else
     char buf[64];
     auto r = std::to_chars(buf, buf + sizeof(buf), v);
     if (r.ec != std::errc()) return "1";
     return std::string(buf, r.ptr);
+#endif
 }
 
 inline bool parse_double(const std::string& s, double& out) {
+#if defined(__APPLE__)
+    return parse_double_portable(s, out);
+#else
     if (s.empty()) return false;
     const char* b = s.data();
     const char* e = s.data() + s.size();
@@ -154,6 +197,7 @@ inline bool parse_double(const std::string& s, double& out) {
     if (r.ec != std::errc() || r.ptr != e || !std::isfinite(v)) return false;
     out = v;
     return true;
+#endif
 }
 
 inline const char* perm_name(Perm p) {

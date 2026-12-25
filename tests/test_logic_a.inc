@@ -6,7 +6,9 @@
 #include "../src/password_gen.hpp"
 #include "../src/vault.hpp"
 #include "../src/data_import.hpp"
+#if defined(__linux__)
 #include "../src/passkeys_openssl.hpp"
+#endif
 #include "../src/ui_tabs.hpp"
 #include "../src/tab_groups.hpp"
 #include "../src/keybinds.hpp"
@@ -258,6 +260,7 @@ static int logic_a_password_tests() {
 
 static int logic_a_vault_tests() {
     using namespace horeyeus;
+#if defined(__linux__)  // password health, TOTP and the vault itself need OpenSSL (Linux only)
     // ---- A34 health ----
     std::vector<VaultEntry> v = {
         {"id1", "a.test", "u", "Xk9#mQ2!vL7@pR4$wT6%"},  // strong, unique
@@ -344,6 +347,7 @@ static int logic_a_vault_tests() {
         CHECK(!parse_otpauth_uri(bad, s_secret, s_issuer, s_account, s_digits, s_period), std::string("otpauth: rejected: ") + bad);
     }
     CHECK(s_secret == keep, "otpauth: outputs untouched on failure");
+#endif
 
     // ---- A80 export ----
     std::vector<VaultEntry> ev = {
@@ -367,6 +371,7 @@ static int logic_a_vault_tests() {
               "export: round trip exact for row " + std::to_string(i));
     }
 
+#if defined(__linux__)
     // ---- real vault sample: create, add, health, export, import into a second vault ----
     namespace fs = std::filesystem;
     const fs::path dir = test_tmp_path("horeyeus-logic-a-vault");
@@ -395,9 +400,11 @@ static int logic_a_vault_tests() {
     Vault::wipe(listed);
     Vault::wipe(bl);
     fs::remove_all(dir);
+#endif
     return 0;
 }
 
+#if defined(__linux__)
 static std::string logic_a_slurp(const std::filesystem::path& f) {
     std::ifstream in(f, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -546,6 +553,8 @@ static int logic_a_totp_storage_tests() {
     fs::remove_all(dir);
     return 0;
 }
+
+#endif  // __linux__ (vault file and TOTP storage tests)
 
 // [tabs] B51 A45 A96 A54: tab strip text helpers, drops and tab search (src/ui_tabs.hpp).
 static int logic_a_ui_tabs_tests() {
@@ -764,7 +773,9 @@ static int run_logic_a_tests() {
     if (logic_a_closed_tests() != 0) return 1;
     if (logic_a_password_tests() != 0) return 1;
     if (logic_a_vault_tests() != 0) return 1;
+#if defined(__linux__)
     if (logic_a_totp_storage_tests() != 0) return 1;
+#endif
     if (logic_a_ui_tabs_tests() != 0) return 1;  // [tabs]
     if (logic_a_fix5_tests() != 0) return 1;  // [fix5]
     return 0;

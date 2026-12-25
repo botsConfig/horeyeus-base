@@ -54,6 +54,29 @@ static int run_logic_b_site_prefs_tests() {
     CHECK(!sp.zoom("a.com").has_value(), "clear_zoom");
     CHECK(sp.hosts().empty(), "host with no settings disappears");
 
+    // the macOS 12 safe number text/parse functions give the text std::to_chars gives for stored zoom values
+    // (std::to_chars for double is not callable on macOS 12, so the expected text is spelled out)
+    struct ZoomText { double v; const char* text; };
+    for (const ZoomText& zt : {ZoomText{0.5, "0.5"}, ZoomText{0.75, "0.75"}, ZoomText{1.0, "1"}, ZoomText{1.1, "1.1"},
+                               ZoomText{1.25, "1.25"}, ZoomText{1.5, "1.5"}, ZoomText{2.0, "2"}, ZoomText{2.5, "2.5"},
+                               ZoomText{1.0 / 3.0, "0.3333333333333333"}}) {
+        CHECK(horeyeus::site_prefs_detail::num_to_string_portable(zt.v) == zt.text, std::string("portable num_to_string ") + zt.text);
+        double back = 0;
+        CHECK(horeyeus::site_prefs_detail::parse_double_portable(zt.text, back) && back == zt.v, std::string("portable parse_double ") + zt.text);
+    }
+    {
+        double d = 0;
+        CHECK(horeyeus::site_prefs_detail::parse_double_portable("1.25", d) && d == 1.25, "portable parse_double reads 1.25");
+        CHECK(horeyeus::site_prefs_detail::parse_double_portable("-0.5", d) && d == -0.5, "portable parse_double reads -0.5");
+        CHECK(!horeyeus::site_prefs_detail::parse_double_portable("", d), "portable parse_double rejects empty");
+        CHECK(!horeyeus::site_prefs_detail::parse_double_portable("abc", d), "portable parse_double rejects text");
+        CHECK(!horeyeus::site_prefs_detail::parse_double_portable("1.2x", d), "portable parse_double rejects trailing text");
+        CHECK(!horeyeus::site_prefs_detail::parse_double_portable(" 1", d), "portable parse_double rejects leading space");
+        CHECK(!horeyeus::site_prefs_detail::parse_double_portable("inf", d), "portable parse_double rejects inf");
+        CHECK(!horeyeus::site_prefs_detail::parse_double_portable("nan", d), "portable parse_double rejects nan");
+        CHECK(horeyeus::site_prefs_detail::num_to_string_portable(std::nan("")) == "1", "portable num_to_string of NaN");
+    }
+
     // permissions: default Ask, unknown kind ignored, setting Ask removes the host
     CHECK(sp.permission("a.com", "camera") == Perm::Ask, "default Ask");
     sp.set_permission("a.com", "camera", Perm::Allow);

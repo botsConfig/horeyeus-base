@@ -15,6 +15,8 @@
   #endif
   #include <process.h>
   #include <windows.h>
+  #include <bcrypt.h>
+  #pragma comment(lib, "bcrypt.lib")
 #elif defined(__APPLE__)
   #include <fcntl.h>
   #include <mach-o/dyld.h>
@@ -22,6 +24,7 @@
   #include <unistd.h>
 #else
   #include <fcntl.h>
+  #include <sys/random.h>
   #include <sys/stat.h>
   #include <unistd.h>
 #endif
@@ -173,6 +176,42 @@ inline void local_time_safe(std::time_t t, std::tm& out) {
     localtime_s(&out, &t);
 #else
     localtime_r(&t, &out);
+#endif
+}
+
+// UTC counterpart of local_time_safe. Returns false if the time cannot be converted.
+inline bool utc_time_safe(std::time_t t, std::tm& out) {
+#if defined(_WIN32)
+    return gmtime_s(&out, &t) == 0;
+#else
+    return gmtime_r(&t, &out) != nullptr;
+#endif
+}
+
+// ==================== SECURE RANDOM ====================
+// Fills `out` with n bytes from the operating system's CSPRNG (Linux getrandom, macOS arc4random_buf, Windows
+// BCryptGenRandom). Returns false only if the system source fails; callers must then not use the buffer.
+inline bool secure_random_bytes(void* out, size_t n) {
+    if (n == 0) return true;
+    if (!out) return false;
+#if defined(_WIN32)
+    return BCryptGenRandom(nullptr, static_cast<PUCHAR>(out), static_cast<ULONG>(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
+#elif defined(__APPLE__)
+    arc4random_buf(out, n);
+    return true;
+#else
+    unsigned char* p = static_cast<unsigned char*>(out);
+    size_t left = n;
+    while (left > 0) {
+        const ssize_t got = ::getrandom(p, left, 0);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        p += got;
+        left -= static_cast<size_t>(got);
+    }
+    return true;
 #endif
 }
 
