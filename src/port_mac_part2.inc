@@ -230,25 +230,12 @@ inline void delete_offline_copy(const std::string& dir, const std::string& path)
     uint64_t p2_tab_id(size_t i) const {
         return i < tabs.size() ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>((__bridge const void*)tabs[i])) : 0;
     }
-    // The shown tab is isolated, Tor, a Driftline app, or the whole browser runs over Tor.
-    bool p2_tab_private(size_t i) const {
-        return config.tor_whole_browser || (i < tab_isolated.size() && tab_isolated[i]) || (i < tab_tor.size() && tab_tor[i]);
-    }
     bool p2_tab_saveable(size_t i) const {
         if (i >= tabs.size() || p2_tab_private(i) || (i < tab_goudp.size() && tab_goudp[i])) return false;
         NSString* u = tabs[i].URL.absoluteString;
         return u && port::reopenable_url(std::string(u.UTF8String ?: ""));
     }
 
-    // [sugg] A97 / B83 / B86: what is typed in the address bar. Search keywords and bookmark keywords expand first; the rest
-    // is the usual address / search handling (navigate_typed_core). After ONE plain word went to the search engine the
-    // user is asked whether a machine of that name on the local network was meant (nothing opens until the button is pressed).
-    void navigate_typed(const std::string& raw_in) {
-        bool expanded = false;
-        const std::string raw = p2::expand_typed(raw_in, config, bookmarks, expanded);
-        navigate_typed_core(raw);
-        if (!expanded) p2_offer_intranet(raw_in, normalize_input_url(raw_in, config));
-    }
     void p2_offer_intranet(const std::string& raw_input, const std::string& url) {
         if (tabs.empty() || p2_tab_private(active_index())) return;
         const auto cand = sugg_intranet_offer(raw_input, url, config.search_url_for(url_encode(sugg_trim(raw_input))));
@@ -344,33 +331,6 @@ inline void delete_offline_copy(const std::string& dir, const std::string& path)
         for (size_t i = 0; i < tabs.size(); ++i) p2_apply_site_zoom(tabs[i], i);
     }
 
-    // [life] A76 / B92: the session file written at exit; the selected tab is one extra line (fix3 item 4).
-    void p2_save_session_extras() {
-        std::vector<uitabs::SessionTabInfo> strip;
-        for (size_t i = 0; i < tabs.size(); ++i)
-            strip.push_back({p2_tab_id(i), i < tab_pinned.size() && tab_pinned[i], p2_tab_saveable(i)});
-        if (!tabs.empty())
-            if (const auto at = fix3::selected_position(uitabs::session_order(strip), p2_tab_id(active_index())))
-                fix3::append_selected(port::open_tabs_path(UserConfig::data_root_dir()), *at);
-        tab_groups_save();
-    }
-    // Closing the window with tabs in it: they can come back together (Reopen closed window).
-    void p2_push_closed_window() {
-        std::vector<ClosedTab> win;
-        const int64_t now = static_cast<int64_t>(std::time(nullptr));
-        for (size_t i = 0; i < tabs.size(); ++i) {
-            NSString* u = tabs[i].URL.absoluteString;
-            const std::string url = u ? std::string(u.UTF8String ?: "") : std::string();
-            if (!closed_tab_storable(url, i < tab_isolated.size() && tab_isolated[i], (i < tab_tor.size() && tab_tor[i]) || config.tor_whole_browser) ||
-                (i < tab_goudp.size() && tab_goudp[i]))
-                continue;
-            std::string title = tabs[i].title ? std::string(tabs[i].title.UTF8String ?: "") : std::string();
-            win.push_back({url, title == "New Tab" ? std::string() : title, i < tab_pinned.size() && tab_pinned[i], static_cast<int>(i), now});
-        }
-        if (!win.empty()) g_closed_tabs.push_window(std::move(win));
-        closed_tabs_save();  // writes the list only while restore_tabs is on; otherwise removes the file at a clean exit
-    }
-
 // ==================================================================================================================
 #elif PORT_MAC_P2_SECTION == 3
 
@@ -390,25 +350,6 @@ inline void delete_offline_copy(const std::string& dir, const std::string& path)
 - (NSInteger)indexOfTabView:(WKWebView*)wv;
 @end
 
-// Part 2 of the 2.7.0 port: tab hover card, tab search, address bar keys, downloads, saving pages, extra actions.
-@interface HoreyeusBaseMacController (Part2)
-- (BOOL)p2RunAction:(const std::string&)action;
-- (NSInteger)p2OpenTab:(NSString*)url select:(BOOL)select;
-- (void)p2ToggleTabSearch;
-- (BOOL)p2TabSearchRefill;
-- (void)p2HoverArm:(NSButton*)tabButton;
-- (void)p2HoverHide;
-- (void)p2HoverShow;
-- (BOOL)p2HandleUrlKey:(NSEvent*)event;
-- (void)p2ApplyZoomDelta:(double)delta;
-- (void)p2AfterCommit:(WKWebView*)wv;
-- (void)p2DecideDestination:(WKDownload*)download name:(NSString*)name completion:(void (^)(NSURL*))completion;
-- (void)p2DownloadFinished:(const std::string&)dest name:(const std::string&)name downloadId:(uint64_t)did;
-- (void)p2SavePage:(BOOL)pdf;
-- (void)p2SaveOffline;
-- (void)p2ViewSource;
-- (void)p2AddSearchKeyword;
-@end
 
 // ==================================================================================================================
 #elif PORT_MAC_P2_SECTION == 4
@@ -1027,6 +968,52 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
 }
 
 @end
+
+#elif PORT_MAC_P2_SECTION == 5
+
+// Out-of-class definitions of the Impl members declared in browser_ui_macos.mm (inside namespace horeyeus, after Impl).
+// The shown tab is isolated, Tor, or the whole browser runs over Tor.
+bool BrowserApp::Impl::p2_tab_private(size_t i) const {
+    return config.tor_whole_browser || (i < tab_isolated.size() && tab_isolated[i]) || (i < tab_tor.size() && tab_tor[i]);
+}
+
+// [sugg] A97 / B83 / B86: what is typed in the address bar. Search keywords and bookmark keywords expand first; the rest
+// is the usual address / search handling (navigate_typed_core). After ONE plain word went to the search engine the
+// user is asked whether a machine of that name on the local network was meant (nothing opens until the button is pressed).
+void BrowserApp::Impl::navigate_typed(const std::string& raw_in) {
+    bool expanded = false;
+    const std::string raw = p2::expand_typed(raw_in, config, bookmarks, expanded);
+    navigate_typed_core(raw);
+    if (!expanded) p2_offer_intranet(raw_in, normalize_input_url(raw_in, config));
+}
+
+// [life] A76 / B92: the session file written at exit; the selected tab is one extra line (fix3 item 4).
+void BrowserApp::Impl::p2_save_session_extras() {
+    std::vector<uitabs::SessionTabInfo> strip;
+    for (size_t i = 0; i < tabs.size(); ++i)
+        strip.push_back({p2_tab_id(i), i < tab_pinned.size() && tab_pinned[i], p2_tab_saveable(i)});
+    if (!tabs.empty())
+        if (const auto at = fix3::selected_position(uitabs::session_order(strip), p2_tab_id(active_index())))
+            fix3::append_selected(port::open_tabs_path(UserConfig::data_root_dir()), *at);
+    tab_groups_save();
+}
+
+// Closing the window with tabs in it: they can come back together (Reopen closed window).
+void BrowserApp::Impl::p2_push_closed_window() {
+    std::vector<ClosedTab> win;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        NSString* u = tabs[i].URL.absoluteString;
+        const std::string url = u ? std::string(u.UTF8String ?: "") : std::string();
+        if (!closed_tab_storable(url, i < tab_isolated.size() && tab_isolated[i], (i < tab_tor.size() && tab_tor[i]) || config.tor_whole_browser) ||
+            (i < tab_goudp.size() && tab_goudp[i]))
+            continue;
+        std::string title = tabs[i].title ? std::string(tabs[i].title.UTF8String ?: "") : std::string();
+        win.push_back({url, title == "New Tab" ? std::string() : title, i < tab_pinned.size() && tab_pinned[i], static_cast<int>(i), now});
+    }
+    if (!win.empty()) g_closed_tabs.push_window(std::move(win));
+    closed_tabs_save();  // writes the list only while restore_tabs is on; otherwise removes the file at a clean exit
+}
 
 #else
 #error "unknown PORT_MAC_P2_SECTION"

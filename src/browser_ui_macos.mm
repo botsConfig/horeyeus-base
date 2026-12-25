@@ -2013,10 +2013,20 @@ struct BrowserApp::Impl {
         else if (!cmd.empty()) navigate(cmd);
     }
 
+    // Port part 2 (2.7.0), defined in port_mac_part2.inc section 5
+    bool p2_tab_private(size_t i) const;
+    void navigate_typed(const std::string& raw_in);  // expands search / bookmark keywords, then navigate_typed_core
+    void p2_save_session_extras();
+    void p2_push_closed_window();
+
 #define PORT_MAC_P2_SECTION 2
 #include "port_mac_part2.inc"
 #undef PORT_MAC_P2_SECTION
 };
+
+#define PORT_MAC_P2_SECTION 5
+#include "port_mac_part2.inc"
+#undef PORT_MAC_P2_SECTION
 
 } // namespace horeyeus
 
@@ -2150,6 +2160,8 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     }
     else if (host == "reading") { body = horeyeus::build_reading_page_html(self.impl->reading, self.impl->config); }
     else if (host == "bookmarks") { const std::set<std::string> icon_hosts = self.impl->bookmark_icon_hosts(); body = horeyeus::build_bookmarks_page_html(self.impl->bookmarks, self.impl->config, &icon_hosts); }
+    else if (host == "clear-data") { body = horeyeus::clear_data_html(&self.impl->config); }  // clear_data action
+    else if (host == "recently-closed") { body = horeyeus::recently_closed_html(horeyeus::g_closed_tabs.to_json(), 0, &self.impl->config); }  // g_closed_tabs: part 0
     else if (host == "source") { body = horeyeus::source_view_html(horeyeus::p2::g_source_url, horeyeus::p2::g_source_text, &self.impl->config); }  // view_source action
     else if (host == "market") { body = horeyeus::build_market_page_html(self.impl->config); }
     else if (host == "forum") { body = horeyeus::build_forum_page_html(self.impl->config, self.impl->account); }
@@ -2463,6 +2475,26 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 #define PORT_MAC_P2_SECTION 3
 #include "port_mac_part2.inc"
 #undef PORT_MAC_P2_SECTION
+
+// Part 2 of the 2.7.0 port: tab hover card, tab search, address bar keys, downloads, saving pages, extra actions.
+@interface HoreyeusBaseMacController (Part2)
+- (BOOL)p2RunAction:(const std::string&)action;
+- (NSInteger)p2OpenTab:(NSString*)url select:(BOOL)select;
+- (void)p2ToggleTabSearch;
+- (BOOL)p2TabSearchRefill;
+- (void)p2HoverArm:(NSButton*)tabButton;
+- (void)p2HoverHide;
+- (void)p2HoverShow;
+- (BOOL)p2HandleUrlKey:(NSEvent*)event;
+- (void)p2ApplyZoomDelta:(double)delta;
+- (void)p2AfterCommit:(WKWebView*)wv;
+- (void)p2DecideDestination:(WKDownload*)download name:(NSString*)name completion:(void (^)(NSURL*))completion;
+- (void)p2DownloadFinished:(const std::string&)dest name:(const std::string&)name downloadId:(uint64_t)did;
+- (void)p2SavePage:(BOOL)pdf;
+- (void)p2SaveOffline;
+- (void)p2ViewSource;
+- (void)p2AddSearchKeyword;
+@end
 
 // Title area of a tab pill: a press selects the tab and may turn into a drag (reorder / pull out).
 @interface HoreyeusTabButton : NSButton
@@ -5420,7 +5452,15 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     auto* impl = self.impl;
     WKWebView* wv = impl->active_view();
     const NSInteger n = static_cast<NSInteger>(impl->tabs.size()), cur = static_cast<NSInteger>(impl->active_index());
-    if ([self p2RunAction:action]) return;  // the 2.7.0 actions (port_mac_part2.inc)
+    // the 2.7.0 actions, handled in port_mac_part2.inc (-p2RunAction:)
+    if (action == "tab_search" || action == "new_window" || action == "reopen_window" || action == "close_window" || action == "quit_app" ||
+        action == "move_tab_left" || action == "move_tab_right" || action == "hard_reload" || action == "clear_data" ||
+        action == "view_source" || action == "save_page" || action == "save_pdf" || action == "save_offline" ||
+        action == "add_search_keyword" || action == "hide_element" || action == "copy_text_link" || action == "print_selection" ||
+        action == "copy_markdown" || action == "fill_address" || action == "page_info" || action == "caret_browsing" ||
+        action == "zoom_text_only") {
+        if ([self p2RunAction:action]) return;
+    }
     if (action == "tab_switcher") [self showTabSwitcher];
     else if (action == "new_tab") [self onNewTab:nil];
     else if (action == "new_iso_tab") [self onNewIsoTab:nil];
