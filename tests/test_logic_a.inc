@@ -740,19 +740,27 @@ static int logic_a_fix5_tests() {
         bm.add_or_update_page("https://example.com/", "Example");
         // A wide-open exports folder from an older build gets tightened.
         fs::create_directories(root / "exports");
+#if !defined(_WIN32)  // POSIX file modes; Windows keeps the per-user profile ACLs
         ::chmod((root / "exports").c_str(), 0755);
+#endif
         const std::string path = port::export_bookmarks_file(bm);
         CHECK(!path.empty() && fs::exists(path), "fix5: bookmark export wrote a file");
+#if !defined(_WIN32)
         struct stat fst{}, dst{};
         CHECK(::stat(path.c_str(), &fst) == 0, "fix5: export file can be stat'ed");
         CHECK((fst.st_mode & 0777) == 0600, "fix5: exported file mode is 0600");
         CHECK(::stat((root / "exports").c_str(), &dst) == 0 && (dst.st_mode & 0777) == 0700, "fix5: exports folder mode is 0700");
+#endif
         std::ifstream in(path);
         const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         CHECK(text.find("https://example.com/") != std::string::npos, "fix5: export file holds the bookmarks");
         // A second export in the same second does not overwrite or fail.
         const std::string path2 = port::export_bookmarks_file(bm);
+#if !defined(_WIN32)
         CHECK(!path2.empty() && ::stat(path2.c_str(), &fst) == 0 && (fst.st_mode & 0777) == 0600, "fix5: second export is 0600 too");
+#else
+        CHECK(!path2.empty(), "fix5: second export works too");
+#endif
     }
     {
         const keybinds::Action* a = keybinds::find_action("quit_app");
