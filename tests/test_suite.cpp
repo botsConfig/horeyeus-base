@@ -4054,6 +4054,28 @@ static int run_ai_net_tests() {
         CHECK(seen_header == "x-api-key: KEY12345678", "BYOK key goes in the x-api-key header");
         ai::call_anthropic(spy, "hya" "_TOKEN12345678", true, "https://horeyeus.com", "{}");
         CHECK(seen_header == "authorization: Bearer hya" "_TOKEN12345678", "gateway token goes in the authorization header");
+        ai::HttpResult limited; limited.status = 429; limited.body = "{\"error\":{\"type\":\"rate_limit_error\",\"message\":\"This request would exceed your account's rate limit.\"}}";
+        CHECK(ai::parse_anthropic_reply(limited).error.find("exceed your account's rate limit") != std::string::npos, "a 429 from Anthropic shows Anthropic's reason");
+        CHECK(ai::parse_anthropic_reply(limited, true).error == "rate limited, try again in a minute", "a 429 from the gateway keeps the plain message");
+        limited.body = "";
+        CHECK(ai::parse_anthropic_reply(limited).error == "rate limited, try again in a minute", "a 429 without a reason keeps the plain message");
+        // An OAuth access token (sk-ant-oat...) is not an API key: the API takes it only as a Bearer token.
+        std::vector<std::string> seen_all;
+        ai::HttpFn spy_all = [&](const ai::HttpRequest& q) { seen_all = q.headers; ai::HttpResult x; x.status = 200; x.body = ok.body; return x; };
+        const std::string oat = "sk-ant-" "oat01-OAUTHTOKENOAUTHTOKEN";
+        ai::call_anthropic(spy_all, oat, false, "", "{}");
+        auto has_header = [&](const std::string& h) { return std::find(seen_all.begin(), seen_all.end(), h) != seen_all.end(); };
+        bool sent_x_api_key = false;
+        for (auto& h : seen_all) if (h.rfind("x-api-key:", 0) == 0) sent_x_api_key = true;
+        CHECK(ai::is_oauth_token(oat) && !ai::is_oauth_token("sk-ant-" "api03-KEYKEYKEYKEY") && !ai::is_oauth_token("hya" "_TOKEN12345678"), "only sk-ant-oat tokens count as OAuth tokens");
+        CHECK(has_header("authorization: Bearer " + oat) && !sent_x_api_key, "BYOK OAuth token goes in the authorization header, not x-api-key");
+        CHECK(has_header("anthropic-beta: oauth-2025-04-20"), "BYOK OAuth token request carries the oauth beta header");
+        ai::call_anthropic(spy_all, "sk-ant-" "api03-KEYKEYKEYKEY", false, "", "{}");
+        CHECK(has_header("x-api-key: sk-ant-" "api03-KEYKEYKEYKEY") && !has_header("anthropic-beta: oauth-2025-04-20"), "an API key still goes in x-api-key without the oauth header");
+        ai::HttpResult rejected; rejected.status = 401; rejected.body = "{\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth token has expired\"}}";
+        ai::HttpFn spy_401 = [&](const ai::HttpRequest&) { return rejected; };
+        CHECK(ai::call_anthropic(spy_401, oat, false, "", "{}").error.find("OAuth token") != std::string::npos, "a rejected OAuth token says the token expired or was refused");
+        CHECK(ai::call_anthropic(spy_401, "sk-ant-" "api03-KEYKEYKEYKEY", false, "", "{}").error == "not signed in or key rejected", "a rejected API key keeps its message");
     }
     // ---- Ollama
     {
@@ -4556,6 +4578,9 @@ static int run_ai_bridge_tests() {
               "a good key is stored and never echoed to the page");
         br.handle("ai_remove_key");
         CHECK(!secrets.has("byok_key") && cfg.ai_mode == "off", "removing the key turns the mode off");
+        br.handle("ai_save_key:  sk-ant-" "oat01-BRIDGEOAUTHTOKEN1234567  ");
+        CHECK(secrets.has("byok_key") && cfg.ai_mode == "byok", "an OAuth token is accepted as the user's own key");
+        br.handle("ai_remove_key");
         CHECK(ai::needs_onboarding(cfg.ai_onboarded_version), "onboarding is pending at first");
         br.handle("ai_onboard_done");
         CHECK(!ai::needs_onboarding(cfg.ai_onboarded_version), "onboarding is remembered");

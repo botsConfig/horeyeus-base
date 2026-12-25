@@ -1478,7 +1478,7 @@ inline std::string build_ai_page_html(const UserConfig& cfg, bool panel = false)
         << "<p class=\"muted\">Needs <a href=\"https://ollama.com\">Ollama</a> installed on this computer. Set up starts it if needed and downloads the model that fits your free memory. "
         << extra_html_escape(ai::local_ram_note()) << "</p>"
         << "<h3>Subscription</h3><p class=\"muted\" id=\"tokstate\">Coming soon: Claude Sonnet with a monthly plan. Until then use the free local AI or your own key.</p>"
-        << "<h3>Your own Anthropic key</h3><p class=\"muted\" id=\"keystate\"></p><div class=\"row2\">"
+        << "<h3>Your own Anthropic key</h3><p class=\"muted\">Paste an Anthropic API key or an OAuth access token.</p><p class=\"muted\" id=\"keystate\"></p><div class=\"row2\">"
         << "<input class=\"input\" id=\"apikey\" type=\"password\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" "
         << "placeholder=\"sk-ant-...\" style=\"flex:1;min-width:220px\" data-form-type=\"other\">"
         << "<button class=\"btn btn-sm\" onclick=\"saveKey()\">Save key</button>"

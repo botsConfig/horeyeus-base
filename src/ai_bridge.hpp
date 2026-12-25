@@ -170,9 +170,9 @@ public:
             std::string key = arg;
             key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char c) { return std::isspace(c) != 0; }), key.end());
             if (key.rfind("sk-ant-", 0) != 0 || key.size() < 20 || key.size() > 400) {
-                toast("That does not look like an Anthropic key (it starts with sk-ant-).");
+                toast("That does not look like an Anthropic API key or OAuth token (both start with sk-ant-).");
             } else if (secrets_.set("byok_key", key)) {
-                toast("Key saved.");
+                toast(is_oauth_token(key) ? "OAuth token saved." : "Key saved.");
                 cfg_.ai_mode = "byok";
                 changed = true;
             } else {

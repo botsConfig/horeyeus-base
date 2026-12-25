@@ -163,7 +163,20 @@ inline Reply parse_anthropic_reply(const HttpResult& r, bool via_gateway = false
     }
     if (!r.ok()) {
         if (r.status == 401 || r.status == 403) out.error = "not signed in or key rejected";
-        else if (r.status == 429) out.error = "rate limited, try again in a minute";
+        else if (r.status == 429) {
+            out.error = "rate limited, try again in a minute";
+            // Direct calls: show Anthropic's own reason (it tells a real rate limit from an account or token limit).
+            const Json* e = parsed && !via_gateway ? j.find("error") : nullptr;
+            std::string why = e && e->is_object() ? e->get_string("message") : "";
+            if (!why.empty() && why.find("sk-ant") == std::string::npos) {
+                if (why.size() > 200) {
+                    std::size_t n = 200;
+                    while (n > 0 && (static_cast<unsigned char>(why[n]) & 0xC0) == 0x80) --n; // keep UTF-8 whole
+                    why = why.substr(0, n) + "...";
+                }
+                out.error = "Anthropic refused the request (429): " + why;
+            }
+        }
         else if (r.status == 0) out.error = r.error.empty() ? "no network" : r.error;
         else {
             out.error = "AI service error " + std::to_string(r.status);
@@ -201,7 +214,12 @@ inline Reply parse_anthropic_reply(const HttpResult& r, bool via_gateway = false
     return out;
 }
 
-// api_key: BYOK key or gateway token. It is placed in a header and wiped from the request on return.
+// An OAuth access token ("sk-ant-oat01-...", from a browser sign-in such as `ant auth login` or `claude setup-token`)
+// is not an API key: the API refuses it in x-api-key and takes it only as "authorization: Bearer".
+inline bool is_oauth_token(const std::string& key) { return key.rfind("sk-ant-oat", 0) == 0; }
+constexpr char kAnthropicOauthBeta[] = "anthropic-beta: oauth-2025-04-20";
+
+// api_key: BYOK key (API key or OAuth token) or gateway token. It is placed in a header and wiped from the request on return.
 inline Reply call_anthropic(const HttpFn& http, const std::string& api_key, bool via_gateway, const std::string& gateway_origin,
                             const std::string& body, const std::string& proxy = "") {
     HttpRequest req;
@@ -211,8 +229,12 @@ inline Reply call_anthropic(const HttpFn& http, const std::string& api_key, bool
     req.timeout_ms = 120000;
     req.proxy = proxy;
     req.headers = {"content-type: application/json", std::string("anthropic-version: ") + kAnthropicVersion};
-    req.headers.push_back(via_gateway ? "authorization: Bearer " + api_key : "x-api-key: " + api_key);
+    const bool oauth = !via_gateway && is_oauth_token(api_key);
+    if (oauth) req.headers.push_back(kAnthropicOauthBeta);
+    req.headers.push_back(via_gateway || oauth ? "authorization: Bearer " + api_key : "x-api-key: " + api_key);
     Reply r = parse_anthropic_reply(http(req), via_gateway);
+    if (oauth && !r.ok && r.error == "not signed in or key rejected")
+        r.error = "The OAuth token was refused or has expired. OAuth tokens are short-lived: paste a fresh one in AI settings, or use an API key.";
     passkeys::secure_wipe(req.headers.back());
     return r;
 }
