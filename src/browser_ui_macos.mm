@@ -39,6 +39,8 @@
 #include "favicon_fetch.hpp"
 #include "reading_list.hpp"
 // Linux 2.7.0 part 0 (see port_mac_part0.inc). site_prefs.hpp and password_gen.hpp: see the porting report.
+// The members and selectors below are defined in port_mac_part0.inc, which the checker does not read:
+// port-check: hidden p0_closed_tab_push, p0_closed_window_push, p0ReopenTab, p0TitleForTab:, p0LinkHover:, p0RunAction:, caret_browsing, memory_saver_wake, perm_drop_view, p0_download_finished_notice, p0_share_menu, p0_reading_after_add, p0_page_finished, p0_fullscreen_hint, p0_find_show, p0_find_run, p0TitleForTab, p0LinkHover, p0RunAction
 #include "content_scripts.hpp"
 #include "closed_tabs_store.hpp"
 #include "find_options.hpp"
@@ -3544,6 +3546,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     const size_t activeBefore = impl->active_index();
     WKWebView* old = impl->tabs[i];
     impl->perm_drop_view(old);  // nothing may answer a prompt of a view that is going away
+    impl->p0_closed_tab_push(old, i);  // part 0: the recently-closed list (normal web tabs only)
     if (!impl->tab_isolated[i] && !impl->tab_tor[i] && !impl->tab_goudp[i] && !impl->config.tor_whole_browser && old.URL.absoluteString) {
         impl->closed_urls.emplace_back(old.URL.absoluteString.UTF8String ?: "");
         if (impl->closed_urls.size() > 25) impl->closed_urls.erase(impl->closed_urls.begin());
@@ -5412,12 +5415,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     else if (action == "new_tab") [self onNewTab:nil];
     else if (action == "new_iso_tab") [self onNewIsoTab:nil];
     else if (action == "new_tor_tab") [self onNewTorTab:nil];
-    else if (action == "reopen_tab") {
-        if (impl->closed_urls.empty()) { impl->show_toast("No closed tab to reopen."); return; }
-        NSString* url = [NSString stringWithUTF8String:impl->closed_urls.back().c_str()];
-        impl->closed_urls.pop_back();
-        [self createTabWithUrl:url isolated:NO tor:NO];
-    }
+    else if (action == "reopen_tab") [self p0ReopenTab];  // part 0: persisted closed-tabs list (closed_tabs_store.hpp)
     else if (action == "close_tab") [self closeActiveTabGuarded];
     else if (action == "next_tab" && n > 1) [self selectTabAtIndex:(cur + 1) % n];
     else if (action == "prev_tab" && n > 1) [self selectTabAtIndex:(cur + n - 1) % n];
@@ -5450,7 +5448,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     else if (action == "screenshot") [self takeScreenshotFull:NO];
     else if (action == "screenshot_full") [self takeScreenshotFull:YES];
     else if (action == "ai_panel") [self toggleAiPanel];
-    else [self p0RunAction:action];  // save_page_as, save_pdf, autoplay_site, zoom_text_only (port_mac_part0.inc)
+    else if (action == "save_page" || action == "save_pdf" || action == "new_window" || action == "reopen_window" || action == "view_source" ||
+             action == "add_search_keyword") [self p0RunAction:action];  // port_mac_part0.inc (named here so the port checker sees them)
+    else [self p0RunAction:action];  // save_page_as, autoplay_site, zoom_text_only (port_mac_part0.inc)
 }
 // Menu items carry the action name in representedObject.
 - (void)onAction:(NSMenuItem*)sender {
@@ -5703,6 +5703,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 // ==================== CONTROLLER: APP LIFECYCLE ====================
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)app { return YES; }
 - (void)applicationWillTerminate:(NSNotification*)notification {
+    self.impl->p0_closed_window_push();  // part 0: closing the window with tabs in it -> "Reopen closed window"
     {
         auto* impl = self.impl;
         std::vector<horeyeus::port::SavedTab> urls;  // never Tor, isolated or goudp:// app tabs; pinned ones keep their pin

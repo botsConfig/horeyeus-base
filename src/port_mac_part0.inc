@@ -1133,6 +1133,35 @@ void notice_window_if_unfocused(NSWindow* window) {
                            : "Autoplay blocked on " + host + " (media starts after a click; reload the page)");
     }
 
+    // Recently closed tabs and windows (closed_tabs_store.hpp, kept across restarts when the setting allows).
+    void p0_closed_tab_push(WKWebView* v, size_t i) {
+        if (!v || i >= tabs.size()) return;
+        const bool iso = i < tab_isolated.size() && tab_isolated[i];
+        const bool tor = (i < tab_tor.size() && tab_tor[i]) || config.tor_whole_browser;
+        const std::string uri = std::string(v.URL.absoluteString.UTF8String ?: "");
+        if (!closed_tab_storable(uri, iso, tor)) return;
+        std::string title = std::string(v.title.UTF8String ?: "");
+        if (title == "New Tab") title.clear();
+        g_closed_tabs.push({uri, title, i < tab_pinned.size() && tab_pinned[i], static_cast<int>(i), static_cast<int64_t>(std::time(nullptr))});
+        closed_tabs_save();
+    }
+    // Closing the whole window: the tabs can come back together (Reopen closed window).
+    void p0_closed_window_push() {
+        std::vector<ClosedTab> win;
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        for (size_t i = 0; i < tabs.size(); ++i) {
+            const bool iso = i < tab_isolated.size() && tab_isolated[i];
+            const bool tor = (i < tab_tor.size() && tab_tor[i]) || config.tor_whole_browser;
+            const std::string uri = std::string(tabs[i].URL.absoluteString.UTF8String ?: "");
+            if (!closed_tab_storable(uri, iso, tor)) continue;
+            std::string title = std::string(tabs[i].title.UTF8String ?: "");
+            if (title == "New Tab") title.clear();
+            win.push_back({uri, title, i < tab_pinned.size() && tab_pinned[i], static_cast<int>(i), now});
+        }
+        if (!win.empty()) g_closed_tabs.push_window(std::move(win));
+        closed_tabs_save();  // writes the list only while restore_tabs is on; otherwise removes the file at a clean exit
+    }
+
 #elif HY_P0_SECTION == 4
 // ==================== SECTION 4: CTRL (inside @implementation HoreyeusBaseMacController) ====================
 
@@ -1170,10 +1199,141 @@ void notice_window_if_unfocused(NSWindow* window) {
     [self openPageTab:@"horeyeus://qr/" reusing:@[@"horeyeus://qr"]];
 }
 
+// Reopen closed tab: newest entry of the persisted list.
+- (void)p0ReopenTab {
+    auto* impl = self.impl;
+    std::optional<horeyeus::ClosedTab> ct = horeyeus::g_closed_tabs.pop();
+    if (!ct) { impl->show_toast("No recently closed tabs"); return; }
+    horeyeus::closed_tabs_save();
+    [self createTabWithUrl:[NSString stringWithUTF8String:ct->url.c_str()] isolated:NO tor:NO];
+    if (ct->pinned && !impl->tabs.empty()) [self setPinned:YES atIndex:static_cast<NSInteger>(impl->active_index()) announce:NO];
+    impl->show_toast("REOPENED TAB: " + ct->url);
+}
+
+// Reopen closed window: the tabs of the last closed window, in their old order.
+- (void)p0ReopenWindow {
+    auto* impl = self.impl;
+    std::optional<std::vector<horeyeus::ClosedTab>> w = horeyeus::g_closed_tabs.pop_window();
+    if (!w) { impl->show_toast("No closed window to reopen."); return; }
+    horeyeus::closed_tabs_save();
+    std::vector<horeyeus::ClosedTab> sorted = *w;
+    std::stable_sort(sorted.begin(), sorted.end(), [](const horeyeus::ClosedTab& a, const horeyeus::ClosedTab& b) { return a.index < b.index; });
+    for (const auto& ct : sorted) {
+        [self createTabWithUrl:[NSString stringWithUTF8String:ct.url.c_str()] isolated:NO tor:NO];
+        if (ct.pinned && !impl->tabs.empty()) [self setPinned:YES atIndex:static_cast<NSInteger>(impl->active_index()) announce:NO];
+    }
+    impl->show_toast("REOPENED WINDOW: " + std::to_string(sorted.size()) + " tab(s)");
+}
+
+// New Window: a second process with one home tab, started the way a torn-off tab is.
+- (void)p0NewWindow {
+    auto* impl = self.impl;
+    const std::string url = impl->config.homepage.empty() ? std::string("horeyeus://home/") : impl->config.homepage;
+    const std::string exe = (horeyeus::platform::executable_dir() / "horeyeus-base").string();
+    NSString* exePath = [NSString stringWithUTF8String:exe.c_str()];
+    NSString* arg = [NSString stringWithUTF8String:url.c_str()];
+    BOOL started = NO;
+    if (exePath && arg && [[NSFileManager defaultManager] isExecutableFileAtPath:exePath]) {
+        NSTask* task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:exePath];
+        task.arguments = @[arg];
+        NSError* err = nil;
+        started = [task launchAndReturnError:&err];
+    }
+    if (!started) impl->show_toast("Could not open a new window.");
+}
+
+// View page source: the page is fetched again (same cookies) and shown on horeyeus://source/ (served by the pages part).
+- (void)p0ViewSource {
+    auto* impl = self.impl;
+    WKWebView* wv = impl->active_view();
+    if (!wv) return;
+    const std::string url = std::string(wv.URL.absoluteString.UTF8String ?: "");
+    if (!horeyeus::source_viewable(url)) {
+        impl->show_toast("The source of this page cannot be shown: only web and file pages have a viewable source.");
+        return;
+    }
+    auto guard = impl->alive;
+    __weak HoreyeusBaseMacController* weakSelf = self;
+    [wv callAsyncJavaScript:@"const r = await fetch(location.href, {credentials: 'include'}); return await r.text();"
+                  arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+          completionHandler:^(id result, NSError* error) {
+        HoreyeusBaseMacController* me = weakSelf;
+        if (!me || !guard->load()) return;
+        if (error || ![result isKindOfClass:[NSString class]]) { me.impl->show_toast("The source of this page is not available."); return; }
+        std::string text([(NSString*)result UTF8String] ?: "");
+        const bool cut = text.size() > horeyeus::kSourceCap;
+        if (cut) { text.resize(horeyeus::kSourceCap); text += "\n... (shown up to 5 MB, the page is larger)\n"; }
+        horeyeus::g_source_text = text;
+        horeyeus::g_source_url = url;
+        [me openPageTab:@"horeyeus://source/" reusing:@[@"horeyeus://source"]];
+    }];
+}
+
+// Add search keyword: the focused search box of a website becomes a keyword for the address bar.
+- (void)p0AddSearchKeyword {
+    auto* impl = self.impl;
+    WKWebView* wv = impl->active_view();
+    if (!wv || impl->p0_tab_private(impl->active_index())) return;
+    const std::string page = std::string(wv.URL.absoluteString.UTF8String ?: "");
+    if (!horeyeus::is_web_uri(page)) return;
+    auto guard = impl->alive;
+    __weak HoreyeusBaseMacController* weakSelf = self;
+    NSString* js = [NSString stringWithUTF8String:horeyeus::search_form_info_js().c_str()];
+    [wv evaluateJavaScript:js completionHandler:^(id result, NSError* error) {
+        HoreyeusBaseMacController* me = weakSelf;
+        if (!me || !guard->load()) return;
+        auto* im = me.impl;
+        auto no = [im]() { im->show_toast("Click into a website's search box first, then try again."); };
+        NSString* nowUrl = im->active_view().URL.absoluteString;
+        if (error || ![result isKindOfClass:[NSString class]] || ((NSString*)result).length > 8192 ||
+            !nowUrl || page != std::string(nowUrl.UTF8String ?: "")) { no(); return; }
+        NSData* data = [(NSString*)result dataUsingEncoding:NSUTF8StringEncoding];
+        id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if (![obj isKindOfClass:[NSDictionary class]]) { no(); return; }
+        NSDictionary* d = obj;
+        auto str = [&](NSString* k) { id v = d[k]; return std::string([v isKindOfClass:[NSString class]] ? [(NSString*)v UTF8String] : ""); };
+        const std::string action = str(@"action"), method = str(@"method"), field = str(@"field");
+        std::vector<std::pair<std::string, std::string>> others;
+        id o = d[@"others"];
+        if ([o isKindOfClass:[NSArray class]])
+            for (id pair in (NSArray*)o) {
+                if (![pair isKindOfClass:[NSArray class]] || [(NSArray*)pair count] != 2 || others.size() >= 40) continue;
+                id a = [(NSArray*)pair objectAtIndex:0];
+                id b = [(NSArray*)pair objectAtIndex:1];
+                if ([a isKindOfClass:[NSString class]] && [b isKindOfClass:[NSString class]])
+                    others.emplace_back(std::string([(NSString*)a UTF8String]), std::string([(NSString*)b UTF8String]));
+            }
+        const auto kw = horeyeus::keyword_from_form(action, method, field, others);
+        if (!kw) { im->show_toast("This search box cannot be added (it needs a plain GET search)."); return; }
+        std::vector<horeyeus::SearchKeyword> list = horeyeus::parse_keywords(im->config.search_keywords);
+        horeyeus::SearchKeyword add = *kw;
+        add.key = horeyeus::keyword_key_for_host(add.name, list);
+        if (add.key.empty() || add.url_template.size() > 1800) { im->show_toast("Could not make a keyword for this site."); return; }
+        im->ask_bar_show("Add search keyword \"" + add.key + "\" for " + add.name + "? Then type \"" + add.key + " words\" in the address bar.", "Add",
+                         [im, add, guard]() {
+            if (!guard->load()) return;
+            std::vector<horeyeus::SearchKeyword> cur = horeyeus::parse_keywords(im->config.search_keywords);
+            for (const auto& e : cur) if (e.key == add.key || e.url_template == add.url_template) { im->show_toast("That keyword already exists."); return; }
+            cur.push_back(add);
+            const std::string text = horeyeus::serialize_keywords(cur);
+            if (text.size() > horeyeus::UserConfig::kMaxSearchKeywordsText) { im->show_toast("The keyword list is full."); return; }
+            im->config.search_keywords = text;
+            im->config.save();
+            im->show_toast("Search keyword \"" + add.key + "\" added (rename it in Settings > Search)");
+        });
+    }];
+}
+
 // Actions that belong to this part (called from -runAction: for ids it does not know). Returns YES when handled.
 - (BOOL)p0RunAction:(const std::string&)action {
     auto* impl = self.impl;
-    if (action == "save_page_as") { impl->save_page_as(); return YES; }
+    if (action == "save_page_as" || action == "save_page") { impl->save_page_as(); return YES; }
+    if (action == "reopen_tab") { [self p0ReopenTab]; return YES; }
+    if (action == "reopen_window") { [self p0ReopenWindow]; return YES; }
+    if (action == "new_window") { [self p0NewWindow]; return YES; }
+    if (action == "add_search_keyword") { [self p0AddSearchKeyword]; return YES; }
+    if (action == "view_source") { [self p0ViewSource]; return YES; }
     if (action == "save_pdf") { impl->save_page_pdf(); return YES; }
     if (action == "autoplay_site") { impl->p0_toggle_autoplay_here(); return YES; }
     if (action == "zoom_text_only") {
@@ -1214,6 +1374,7 @@ void notice_window_if_unfocused(NSWindow* window) {
     addAction(@"Save page as\xE2\x80\xA6", @"square.and.arrow.down", @"save_page_as", -1);
     addAction(@"Save as PDF\xE2\x80\xA6", @"doc.richtext", @"save_pdf", -1);
     addAction(@"View page source", @"chevron.left.forwardslash.chevron.right", @"view_source", -1);
+    addAction(@"Add search keyword from the focused search box", nil, @"add_search_keyword", -1);
     addAction(@"Page info", @"info.circle", @"page_info", -1);
     addAction(@"Zoom text only", @"textformat.size", @"zoom_text_only", horeyeus::g_zoom_text_only ? 1 : 0);
     {
