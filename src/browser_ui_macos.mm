@@ -60,6 +60,11 @@
 #include <thread>
 #include <vector>
 
+// 2.7.0 port, part 2 (tabs, keys, suggestions, data, life, save, gaps): see port_mac_part2.inc
+#define PORT_MAC_P2_SECTION 0
+#include "port_mac_part2.inc"
+#undef PORT_MAC_P2_SECTION
+
 // ==================== PASSKEY SYSTEM IMPORTS ====================
 // Prowseir Passkeys (macOS): Security.framework keys, LocalAuthentication user verification,
 // CommonCrypto SHA-256 / PBKDF2. Imported after the portable headers so no Apple macro touches them.
@@ -1005,6 +1010,10 @@ static NSFont* hy_ui_font(CGFloat size) {
                ?: [NSFont systemFontOfSize:size weight:NSFontWeightMedium];
 }
 
+#define PORT_MAC_P2_SECTION 1
+#include "port_mac_part2.inc"
+#undef PORT_MAC_P2_SECTION
+
 // ==================== BROWSER APP IMPL ====================
 struct BrowserApp::Impl {
     // ==================== STATE ====================
@@ -1200,7 +1209,7 @@ struct BrowserApp::Impl {
     // ==================== BOOKMARKS BAR (Ctrl+Shift+B) ====================
     // Shows or hides the row under the toolbar (setting, hidden in media fullscreen like the toolbar).
     void apply_bookmarks_bar() {
-        const bool show = config.bookmarks_bar_enabled && !in_media_fs;
+        const bool show = p2_bookmarks_bar_wanted() && !in_media_fs;  // always / new_tab_only / never
         if (bm_h) bm_h.constant = show ? static_cast<CGFloat>(std::lround(28 * std::clamp(config.ui_scale, 0.75, 2.0))) : 0;
         if (bm_bar) bm_bar.hidden = !show;
         if (show && rebuild_bm_bar) rebuild_bm_bar();
@@ -1316,7 +1325,7 @@ struct BrowserApp::Impl {
         WKWebView* wv = active_view();
         const std::string u = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
         if (bookmark_btn) {
-            const bool on = !u.empty() && bookmarks.is_bookmarked(u);
+            const bool on = !u.empty() && bookmarks.find_equivalent(u) != nullptr;
             NSString* desc = on ? @"Remove bookmark" : @"Add bookmark";
             NSImage* img = hy_symbol(on ? @"star.fill" : @"star", desc, 18);
             if (img) bookmark_btn.image = img;
@@ -1334,6 +1343,7 @@ struct BrowserApp::Impl {
                                                                    std::to_string(st.cookie_count) + " cookies").c_str()];
         }
         if (downloads_btn) downloads_btn.hidden = downloads.empty();
+        p2_sync_bookmarks_bar();  // bookmarks bar mode "new tab only" follows the shown page
     }
 
     // ==================== TAB ACCESS, TOAST, LAYOUT ====================
@@ -1350,7 +1360,7 @@ struct BrowserApp::Impl {
     void show_toast(const std::string& msg) {
         if (!toast_label) return;
         NSString* ns = [NSString stringWithUTF8String:msg.c_str()];
-        dispatch_async(dispatch_get_main_queue(), ^{ [toast_label setStringValue:ns ?: @""]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ [toast_label setStringValue:ns ?: @""]; p2::toast_action_hide(); });  // a plain toast has no action button
     }
 
     void apply_popup_setting() {
@@ -1359,6 +1369,7 @@ struct BrowserApp::Impl {
 
     void apply_scale() {
         for (WKWebView* wv : tabs) wv.pageZoom = config.ui_scale * config.default_zoom;
+        p2_apply_site_zooms();  // a site with its own remembered zoom keeps it
         apply_bookmarks_bar();
         if (refresh_ai_panel) refresh_ai_panel();
     }
@@ -1675,6 +1686,7 @@ struct BrowserApp::Impl {
             NSProgress* p = a.second.progress;
             d->progress = std::clamp(p.fractionCompleted, 0.0, 1.0);
             d->bytes = static_cast<uint64_t>(std::max<int64_t>(0, p.completedUnitCount));
+            p2::download_live_update(a.first, d->bytes, static_cast<uint64_t>(std::max<int64_t>(0, p.totalUnitCount)), d->progress);
         }
     }
 
@@ -1723,7 +1735,7 @@ struct BrowserApp::Impl {
         }
     }
 
-    void navigate_typed(const std::string& raw) {
+    void navigate_typed_core(const std::string& raw) {  // navigate_typed (port_mac_part2.inc) expands keywords first, then calls this
         const std::string url = normalize_input_url(raw, config);
         const std::string host = is_goudp_url(url) ? std::string() : site_modes::host_of_url(url);
         if (host.empty() || config.tor_whole_browser) { navigate(raw); return; }
@@ -2000,6 +2012,10 @@ struct BrowserApp::Impl {
         else if (cmd == "smoothmedia" || cmd == "smooth") { config.smooth_media_playback = !config.smooth_media_playback; config.save(); sync_theme_to_tabs(); show_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (config.smooth_media_playback ? "ON" : "OFF")); }
         else if (!cmd.empty()) navigate(cmd);
     }
+
+#define PORT_MAC_P2_SECTION 2
+#include "port_mac_part2.inc"
+#undef PORT_MAC_P2_SECTION
 };
 
 } // namespace horeyeus
@@ -2134,9 +2150,10 @@ static NSMutableSet* gHiddenLoaders = nil;  // keeps a running loader alive (WKW
     }
     else if (host == "reading") { body = horeyeus::build_reading_page_html(self.impl->reading, self.impl->config); }
     else if (host == "bookmarks") { const std::set<std::string> icon_hosts = self.impl->bookmark_icon_hosts(); body = horeyeus::build_bookmarks_page_html(self.impl->bookmarks, self.impl->config, &icon_hosts); }
+    else if (host == "source") { body = horeyeus::source_view_html(horeyeus::p2::g_source_url, horeyeus::p2::g_source_text, &self.impl->config); }  // view_source action
     else if (host == "market") { body = horeyeus::build_market_page_html(self.impl->config); }
     else if (host == "forum") { body = horeyeus::build_forum_page_html(self.impl->config, self.impl->account); }
-    else if (host == "downloads") { self.impl->refresh_download_progress(); body = horeyeus::build_downloads_page_html(self.impl->downloads, self.impl->config); }
+    else if (host == "downloads") { self.impl->refresh_download_progress(); body = horeyeus::build_downloads_page_html(self.impl->downloads, self.impl->config, &horeyeus::p2::g_download_live); }
     else if (host == "history") { body = horeyeus::build_history_page_html(self.impl->privacy.history(), self.impl->config); }
     else if (host == "import") { body = horeyeus::build_import_page_html(horeyeus::data_import::detect_profiles(), self.impl->config, /*vault_available=*/false, /*vault_unlocked=*/false); }
     else if (host == "account") { body = horeyeus::build_account_page_html(self.impl->account, self.impl->config); }
@@ -2443,6 +2460,10 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 - (void)fitTabs;
 @end
 
+#define PORT_MAC_P2_SECTION 3
+#include "port_mac_part2.inc"
+#undef PORT_MAC_P2_SECTION
+
 // Title area of a tab pill: a press selects the tab and may turn into a drag (reorder / pull out).
 @interface HoreyeusTabButton : NSButton
 @end
@@ -2527,12 +2548,16 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     HoreyeusTabPill* pill = self.pill;
     pill.hovered = YES;
     if (pill.closeOnHover) pill.closeButton.alphaValue = 0.55;
+    id owner = pill.titleButton.target;  // the hover card of the tab opens after a short delay (A75)
+    if ([owner isKindOfClass:[HoreyeusBaseMacController class]]) [(HoreyeusBaseMacController*)owner p2HoverArm:pill.titleButton];
 }
 - (void)mouseExited:(NSEvent*)event {
     if (!self.activeTab) self.layer.backgroundColor = (self.restColor ?: [NSColor clearColor]).CGColor;
     HoreyeusTabPill* pill = self.pill;
     pill.hovered = NO;
     if (pill.closeOnHover) pill.closeButton.alphaValue = 0.0;
+    id owner = pill.titleButton.target;
+    if ([owner isKindOfClass:[HoreyeusBaseMacController class]]) [(HoreyeusBaseMacController*)owner p2HoverHide];
 }
 @end
 
@@ -3640,19 +3665,19 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     impl->downloads.push_back(item);
     impl->active_downloads.emplace_back(item.id, download);
     download.delegate = self;
+    if (@available(macOS 11.3, *)) {  // a download of an isolated or Tor tab never goes through a notification
+        WKWebView* src = download.webView;
+        const NSInteger vi = src ? [self indexOfTabView:src] : -1;
+        if (vi >= 0 && impl->p2_tab_private(static_cast<size_t>(vi))) horeyeus::p2::g_download_private.insert(item.id);
+    }
     impl->downloads_changed();
-    impl->show_toast("Downloading to your Downloads folder...");
+    // [fix] item 4: the "Downloading to <folder>..." toast is shown from the destination choice (p2DecideDestination)
 }
 
 - (void)download:(WKDownload*)download decideDestinationUsingResponse:(NSURLResponse*)response suggestedFilename:(NSString*)name
     completionHandler:(void (^)(NSURL*))completionHandler {
-    const std::filesystem::path dest = horeyeus::port::unique_download_path(self.impl->config.download_folder(horeyeus::platform::downloads_dir()), std::string(name.UTF8String ?: ""));
-    if (auto* d = self.impl->find_download(download)) {
-        d->filename = dest.filename().string();
-        d->dest_path = dest.string();
-    }
-    NSString* path = [NSString stringWithUTF8String:dest.string().c_str()];
-    completionHandler(path ? [NSURL fileURLWithPath:path] : nil);
+    // Safe suggested name, optional "ask where to save" panel, then the toast with the folder (port_mac_part2.inc)
+    [self p2DecideDestination:download name:name completion:completionHandler];
 }
 
 - (void)finishDownload:(WKDownload*)download status:(const std::string&)status {
@@ -3660,17 +3685,27 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     auto* d = impl->find_download(download);
     if (!d) return;  // canceled from the downloads page: already settled
     impl->refresh_download_progress();
-    d->status = status;
+    const bool wasCanceled = d->status == "canceled";  // the save panel was cancelled: the failure that follows keeps that
+    if (!wasCanceled) d->status = status;
     if (status == "completed") d->progress = 1.0;
-    const std::string shown = d->dest_path.empty() ? d->filename : d->dest_path;
+    const uint64_t did = d->id;
+    const std::string name = d->filename, dest = d->dest_path;
     auto& running = impl->active_downloads;
     running.erase(std::remove_if(running.begin(), running.end(), [&](const auto& a) { return a.second == download; }), running.end());
     impl->downloads_changed();
-    impl->show_toast((status == "completed" ? "Downloaded: " : "Download failed: ") + shown);
+    if (status == "completed") {
+        [self p2DownloadFinished:dest name:name downloadId:did];  // toast with "Open", notification while the window is behind
+    } else {
+        horeyeus::p2::download_live_forget(did);
+        horeyeus::p2::g_download_private.erase(did);
+        impl->show_toast((wasCanceled ? "Download cancelled: " : "DOWNLOAD FAILED: ") + name);
+    }
 }
 - (void)downloadDidFinish:(WKDownload*)download { [self finishDownload:download status:"completed"]; }
 - (void)download:(WKDownload*)download didFailWithError:(NSError*)error resumeData:(NSData*)resumeData {
-    [self finishDownload:download status:std::string("failed: ") + (error.localizedDescription.UTF8String ?: "error")];
+    const std::string reason = horeyeus::port::download_failure_reason(std::string(error.domain.UTF8String ?: ""), static_cast<int>(error.code),
+                                                                       std::string(error.localizedDescription.UTF8String ?: ""));
+    [self finishDownload:download status:std::string("failed: ") + reason];
 }
 
 // ==================== CONTROLLER: NEW WINDOWS, DIALOGS, FILE PICKER ====================
@@ -3689,8 +3724,28 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     }
     const size_t i = impl->index_of(webView);
     if (i >= impl->tabs.size()) return nil;
-    if (!impl->config.allow_popups && action.navigationType != WKNavigationTypeLinkActivated) {
-        impl->show_toast("Pop-up blocked (allow pop-up windows in Settings)");
+    {
+        // [data] B50: "Open all in tabs" on the bookmarks page calls window.open once per bookmark. Those become background
+        // tabs of this window (no pop-up windows, not subject to the pop-up setting); web and file addresses only, 50 per click.
+        const std::string opener = webView.URL.absoluteString.UTF8String ?: "";
+        if (horeyeus::ui_data::is_bookmarks_page_uri(opener)) {
+            const std::string want = action.request.URL.absoluteString.UTF8String ?: "";
+            static horeyeus::ui_data::OpenAllBurst burst;
+            if (horeyeus::ui_data::open_all_address_ok(want) && burst.allow(horeyeus::p2::now_ms()))
+                [self p2OpenTab:[NSString stringWithUTF8String:want.c_str()] select:NO];
+            return nil;  // no new window either way
+        }
+    }
+    bool popupsOk = impl->config.allow_popups;
+    if (!impl->p2_tab_private(i)) {
+        // A site with its own pop-up choice (Site settings) wins over the global switch; private tabs never have one.
+        const std::string h = horeyeus::SitePrefs::host_of(webView.URL.absoluteString.UTF8String ?: "");
+        const horeyeus::Perm perm = h.empty() ? horeyeus::Perm::Ask : horeyeus::g_site_prefs.permission(h, "popups");
+        if (perm == horeyeus::Perm::Allow) popupsOk = true;
+        else if (perm == horeyeus::Perm::Block) popupsOk = false;
+    }
+    if (!popupsOk && action.navigationType != WKNavigationTypeLinkActivated) {
+        impl->show_toast("POP-UP BLOCKED (change it for this site in Site settings, or in Settings)");
         return nil;
     }
     const BOOL iso = impl->tab_isolated[i], tor = impl->tab_tor[i];
@@ -3757,6 +3812,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 - (void)webView:(WKWebView*)webView didCommitNavigation:(WKNavigation*)navigation {
     if (self.impl->passkey_bridge) self.impl->passkey_bridge->on_navigation(webView, horeyeus::passkeys::NavEvent::Committed);
     [self.impl->reader_views removeObject:webView];  // reader mode covers one page
+    [self p2AfterCommit:webView];  // the site's remembered zoom comes back
 }
 
 // ==================== CONTROLLER: TOOLBAR AND PAGE ACTIONS ====================
@@ -3772,7 +3828,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
         if (wv.URL) [self replaceViewAt:self.impl->active_index() withUrl:std::string(wv.URL.absoluteString.UTF8String ?: "")];
         return;
     }
-    [self.impl->active_view() reload];
+    // [keys] B82: Shift+click reloads without the cache
+    if (NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift) [self.impl->active_view() reloadFromOrigin];
+    else [self.impl->active_view() reload];
 }
 - (void)onHome:(id)sender { self.impl->navigate(self.impl->config.homepage); }
 - (void)onDownloads:(id)sender { self.impl->navigate("horeyeus://downloads/"); }
@@ -3808,10 +3866,15 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     WKWebView* wv = self.impl->active_view();
     const std::string u = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
     if (u.empty() || u.rfind("horeyeus://bookmarks", 0) == 0) return;
-    if (self.impl->bookmarks.is_bookmarked(u)) {
-        self.impl->bookmarks.remove_page(u);
-        [self forgetBookmarkIconForUrl:u];
-        self.impl->show_toast("Bookmark removed");
+    // An address that only differs by http/https, www., a trailing slash or a #fragment counts as the same bookmark.
+    const horeyeus::PageBookmark* equiv = self.impl->bookmarks.find_equivalent(u);
+    if (equiv) {
+        const std::string gone = equiv->url;  // a copy: `equiv` points into the list the removal changes
+        self.impl->bookmarks.remove_page(gone);
+        [self forgetBookmarkIconForUrl:gone];
+        auto* im = self.impl;
+        auto guard = im->alive;
+        im->show_toast_action("REMOVED BOOKMARK: " + gone, "Undo", [im, guard]() { if (guard && guard->load()) im->undo_bookmark_removal(); });  // [data] B94
     } else {
         const std::string t = wv.title ? std::string(wv.title.UTF8String ?: "") : std::string();
         self.impl->bookmarks.add_or_update_page(u, t.empty() ? u : t);
@@ -3822,11 +3885,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 }
 // Page zoom (default_zoom, 50%..250%); delta 0 resets to 100%.
 - (void)applyZoomDelta:(double)delta {
-    auto& c = self.impl->config;
-    c.default_zoom = delta == 0 ? 1.0 : std::clamp(c.default_zoom + delta, 0.5, 2.5);
-    c.save();
-    self.impl->apply_scale();
-    self.impl->show_toast("Zoom " + std::to_string(static_cast<int>(std::round(c.default_zoom * 100))) + "%");
+    [self p2ApplyZoomDelta:delta];  // zoom of the shown tab with per-site memory; Cmd+0 returns to the default zoom
 }
 - (void)onZoomIn:(id)sender { [self applyZoomDelta:0.1]; }
 - (void)onZoomOut:(id)sender { [self applyZoomDelta:-0.1]; }
@@ -4085,7 +4144,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     NSStackView* st = impl->bm_stack;
     if (!st) return;
     for (NSView* v in [st.arrangedSubviews copy]) { [st removeArrangedSubview:v]; [v removeFromSuperview]; }
-    if (!impl->config.bookmarks_bar_enabled) return;  // built when the bar is shown (apply_bookmarks_bar)
+    if (impl->config.bookmarks_bar_mode_effective() == "never") return;  // built when the bar is shown (apply_bookmarks_bar)
     const horeyeus::ThemePalette p = impl->config.palette();
     NSColor* fg = horeyeus::hy_color(p.fg);
     const double sc = std::clamp(impl->config.ui_scale, 0.75, 2.0);
@@ -4151,7 +4210,15 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 }
 - (void)onBookmarkBarClick:(NSButton*)sender {
     const BOOL cmd = (NSApp.currentEvent.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
-    [self openBookmarkAtIndex:sender.tag newTab:cmd];
+    if (cmd) {  // [tabs] B72: Ctrl/Cmd+click (middle click on Linux) opens it in a tab behind the current one
+        const auto& all = self.impl->bookmarks.page_bookmarks();
+        if (sender.tag >= 0 && static_cast<size_t>(sender.tag) < all.size()) {
+            const std::string url = horeyeus::normalize_input_url(all[static_cast<size_t>(sender.tag)].url, self.impl->config);
+            [self p2OpenTab:[NSString stringWithUTF8String:url.c_str()] select:NO];
+        }
+        return;
+    }
+    [self openBookmarkAtIndex:sender.tag newTab:NO];
 }
 - (void)onBookmarkMenuPick:(NSMenuItem*)it { [self openBookmarkAtIndex:it.tag newTab:NO]; }
 - (void)onBookmarkBarMore:(NSButton*)sender {
@@ -4335,6 +4402,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 - (void)closePalette {
     NSPanel* panel = self.palettePanel;
     if (!panel) return;
+    gP2TabSearch = NO;
     self.palettePanel = nil;
     self.paletteField = nil;
     self.paletteTable = nil;
@@ -4345,6 +4413,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 }
 
 - (void)paletteRefill {
+    if ([self p2TabSearchRefill]) return;  // tab search (Cmd+Shift+E): the open tabs only, ranked
     namespace pal = horeyeus::palette;
     using Row = horeyeus::BrowserApp::Impl::PaletteRow;
     auto* impl = self.impl;
@@ -4828,7 +4897,8 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
 - (void)startWebSuggestions:(const std::string&)typedRef generation:(unsigned long long)gen {
     const size_t ai = self.impl->tabs.empty() ? 0 : self.impl->active_index();
     const bool tabTor = ai < self.impl->tab_tor.size() && self.impl->tab_tor[ai];
-    if (!horeyeus::web_suggest_wanted(self.impl->config, typedRef, tabTor)) return;
+    const bool tabPriv = ai < self.impl->tab_isolated.size() && self.impl->tab_isolated[ai];
+    if (!horeyeus::web_suggest_wanted(self.impl->config, typedRef, tabTor) || !horeyeus::should_query_web_suggest(typedRef, tabTor || tabPriv)) return;
     const std::string typed = typedRef, engine = self.impl->config.search_engine;
     auto guard = self.impl->alive;
     __weak __typeof(self) weakSelf = self;
@@ -4845,7 +4915,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
             if (typed != std::string(field.stringValue.UTF8String ?: "")) return;
             if (box.indexOfSelectedItem >= 0) return;  // a row is highlighted: do not move the list under it
             const size_t idx = me.impl->tabs.empty() ? 0 : me.impl->active_index();
-            if (!horeyeus::web_suggest_wanted(me.impl->config, typed, idx < me.impl->tab_tor.size() && me.impl->tab_tor[idx])) return;
+            const bool nowTor = idx < me.impl->tab_tor.size() && me.impl->tab_tor[idx];
+            const bool nowIso = idx < me.impl->tab_isolated.size() && me.impl->tab_isolated[idx];
+            if (!horeyeus::web_suggest_wanted(me.impl->config, typed, nowTor) || !horeyeus::should_query_web_suggest(typed, nowTor || nowIso)) return;
             const auto merged = horeyeus::suggest_merge_web(me.impl->suggest_local, web, typed, 8);
             NSMutableArray<NSString*>* items = [NSMutableArray arrayWithCapacity:merged.size()];
             for (const auto& r : merged) {
@@ -5323,6 +5395,11 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
         self.impl->bookmarks.remove_page(gone);
         [self forgetBookmarkIconForUrl:gone];
         self.impl->bookmarks_changed();
+        {  // [data] B94: removing from the bookmarks page offers the same Undo as the star button
+            auto* im = self.impl;
+            auto guard = im->alive;
+            im->show_toast_action("REMOVED BOOKMARK: " + gone, "Undo", [im, guard]() { if (guard && guard->load()) im->undo_bookmark_removal(); });
+        }
         reply("horeyeus://bookmarks/");
     } else if (trusted && msg.rfind("reading_", 0) == 0 && [source hasPrefix:@"horeyeus://reading"]) {
         // Reading-list buttons: only the internal page, through the privileged bridge, may change the list.
@@ -5343,6 +5420,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     auto* impl = self.impl;
     WKWebView* wv = impl->active_view();
     const NSInteger n = static_cast<NSInteger>(impl->tabs.size()), cur = static_cast<NSInteger>(impl->active_index());
+    if ([self p2RunAction:action]) return;  // the 2.7.0 actions (port_mac_part2.inc)
     if (action == "tab_switcher") [self showTabSwitcher];
     else if (action == "new_tab") [self onNewTab:nil];
     else if (action == "new_iso_tab") [self onNewIsoTab:nil];
@@ -5407,6 +5485,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
         return event;
     }
     if (event.window != impl->window || impl->window.attachedSheet) return event;
+    if ([self p2HandleUrlKey:event]) return nil;  // Cmd+Enter / Option+Enter in the address field
     const NSEventModifierFlags f = event.modifierFlags;
     const bool cmd = f & NSEventModifierFlagCommand, ctl = f & NSEventModifierFlagControl;
     const bool opt = f & NSEventModifierFlagOption, shift = f & NSEventModifierFlagShift;
@@ -5645,7 +5724,10 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
             NSString* u = impl->tabs[i].URL.absoluteString;
             if (!iso && !tor && !app && u) urls.push_back({u.UTF8String, i < impl->tab_pinned.size() && impl->tab_pinned[i]});
         }
+        // [data] closing the window keeps its tabs for "Reopen closed window" (before the session file, which is separate)
+        impl->p2_push_closed_window();
         horeyeus::port::save_open_session(impl->config, urls, horeyeus::UserConfig::data_root_dir());
+        impl->p2_save_session_extras();  // selected tab (fix3) and tab groups (A55) next to the session file
     }
     if (self.keyMonitor) [NSEvent removeMonitor:self.keyMonitor];
     self.keyMonitor = nil;
@@ -5653,6 +5735,10 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     self.impl->privacy.shutdown_and_delete_cache();
 }
 @end
+
+#define PORT_MAC_P2_SECTION 4
+#include "port_mac_part2.inc"
+#undef PORT_MAC_P2_SECTION
 
 // ==================== BROWSERAPP: CONSTRUCTION AND WINDOW SETUP ====================
 namespace horeyeus {
@@ -5723,6 +5809,7 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         addBtn(@"arrow.left", @"Back", @"\xE2\x86\x90", @selector(onBack:));
         addBtn(@"arrow.right", @"Forward", @"\xE2\x86\x92", @selector(onFwd:));
         addBtn(@"arrow.clockwise", @"Reload", @"\xE2\x86\xBB", @selector(onReload:));
+        impl_->bar_buttons.back().toolTip = @"Reload (Cmd+R), Shift+click to bypass cache";
         addBtn(@"house", @"Home", @"\xE2\x8C\x82", @selector(onHome:));
         HoreyeusUrlCombo* urlField = [[HoreyeusUrlCombo alloc] initWithFrame:NSZeroRect];
         urlField.onFocus = ^(BOOL focused) {  // ctrl is a static local: referenced, not captured
@@ -5924,9 +6011,17 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         std::vector<std::string> reopen;
         for (const auto& t : saved) reopen.push_back(t.url);
         if (reopen.empty()) [ctrl createTabWithUrl:[NSString stringWithUTF8String:start_url.c_str()] isolated:NO tor:NO];
+        std::vector<uint64_t> restored_ids;  // [tabs] A55: tab groups come back by position
         for (const auto& t : saved) {  // Settings -> Reopen last tabs (pinned ones come first and are pinned again)
             [ctrl createTabWithUrl:[NSString stringWithUTF8String:t.url.c_str()] isolated:NO tor:NO];
             if (t.pinned) [ctrl setPinned:YES atIndex:static_cast<NSInteger>(impl_->tabs.size()) - 1 announce:NO];
+            restored_ids.push_back(impl_->p2_tab_id(impl_->tabs.size() - 1));
+        }
+        if (!saved.empty()) {
+            impl_->tab_groups_load(restored_ids);
+            // [fix3] 4: the tab that was selected at exit comes back selected (default: the first)
+            const size_t want_sel = fix3::read_selected(port::open_tabs_path(UserConfig::data_root_dir()), saved.size()).value_or(0);
+            if (want_sel != 0 && want_sel < impl_->tabs.size()) [ctrl selectTabAtIndex:static_cast<NSInteger>(want_sel)];
         }
         // First run (fresh install, or first launch after updating from a build without reskins).
         if (!impl_->config.beta.prompted) [ctrl createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
