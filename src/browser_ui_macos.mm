@@ -125,6 +125,8 @@ namespace fs = std::filesystem;
 #define HY_P0_SECTION 1
 #include "port_mac_part0.inc"
 #undef HY_P0_SECTION
+@class HoreyeusBaseMacController;   // used by the port part 3 prototypes inside namespace horeyeus
+@class HoreyeusBaseSchemeHandler;
 
 // ==================== FILE-LOCAL HELPERS ====================
 namespace horeyeus {
@@ -1038,8 +1040,7 @@ static NSFont* hy_ui_font(CGFloat size) {
 #include "port_mac_part0.inc"
 #undef HY_P0_SECTION
 // ==================== PORT PART 3: PROTOTYPES (bodies in port_mac_part3.inc) ====================
-@class HoreyeusBaseMacController;
-@class HoreyeusBaseSchemeHandler;
+// (HoreyeusBaseMacController and HoreyeusBaseSchemeHandler are forward-declared at global scope above namespace horeyeus.)
 // tab_extra, g_closed_tabs, g_site_prefs, g_page_info_*, g_source_*, g_qr_url: port_mac_part0.inc section 2 (just above).
 namespace p3 {
 // Page-message names this part handles (the test that scans this file for every mac message looks for these literals).

@@ -53,8 +53,6 @@ static BOOL gP2TabSearch = NO;
 // apply_site_view_settings / p0_apply_zoom / p0_tab_zoom, gaps_open_download, p0_download_finished_notice, life_session_address.
 namespace p2 {
 
-inline bool is_web_uri(const std::string& u) { return u.rfind("http://", 0) == 0 || u.rfind("https://", 0) == 0; }
-
 inline int64_t now_ms() {
     return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
@@ -353,7 +351,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     // view_source, save_page, save_pdf, add_search_keyword, page_info, zoom_text_only: port_mac_part0.inc (-p0RunAction:)
     if (action == "save_offline") { [self p2SaveOffline]; return YES; }
     if (action == "hide_element") {
-        if (!wv || !horeyeus::p2::is_web_uri(curUrl) || priv) {
+        if (!wv || !horeyeus::is_web_uri(curUrl) || priv) {
             impl->show_toast("Hiding elements works on normal web pages (not private or Tor tabs).");
             return YES;
         }
@@ -365,15 +363,15 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
         return YES;
     }
     if (action == "copy_text_link") {
-        if (!wv || !horeyeus::p2::is_web_uri(curUrl)) return YES;
+        if (!wv || !horeyeus::is_web_uri(curUrl)) return YES;
         horeyeus::p2::eval_js_text(wv, horeyeus::text_fragment_url_js(), alive, [impl](bool has, std::string url) {
-            if (has && horeyeus::p2::is_web_uri(url) && url.size() < 8192) { impl->copy_to_clipboard(url); impl->show_toast("Link to the selected text copied"); }
+            if (has && horeyeus::is_web_uri(url) && url.size() < 8192) { impl->copy_to_clipboard(url); impl->show_toast("Link to the selected text copied"); }
             else impl->show_toast("Select some text on the page first.");
         });
         return YES;
     }
     if (action == "print_selection") {
-        if (!wv || !horeyeus::p2::is_web_uri(curUrl)) { [self printPage]; return YES; }
+        if (!wv || !horeyeus::is_web_uri(curUrl)) { [self printPage]; return YES; }
         __weak HoreyeusBaseMacController* weakSelf = self;
         horeyeus::p2::eval_js_bool(wv, horeyeus::print_selection_js(), alive, [weakSelf](bool started) {
             HoreyeusBaseMacController* me = weakSelf;
@@ -382,7 +380,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
         return YES;
     }
     if (action == "copy_markdown") {
-        if (!wv || !horeyeus::p2::is_web_uri(curUrl)) return YES;
+        if (!wv || !horeyeus::is_web_uri(curUrl)) return YES;
         horeyeus::p2::eval_js_text(wv, horeyeus::page_to_markdown_js(), alive, [impl](bool has, std::string md) {
             if (has && !md.empty() && md.size() < 8 * 1024 * 1024) { impl->copy_to_clipboard(md); impl->show_toast("Page copied as Markdown"); }
             else impl->show_toast("No article found on this page to copy.");
@@ -391,7 +389,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     }
     if (action == "fill_address") {
         // Only on request, only on a web page, only with address autofill on and a saved address.
-        if (!wv || !impl->config.autofill_enabled || impl->config.autofill_profile.empty() || !horeyeus::p2::is_web_uri(curUrl)) return YES;
+        if (!wv || !impl->config.autofill_enabled || impl->config.autofill_profile.empty() || !horeyeus::is_web_uri(curUrl)) return YES;
         horeyeus::p2::eval_js_text(wv, horeyeus::autofill_fill_js(impl->config.autofill_profile), alive, [impl](bool has, std::string n) {
             impl->show_toast(has && n != "0" ? "Filled " + n + (n == "1" ? " field" : " fields") + " from your address"
                                               : std::string("No address fields found on this page."));
@@ -700,7 +698,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     WKWebView* wv = impl->tabs.empty() ? nil : impl->active_view();
     const size_t i = impl->tabs.empty() ? 0 : impl->active_index();
     const std::string url = (wv && wv.URL.absoluteString) ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
-    if (!wv || impl->p2_tab_private(i) || (i < impl->tab_goudp.size() && impl->tab_goudp[i]) || !horeyeus::p2::is_web_uri(url)) {
+    if (!wv || impl->p2_tab_private(i) || (i < impl->tab_goudp.size() && impl->tab_goudp[i]) || !horeyeus::is_web_uri(url)) {
         impl->show_toast("Offline copies work for normal web pages (not private or Tor tabs).");
         return;
     }

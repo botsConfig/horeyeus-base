@@ -61,7 +61,7 @@
     NSString* key = @"";
     if (notification.activationType == NSUserNotificationActivationTypeActionButtonClicked) key = @"open";
     else if (notification.activationType == NSUserNotificationActivationTypeAdditionalActionClicked)
-        key = notification.additionalActivatedAction.identifier ?: @"";
+        key = notification.additionalActivationAction.identifier ?: @"";
     h(key);
 }
 @end
@@ -750,9 +750,9 @@ void notice_window_if_unfocused(NSWindow* window) {
         }
         auto guard = alive;
         Impl* me = this;
-        for (uint64_t id : port::tabs_to_unload(acts, now, minutes)) {
-            if (id == 0 || id > by_id.size()) continue;
-            WKWebView* wv = by_id[id - 1];
+        for (uint64_t tid : port::tabs_to_unload(acts, now, minutes)) {  // not "id": that is the Objective-C type below
+            if (tid == 0 || tid > by_id.size()) continue;
+            WKWebView* wv = by_id[tid - 1];
             // A page with typed-in text stays loaded (see memory_saver_unsaved_js).
             [wv evaluateJavaScript:[NSString stringWithUTF8String:memory_saver_unsaved_js()] completionHandler:^(id value, NSError* err) {
                 if (!guard->load()) return;
