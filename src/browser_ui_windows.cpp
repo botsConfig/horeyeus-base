@@ -63,6 +63,22 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "updater.hpp"
+#include "content_scripts.hpp"
+#include "ui_life.hpp"
+#include "ui_gaps.hpp"  // [gaps] pure helpers of the gaps wiring (A77, B51, ...)
+#include "search_keywords.hpp"
+#include "closed_tabs_store.hpp"
+#include "find_options.hpp"
+#include "ui_keys.hpp"
+#include "ui_sugg.hpp"
+#include "site_prefs.hpp"
+#include "passkeys.hpp"  // Json parser only (the OpenSSL part is Linux-only and guarded inside)
+#include "ui_data.hpp"  // [data] pure helpers of the data-page wiring
+#include "ui_save.hpp"
+#include "ui_fix.hpp"  // [fix]
+#include "ui_fix3.hpp"  // [fix3]
+#include "ui_fix4.hpp"  // [fix4]
+#include "ui_tabs.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -88,6 +104,7 @@
   #pragma comment(lib, "shlwapi.lib")
   #pragma comment(lib, "advapi32.lib")
   #pragma comment(lib, "windowscodecs.lib")
+  #pragma comment(lib, "comdlg32.lib")  // Save page as / Save as PDF dialogs (GetSaveFileNameW)
 #endif
 
 namespace fs = std::filesystem;
@@ -171,6 +188,15 @@ constexpr int kIdMenuSaveReading = 2042;  // Save to reading list
 constexpr int kIdMenuReading = 2043;      // Reading list (Library)
 constexpr int kIdMenuQuickFind = 2044;    // Quick find (command palette)
 constexpr int kIdMenuScreenshot = 2045;   // Screenshot of the whole page
+constexpr int kIdMenuP0NewWindow = 2500;  // Linux 2.7.0 part 0 menu entries (Impl::menu_command_part0, port_win_part0.inc)
+constexpr int kIdMenuP0ReopenWindow = 2501;
+constexpr int kIdMenuP0Recent = 2502;
+constexpr int kIdMenuP0ViewSource = 2503;
+constexpr int kIdMenuP0PageInfo = 2504;
+constexpr int kIdMenuP0SavePage = 2505;
+constexpr int kIdMenuP0SavePdf = 2506;
+constexpr int kIdMenuP0Autoplay = 2507;
+constexpr int kIdMenuP0First = 2500, kIdMenuP0Last = 2519;
 constexpr int kIdMenuPinTab = 2046;       // Pin tab / Unpin tab
 constexpr int kIdPaletteEdit = 1026;      // edit of the command palette
 constexpr int kIdCtxBase = 2400;          // + index into Impl::ctx_actions (tab, bookmark and overflow menus)
@@ -375,6 +401,8 @@ constexpr UINT kMsgAction = WM_APP + 16;    // WPARAM: index into keybinds::acti
 constexpr UINT kMsgApiReply = WM_APP + 17;  // LPARAM: ApiReply* (heap, owned by the receiver)
 constexpr UINT kMsgVoteDone = WM_APP + 12;  // LPARAM: VoteDone* (heap, owned by the receiver)
 
+#include "port_win_part0.hpp"  // Linux 2.7.0 part 0: closed tabs, site prefs, TabExtra, permission queue, ...
+
 // ==================== TAB AND CHROME TYPES ====================
 struct ApiReply { int tab_id; std::string request_id; std::string json; };  // market / forum answer for a page
 struct VoteDone { bool ok = false; std::string err; std::string previous; };
@@ -421,6 +449,7 @@ struct WinTab {
     bool pinned = false;         // pinned group at the start of the strip: icon only, no close button (chrome_layout.hpp)
     double slide_from = 0;       // rearranging: offset along the strip that eases back to 0 (tab_drag.hpp)
     ULONGLONG slide_start = 0;
+    TabExtra extra;              // memory-only state of Linux 2.7.0 part 0 (memory saver, scroll, group mark, ...)
     WinTab() = default;
     WinTab(const WinTab&) = delete;
     WinTab& operator=(const WinTab&) = delete;
@@ -1360,6 +1389,9 @@ struct BrowserApp::Impl {
         add(L"New isolated tab", false, kIdMenuIsoTab, L"\xE72E", keys("new_iso_tab"));
         add(L"New Tor tab", false, kIdMenuTorTab, L"\xE774", keys("new_tor_tab"));
         add(L"Reopen closed tab", false, kIdMenuReopenTab, L"\xE72C", keys("reopen_tab"));
+        add(L"New Window", false, kIdMenuP0NewWindow, L"\xE710", keys("new_window"));
+        add(L"Reopen closed window", false, kIdMenuP0ReopenWindow, L"\xE72C", keys("reopen_window"));
+        add(L"Recently closed", false, kIdMenuP0Recent, L"\xE81C");
 
         group(L"Tabs", 0);
         add(L"Tab switcher", false, kIdMenuSwitcher, L"\xE7C4", keys("tab_switcher"));
@@ -1377,11 +1409,13 @@ struct BrowserApp::Impl {
             if (std::find(gone.begin(), gone.end(), kIdHome) != gone.end()) add(L"Home", false, kIdHome, L"\xE80F");
         }
         const std::string host = PrivacyManager::extract_site_host(cur_url());
-        add(L"Bookmark this page", bookmarks.is_bookmarked(cur_url()), kIdBookmark, L"\xE734", keys("bookmark"));
+        add(L"Bookmark this page", bookmarks.find_equivalent(cur_url()) != nullptr, kIdBookmark, L"\xE734", keys("bookmark"));
         const bool saved = !host.empty() && privacy.is_site_saved(host);
         add(host.empty() ? std::wstring(L"Save site data (open a site first)") : L"Always save data for " + to_wide(host),
             saved, kIdMenuSaveSite, L"\xE72E");
         add(L"Save to reading list", false, kIdMenuSaveReading, L"\xE8F1", keys("read_later"));
+        add(L"View page source", false, kIdMenuP0ViewSource, L"\xE943", keys("view_source"));
+        add(L"Page info", false, kIdMenuP0PageInfo, L"\xE946");
         add(L"Reader mode", cur && cur->reader, kIdMenuReader, L"\xE736");
         add(L"Find in page", false, kIdMenuFind, L"\xE721", keys("find"));
         add(L"Quick find", false, kIdMenuQuickFind, L"\xE721", keys("palette"));
@@ -1389,6 +1423,10 @@ struct BrowserApp::Impl {
         add(L"Zoom out", false, kIdMenuZoomOut);
         add(L"Reset zoom", false, kIdMenuZoomReset);
         add(L"Print or save as PDF", false, kIdMenuPrint, L"\xE749", keys("print"));
+        add(L"Save page as\x2026", false, kIdMenuP0SavePage, L"\xE74E", keys("save_page"));
+        add(L"Save as PDF\x2026", false, kIdMenuP0SavePdf, L"\xEA90", keys("save_pdf"));
+        if (autoplay_menu_visible())  // [save] A86
+            add(autoplay_blocked_here() ? L"Allow autoplay on this site" : L"Block autoplay on this site", false, kIdMenuP0Autoplay);
         add(L"Screenshot\x2026", false, kIdMenuScreenshot, L"\xE722", keys("screenshot_full"));
         add(L"Share page\x2026", false, kIdShare, L"\xE72D");
 
@@ -1565,7 +1603,11 @@ struct BrowserApp::Impl {
             ComPtr<ICoreWebView2Settings> s;
             if (SUCCEEDED(t->webview->get_Settings(&s)) && s) {
                 ComPtr<ICoreWebView2Settings2> s2;
-                if (SUCCEEDED(s.As(&s2)) && s2) s2->put_UserAgent(ua.c_str());
+                if (SUCCEEDED(s.As(&s2)) && s2) {
+                    // a site with its own user agent keeps it (isolated and Tor tabs never have one)
+                    const std::string site_ua = site_ua_for(t->url, private_tab_part0(t.get()));
+                    s2->put_UserAgent(site_ua.empty() ? ua.c_str() : to_wide(site_ua).c_str());
+                }
             }
             if (!t->goudp_view) t->webview->ExecuteScript(js.c_str(), nullptr);
         }
@@ -1582,6 +1624,7 @@ struct BrowserApp::Impl {
         is_auto_media_fs = enable && from_auto_media;
         if (enable) {
             saved_style = static_cast<DWORD>(GetWindowLongW(hwnd, GWL_STYLE));
+            set_toast("Press F11 or Esc to exit full screen");  // [keys] B62
             saved_placement.length = sizeof(WINDOWPLACEMENT);
             GetWindowPlacement(hwnd, &saved_placement);
             MONITORINFO mi{sizeof(MONITORINFO)};
@@ -1776,7 +1819,7 @@ struct BrowserApp::Impl {
             x += width_of(id) + gap;
         }
         const int eh = std::min(url_text_h, url_h - 4);
-        MoveWindow(url_edit, url_outer.left + px(12), uby + (url_h - eh) / 2, (url_outer.right - url_outer.left) - px(24), eh, TRUE);
+        MoveWindow(url_edit, url_outer.left + px(12), uby + (url_h - eh) / 2, (url_outer.right - url_outer.left) - px(24) - zoom_chip_width(), eh, TRUE);  // [keys] B60: room for the zoom chip
         if (bmbar) {
             if (bm_h > 0) { MoveWindow(bmbar, 0, tool_y + home_h, w, bm_h, TRUE); ShowWindow(bmbar, SW_SHOW); InvalidateRect(bmbar, nullptr, FALSE); }
             else ShowWindow(bmbar, SW_HIDE);
@@ -2251,12 +2294,7 @@ struct BrowserApp::Impl {
     // ==================== TAB TOOLS: READER, MUTE, SPLIT, BACK / FORWARD ====================
     static bool is_web(const WinTab* t) { return t && t->webview && !t->goudp_view && !t->internal_doc && parse_web_address(t->url).valid; }
 
-    void toggle_reader_mode() {
-        if (!is_web(cur)) { set_toast("Reader mode works on websites."); return; }
-        cur->reader = !cur->reader;
-        cur->webview->ExecuteScript(to_wide(port::reader_mode_script(config.palette(), cur->reader)).c_str(), nullptr);
-        set_toast(cur->reader ? "Reader mode on" : "Reader mode off");
-    }
+    // toggle_reader_mode(): article reader first, CSS reader as the fallback -> port_win_part0.inc
 
     static bool is_muted(const WinTab* t) {
         ComPtr<ICoreWebView2_8> w8;
@@ -3097,8 +3135,10 @@ struct BrowserApp::Impl {
             set_toast("The reading list is not used in Tor and isolated tabs.");
             return;
         }
-        switch (reading.add(cur->url, cur->title)) {
-            case ReadingList::AddResult::Added: set_toast("Saved to reading list"); break;
+        const auto added_result = reading.add(cur->url, cur->title);
+        reading_delete_evicted();  // [data] offline copies of items that left the list
+        switch (added_result) {
+            case ReadingList::AddResult::Added: set_toast("Saved to reading list"); reading_count_words(cur); break;  // [data] A47
             case ReadingList::AddResult::Already: set_toast("Already in reading list"); break;
             case ReadingList::AddResult::Full: set_toast("Reading list is full (500). Remove some items first."); break;
             case ReadingList::AddResult::Rejected: set_toast("Only web pages (http or https) can go on the reading list."); break;
@@ -4052,6 +4092,7 @@ struct BrowserApp::Impl {
             wvp->AddScriptToExecuteOnDocumentCreated(to_wide(build_boot_flags_js()).c_str(),nullptr);
             wvp->ExecuteScript(to_wide(build_boot_flags_js()).c_str(), nullptr);
         }
+        tab_attach_part0(t);  // Linux 2.7.0 part 0: scripts, permission prompts, notifications, certificate events
         wvp->add_ContainsFullScreenElementChanged(
             Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
                 [this, t, ta](ICoreWebView2* sender, IUnknown*) -> HRESULT {
@@ -4108,7 +4149,7 @@ struct BrowserApp::Impl {
                 t->pending_internal_doc=false;
                 if(u.rfind("horeyeus://",0)==0) {args->put_Cancel(TRUE);navigate_tab(t,u);return S_OK;}
                 if(!parse_web_address(u).valid || config.tor_whole_browser || t->tor) {args->put_Cancel(TRUE);return S_OK;}
-                t->url=u;apply_js_policy(t);
+                t->url=u;apply_js_policy(t);tab_navigation_starting_part0(t,u);
                 if(t==cur){set_address(u);update_badges();}
                 invalidate_tabbar();
                 return S_OK;
@@ -4119,7 +4160,7 @@ struct BrowserApp::Impl {
                 if(!*ta || t->goudp_view)return S_OK;
                 LPWSTR raw=nullptr;args->get_Uri(&raw);const std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
                 BOOL user=FALSE;args->get_IsUserInitiated(&user);
-                if(!config.allow_popups && !user) {set_toast("Pop-up blocked (allow pop-up windows in Settings)");return S_OK;}
+                if(!site_allows_popups(t) && !user) {set_toast("Pop-up blocked (allow pop-up windows in Settings)");return S_OK;}
                 if(is_goudp_url(u) || u.rfind("horeyeus://",0)==0) {  // apps only on a click, built-in pages only from built-in pages
                     if(user && (is_goudp_url(u) || t->internal_doc))open_tab(u,true,t->isolated,t->tor);
                     return S_OK;
@@ -4208,6 +4249,7 @@ struct BrowserApp::Impl {
                 if(ok && !t->goudp_view && !t->internal_doc && !private_tab && is_history_web_url(t->url))
                     privacy.record_history(t->url);
                 if(ok && !t->goudp_view && !t->internal_doc && !private_tab)engagement_note_page(config, t->url);
+                tab_navigation_completed_part0(t,ok!=FALSE);
                 if(t==cur)update_badges();
                 return S_OK;
             }).Get(),&token);
@@ -4261,6 +4303,7 @@ struct BrowserApp::Impl {
 
     // ==================== WEBVIEW2 ENGINE STARTUP ====================
     void init_webview() {
+        part0_load_profile();  // closed tabs and per-site preferences (Linux 2.7.0 part 0)
         std::wstring user_data = to_wide(privacy.data_dir());
         std::shared_ptr<bool> ia = alive;
         const HRESULT started = CreateCoreWebView2EnvironmentWithOptions(
@@ -4811,6 +4854,10 @@ struct BrowserApp::Impl {
                     if (active) fill_rc(dc, RECT{pill.left, pill.top, pill.left + px(3), pill.bottom}, fc.accent);
                     break;
             }
+            if (tabs[i]->extra.grouped)  // [tabs] A55: a tab of a group gets an accent top border (left edge in a side strip)
+                fill_rc(dc, vertical ? RECT{pill.left, pill.top + px(4), pill.left + px(2), pill.bottom - px(4)}
+                                     : RECT{pill.left + px(6), pill.top, pill.right - px(6), pill.top + px(2)}, fc.accent);
+            if (tabs[i]->extra.sleeping) text = fade(text);  // [gaps] A77: an unloaded tab's label is dimmed
             if (!roomy) return;
             RECT c = g.closes[i];
             OffsetRect(&c, vertical ? 0 : d, vertical ? d : 0);
@@ -4967,7 +5014,11 @@ struct BrowserApp::Impl {
         const bool focused = GetFocus() == url_edit;  // accent only on the address focus ring
         round_box(dc, url_outer, corners::native_radius(config.corner_style, url_outer.bottom - url_outer.top, corner_px()), col.bg,
                   focused ? col.accent : col.border, focused ? 2 : 1, col.bar);
+        paint_zoom_chip(dc);  // [keys] B60
     }
+
+    // ==================== LINUX 2.7.0 PART 0 (port_win_part0.hpp / .inc) ====================
+#include "port_win_part0.inc"
 };
 
 // ==================== SUGGESTION POPUP WINDOW PROC ====================
@@ -5626,7 +5677,8 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdPrivacy) impl->navigate("horeyeus://settings/?tab=privacy");
             else if (id == kIdCmdBtn) { if (impl->config.vim_mode_enabled) SetFocus(impl->cmd_edit); }
             else if (id == kIdDl) impl->navigate("horeyeus://downloads/");
-            else if (id == kIdShare) { copy_text_win32(hwnd, impl->cur_url()); impl->set_toast("Link copied: " + impl->cur_url()); }
+            else if (id == kIdShare) impl->share_current_url();  // [keys] A95: Copy link / Markdown link / QR code
+            else if (id >= kIdMenuP0First && id <= kIdMenuP0Last) impl->menu_command_part0(id);
             else if (id == kIdTheme) impl->navigate("horeyeus://settings/");
             else if (id == kIdNewTabBtn) impl->open_tab(impl->config.new_tab_url(), true);
             else if (id == kIdMenu) {
@@ -5723,6 +5775,9 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             if (fn && *fn) (*fn)();
             return 0;
         }
+        case kMsgNoticeIcon:  // [save] A66/B91: a balloon notice was clicked or went away
+            if (*impl->alive) impl->notice_icon_event(lp);
+            return 0;
         case kMsgToast: {
             auto* s = reinterpret_cast<std::string*>(lp);
             if (s) { SetWindowTextW(impl->toast_lbl, to_wide(*s).c_str()); delete s; }
@@ -5739,6 +5794,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         }
         case WM_DESTROY: {
+            impl->notice_icon_remove();
             std::vector<port::SavedTab> saved;  // never Tor, isolated or goudp:// app tabs; pinned ones are marked
             for (const auto& tb : impl->tabs) if (!tb->isolated && !tb->tor && !tb->goudp_view) saved.push_back({tb->url, tb->pinned});
             port::save_open_session(impl->config, saved, UserConfig::data_root_dir());
