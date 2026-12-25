@@ -24,7 +24,7 @@ void p2_eval(ICoreWebView2* view, const std::string& js, std::function<void(bool
     const HRESULT hr = view->ExecuteScript(
         to_wide(js).c_str(),
         Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-            [this, ia, done](HRESULT res, LPCWSTR json) -> HRESULT {
+            [ia, done](HRESULT res, LPCWSTR json) -> HRESULT {
                 if (!*ia) return S_OK;
                 const bool ok = SUCCEEDED(res) && json != nullptr;
                 if (done) done(ok, ok ? to_utf8(json) : std::string());
