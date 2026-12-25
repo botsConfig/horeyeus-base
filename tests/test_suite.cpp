@@ -843,6 +843,34 @@ int main(int argc, char** argv) {
             CHECK(pa::return_page("horeyeus://settings/?tab=themes').alert(1)//").find("').alert") == std::string::npos,
                   "return_page strips quote characters from back");
             CHECK(pa::route_script("tok<>\"1").find("<>") == std::string::npos, "route_script keeps only token characters");
+            // Settings do not reload on every change: cfg_* keep the real bridge there, and any act round trip keeps the place.
+            {
+                const std::string plain = pa::route_script("tok");
+                const std::string settings = pa::route_script("tok", pa::settings_direct_messages());
+                CHECK(plain.find("'cfg_'") == std::string::npos, "Other built-in pages still route cfg_* through the act route");
+                CHECK(settings.find("'cfg_'") != std::string::npos && settings.find("'websug:'") != std::string::npos,
+                      "The settings page keeps the real bridge for cfg_* next to the live-page messages");
+                CHECK(pa::route_script("tok", {"x'];alert(1);//"}).find("alert(1)") == std::string::npos,
+                      "Extra direct prefixes cannot break out of the script");
+                CHECK(settings.find("__hyKeep") != std::string::npos && settings.find("hy_pos") != std::string::npos &&
+                          settings.find("window.scrollTo(0,o.y)") != std::string::npos && settings.find("hy-noenter") != std::string::npos,
+                      "The act route remembers the scroll position and comes back without the entrance animation");
+                CHECK(settings.find("keep();location.replace(u)") != std::string::npos,
+                      "The place is remembered right before the act navigation");
+                CHECK(settings.find("m.length>" + std::to_string(pa::kMaxMessageChars) + ")return") != std::string::npos,
+                      "The message length cap stays on the routed post");
+                namespace pm2 = horeyeus::page_actions;
+                CHECK(!pm2::parse_act("horeyeus://act/?t=abc123&m=cfg_x%3A1&back=horeyeus%3A%2F%2Fact%2F", "abc123").back.empty() &&
+                          pm2::parse_act("horeyeus://act/?t=abc123&m=cfg_x%3A1&back=horeyeus%3A%2F%2Fact%2F", "abc123").back == "horeyeus://home/",
+                      "back can never be the act page itself");
+                horeyeus::UserConfig sc;
+                const std::string page = horeyeus::build_settings_page_html(sc, horeyeus::ExtensionsManager(), "privacy");
+                CHECK(page.find("function post(m){keepPlace();") != std::string::npos && page.find("window.__hyKeep=keepPlace") != std::string::npos &&
+                          page.find("y:Math.round(window.pageYOffset||0)") != std::string::npos,
+                      "Settings remembers its section and scroll position on every post");
+                CHECK(page.find("window.scrollTo(0,y)") != std::string::npos,
+                      "Settings scrolls back to the remembered position after a reload");
+            }
             horeyeus::UserConfig rc;
             CHECK(rc.theme_follows_reskin, "Reskins bring their colours by default");
             rc.import_config_text("theme_follows_reskin=0\n");
