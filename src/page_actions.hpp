@@ -152,8 +152,10 @@ inline std::string route_script(const std::string& token, const std::vector<std:
            "Q.forEach(function(m){u+='&m='+encodeURIComponent(m);});Q=[];"
            "u+='&n='+Date.now().toString(36)+Math.random().toString(36).slice(2);"
            "u+='&back='+encodeURIComponent(location.href);keep();location.replace(u);}"
+           // No message bridge in this build: a "direct" message takes the act route too instead of being lost.
+           "function bridge(){try{return !!window.webkit.messageHandlers.horeyeus;}catch(_){return false;}}"
            "function routed(m){m=String(m);if(m.length>" + std::to_string(kMaxMessageChars) + ")return;"
-           "for(var i=0;i<L.length;i++)if(m.lastIndexOf(L[i],0)===0){if(direct){try{direct(m);}catch(_){}}return;}Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
+           "for(var i=0;i<L.length;i++)if(m.lastIndexOf(L[i],0)===0&&direct&&bridge()){try{direct(m);}catch(_){}return;}Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
            "function install(){if(window.post!==routed){if(typeof window.post==='function')direct=window.post;window.post=routed;}}"
            "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install);else install();"
            "window.addEventListener('load',install);})();</script>";

@@ -2806,7 +2806,8 @@ struct BrowserApp::Impl {
             if(set.handled) {
                 if(msg.rfind("cfg_restore_tabs:",0)==0)closed_tabs_save();  // the closed list follows the setting at once
                 if(set.layout_changed) sync_theme_to_webview();  // Settings -> Layout: rebuilds chrome and lays the window out
-                navigate_tab(tab,tab->url);
+                // A plain cfg_* switch saves without a reload (the page shows "Saved" itself); redraw only when the page content changed.
+                if(msg.rfind("cfg_",0)!=0||set.pages_changed||set.layout_changed)navigate_tab(tab,tab->url);
                 if(!set.toast.empty())set_toast(set.toast);
                 return;
             }
@@ -2879,8 +2880,8 @@ struct BrowserApp::Impl {
             if(tab->url.rfind("horeyeus://reskins",0)==0)navigate_tab(tab,config.homepage);
             return;
         }
-        if(msg.rfind("cfg_auto_update:",0)==0) {config.auto_update_enabled=msg.substr(16)=="1";config.save();navigate_tab(tab,"horeyeus://settings/");return;}
-        if(msg.rfind("cfg_strict_trk:",0)==0) {config.strict_tracker_block_on_start=msg.substr(15)=="1";config.save();navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
+        if(msg.rfind("cfg_auto_update:",0)==0) {config.auto_update_enabled=msg.substr(16)=="1";config.save();return;}
+        if(msg.rfind("cfg_strict_trk:",0)==0) {config.strict_tracker_block_on_start=msg.substr(15)=="1";config.save();return;}
         if(msg=="priv_isolate_toggle")execute_command("isolate");
         else if(msg=="priv_new_iso_tab")run_action("new_iso_tab");
         else if(msg=="priv_new_tor_tab")run_action("new_tor_tab");
@@ -2888,10 +2889,10 @@ struct BrowserApp::Impl {
         else if(msg=="priv_js_toggle")execute_command("js");
         else if(msg.rfind("priv_scale:",0)==0)execute_command("scale "+msg.substr(11));
         else if(msg.rfind("cfg_autofs:",0)==0) {
-            config.auto_fullscreen_videos=msg.substr(11)=="1";config.save();sync_theme_to_webview();navigate_tab(tab,"horeyeus://settings/");
+            config.auto_fullscreen_videos=msg.substr(11)=="1";config.save();sync_theme_to_webview();
             set_toast(std::string("AUTO FULL-SCREEN VIDEOS -> ")+(config.auto_fullscreen_videos?"ON":"OFF"));return;
         } else if(msg.rfind("cfg_smooth_media:",0)==0) {
-            config.smooth_media_playback=msg.substr(17)=="1";config.save();sync_theme_to_webview();navigate_tab(tab,"horeyeus://settings/");
+            config.smooth_media_playback=msg.substr(17)=="1";config.save();sync_theme_to_webview();
             set_toast(std::string("SMOOTH MEDIA PLAYBACK -> ")+(config.smooth_media_playback?"ON":"OFF"));return;
         }
         else if(msg.rfind("cfg_hardware:",0)==0)config.hardware_acceleration=msg.substr(13)=="1";
@@ -2958,11 +2959,6 @@ struct BrowserApp::Impl {
         else if(msg.rfind("ext_delete:",0)==0) {extensions.remove(msg.substr(11));run_on_pages(ExtensionsManager::build_live_remove_script(msg.substr(11)));}
         config.save();
         if(trusted && (msg.rfind("ext_save:",0)==0 || msg.rfind("ext_toggle:",0)==0 || msg.rfind("ext_delete:",0)==0)) {navigate_tab(tab,tab->url);return;}
-        // Redraw Settings so the control shows its new value.
-        if(tab->url.rfind("horeyeus://settings",0)==0) {
-            for(const char* key : {"cfg_popups:","cfg_cleantrack:","cfg_engage:","cfg_suganim:","cfg_websug:","cfg_hardware:","cfg_engine:","cfg_vim_mode:"})
-                if(msg.rfind(key,0)==0) {navigate_tab(tab,tab->url);break;}
-        }
     }
 
     // ==================== ADDRESS BAR AND ENGINE ERROR ====================

@@ -4258,8 +4258,10 @@ static int run_ai_net_tests() {
         // tampering is detected
         {
             std::fstream f(file_only.data_path(), std::ios::in | std::ios::out | std::ios::binary);
+            f.seekg(25);
+            const char old = static_cast<char>(f.get());  // random ciphertext: flip a bit, a fixed byte could equal it
             f.seekp(25);
-            f.put('\x7f');
+            f.put(static_cast<char>(old ^ 0x01));
         }
         ai::SecretStore again(crypto, nullptr, dir);
         std::string t;
