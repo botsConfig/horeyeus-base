@@ -63,10 +63,14 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "updater.hpp"
+#include <commdlg.h>
+#include "port_win_part3.hpp"  // 2.7.0 port, part 3 (includes + pure helpers)
 
 #include <algorithm>
 #include <cctype>
 #include <cwctype>
+#include <cstring>
+#include <ctime>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -88,6 +92,7 @@
   #pragma comment(lib, "shlwapi.lib")
   #pragma comment(lib, "advapi32.lib")
   #pragma comment(lib, "windowscodecs.lib")
+  #pragma comment(lib, "comdlg32.lib")
 #endif
 
 namespace fs = std::filesystem;
@@ -618,6 +623,17 @@ std::string extract_json_str_win(const std::string& json, const std::string& key
     return {};
 }
 
+// ---- 2.7.0 port, part 3: shared state that another part DEFINES (same names as browser_ui.cpp) ----
+extern SitePrefs g_site_prefs;          // defined in part 0 (site settings store, loaded at start-up)
+void site_prefs_save();                 // defined in part 0
+extern ClosedTabsStore g_closed_tabs;   // defined in part 0 (recently closed tabs)
+void closed_tabs_save();                // defined in part 0
+extern std::string g_page_info_target, g_page_info_tls;  // defined in part 0/1 (the Page info menu action fills them)
+extern int g_page_info_cookies;                           // defined in part 0/1
+extern bool g_page_info_failed;                           // defined in part 0/1
+extern std::string g_source_url, g_source_text;           // defined in part 0/1 (View source fills them)
+extern std::string g_qr_url;                              // defined in part 0/1 (QR code share fills it)
+
 } // namespace
 
 // ==================== BROWSER WINDOW IMPLEMENTATION ====================
@@ -1132,7 +1148,7 @@ struct BrowserApp::Impl {
         // Live suggestions from the search provider (setting on, never in Tor mode): fetched off the UI thread;
         // on_web_suggest_done merges them in if this is still the newest text.
         const unsigned long long gen = ++suggest_gen;
-        if (!web_suggest_wanted(config, typed)) return;
+        if (!web_suggest_wanted(config, typed) || !should_query_web_suggest(typed, cur && p3_private(cur))) return;  // 2.7.0: some typed text is never sent
         HWND target = hwnd;
         const std::string engine = config.search_engine;
         std::thread([target, gen, typed, engine]() {
@@ -1146,7 +1162,7 @@ struct BrowserApp::Impl {
 
     // Start page search box ("websug:<text>" from a trusted internal page): same fetch, answered with hyWebSug().
     void start_home_web_suggest(WinTab* tab, const std::string& typed) {
-        if (!tab || !web_suggest_wanted(config, typed)) return;
+        if (!tab || !web_suggest_wanted(config, typed) || !should_query_web_suggest(typed, p3_private(tab))) return;
         HWND target = hwnd;
         const int tab_id = tab->id;
         const std::string engine = config.search_engine;
@@ -1160,7 +1176,7 @@ struct BrowserApp::Impl {
     }
 
     void on_web_suggest_done(const WebSuggestDone& d) {
-        if (d.web.empty() || !web_suggest_wanted(config, d.typed)) return;
+        if (d.web.empty() || !web_suggest_wanted(config, d.typed) || !should_query_web_suggest(d.typed, cur && p3_private(cur))) return;
         if (d.tab_id != 0) {
             WinTab* t = find_tab_id(d.tab_id);
             if (!t || !t->webview || !t->internal_doc || t->goudp_view) return;  // closed, or no longer an internal page
@@ -1800,6 +1816,7 @@ struct BrowserApp::Impl {
         if (!hwnd) return;
         const std::string& u = cur_url();
         sec_kind = (u.rfind("https://", 0) == 0 || is_goudp_url(u)) ? 1 : (u.rfind("http://", 0) == 0 ? 2 : 0);
+        if (p3_on_error_page(cur)) sec_kind = 2;  // a failed load shows the built-in error page: "Not secure"
         SetWindowTextW(GetDlgItem(hwnd, kIdSec), is_goudp_url(u) ? L"goudp"
                                                  : sec_kind == 1 ? L"Secure" : (sec_kind == 2 ? L"Not secure" : L"Local"));
         SetWindowTextW(GetDlgItem(hwnd, kIdBookmark), bookmarks.is_bookmarked(u) ? L"\x2605" : L"\x2606");
@@ -1832,6 +1849,8 @@ struct BrowserApp::Impl {
         if (!t) return;
         if (t == cur && is_auto_media_fs) set_fullscreen(false, false);
         std::string u = raw=="horeyeus://tor-blocked/"?raw:normalize_url(raw, config);
+        p3_note_typed(t, raw, u, p3_from_bar);  // 2.7.0: what the user typed (error page search link, https offer)
+        p3_from_bar = false;
         t->pending_internal_doc = u.rfind("horeyeus://",0)==0;
         t->internal_doc = t->internal_doc && t->pending_internal_doc;
         if((config.tor_whole_browser || t->tor) && !t->pending_internal_doc) {
@@ -1871,19 +1890,22 @@ struct BrowserApp::Impl {
                 }
             }
             if(u=="horeyeus://tor-blocked/") html=build_tor_blocked_page_html(config);
+            else if (p3_page(t, u, html)) {}  // 2.7.0 pages: cookies, sessions, page info, site settings, history (dated), ...
             else if (u.find("horeyeus://bookmarks") == 0) { const std::set<std::string> icon_hosts = bookmark_icon_hosts(); html = build_bookmarks_page_html(bookmarks, config, &icon_hosts); }
             else if (u.find("horeyeus://reading") == 0) html = build_reading_page_html(reading, config);
             else if (u.find("horeyeus://market") == 0) html = build_market_page_html(config);
             else if (u.find("horeyeus://forum") == 0) html = build_forum_page_html(config, account);
-            else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config);
-            else if (u.find("horeyeus://history") == 0) html = build_history_page_html(privacy.history(), config);
-            else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
+            else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config, config.download_folder(platform::downloads_dir()).string());
+                        else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
             else if (u.find("horeyeus://import") == 0) html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false);
             else if (u.find("horeyeus://notes") == 0) { ai::notes_page_opened(); html = build_notes_page_html(config); }  // the page now holds what the companion wrote
             else if (u.find("horeyeus://passwords") == 0) html = build_unavailable_page_html(config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here.");
             else if (u.find("horeyeus://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
             else if (u.find("horeyeus://ai") == 0) html = build_ai_page_html(config, ai_panel::wants_panel_layout(u));
-            else if (u.find("horeyeus://reskins") == 0) html = build_reskins_page_html(config, !config.beta.prompted);
+            else if (u.find("horeyeus://reskins") == 0) {
+                const std::vector<std::string> import_names = p3_import_names(!config.beta.prompted);  // first-run: offer to bring bookmarks
+                html = build_reskins_page_html(config, !config.beta.prompted, import_names.empty() ? nullptr : &import_names);
+            }
             else if (u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0) {
                 std::string tab = "general";
                 if (u.find("horeyeus://extensions") == 0) tab = "extensions";
@@ -1897,7 +1919,8 @@ struct BrowserApp::Impl {
                     const std::string want = u.substr(at + 4, end - (at + 4));
                     for (const char* t2 : kTabs) if (want == t2) { tab = want; break; }
                 }
-                html = build_settings_page_html(config, extensions, tab, &privacy, account);
+                const std::vector<SettingsKeywordRow> keyword_rows = p3_keyword_rows();  // empty = the page lists the built-in keywords
+                html = build_settings_page_html(config, extensions, tab, &privacy, account, false, keyword_rows.empty() ? nullptr : &keyword_rows);
             } else {
                 // Home for horeyeus://home/ and a bare horeyeus://; any other name is a page that does not exist.
                 std::string page_host = u.substr(std::string("horeyeus://").size());
@@ -2159,6 +2182,7 @@ struct BrowserApp::Impl {
             set_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (config.smooth_media_playback ? "ON" : "OFF"));
         } else if (cmd == "b") { bookmarks.add_or_update_page(cur_url(), cur_url()); bookmarks_changed(); set_toast("BOOKMARKED"); }
         else if (cmd == "bms") navigate("horeyeus://bookmarks/");
+        else if (cmd == "undo") { if (!undo_bookmark_removal()) set_toast("Nothing to undo"); }
         else if (cmd == "home") navigate(config.homepage);
         else if (cmd == "settings") navigate("horeyeus://settings/");
         else if (cmd == "c") {
@@ -2472,6 +2496,10 @@ struct BrowserApp::Impl {
 
     void navigate_typed(const std::string& raw) {
         const std::string url = normalize_url(raw, config);
+        p3_last_typed_raw = raw.substr(0, 400);  // 2.7.0: the error page offers a search for what was typed
+        p3_last_typed_url = url;
+        p3_last_typed_at = static_cast<long long>(std::time(nullptr));
+        p3_from_bar = true;
         const std::string host = is_goudp_url(url) ? std::string() : site_modes::host_of_url(url);
         // The project's own site (account, forum, extensions market) shares the account session with the browser; in an
         // isolated or Tor tab that session is missing, so a site rule or the "how to open" question never applies to it.
@@ -2578,6 +2606,7 @@ struct BrowserApp::Impl {
             if (was_auto) leave_page_fullscreen();
         }
         else if (id == "devtools") { if (page_wv()) page_wv()->OpenDevToolsWindow(); }
+        else if (id == "hide_element") p3_start_element_picker();
     }
 
     void leave_page_fullscreen() {
@@ -2650,12 +2679,13 @@ struct BrowserApp::Impl {
             return;
         } else if(msg.rfind("resources:",0)==0) {
             const auto hosts=port::parse_resource_hosts(msg);
-            if(!hosts.empty()) {privacy.observe_third_party_hosts(hosts);update_badges();}
+            if(!hosts.empty()) {privacy.observe_third_party_hosts(hosts);p3_note_blocked(tab,hosts);update_badges();}
             return;
         }
         else if(msg.rfind("ext_install:",0)==0 && msg.size()<=1024*1024 && source.rfind("https://",0)==0) {}
         else if(msg.rfind("theme_install:",0)==0 && msg.size()<=65536 && source.rfind("https://",0)==0) {}
         else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && origin_of_win(source)==allowedProj) {}
+        else if(p3_web_message(tab,msg,source))return;  // 2.7.0: scroll-pos:, hide-element:, password-generate: from a web page
         else return;
         if(trusted && msg=="ai_open_tab" && tab->url.rfind("horeyeus://ai",0)==0) {close_ai_panel();open_page("horeyeus://ai/");return;}
         if(trusted && msg.rfind("cfg_bmbar:",0)==0) {
@@ -2665,19 +2695,7 @@ struct BrowserApp::Impl {
             set_toast(std::string("BOOKMARKS BAR -> ")+(config.bookmarks_bar_enabled?"ON":"OFF"));
             return;
         }
-        if(trusted && msg.rfind("reading_",0)==0 && tab->url.rfind("horeyeus://reading",0)==0) {
-            // Reading-list buttons: only the internal page, through the privileged bridge, may change the list.
-            const size_t colon=msg.find(':');
-            const std::string verb=colon==std::string::npos?msg:msg.substr(0,colon);
-            const std::string rurl=colon==std::string::npos?std::string():msg.substr(colon+1);
-            if(rurl.size()>ReadingList::kMaxUrl)return;
-            bool changed=false;
-            if(verb=="reading_toggle")changed=reading.toggle_read(rurl);
-            else if(verb=="reading_remove")changed=reading.remove(rurl);
-            else if(verb=="reading_open")reading.set_read(rurl,true);  // the link itself navigates; no reload
-            if(changed)navigate_tab(tab,"horeyeus://reading/");
-            return;
-        }
+        // reading_toggle: / reading_remove: / reading_open: / reading-open-offline: are handled in p3_trusted_message (below).
         if(trusted && ai::AiBridge::wants(msg, tab->url)) {  // AI page: all logic is in ai_bridge.hpp
             if(ai_bridge && tab->webview) {
                 const std::string js=ai_bridge->handle(std::move(msg));
@@ -2689,9 +2707,11 @@ struct BrowserApp::Impl {
         if(msg=="tor_direct") {config.tor_whole_browser=false;tab->tor=false;auto target=tab->pending_tor_url;tab->pending_tor_url.clear();if(!target.empty())navigate_tab(tab,target);return;}
         if(msg=="devtools" || msg=="cfg_devtools") {if(wv())wv()->OpenDevToolsWindow();return;}
         if(trusted && !page_messages::data_command(msg).empty()) {execute_command(page_messages::data_command(msg));return;}
+        if(trusted && p3_trusted_message(tab,msg))return;  // 2.7.0 port, part 3
         if(trusted) {
             const port::SettingResult set=port::apply_setting(msg,config,keymap,site_rules,UserConfig::data_root_dir());
             if(set.handled) {
+                if(msg.rfind("cfg_restore_tabs:",0)==0)closed_tabs_save();  // the closed list follows the setting at once
                 if(set.layout_changed) sync_theme_to_webview();  // Settings -> Layout: rebuilds chrome and lays the window out
                 navigate_tab(tab,tab->url);
                 if(!set.toast.empty())set_toast(set.toast);
@@ -2719,7 +2739,7 @@ struct BrowserApp::Impl {
         if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
         if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
         if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
-        if(msg=="history_clear:") {privacy.clear_history();navigate_tab(tab,"horeyeus://history/");return;}
+        if(msg=="history_clear:") {privacy.clear_history();p3win::g_history_titles.keep_only(privacy.history());navigate_tab(tab,"horeyeus://history/");return;}
         if(msg.rfind("import_run:",0)==0 && tab->url.rfind("horeyeus://import",0)==0) {
             const std::string payload=msg.substr(11);
             const size_t amp=payload.find('&');
@@ -2821,13 +2841,15 @@ struct BrowserApp::Impl {
         else if(msg.rfind("cfg_tor_port:",0)==0) {try{int port=std::stoi(msg.substr(13));if(port>0&&port<=65535)config.tor_socks_port=port;}catch(...) {}}
         else if(msg=="cfg_export")set_toast("Config exported -> "+config.export_config_to_file());
         else if(msg.rfind("cfg_import:",0)==0) {config.import_config_text(msg.substr(11));layout();apply_scale();}
-        else if(msg.rfind("notes_sync:",0)==0) {if(!ai::save_notes_store_keep_ai(msg.substr(11)))set_toast("Notes save failed");}
+        else if(msg.rfind("notes_sync:",0)==0) {if(!ai::save_notes_store_keep_ai(msg.substr(11)))set_toast("Notes save failed");else p3_notes_adopt(tab);}
         else if(msg.rfind("notes_save:",0)==0) {if(handle_notes_save_file_message(msg.substr(11)).empty())set_toast("Note export failed");}
-        else if(msg.rfind("bm_del_page:",0)==0) {const std::string du=msg.substr(12);bookmarks.remove_page(du);forget_bookmark_icon(du);bookmarks_changed();navigate_tab(tab,"horeyeus://bookmarks/");}
+        else if(msg.rfind("bm_del_page:",0)==0) {const std::string du=msg.substr(12);bookmarks.remove_page(du);forget_bookmark_icon(du);bookmarks_changed();navigate_tab(tab,"horeyeus://bookmarks/");set_toast("DELETED BOOKMARK: "+du+" (undo with the :undo command)");}
         else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
             bool install=msg.rfind("ext_install:",0)==0;
             auto ext=ExtensionsManager::parse_json_payload(msg.substr(install?12:9));
             if(install) {
+                const std::string pext_why=validate_pext(ext);  // advice only: shows why a package is refused
+                if(!pext_why.empty())set_toast("Extension: "+pext_why);
                 // Yes = apply to all sites, No = only this site, Cancel = do not install (a MessageBox cannot relabel its
                 // buttons, so the choice is spelled out in the text).
                 const int answer=MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?\n\nYes: apply to all sites\nNo: only this site\nCancel: do not install").c_str(),
@@ -4051,6 +4073,7 @@ struct BrowserApp::Impl {
             wvp->AddScriptToExecuteOnDocumentCreated(to_wide(kBootUserScript).c_str(),nullptr);
             wvp->AddScriptToExecuteOnDocumentCreated(to_wide(build_boot_flags_js()).c_str(),nullptr);
             wvp->ExecuteScript(to_wide(build_boot_flags_js()).c_str(), nullptr);
+            p3_install_scripts(wvp);  // 2.7.0: scroll position reporter, strong password button
         }
         wvp->add_ContainsFullScreenElementChanged(
             Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
@@ -4109,6 +4132,7 @@ struct BrowserApp::Impl {
                 if(u.rfind("horeyeus://",0)==0) {args->put_Cancel(TRUE);navigate_tab(t,u);return S_OK;}
                 if(!parse_web_address(u).valid || config.tor_whole_browser || t->tor) {args->put_Cancel(TRUE);return S_OK;}
                 t->url=u;apply_js_policy(t);
+                p3_on_nav_start(t,u);  // 2.7.0: back/forward flag, per-site user agent
                 if(t==cur){set_address(u);update_badges();}
                 invalidate_tabbar();
                 return S_OK;
@@ -4119,11 +4143,12 @@ struct BrowserApp::Impl {
                 if(!*ta || t->goudp_view)return S_OK;
                 LPWSTR raw=nullptr;args->get_Uri(&raw);const std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
                 BOOL user=FALSE;args->get_IsUserInitiated(&user);
-                if(!config.allow_popups && !user) {set_toast("Pop-up blocked (allow pop-up windows in Settings)");return S_OK;}
+                if(!user && !p3_popups_allowed(t)) {set_toast("Pop-up blocked (allow pop-up windows in Settings)");return S_OK;}
                 if(is_goudp_url(u) || u.rfind("horeyeus://",0)==0) {  // apps only on a click, built-in pages only from built-in pages
                     if(user && (is_goudp_url(u) || t->internal_doc))open_tab(u,true,t->isolated,t->tor);
                     return S_OK;
                 }
+                if(p3_background_link(t,u,user!=FALSE))return S_OK;  // 2.7.0: Ctrl/middle click -> background tab
                 // The new tab stays linked to this page (sign-in windows need that) and shares its profile.
                 if(t->internal_doc)open_tab(u,true,t->isolated,t->tor,t);
                 else open_tab(u.empty()?"about:blank":u,true,t->isolated,t->tor,t,args);
@@ -4135,6 +4160,7 @@ struct BrowserApp::Impl {
                 LPWSTR title = nullptr;
                 if (sender && SUCCEEDED(sender->get_DocumentTitle(&title)) && title) t->title = to_utf8(title);
                 CoTaskMemFree(title);
+                p3_on_title(t);
                 invalidate_tabbar();
                 return S_OK;
             }).Get(),&token);
@@ -4174,6 +4200,11 @@ struct BrowserApp::Impl {
                 CoTaskMemFree(src);
                 return S_OK;
             }).Get(),&token);
+        wvp->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
+            [this, t, ta](ICoreWebView2*, ICoreWebView2ContentLoadingEventArgs*) -> HRESULT {
+                if (*ta && !t->goudp_view) p3_on_commit(t);  // 2.7.0: the page's own zoom, hidden elements
+                return S_OK;
+            }).Get(),&token);
         wvp->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
             [this, t, ta](ICoreWebView2*, ICoreWebView2ProcessFailedEventArgs*) -> HRESULT {
                 if (*ta && t == cur) set_toast("The page engine stopped responding. Press reload, or restart the browser.");
@@ -4196,7 +4227,7 @@ struct BrowserApp::Impl {
                     COREWEBVIEW2_WEB_ERROR_STATUS status=COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                     args->get_WebErrorStatus(&status);
                     const std::string reason=web_error_text(status);
-                    if(!reason.empty()) {show_load_error(t, reason);return S_OK;}
+                    if(!reason.empty()) {if(!p3_http_fallback(t,reason))show_load_error(t, reason);return S_OK;}
                 }
                 t->internal_doc=t->pending_internal_doc && ok;
                 t->native_step=false;
@@ -4205,9 +4236,10 @@ struct BrowserApp::Impl {
                 if(ok && !t->goudp_view)t->webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
                 // History (address-bar recommendations, horeyeus://history): visited web pages, never with Tor.
                 const bool private_tab=t->isolated || t->tor || config.tor_whole_browser;
-                if(ok && !t->goudp_view && !t->internal_doc && !private_tab && is_history_web_url(t->url))
+                if(ok && !t->goudp_view && !t->internal_doc && !private_tab && is_history_web_url(t->url) && !p3_is_offline_copy(t->url))
                     privacy.record_history(t->url);
                 if(ok && !t->goudp_view && !t->internal_doc && !private_tab)engagement_note_page(config, t->url);
+                if(ok)p3_on_loaded(t);  // 2.7.0: reader default, dark pages, scroll position, bookmarks bar
                 if(t==cur)update_badges();
                 return S_OK;
             }).Get(),&token);
@@ -4251,12 +4283,220 @@ struct BrowserApp::Impl {
     // Replaces the failed page with the error page. t->url stays the failing address, so Reload tries it again.
     void show_load_error(WinTab* t, const std::string& reason) {
         if (!t || !t->webview) return;
-        std::string html = finish_builtin_page(build_load_error_page_html(config, t->url, reason), config, false);
+        std::string html = finish_builtin_page(p3_error_html(t, reason), config, false);
         html.insert(0, "<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
         t->string_nav = true;
         t->pending_internal_doc = true;
         t->webview->NavigateToString(to_wide(html).c_str());
+        if (t == cur) update_badges();  // the error page counts as "Not secure"
         set_toast("Page did not load: " + reason);
+    }
+
+    // ==================== 2.7.0 PORT, PART 3: MEMBERS ====================
+#include "port_win_part3.inc"
+
+    // ==================== 2.7.0 PORT, PART 3: PAGE-MESSAGE DISPATCH AND HOOKS ====================
+    // The bodies are in port_win_part3.inc (Impl members, same file group); this is only the routing, so each message name
+    // can be found here. Linux names are kept (handle_page_message in browser_ui.cpp).
+    // From an ordinary web page's own script (never trusted): scroll position, element picker, strong password.
+    bool p3_web_message(WinTab* tab, const std::string& msg, const std::string& source) {
+        if (tab->goudp_view) return false;
+        if (msg.rfind("scroll-pos:", 0) == 0) { p3_scroll_pos(tab, msg.substr(11), source); return true; }
+        if (msg.rfind("hide-element:", 0) == 0) { p3_hide_element(tab, msg.substr(13), source); return true; }
+        if (msg.rfind("password-generate:", 0) == 0) { p3_password_web(tab, msg, source); return true; }
+        return false;
+    }
+
+    // From a built-in page through the privileged bridge. True = used up. `page` gates what only one page may send.
+    bool p3_trusted_message(WinTab* tab, const std::string& msg) {
+        const std::string& page = tab->url;
+        auto on = [&page](const char* prefix) { return page.rfind(prefix, 0) == 0; };
+        auto starts = [&msg](const char* p) { return msg.rfind(p, 0) == 0; };
+        auto arg = [&msg](const char* p) { return msg.substr(std::strlen(p)); };
+        bool flag = false;
+        if (starts("reopen-closed:")) { p3_reopen_closed(arg("reopen-closed:")); return true; }
+        if (starts("download-open:") || starts("download-show:") || starts("download-copy-link:")) {
+            p3_download_row(starts("download-open:") ? "open" : starts("download-show:") ? "show" : "copy", msg.substr(msg.find(':') + 1));
+            return true;
+        }
+        if (starts("download-retry:")) { p3_download_retry(arg("download-retry:")); return true; }
+        if (starts("site-pref-set:") && on("horeyeus://site-settings")) { p3_site_pref(tab, false, arg("site-pref-set:")); return true; }
+        if (starts("site-pref-clear:") && on("horeyeus://site-settings")) { p3_site_pref(tab, true, arg("site-pref-clear:")); return true; }
+        if (on("horeyeus://sessions") && (starts("session-save:") || starts("session-open:") || starts("session-delete:"))) {
+            const std::string verb = msg.substr(0, msg.find(':') + 1);
+            p3_session(tab, verb, msg.substr(verb.size()));
+            return true;
+        }
+        if (starts("cookie-delete:") && on("horeyeus://cookies")) { p3_cookie_delete(tab, arg("cookie-delete:")); return true; }
+        if (starts("clear-site-data:") && on("horeyeus://page-info")) { p3_clear_site_data(arg("clear-site-data:")); return true; }
+        if (starts("clear-data:") && on("horeyeus://clear-data")) { p3_clear_data(tab, arg("clear-data:")); return true; }
+        if (starts("history-remove:")) {
+            const std::string url = p3win::json_str_field(arg("history-remove:"), "url");
+            if (!url.empty()) { privacy.remove_history_entry(url); p3win::g_history_titles.keep_only(privacy.history()); }
+            return true;
+        }
+        if (starts("history-export:") && on("horeyeus://history")) { p3_history_export(arg("history-export:")); return true; }
+        if (starts("import-bookmarks-html") && on("horeyeus://import")) { p3_import_bookmarks_html(tab); return true; }
+        if (starts("password-generate:") && on("horeyeus://passwords")) { p3_password_page(tab, arg("password-generate:")); return true; }
+        if (starts("cfg_gestures:")) {
+            if (!p3_flag(arg("cfg_gestures:"), flag)) return true;
+            config.mouse_gestures = flag;
+            config.save();
+            set_toast(std::string("MOUSE GESTURES -> ") + (flag ? "ON (saved; right-button gestures are not available with this page engine)" : "OFF"));
+            return true;
+        }
+        if (starts("cfg_autofill:")) {
+            if (!p3_flag(arg("cfg_autofill:"), flag)) return true;
+            config.autofill_enabled = flag;
+            config.save();
+            set_toast(std::string("ADDRESS AUTOFILL -> ") + (flag ? "ON (fill from the menu: Fill address form)" : "OFF"));
+            return true;
+        }
+        if (starts("autofill-save:") && on("horeyeus://passwords")) { p3_autofill_save(arg("autofill-save:")); return true; }
+        if ((msg == "autofill-delete" || msg == "autofill-delete:") && on("horeyeus://passwords")) {
+            config.autofill_profile.clear();
+            config.save();
+            set_toast("ADDRESS DELETED");
+            return true;
+        }
+        if (starts("cfg_smooth_scroll:")) {
+            if (!p3_flag(arg("cfg_smooth_scroll:"), flag)) return true;
+            config.smooth_scrolling = flag;
+            config.save();
+            set_toast(std::string("SMOOTH SCROLLING -> ") + (flag ? "ON" : "OFF") + " (saved; WebView2 cannot switch it while running)");
+            return true;
+        }
+        if (starts("cfg_min_font:")) {
+            const std::string v = arg("cfg_min_font:");
+            if (v.empty() || v.size() > 3 || v.find_first_not_of("0123456789") != std::string::npos) return true;
+            config.min_font_size = UserConfig::clamp_min_font_size(std::stoll(v));
+            config.save();
+            set_toast(config.min_font_size ? "SMALLEST TEXT SIZE -> " + std::to_string(config.min_font_size) + " px (saved; WebView2 has no such control)"
+                                           : std::string("SMALLEST TEXT SIZE -> OFF"));
+            return true;
+        }
+        if (starts("cfg_bmbar_mode:")) {
+            if (!config.set_bookmarks_bar_mode(arg("cfg_bmbar_mode:"))) return true;
+            config.save();
+            apply_bookmarks_bar();
+            set_toast("BOOKMARKS BAR -> " + config.bookmarks_bar_mode_effective());
+            return true;
+        }
+        if (starts("cfg_unload_minutes:")) {
+            const std::string v = arg("cfg_unload_minutes:");
+            if (v.empty() || v.size() > 3 || v.find_first_not_of("0123456789") != std::string::npos) return true;
+            const long long n = std::stoll(v);
+            if (!UserConfig::valid_unload_idle_minutes(n)) return true;
+            config.unload_idle_tabs_minutes = static_cast<int>(n);
+            config.save();
+            set_toast(n ? "MEMORY SAVER -> UNLOAD TABS AFTER " + std::to_string(n) + " MIN" : std::string("MEMORY SAVER -> OFF"));
+            return true;
+        }
+        if (starts("cfg_clear_cookies_exit:")) {
+            if (!p3_flag(arg("cfg_clear_cookies_exit:"), flag)) return true;
+            config.clear_cookies_on_exit = flag;
+            config.save();
+            set_toast(std::string("CLEAR COOKIES WHEN CLOSING -> ") + (flag ? "ON" : "OFF"));
+            return true;
+        }
+        if (starts("cfg_cookie_keep:")) {
+            if (msg.size() > 16 + 8192) return true;
+            config.cookie_keep_sites = UserConfig::sanitize_cookie_keep_sites(arg("cfg_cookie_keep:"));
+            config.save();
+            if (on("horeyeus://settings")) navigate_tab(tab, "horeyeus://settings/?tab=privacy");  // the field shows the cleaned list
+            set_toast(config.cookie_keep_sites.empty() ? "KEPT COOKIE SITES -> NONE" : "KEPT COOKIE SITES SAVED");
+            return true;
+        }
+        if (msg == "reload_tabs") { p3_reload_tabs(); return true; }
+        if (starts("cfg_confirm_close:")) {
+            config.confirm_close_tabs = (arg("cfg_confirm_close:") == "1");
+            config.save();
+            set_toast(std::string("CONFIRM CLOSING MANY TABS -> ") + (config.confirm_close_tabs ? "ON" : "OFF"));
+            return true;
+        }
+        if (msg == "cfg_reset_defaults" && on("horeyeus://settings")) { p3_reset_defaults(); return true; }
+        if (starts("cfg_ask_download:")) {
+            if (!p3_flag(arg("cfg_ask_download:"), flag)) return true;
+            config.ask_download_location = flag;
+            config.save();
+            set_toast(std::string("ASK WHERE TO SAVE DOWNLOADS -> ") + (flag ? "ON" : "OFF"));
+            return true;
+        }
+        if (starts("cfg_startup_url:")) {
+            const std::string v = arg("cfg_startup_url:");
+            if (!v.empty() && !UserConfig::valid_startup_url(v)) { set_toast("That start-up address is not accepted: use http://, https:// or horeyeus://"); return true; }
+            config.startup_url = v;
+            config.save();
+            set_toast(v.empty() ? "START-UP PAGE: the usual start" : "START-UP PAGE SAVED");
+            return true;
+        }
+        if (starts("cfg_spell:") || starts("cfg_spell_langs:")) {
+            // WebView2 has no run-time switch for the spelling checker: the choice is saved and read by the next start.
+            if (starts("cfg_spell:")) {
+                if (!p3_flag(arg("cfg_spell:"), flag)) return true;
+                config.spell_check = flag;
+            } else {
+                if (msg.size() > 200) return true;
+                config.spell_check_languages = UserConfig::sanitize_spell_languages(arg("cfg_spell_langs:"));
+            }
+            config.save();
+            set_toast(std::string("SPELL CHECK -> ") + (config.spell_check ? "ON" : "OFF") + " (saved; WebView2 cannot switch it while running)");
+            return true;
+        }
+        if (starts("cfg_adblock:")) {
+            if (!p3_flag(arg("cfg_adblock:"), flag)) return true;
+            config.adblock_enabled = flag;
+            config.save();
+            set_toast("Saved. Filter lists are not applied by this page engine yet.");
+            return true;
+        }
+        if (starts("cfg_filter_list:")) {
+            const std::string v = arg("cfg_filter_list:");
+            if (!v.empty() && !UserConfig::valid_filter_list_path(v)) { set_toast("The filter list needs a full file path."); return true; }
+            config.filter_list_path = v;
+            config.save();
+            if (!v.empty() && !config.filter_list_file_exists()) set_toast("That file does not exist or is not a regular file.");
+            return true;
+        }
+        if (starts("cfg_force_dark:")) {
+            config.force_dark_web = (arg("cfg_force_dark:") == "1");
+            config.save();
+            p3_force_dark_changed();  // open web tabs follow at once
+            set_toast(std::string("DARK WEBSITES -> ") + (config.force_dark_web ? "ON" : "OFF"));
+            return true;
+        }
+        if (starts("cfg_search_keywords:")) { p3_search_keywords(arg("cfg_search_keywords:")); return true; }
+        if (starts("top-site-hide:")) {
+            const std::string payload = arg("top-site-hide:");
+            const std::string host = p3win::json_str_field(payload, "host");
+            if (!host.empty() && host.size() <= 255) {
+                const bool undo = payload.find("\"undo\"") != std::string::npos && payload.find("true", payload.find("\"undo\"")) != std::string::npos;
+                if (undo ? config.unhide_top_site(host) : config.hide_top_site(host)) config.save();
+            }
+            return true;
+        }
+        if (starts("bookmark-keyword:") && on("horeyeus://bookmarks")) { p3_bookmark_keyword(arg("bookmark-keyword:")); return true; }
+        if (starts("bookmark-edit:") && on("horeyeus://bookmarks")) { p3_bookmark_edit_move(false, arg("bookmark-edit:")); return true; }
+        if (starts("bookmark-move:") && on("horeyeus://bookmarks")) { p3_bookmark_edit_move(true, arg("bookmark-move:")); return true; }
+        if (starts("reading-open-offline:") && on("horeyeus://reading")) { p3_reading_open_offline(tab, arg("reading-open-offline:")); return true; }
+        // Reading list buttons (with the colon, as on the page_messages list).
+        if ((starts("reading_toggle:") || starts("reading_remove:") || starts("reading_open:")) && on("horeyeus://reading")) {
+            const size_t colon = msg.find(':');
+            const std::string verb = msg.substr(0, colon + 1);
+            const std::string rurl = msg.substr(colon + 1);
+            if (rurl.size() > ReadingList::kMaxUrl) return true;
+            bool changed = false;
+            if (verb == "reading_toggle:") changed = reading.toggle_read(rurl);
+            else if (verb == "reading_remove:") {
+                std::string offline;
+                changed = reading.remove(rurl, offline);
+                p3_delete_offline_copy(offline);  // the offline copy goes with the item
+            }
+            else if (verb == "reading_open:") reading.set_read(rurl, true);  // the link itself navigates; no reload
+            if (changed) navigate_tab(tab, "horeyeus://reading/");
+            return true;
+        }
+        return false;
     }
 
     // ==================== WEBVIEW2 ENGINE STARTUP ====================
