@@ -36,6 +36,7 @@ elseif(WIN32)
     if(MSVC)
         # The test suite is one huge translation unit: it overflows the default object section limit (C1128).
         target_compile_options(horeyeus_base_tests PRIVATE /bigobj)
+        target_compile_options(horeyeus-base PRIVATE /bigobj)  # browser_ui_windows.cpp with the 2.7.0 port parts: same limit
     endif()
 else()
     find_package(PkgConfig REQUIRED)
