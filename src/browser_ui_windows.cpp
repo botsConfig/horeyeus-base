@@ -1890,7 +1890,7 @@ struct BrowserApp::Impl {
                 }
             }
             if(u=="horeyeus://tor-blocked/") html=build_tor_blocked_page_html(config);
-            else if (p3_page(t, u, html)) {}  // 2.7.0 pages: cookies, sessions, page info, site settings, history (dated), ...
+            else if (p3_serves_page(u) && p3_page(t, u, html)) {}  // 2.7.0 pages: cookies, sessions, page info, site settings, history (dated), ...
             else if (u.find("horeyeus://bookmarks") == 0) { const std::set<std::string> icon_hosts = bookmark_icon_hosts(); html = build_bookmarks_page_html(bookmarks, config, &icon_hosts); }
             else if (u.find("horeyeus://reading") == 0) html = build_reading_page_html(reading, config);
             else if (u.find("horeyeus://market") == 0) html = build_market_page_html(config);
@@ -4298,6 +4298,16 @@ struct BrowserApp::Impl {
     // ==================== 2.7.0 PORT, PART 3: PAGE-MESSAGE DISPATCH AND HOOKS ====================
     // The bodies are in port_win_part3.inc (Impl members, same file group); this is only the routing, so each message name
     // can be found here. Linux names are kept (handle_page_message in browser_ui.cpp).
+    // The built-in 2.7.0 pages built by p3_page (port_win_part3.inc); the address test is here, next to the other routes.
+    static bool p3_serves_page(const std::string& u) {
+        return u.rfind("horeyeus://cookies", 0) == 0 || u.rfind("horeyeus://privacy-report", 0) == 0 ||
+               u.rfind("horeyeus://sessions", 0) == 0 || u.rfind("horeyeus://shortcuts", 0) == 0 ||
+               u.rfind("horeyeus://source", 0) == 0 || u.rfind("horeyeus://qr", 0) == 0 ||
+               u.rfind("horeyeus://page-info", 0) == 0 || u.rfind("horeyeus://site-settings", 0) == 0 ||
+               u.rfind("horeyeus://clear-data", 0) == 0 || u.rfind("horeyeus://recently-closed", 0) == 0 ||
+               u.rfind("horeyeus://onboarding", 0) == 0 || u.rfind("horeyeus://history", 0) == 0;
+    }
+
     // From an ordinary web page's own script (never trusted): scroll position, element picker, strong password.
     bool p3_web_message(WinTab* tab, const std::string& msg, const std::string& source) {
         if (tab->goudp_view) return false;
