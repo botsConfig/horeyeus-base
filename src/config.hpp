@@ -17,6 +17,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace horeyeus {
 
@@ -166,7 +170,9 @@ struct UserConfig {
     std::string search_engine = "ddg"; // ddg | wikipedia | scholar | brave | startpage
     double default_zoom = 1.0;
     bool strict_tracker_block_on_start = false;
-    bool allow_popups = true;
+    bool allow_popups = true;  // the saved setting; "Block pop-up windows" in Settings is its opposite (see block_popups())
+    bool block_popups() const { return !allow_popups; }
+    void set_block_popups(bool on) { allow_popups = !on; }
     bool vim_mode_enabled = false;
     bool hardware_acceleration = false;
     bool strip_tracking_params = false;
@@ -178,6 +184,7 @@ struct UserConfig {
     // AI companion (see ai_core.hpp). Secrets are NOT kept here: they live in ai_secrets.hpp.
     std::string ai_mode = "off";        // off | local | sub | byok
     std::string ai_onboarded_version;   // AI options revision the user last answered (see ai_core.hpp)
+    std::string ai_autoopen_shown;      // [fix3] 8: AI options revision whose page was opened by itself at start-up (once per revision; "" = never)
     std::string ai_local_model;         // "" = auto (largest tier that fits), else a tier model tag
     int ai_idle_unload_min = 10;        // local model unload after N idle minutes (1..240)
     bool debug_logs_enabled = false;    // opt-in: redacted debug log + upload triggers
@@ -235,20 +242,376 @@ struct UserConfig {
 
     // Opt-In Privacy Suite (Collapsed into Free Base — ALL OFF / 100% by default, 1-click toggleable)
     double ui_scale = 1.0;
+    // The three switches and ui_scale below are saved in config.ini and kept across restarts.
     bool isolate_tabs = false;
     bool tor_whole_browser = false;
     bool js_blocker_enabled = false;
     int tor_socks_port = 9050;
 
+    // Friendlier defaults and start page tidy-up
+    bool confirm_close_tabs = true;   // ask before closing a window that has several tabs
+    bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
+    std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
+    bool show_tips = true;            // one short tip under the start page search box; "Hide tips" turns it off
+    std::string hidden_home_cards;    // start page cards the user hid with "Hide this card": ids tools, driftline, progress, extensions; comma list
+    std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
+    bool clear_cookies_on_exit = false;   // delete cookies when Prowseir closes, except for cookie_keep_sites (off by default)
+    std::string cookie_keep_sites;        // hosts whose cookies stay (and their subdomains): lower-case, comma separated, "" = none
+    bool mouse_gestures = false;      // hold the right button and drag: left back, right forward, up then down reload, down then right close tab (off by default)
+    int unload_idle_tabs_minutes = 0; // memory saver: 0 = off, else 15, 30 or 60 minutes of not being used before a background tab is unloaded
+    std::string bookmarks_bar_mode = "never";   // always | new_tab_only | never. Source of truth with bookmarks_bar_enabled (see bookmarks_bar_mode_effective)
+    int min_font_size = 0;            // smallest text size on websites in px: 0 = off, otherwise 9..24 (Settings -> Appearance -> Text and motion)
+    bool smooth_scrolling = true;     // animated scrolling in web pages (Settings -> Tabs and browsing -> Media); applies webkit enable-smooth-scrolling
+    bool autofill_enabled = false;    // offer "Fill address" on forms (Settings -> Writing); off by default
+    std::string autofill_profile;     // the saved address as one JSON object (the passwords page, Addresses); "" = none
+    bool adblock_enabled = false;     // block ads and trackers with the filter list below (never downloads a list itself)
+    std::string filter_list_path;     // "" or the absolute path of an EasyList-format file the user downloaded
+    bool spell_check = true;                  // check spelling in text fields with dictionaries installed on this computer
+    std::string spell_check_languages;        // "" = the interface language; else a comma list like "en_US,de_DE" (see sanitize_spell_languages)
+    std::string startup_url;          // "" = the usual start; else an http, https or horeyeus:// address opened at start-up
+    bool ask_download_location = false; // ask where to save each download (Settings -> General)
+
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
 
     // ==================== SESSION, PATHS AND SCALE ====================
+    // Called once at start-up. The isolate / Tor / JavaScript-blocker switches and ui_scale are saved settings now and
+    // stay as they were; this only makes sure a hand-edited ui_scale is usable (0.75..2.0, 1.0 when not a number).
     void reset_session_privacy_controls() {
-        isolate_tabs = false;
-        tor_whole_browser = false;
-        js_blocker_enabled = false;
-        ui_scale = 1.0;
+        if (!std::isfinite(ui_scale)) ui_scale = 1.0;
+        ui_scale = std::clamp(ui_scale, 0.75, 2.0);
+    }
+
+    // Address allowed for startup_url: http, https or horeyeus:// only, one line, no spaces or quote characters.
+    static bool valid_startup_url(const std::string& u) {
+        if (u.empty() || u.size() > 2000) return false;
+        const bool ok = u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("horeyeus://", 0) == 0;
+        if (!ok) return false;
+        const size_t scheme_end = u.find("://") + 3;
+        if (scheme_end >= u.size()) return false;  // no host or page after the scheme
+        for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
+        return true;
+    }
+
+    // "en_us, DE-de,,xx" -> "en_US,de_DE": a language is 2-3 letters, optionally "_" or "-" and a 2-letter region. Anything else is dropped,
+    // repeats are dropped, at most 8 remain. Empty result means "use the interface language".
+    static std::string sanitize_spell_languages(const std::string& raw) {
+        std::vector<std::string> out;
+        std::string cur;
+        auto flush = [&]() {
+            std::string s;
+            for (unsigned char c : cur) if (!std::isspace(c)) s.push_back(static_cast<char>(c));
+            cur.clear();
+            if (s.empty()) return;
+            const size_t sep = s.find_first_of("_-");
+            const std::string lang = sep == std::string::npos ? s : s.substr(0, sep);
+            const std::string region = sep == std::string::npos ? std::string() : s.substr(sep + 1);
+            if (lang.size() < 2 || lang.size() > 3 || (sep != std::string::npos && region.size() != 2)) return;
+            for (unsigned char c : lang) if (!std::isalpha(c)) return;
+            for (unsigned char c : region) if (!std::isalpha(c)) return;
+            std::string norm;
+            for (unsigned char c : lang) norm.push_back(static_cast<char>(std::tolower(c)));
+            if (!region.empty()) {
+                norm.push_back('_');
+                for (unsigned char c : region) norm.push_back(static_cast<char>(std::toupper(c)));
+            }
+            if (std::find(out.begin(), out.end(), norm) == out.end() && out.size() < 8) out.push_back(norm);
+        };
+        for (char c : raw) { if (c == ',') flush(); else cur.push_back(c); }
+        flush();
+        std::string joined;
+        for (const auto& l : out) joined += (joined.empty() ? "" : ",") + l;
+        return joined;
+    }
+    // Codes the spell checker should load: the saved list, or the interface language (en -> en_US).
+    std::vector<std::string> spell_check_language_list() const {
+        std::vector<std::string> out;
+        const std::string list = sanitize_spell_languages(spell_check_languages);
+        if (list.empty()) {
+            static const std::pair<const char*, const char*> kDefault[] = {{"en", "en_US"}, {"fr", "fr_FR"}, {"de", "de_DE"}, {"ru", "ru_RU"}, {"es", "es_ES"}, {"zh", "en_US"}};
+            std::string code = "en_US";
+            for (const auto& [l, c] : kDefault) if (ui_language == l) code = c;
+            out.push_back(code);
+            return out;
+        }
+        std::istringstream in(list);
+        std::string item;
+        while (std::getline(in, item, ',')) out.push_back(item);
+        return out;
+    }
+
+    // A path the filter-list setting accepts: absolute, one line, no control characters. The file need not exist yet
+    // (it may sit on a drive that is not mounted); use filter_list_file_exists() before reading it.
+    static bool valid_filter_list_path(const std::string& p) {
+        if (p.empty() || p.size() > 1024) return false;
+        for (unsigned char c : p) if (c < 0x20 || c == 0x7F) return false;
+        return path_from_utf8(p).is_absolute();
+    }
+    bool filter_list_file_exists() const {
+        std::error_code ec;
+        return valid_filter_list_path(filter_list_path) && std::filesystem::is_regular_file(path_from_utf8(filter_list_path), ec);
+    }
+
+    static constexpr size_t kMaxAutofillProfile = 8192;
+    // "" (no address) or a one-line JSON object text. Only the shape is checked here; the page and the filler read the fields.
+    static bool valid_autofill_profile(const std::string& s) {
+        if (s.empty()) return true;
+        if (s.size() > kMaxAutofillProfile || s.front() != '{' || s.back() != '}') return false;
+        for (unsigned char c : s) if (c < 0x20 || c == 0x7F) return false;
+        return true;
+    }
+
+    // 0 (off) or 9..24: anything under 1 is off, 1..8 becomes 9, above 24 becomes 24.
+    static int clamp_min_font_size(long long n) {
+        if (n < 1) return 0;
+        return static_cast<int>(std::clamp<long long>(n, 9, 24));
+    }
+
+    static bool valid_bookmarks_bar_mode(const std::string& m) { return m == "always" || m == "new_tab_only" || m == "never"; }
+    // What the bar does now. The older boolean bookmarks_bar_enabled (Ctrl+Shift+B, cfg_bmbar) still means "always on": when it is set the
+    // bar is always shown; when it is clear the saved mode only counts if it is new_tab_only.
+    std::string bookmarks_bar_mode_effective() const {
+        if (bookmarks_bar_enabled) return "always";
+        return bookmarks_bar_mode == "new_tab_only" ? "new_tab_only" : "never";
+    }
+    // False (nothing changes) for an unknown mode. Keeps the boolean in step: it is true only for "always".
+    bool set_bookmarks_bar_mode(const std::string& m) {
+        if (!valid_bookmarks_bar_mode(m)) return false;
+        bookmarks_bar_mode = m;
+        bookmarks_bar_enabled = (m == "always");
+        return true;
+    }
+
+    static bool valid_unload_idle_minutes(long long n) { return n == 0 || n == 15 || n == 30 || n == 60; }
+
+    static constexpr size_t kMaxCookieKeepSites = 100;
+    // "A.com, www.b.org;c.net d.io" -> "a.com,b.org,c.net,d.io": hosts only, repeats and bad entries dropped, at most kMaxCookieKeepSites.
+    static std::string sanitize_cookie_keep_sites(const std::string& raw) {
+        std::vector<std::string> hosts;
+        std::string cur;
+        auto flush = [&]() {
+            if (cur.empty()) return;
+            const std::string h = normalize_top_site_host(cur);
+            cur.clear();
+            if (!h.empty() && h.find('.') != std::string::npos && hosts.size() < kMaxCookieKeepSites && std::find(hosts.begin(), hosts.end(), h) == hosts.end()) hosts.push_back(h);
+        };
+        for (char c : raw) {
+            if (c == ',' || c == ';' || c == '\n' || c == '\r' || c == ' ' || c == '\t') flush();
+            else cur.push_back(c);
+        }
+        flush();
+        std::string out;
+        for (const auto& h : hosts) out += (out.empty() ? "" : ",") + h;
+        return out;
+    }
+    // True when the cookies of this host (or its parent domain) should survive the clean-up at exit.
+    bool keeps_cookies_for(const std::string& host) const {
+        const std::string h = normalize_top_site_host(host);
+        if (h.empty()) return false;
+        std::istringstream in(sanitize_cookie_keep_sites(cookie_keep_sites));
+        std::string k;
+        while (std::getline(in, k, ',')) if (h == k || (h.size() > k.size() && h.compare(h.size() - k.size() - 1, std::string::npos, "." + k) == 0)) return true;
+        return false;
+    }
+
+    // Settings -> Advanced -> "Reset settings to defaults": every config.ini value goes back to its default.
+    // Kept: the per-run bridge token, the first-run flag, the installed reskins and the reskin vote bookkeeping (these are
+    // not settings). Bookmarks, history, passwords and extensions live in other files and are not touched. The caller
+    // saves the result and re-applies what is live (theme, zoom, language, tabs).
+    void reset_to_defaults() {
+        UserConfig fresh;
+        fresh.bridge_token = bridge_token;
+        fresh.beta.prompted = beta.prompted;
+        fresh.beta.installed = beta.installed;
+        fresh.beta.vote_consent = beta.vote_consent;
+        fresh.beta.vote_id = beta.vote_id;
+        fresh.beta.voted = beta.voted;
+        fresh.autofill_profile = autofill_profile;  // the saved address is data, not a setting
+        *this = fresh;
+    }
+
+    // ---- Start page: removed top sites (hidden_top_sites) ----
+    static constexpr size_t kMaxHiddenTopSites = 200;
+
+    // "WWW.Example.com:8080" -> "example.com"; "" when it is not a plain host name.
+    static std::string normalize_top_site_host(const std::string& raw) {
+        size_t b = 0, e = raw.size();
+        while (b < e && std::isspace(static_cast<unsigned char>(raw[b]))) ++b;
+        while (e > b && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+        std::string h;
+        for (size_t i = b; i < e; ++i) h.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+        const size_t colon = h.rfind(':');
+        if (colon != std::string::npos) h.resize(colon);
+        if (h.rfind("www.", 0) == 0) h.erase(0, 4);
+        while (!h.empty() && h.back() == '.') h.pop_back();
+        if (h.empty() || h.size() > 253 || h.find("..") != std::string::npos || h.front() == '.') return {};
+        for (unsigned char c : h) if (!(std::isalnum(c) || c == '.' || c == '-')) return {};
+        return h;
+    }
+
+    static std::vector<std::string> split_top_site_hosts(const std::string& lines) {
+        std::vector<std::string> out;
+        std::istringstream in(lines);
+        std::string line;
+        while (std::getline(in, line) && out.size() < kMaxHiddenTopSites) {
+            const std::string h = normalize_top_site_host(line);
+            if (!h.empty() && std::find(out.begin(), out.end(), h) == out.end()) out.push_back(h);
+        }
+        return out;
+    }
+
+    static std::string join_top_site_hosts(const std::vector<std::string>& hosts) {
+        std::string out;
+        for (const auto& h : hosts) out += (out.empty() ? "" : "\n") + h;
+        return out;
+    }
+
+    // Clean list: valid hosts only, no duplicates, at most kMaxHiddenTopSites, one per line.
+    static std::string sanitize_hidden_top_sites(const std::string& raw) {
+        return join_top_site_hosts(split_top_site_hosts(raw));
+    }
+
+    // Accepts a host ("www.example.com") or an address ("https://example.com/a?b").
+    bool is_top_site_hidden(const std::string& host_or_url) const {
+        std::string h = host_or_url;
+        const size_t scheme = h.find("://");
+        if (scheme != std::string::npos) {
+            h.erase(0, scheme + 3);
+            const size_t cut = h.find_first_of("/?#");
+            if (cut != std::string::npos) h.resize(cut);
+            const size_t at = h.rfind('@');
+            if (at != std::string::npos) h.erase(0, at + 1);
+        }
+        h = normalize_top_site_host(h);
+        if (h.empty()) return false;
+        const auto hosts = split_top_site_hosts(hidden_top_sites);
+        return std::find(hosts.begin(), hosts.end(), h) != hosts.end();
+    }
+
+    // false when the host is not valid (nothing changes)
+    bool hide_top_site(const std::string& host) {
+        const std::string h = normalize_top_site_host(host);
+        if (h.empty()) return false;
+        auto hosts = split_top_site_hosts(hidden_top_sites);
+        if (std::find(hosts.begin(), hosts.end(), h) == hosts.end()) {
+            if (hosts.size() >= kMaxHiddenTopSites) hosts.erase(hosts.begin());
+            hosts.push_back(h);
+        }
+        hidden_top_sites = join_top_site_hosts(hosts);
+        return true;
+    }
+
+    // Undo of hide_top_site; false when the host was not hidden
+    bool unhide_top_site(const std::string& host) {
+        const std::string h = normalize_top_site_host(host);
+        if (h.empty()) return false;
+        auto hosts = split_top_site_hosts(hidden_top_sites);
+        const auto it = std::find(hosts.begin(), hosts.end(), h);
+        if (it == hosts.end()) return false;
+        hosts.erase(it);
+        hidden_top_sites = join_top_site_hosts(hosts);
+        return true;
+    }
+
+    // ---- Start page: hidden cards (hidden_home_cards) ----
+    // The cards of the start page, in the order they are listed in the config. Nothing else is accepted.
+    static const std::vector<std::string>& home_card_ids() {
+        static const std::vector<std::string> ids = {"tools", "driftline", "progress", "extensions"};
+        return ids;
+    }
+
+    // "Driftline, bogus,progress,driftline" -> "driftline,progress": known ids only, lower case, no duplicates, canonical order.
+    static std::string sanitize_hidden_home_cards(const std::string& raw) {
+        std::vector<std::string> keep;
+        std::string item;
+        std::istringstream in(raw);
+        while (std::getline(in, item, ',')) {
+            std::string id;
+            for (char c : item) if (!std::isspace(static_cast<unsigned char>(c))) id.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            if (std::find(home_card_ids().begin(), home_card_ids().end(), id) != home_card_ids().end() && std::find(keep.begin(), keep.end(), id) == keep.end()) keep.push_back(id);
+        }
+        std::string out;
+        for (const auto& id : home_card_ids())
+            if (std::find(keep.begin(), keep.end(), id) != keep.end()) out += (out.empty() ? "" : ",") + id;
+        return out;
+    }
+
+    // The tools and Driftline cards already have a Settings switch (home_show_tools, home_show_driftline). "Hide this card"
+    // on those two cards is that same switch, so Settings and the card always agree. The list holds only the cards
+    // that have no switch (progress, extensions).
+    bool* home_card_switch(const std::string& id) {
+        return id == "tools" ? &home_show_tools : id == "driftline" ? &home_show_driftline : nullptr;
+    }
+    static std::string without_switch_cards(const std::string& list, bool* tools_listed = nullptr, bool* driftline_listed = nullptr) {
+        std::string rest;
+        std::istringstream in(sanitize_hidden_home_cards(list));
+        std::string item;
+        while (std::getline(in, item, ',')) {
+            if (item == "tools") { if (tools_listed) *tools_listed = true; continue; }
+            if (item == "driftline") { if (driftline_listed) *driftline_listed = true; continue; }
+            rest += (rest.empty() ? "" : ",") + item;
+        }
+        return rest;
+    }
+
+    bool is_home_card_hidden(const std::string& id) const {
+        if (id == "tools" && !home_show_tools) return true;
+        if (id == "driftline" && !home_show_driftline) return true;
+        const std::string list = "," + sanitize_hidden_home_cards(hidden_home_cards) + ",";
+        return list.find("," + id + ",") != std::string::npos;
+    }
+
+    // false when the id is not a start page card (nothing changes)
+    bool hide_home_card(const std::string& id) {
+        if (std::find(home_card_ids().begin(), home_card_ids().end(), id) == home_card_ids().end()) return false;
+        if (bool* sw = home_card_switch(id)) { *sw = false; return true; }
+        hidden_home_cards = sanitize_hidden_home_cards(hidden_home_cards + "," + id);
+        return true;
+    }
+
+    // false when the card was not hidden
+    bool show_home_card(const std::string& id) {
+        if (!is_home_card_hidden(id)) return false;
+        if (bool* sw = home_card_switch(id)) *sw = true;  // the switch comes back on; fall through to drop a stale list entry
+        std::string rest;
+        std::istringstream in(sanitize_hidden_home_cards(hidden_home_cards));
+        std::string item;
+        while (std::getline(in, item, ',')) if (item != id) rest += (rest.empty() ? "" : ",") + item;
+        hidden_home_cards = rest;
+        return true;
+    }
+
+    // Settings -> Start page -> "Show hidden cards": the cards without a switch; false when none was hidden.
+    // (Show tools / Show Driftline are their own switches.)
+    bool show_all_home_cards() {
+        const bool had = !without_switch_cards(hidden_home_cards).empty();
+        hidden_home_cards.clear();
+        return had;
+    }
+
+    // ---- config.ini keeps one line per key: newlines and backslashes of a text value are escaped ----
+    static constexpr size_t kMaxSearchKeywordsText = 16384;
+    static std::string escape_config_line(const std::string& s) {
+        std::string out;
+        for (char c : s) {
+            if (c == '\\') out += "\\\\";
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else out.push_back(c);
+        }
+        return out;
+    }
+    static std::string unescape_config_line(const std::string& s) {
+        std::string out;
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '\\' && i + 1 < s.size()) {
+                const char n = s[++i];
+                out.push_back(n == 'n' ? '\n' : n == 'r' ? '\r' : n);
+            } else {
+                out.push_back(s[i]);
+            }
+        }
+        return out;
     }
 
     void set_ui_scale(double s) {
@@ -652,6 +1015,26 @@ struct UserConfig {
         for (unsigned char c : u) if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\') return false;
         return true;
     }
+    // Why a custom search address is not accepted; "" when it is fine or empty. The settings page shows this text and its script
+    // makes the same decisions (csProblem in builtin_pages.hpp), so keep the two in step.
+    static std::string custom_search_problem(const std::string& u) {
+        if (u.empty() || valid_custom_search_url(u)) return "";
+        if (u.rfind("https://", 0) != 0) return "Must start with https://";
+        const size_t at = u.find("%s");
+        if (at == std::string::npos) return "Must contain %s";
+        if (u.find("%s", at + 2) != std::string::npos) return "Use %s only once";
+        const size_t host_end = u.find_first_of("/?#", 8);
+        if (host_end == 8 || (host_end != std::string::npos && host_end > at) || at < 8 + 1) return "%s cannot be in the website name";
+        if (u.size() > 300) return "Address is too long";
+        return "Remove spaces and special characters";
+    }
+    // The address a search for "test" would open; "" when the template is not valid.
+    static std::string custom_search_preview(const std::string& u, const std::string& query = "test") {
+        if (!valid_custom_search_url(u)) return "";
+        std::string out = u;
+        out.replace(out.find("%s"), 2, query);
+        return out;
+    }
     // Paths as UTF-8 text. On Windows a path built from a plain std::string is read in the system code page, which
     // damages names such as "Stažené"; settings pages, config.ini and WebView2 all use UTF-8.
     static std::filesystem::path path_from_utf8(const std::string& s) {
@@ -742,6 +1125,7 @@ struct UserConfig {
         std::istringstream in(text);
         std::string line;
         beta.begin_import();
+        bool bm_mode_seen = false;
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty() || line[0] == '#' || line[0] == ';') continue;
@@ -819,6 +1203,8 @@ struct UserConfig {
                 ai_mode = (v == "local" || v == "sub" || v == "byok") ? v : "off";
             } else if (k == "ai_onboarded_version") {
                 ai_onboarded_version = v.substr(0, 32);
+            } else if (k == "ai_autoopen_shown") {
+                ai_autoopen_shown = v.substr(0, 32);  // [fix3] 8
             } else if (k == "ai_local_model") {
                 ai_local_model = (v == "qwen2.5:1.5b" || v == "qwen2.5:3b" || v == "qwen2.5:7b" || v == "qwen2.5:14b") ? v : "";
             } else if (k == "ai_idle_unload_min") {
@@ -850,6 +1236,63 @@ struct UserConfig {
                 extensions_store_url = migrate_legacy_url(v);
             } else if (k == "forum_url" && !v.empty()) {
                 forum_url = migrate_legacy_url(v);
+            } else if (k == "isolate_tabs") {
+                isolate_tabs = (v == "1" || v == "true" || v == "on");
+            } else if (k == "tor_whole_browser") {
+                tor_whole_browser = (v == "1" || v == "true" || v == "on");
+            } else if (k == "js_blocker_enabled") {
+                js_blocker_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "confirm_close_tabs") {
+                confirm_close_tabs = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "force_dark_web") {
+                force_dark_web = (v == "1" || v == "true" || v == "on");
+            } else if (k == "hidden_top_sites") {
+                hidden_top_sites = sanitize_hidden_top_sites(unescape_config_line(v));
+            } else if (k == "show_tips") {
+                show_tips = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "hidden_home_cards") {
+                // an older list may still name the tools or Driftline card: that is the Settings switch now
+                bool tools_listed = false, driftline_listed = false;
+                hidden_home_cards = without_switch_cards(v, &tools_listed, &driftline_listed);
+                if (tools_listed) home_show_tools = false;
+                if (driftline_listed) home_show_driftline = false;
+            } else if (k == "search_keywords") {
+                std::string text = unescape_config_line(v);
+                search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
+            } else if (k == "ask_download_location") {
+                ask_download_location = (v == "1" || v == "true" || v == "on");
+            } else if (k == "startup_url") {
+                startup_url = valid_startup_url(v) ? v : "";
+            } else if (k == "spell_check") {
+                spell_check = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "spell_check_languages") {
+                spell_check_languages = sanitize_spell_languages(v);
+            } else if (k == "adblock_enabled") {
+                adblock_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "filter_list_path") {
+                filter_list_path = valid_filter_list_path(v) ? v : "";
+            } else if (k == "autofill_enabled") {
+                autofill_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "autofill_profile") {
+                const std::string text = unescape_config_line(v);
+                autofill_profile = valid_autofill_profile(text) ? text : "";
+            } else if (k == "smooth_scrolling") {
+                smooth_scrolling = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "min_font_size") {
+                try { min_font_size = clamp_min_font_size(std::stoll(v)); } catch (...) { min_font_size = 0; }
+            } else if (k == "bookmarks_bar_mode") {
+                if (valid_bookmarks_bar_mode(v)) { bookmarks_bar_mode = v; bm_mode_seen = true; }
+            } else if (k == "unload_idle_tabs_minutes") {
+                try {
+                    const long long n = std::stoll(v);
+                    unload_idle_tabs_minutes = valid_unload_idle_minutes(n) ? static_cast<int>(n) : 0;
+                } catch (...) { unload_idle_tabs_minutes = 0; }
+            } else if (k == "mouse_gestures") {
+                mouse_gestures = (v == "1" || v == "true" || v == "on");
+            } else if (k == "clear_cookies_on_exit") {
+                clear_cookies_on_exit = (v == "1" || v == "true" || v == "on");
+            } else if (k == "cookie_keep_sites") {
+                cookie_keep_sites = sanitize_cookie_keep_sites(v);
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -859,6 +1302,9 @@ struct UserConfig {
                 } catch (...) {}
             }
         }
+        // Bookmarks bar: a file with a mode decides (the boolean follows it); an older file with only the boolean maps to always or never.
+        if (bm_mode_seen) bookmarks_bar_enabled = (bookmarks_bar_mode == "always");
+        else bookmarks_bar_mode = bookmarks_bar_enabled ? "always" : "never";
         // A replaced reskin still showing its own old colours moves to the new reskin's colours. Colours the
         // user picked separately stay.
         if (!beta.replaced_theme.empty() && theme_follows_reskin && theme == ThemeMode::CustomShared &&
@@ -904,6 +1350,7 @@ struct UserConfig {
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
             << "ai_mode=" << ai_mode << "\n"
             << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_autoopen_shown=" << ai_autoopen_shown << "\n"
             << "ai_local_model=" << ai_local_model << "\n"
             << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
             << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
@@ -920,6 +1367,30 @@ struct UserConfig {
             << "forum_url=" << forum_url << "\n"
             << "ui_scale=" << ui_scale << "\n"
             << "tor_socks_port=" << tor_socks_port << "\n"
+            << "isolate_tabs=" << (isolate_tabs ? "1" : "0") << "\n"
+            << "tor_whole_browser=" << (tor_whole_browser ? "1" : "0") << "\n"
+            << "js_blocker_enabled=" << (js_blocker_enabled ? "1" : "0") << "\n"
+            << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
+            << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
+            << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
+            << "show_tips=" << (show_tips ? "1" : "0") << "\n"
+            << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
+            << "search_keywords=" << escape_config_line(search_keywords) << "\n"
+            << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
+            << "startup_url=" << startup_url << "\n"
+            << "spell_check=" << (spell_check ? "1" : "0") << "\n"
+            << "spell_check_languages=" << spell_check_languages << "\n"
+            << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
+            << "filter_list_path=" << filter_list_path << "\n"
+            << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
+            << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
+            << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
+            << "min_font_size=" << min_font_size << "\n"
+            << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
+            << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
+            << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
+            << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
+            << "cookie_keep_sites=" << cookie_keep_sites << "\n"
             << beta.export_text();
         return out.str();
     }
@@ -950,7 +1421,18 @@ struct UserConfig {
         std::string p = override_path.empty() ? config_path() : override_path;
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::path(p).parent_path(), ec);
-        std::ofstream out(p, std::ios::trunc);
+        // The file holds a postal address, search keywords and start-up address: write it privately.
+        // On Linux/macOS the content goes to a sibling file created owner-only (0600), then replaces
+        // config.ini by rename, so it is never readable by others, even briefly, and an old 0644 file
+        // is replaced by a 0600 one.
+        std::string write_path = p;
+#if !defined(_WIN32)
+        write_path = p + ".tmp";
+        std::filesystem::remove(write_path, ec);
+        const int private_fd = ::open(write_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (private_fd >= 0) ::close(private_fd);
+#endif
+        std::ofstream out(write_path, std::ios::trunc);
         if (has_custom_theme) out << "custom_theme_code=" << export_custom_theme_share_code() << "\n";
         out << "theme=" << theme_name() << "\n"
             << "search_engine=" << search_engine << "\n"
@@ -985,6 +1467,7 @@ struct UserConfig {
             << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
             << "ai_mode=" << ai_mode << "\n"
             << "ai_onboarded_version=" << ai_onboarded_version << "\n"
+            << "ai_autoopen_shown=" << ai_autoopen_shown << "\n"
             << "ai_local_model=" << ai_local_model << "\n"
             << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
             << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
@@ -1001,7 +1484,36 @@ struct UserConfig {
             << "forum_url=" << forum_url << "\n"
             << "ui_scale=" << ui_scale << "\n"
             << "tor_socks_port=" << tor_socks_port << "\n"
+            << "isolate_tabs=" << (isolate_tabs ? "1" : "0") << "\n"
+            << "tor_whole_browser=" << (tor_whole_browser ? "1" : "0") << "\n"
+            << "js_blocker_enabled=" << (js_blocker_enabled ? "1" : "0") << "\n"
+            << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
+            << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
+            << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
+            << "show_tips=" << (show_tips ? "1" : "0") << "\n"
+            << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
+            << "search_keywords=" << escape_config_line(search_keywords) << "\n"
+            << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
+            << "startup_url=" << startup_url << "\n"
+            << "spell_check=" << (spell_check ? "1" : "0") << "\n"
+            << "spell_check_languages=" << spell_check_languages << "\n"
+            << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
+            << "filter_list_path=" << filter_list_path << "\n"
+            << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
+            << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
+            << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
+            << "min_font_size=" << min_font_size << "\n"
+            << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
+            << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
+            << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
+            << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
+            << "cookie_keep_sites=" << cookie_keep_sites << "\n"
             << beta.export_text();
+        out.close();
+#if !defined(_WIN32)
+        std::filesystem::rename(write_path, p, ec);
+        if (ec) std::filesystem::remove(write_path, ec);
+#endif
     }
 };
 

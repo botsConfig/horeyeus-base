@@ -481,10 +481,13 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
   function round1(n) { return Math.round(Number(n || 0) * 10) / 10; }
   function escHtml(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
-  function createStarterBoard() {
-    const cId = uid('el'), n1 = uid('el'), n2 = uid('el'), n3 = uid('el');
+  // fixedIds: the first-launch starter board gets the same ids in every tab, so two tabs that both start from nothing
+  // merge into one board instead of two. Boards the user creates get random ids.
+  function createStarterBoard(fixedIds) {
+    const fx = (name, p) => fixedIds ? name : uid(p);
+    const cId = fx('el_start_main', 'el'), n1 = fx('el_start_welcome', 'el'), n2 = fx('el_start_try', 'el'), n3 = fx('el_start_second', 'el');
     return {
-      id: uid('brd'),
+      id: fx('brd_start', 'brd'),
       name: 'My board',
       bgPreset: 'theme',
       bgColor: THEME_BG,
@@ -499,9 +502,9 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
         { id: n3, type: 'mindmap', x: -110, y: 120, w: 220, h: 86, title: 'Second topic', body: 'Select a line to give it a label.', font: 'sans', fontSize: 13, shape: 'banner', bg: NOTE_BG, fg: NOTE_FG, z: 1, locked: false }
       ],
       links: [
-        { id: uid('lk'), from: n1, to: cId, style: 'mindmap', color: LINE_COLOR, label: '' },
-        { id: uid('lk'), from: cId, to: n2, style: 'mindmap', color: LINE_COLOR, label: '' },
-        { id: uid('lk'), from: cId, to: n3, style: 'mindmap', color: LINE_COLOR, label: '' }
+        { id: fx('lk_start_1', 'lk'), from: n1, to: cId, style: 'mindmap', color: LINE_COLOR, label: '' },
+        { id: fx('lk_start_2', 'lk'), from: cId, to: n2, style: 'mindmap', color: LINE_COLOR, label: '' },
+        { id: fx('lk_start_3', 'lk'), from: cId, to: n3, style: 'mindmap', color: LINE_COLOR, label: '' }
       ]
     };
   }
@@ -510,6 +513,8 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
     // ==================== SCRIPT: STATE AND CORE RENDERING ====================
     out << R"N4(
   let store = { activeBoardId: null, boards: [] };
+  let baseRev = 0;                 // stored revision this tab has merged with (sent with every save)
+  let tomb = Object.create(null);  // id -> time (ms) the board/card/line was deleted
   let cam = { x: 0, y: 0, zoom: 1 };
   let selectedIds = new Set();
   let selectedLinkId = null;
@@ -538,7 +543,7 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
   function board() {
     let b = store.boards.find((x) => x.id === store.activeBoardId);
     if (!b) {
-      b = store.boards[0] || createStarterBoard();
+      b = store.boards[0] || createStarterBoard(true);
       if (!store.boards.length) store.boards.push(b);
       store.activeBoardId = b.id;
     }
@@ -546,10 +551,25 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
   }
 
   // Sparse serializer: saves ONLY each element's (x, y) distance from (0,0) and metadata — ZERO empty space!
-  function serializeBoardSparse(b) {
+  // mt = time (ms) of the last change, 0 for notes saved by an older version (see stampStore / mergeNotesStores).
+  function serEl(e) {
+    const o = {
+      id: e.id, type: e.type,
+      x: round1(e.x), y: round1(e.y), w: round1(e.w), h: round1(e.h),
+      title: e.title || '', font: e.font || 'sans', fontSize: e.fontSize || 14,
+      shape: e.shape || 'box', bg: e.bg, fg: e.fg, z: e.z || 1, locked: !!e.locked
+    };
+    if (e.body !== undefined) o.body = e.body;
+    if (e.src !== undefined) o.src = e.src;
+    if (e.url !== undefined) o.url = e.url;
+    if (e.items !== undefined) o.items = e.items;
+    return o;
+  }
+  function serLink(l) {
+    return { id: l.id, from: l.from, to: l.to, style: l.style || 'string', color: l.color || '#d63638', label: l.label || '' };
+  }
+  function serBoardMeta(b) {
     return {
-      format: 'horeyeus-sparse-notes-v1',
-      origin: [0, 0],
       id: b.id,
       name: b.name,
       bgPreset: b.bgPreset,
@@ -557,23 +577,17 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
       bgPattern: b.bgPattern,
       gridOpacity: b.gridOpacity,
       snapGrid: !!b.snapGrid,
-      defaultFont: b.defaultFont || 'sans',
-      elements: b.elements.map((e) => {
-        const o = {
-          id: e.id, type: e.type,
-          x: round1(e.x), y: round1(e.y), w: round1(e.w), h: round1(e.h),
-          title: e.title || '', font: e.font || 'sans', fontSize: e.fontSize || 14,
-          shape: e.shape || 'box', bg: e.bg, fg: e.fg, z: e.z || 1, locked: !!e.locked
-        };
-        if (e.body !== undefined) o.body = e.body;
-        if (e.src !== undefined) o.src = e.src;
-        if (e.url !== undefined) o.url = e.url;
-        if (e.items !== undefined) o.items = e.items;
-        return o;
-      }),
-      links: b.links.map((l) => ({
-        id: l.id, from: l.from, to: l.to, style: l.style || 'string', color: l.color || '#d63638', label: l.label || ''
-      }))
+      defaultFont: b.defaultFont || 'sans'
+    };
+  }
+  function serializeBoardSparse(b) {
+    return {
+      format: 'horeyeus-sparse-notes-v1',
+      origin: [0, 0],
+      ...serBoardMeta(b),
+      mt: b.mt || 0,
+      elements: b.elements.map((e) => Object.assign(serEl(e), { mt: e.mt || 0 })),
+      links: b.links.map((l) => Object.assign(serLink(l), { mt: l.mt || 0 }))
     };
   }
 
@@ -592,6 +606,14 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
   function isSafeLinkUrl(v) {
     const s = String(v || '').trim();
     return /^https?:\/\//i.test(s);
+  }
+  function sanitizeMt(v) { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.round(n) : 0; }
+  function sanitizeTomb(t) {
+    const out = Object.create(null);
+    if (t && typeof t === 'object' && !Array.isArray(t)) {
+      for (const k of Object.keys(t)) { const n = sanitizeMt(t[k]); if (n > 0 && /^[a-zA-Z0-9_-]{1,64}$/.test(k)) out[k] = n; }
+    }
+    return out;
   }
   function sanitizeStore(parsed) {
     if (!parsed || !Array.isArray(parsed.boards) || !parsed.boards.length) return null;
@@ -620,7 +642,7 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
           title: String(re.title || ''),
           font, fontSize: clamp(Number(re.fontSize) || 14, 10, 42), shape,
           bg: sanitizeColor(re.bg, '#1e2432'), fg: sanitizeColor(re.fg, '#eaf0fb'),
-          z: clamp(Number(re.z) || 1, 1, 100000), locked: !!re.locked
+          z: clamp(Number(re.z) || 1, 1, 100000), locked: !!re.locked, mt: sanitizeMt(re.mt)
         };
         if (re.body !== undefined) o.body = String(re.body);
         if (type === 'image' && re.src && isSafeImgSrc(re.src)) o.src = String(re.src).trim();
@@ -645,7 +667,8 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
           from, to,
           style: ['string','mindmap','arrow','dashed'].includes(rl.style) ? rl.style : 'string',
           color: sanitizeColor(rl.color, '#d63638'),
-          label: String(rl.label || '')
+          label: String(rl.label || ''),
+          mt: sanitizeMt(rl.mt)
         });
       }
       boards.push({
@@ -657,13 +680,14 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
         gridOpacity: clamp(Number(rawB.gridOpacity ?? BG_PRESETS[presetKey].opacity), 0, 25),
         snapGrid: !!rawB.snapGrid,
         defaultFont: ['sans','mono','serif','typewriter','hand'].includes(rawB.defaultFont) ? rawB.defaultFont : 'sans',
+        mt: sanitizeMt(rawB.mt),
         elements: els,
         links
       });
     }
     if (!boards.length) return null;
     const act = boards.some((b) => b.id === parsed.activeBoardId) ? parsed.activeBoardId : boards[0].id;
-    return { activeBoardId: act, boards };
+    return { activeBoardId: act, boards, rev: sanitizeMt(parsed.rev), tomb: sanitizeTomb(parsed.tomb) };
   }
 
   function flushNativeSync() {
@@ -675,6 +699,8 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
       const payload = pendingSyncRaw;
       pendingSyncRaw = null;
       postNative('notes_sync:' + payload);
+      // baseRev is NOT raised here: it only follows what the host reports (horeyeusNotesAdopt), so a save made on a
+      // stale revision always goes through the host's merge.
     }
   }
   window.addEventListener('pagehide', flushNativeSync);
@@ -682,8 +708,12 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
 
   function persist() {
     try {
+      stampStore();
+      pruneTombs();
       const compact = {
         activeBoardId: store.activeBoardId,
+        rev: baseRev,
+        tomb: tomb,
         boards: store.boards.map(serializeBoardSparse)
       };
       const raw = JSON.stringify(compact);
@@ -738,6 +768,7 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
         const clean = sanitizeStore(JSON.parse(stEl.textContent));
         if (clean) {
           store = clean;
+          baseRev = clean.rev; tomb = clean.tomb;
           return;
         }
       }
@@ -750,12 +781,13 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
         const clean = sanitizeStore(JSON.parse(raw));
         if (clean) {
           store = clean;
+          tomb = clean.tomb; // baseRev stays 0: the next save is merged with whatever the file holds
           return;
         }
       }
     } catch (_) {}
 
-    const starter = createStarterBoard();
+    const starter = createStarterBoard(true);
     store = { activeBoardId: starter.id, boards: [starter] };
   }
 
@@ -890,6 +922,173 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
     }
   }
 )N4";
+
+    // ==================== SCRIPT: SAFE SAVES (revisions, merge, other tabs) ====================
+    // A tab only ever holds a copy of the notes. Every board, card and line carries mt (time of its last change), deletions
+    // are remembered in tomb, and the whole document carries rev. mergeNotesStores() joins two copies without losing
+    // anything either copy has; the same rule runs on the host (notes_merge_stores in src/ai_notes_board.hpp).
+    out << R"N9(
+  const TOMB_MAX_AGE_MS = 180 * 24 * 3600 * 1000, TOMB_MAX = 5000;
+  const stampSigs = new Map();
+  let lastStamp = 0;
+  function hashStr(s) { // cyrb53: a change of an image or text must change the signature without keeping a copy of it
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < s.length; i++) { const ch = s.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36) + ':' + s.length;
+  }
+  // Records what changed since the last call: changed or new items get mt = now, items that vanished become tombstones.
+  // prime = true only learns the current state (after loading or adopting), it changes nothing.
+  function stampStore(prime) {
+    const now = Math.max(Date.now(), lastStamp + 1);
+    const seen = new Set();
+    let used = false;
+    const visit = (o, sigObj) => {
+      seen.add(o.id);
+      const sig = hashStr(JSON.stringify(sigObj));
+      const prev = stampSigs.get(o.id);
+      if (prev !== sig) {
+        if (!prime) { o.mt = now; used = true; if (prev === undefined) delete tomb[o.id]; }
+        stampSigs.set(o.id, sig);
+      }
+    };
+    for (const b of store.boards) {
+      visit(b, serBoardMeta(b));
+      for (const e of b.elements) visit(e, serEl(e));
+      for (const l of b.links) visit(l, serLink(l));
+    }
+    for (const id of Array.from(stampSigs.keys())) {
+      if (seen.has(id)) continue;
+      stampSigs.delete(id);
+      if (!prime) { tomb[id] = now; used = true; }
+    }
+    if (used) lastStamp = now;
+  }
+  function pruneTombs() {
+    const cutoff = Date.now() - TOMB_MAX_AGE_MS;
+    const ids = Object.keys(tomb);
+    for (const k of ids) if (tomb[k] < cutoff) delete tomb[k];
+    const left = Object.keys(tomb);
+    if (left.length > TOMB_MAX) {
+      left.sort((x, y) => tomb[x] - tomb[y]);
+      for (let i = 0; i < left.length - TOMB_MAX; i++) delete tomb[left[i]];
+    }
+  }
+
+  // Pure merge of two store documents { activeBoardId, rev, tomb, boards }. a = this tab, b = the stored copy.
+  // - a board/card/line that exists in only one copy is kept
+  // - in both: the newer mt wins (a tie keeps a)
+  // - a tombstone removes the item unless it changed after the deletion
+  // - a board goes only when its tombstone is newer than the board and everything on it; the last board never goes
+  function mergeNotesStores(a, b, nowMs) {
+    const mt = (o) => (o && Number(o.mt)) || 0;
+    const tm = Object.create(null);
+    for (const src of [b && b.tomb, a && a.tomb]) {
+      if (!src) continue;
+      for (const k of Object.keys(src)) { const t = Number(src[k]) || 0; if (t > 0 && !(tm[k] >= t)) tm[k] = t; }
+    }
+    if (nowMs) for (const k of Object.keys(tm)) if (tm[k] < nowMs - TOMB_MAX_AGE_MS) delete tm[k];
+    const left = Object.keys(tm);
+    if (left.length > TOMB_MAX) { left.sort((x, y) => tm[x] - tm[y]); for (let i = 0; i < left.length - TOMB_MAX; i++) delete tm[left[i]]; }
+    const gone = (o) => o.id in tm && tm[o.id] >= mt(o);
+    function mergeList(la, lb) {
+      const out = [], at = new Map();
+      for (const o of (la || [])) { if (!o || at.has(o.id)) continue; at.set(o.id, out.length); out.push(o); }
+      for (const o of (lb || [])) {
+        if (!o) continue;
+        if (at.has(o.id)) { if (mt(o) > mt(out[at.get(o.id)])) out[at.get(o.id)] = o; }
+        else { at.set(o.id, out.length); out.push(o); }
+      }
+      return out.filter((o) => !gone(o));
+    }
+    const activity = (bd) => Math.max(mt(bd), ...bd.elements.map(mt), ...bd.links.map(mt));
+    const order = [], sides = new Map();
+    [(a && a.boards) || [], (b && b.boards) || []].forEach((list, i) => {
+      for (const bd of list) {
+        if (!bd || !bd.id) continue;
+        if (!sides.has(bd.id)) { sides.set(bd.id, [null, null]); order.push(bd.id); }
+        sides.get(bd.id)[i] = bd;
+      }
+    });
+    const kept = [], dropped = [];
+    for (const id of order) {
+      const [pa, pb] = sides.get(id);
+      const base = pa && pb ? (mt(pb) > mt(pa) ? pb : pa) : (pa || pb);
+      const elements = mergeList(pa && pa.elements, pb && pb.elements);
+      const have = new Set(elements.map((e) => e.id));
+      const links = mergeList(pa && pa.links, pb && pb.links).filter((l) => have.has(l.from) && have.has(l.to));
+      const merged = Object.assign({}, base, { elements, links });
+      (id in tm && tm[id] >= activity(merged) ? dropped : kept).push(merged);
+    }
+    if (!kept.length && dropped.length) {
+      dropped.sort((x, y) => activity(y) - activity(x));
+      delete tm[dropped[0].id];
+      kept.push(dropped[0]);
+    }
+    const has = (id) => kept.some((bd) => bd.id === id);
+    const act = a && has(a.activeBoardId) ? a.activeBoardId : (b && has(b.activeBoardId) ? b.activeBoardId : (kept[0] && kept[0].id));
+    return { activeBoardId: act, rev: Math.max((a && a.rev) || 0, (b && b.rev) || 0), tomb: tm, boards: kept };
+  }
+  // Order-independent, so two tabs that list the same items in another order do not keep re-saving each other.
+  function docSignature(d) {
+    const byId = (x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+    const boards = d.boards.map(serializeBoardSparse).sort(byId);
+    boards.forEach((bd) => { bd.elements.sort(byId); bd.links.sort(byId); });
+    return JSON.stringify([boards, Object.keys(d.tomb).sort()]);
+  }
+
+  // Takes a stored document (from another tab through localStorage, or from the host) into what this tab shows.
+  // Returns true when the view changed. quiet = the user is typing in this tab: apply it as soon as they stop.
+  let pendingAdopt = null;
+  function adoptRemoteStore(raw, fromHost, quiet) {
+    if (isStandaloneExport || !store.boards.length) return false;
+    let clean = null;
+    try { clean = sanitizeStore(typeof raw === 'string' ? JSON.parse(raw) : raw); } catch (_) { return false; }
+    if (!clean) return false;
+    const ae = document.activeElement;
+    if (quiet && ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) { pendingAdopt = { raw, fromHost }; return false; }
+    pendingAdopt = null;
+    stampStore();
+    const local = { activeBoardId: store.activeBoardId, rev: baseRev, tomb: tomb, boards: store.boards };
+    const merged = mergeNotesStores(local, clean, Date.now());
+    const changed = docSignature(merged) !== docSignature(local);
+    const ahead = docSignature(merged) !== docSignature(clean); // this tab has something the stored copy lacks
+    if (fromHost) baseRev = Math.max(baseRev, clean.rev);
+    if (changed) {
+      store.boards = merged.boards;
+      store.activeBoardId = merged.activeBoardId;
+      tomb = merged.tomb;
+      stampStore(true);
+      const ids = new Set();
+      store.boards.forEach((bd) => bd.elements.forEach((e) => ids.add(e.id)));
+      selectedIds = new Set(Array.from(selectedIds).filter((id) => ids.has(id)));
+      undoStack = []; redoStack = []; // a snapshot taken before the merge would bring the old content back
+      renderAll();
+      toast('Notes updated from another tab.');
+    }
+    if (ahead) persist();
+    return changed;
+  }
+  window.horeyeusNotesAdopt = (raw) => adoptRemoteStore(raw, true, false);
+
+  // Looks for newer data: the copy another tab left in localStorage, and the file (through the host's reply to a save).
+  function refreshFromOutside(quiet) {
+    if (isStandaloneExport) return;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) adoptRemoteStore(raw, false, quiet);
+    } catch (_) {}
+    // Saving the current copy makes the host merge it with the file and answer with the stored document
+    // (horeyeusNotesAdopt), so a change the companion or another window wrote to the file shows up here too.
+    if (hasNativeBridge) persist();
+  }
+  window.addEventListener('focus', () => refreshFromOutside(false));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshFromOutside(false); });
+  window.addEventListener('pageshow', () => refreshFromOutside(false));
+  window.addEventListener('storage', (e) => { if (e.key === STORAGE_KEY && e.newValue) adoptRemoteStore(e.newValue, false, true); });
+  document.addEventListener('focusout', () => { if (pendingAdopt) setTimeout(() => { if (pendingAdopt) adoptRemoteStore(pendingAdopt.raw, pendingAdopt.fromHost, true); }, 0); });
+)N9";
 
     // ==================== SCRIPT: MINIMAP AND EDITING ====================
     out << R"N5(
@@ -1954,6 +2153,7 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
   window.addEventListener('resize', updateWorldTransform);
 
   loadInitial();
+  stampStore(true);
   handleUrlClip();
   persist();
   renderAll();

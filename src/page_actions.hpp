@@ -95,19 +95,34 @@ inline std::string return_page(const std::string& back) {
 // ==================== ROUTING SCRIPT ====================
 constexpr std::size_t kMaxMessageChars = 1000000;  // longer page messages are dropped by the script below
 
+// Message prefixes that keep the real bridge instead of the horeyeus://act/ round trip. Each one is either sent
+// while the user is typing, or answered by a script the browser runs in the live page (window.__pwGenerated,
+// __totpCode, __importDone, __dlUpdate), or acts on one row without a reload. A reload would throw away the
+// typed text, the filter, the scroll position and the callback target (e.g. the form whose Generate was pressed).
+inline const std::vector<std::string>& live_page_messages() {
+    static const std::vector<std::string> k = {
+        "websug:", "password-generate:", "totp-refresh:", "import-bookmarks-html",
+        "history-remove:", "history-export:", "download-open:", "download-show:", "download-copy-link:", "download-retry:"};
+    return k;
+}
+
 // Script injected into built-in pages (GTK): reroutes post() through horeyeus://act/ after load.
 inline std::string route_script(const std::string& token) {
     std::string tok;
     for (char c : token) if (std::isalnum(static_cast<unsigned char>(c))) tok.push_back(c);
     // "websug:" (start page, sent on every typed key) keeps the real bridge: a horeyeus://act/ navigation per key
-    // would reload the start page and throw away what the user is typing in its search field.
-    return "<script>(function(){var T='" + tok + "',Q=[],timer=0,direct=null;"
+    // would reload the start page and throw away what the user is typing in its search field. The other prefixes
+    // of live_page_messages() keep it for the reason given there.
+    std::string live = "[";
+    for (const std::string& p : live_page_messages()) live += std::string(live.size() > 1 ? "," : "") + "'" + p + "'";
+    live += "]";
+    return "<script>(function(){var T='" + tok + "',L=" + live + ",Q=[],timer=0,direct=null;"
            "function flush(){timer=0;if(!Q.length)return;var u='horeyeus://act/?t='+T;"
            "Q.forEach(function(m){u+='&m='+encodeURIComponent(m);});Q=[];"
            "u+='&n='+Date.now().toString(36)+Math.random().toString(36).slice(2);"
            "u+='&back='+encodeURIComponent(location.href);location.replace(u);}"
            "function routed(m){m=String(m);if(m.length>" + std::to_string(kMaxMessageChars) + ")return;"
-           "if(m.lastIndexOf('websug:',0)===0){if(direct){try{direct(m);}catch(_){}}return;}Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
+           "for(var i=0;i<L.length;i++)if(m.lastIndexOf(L[i],0)===0){if(direct){try{direct(m);}catch(_){}}return;}Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
            "function install(){if(window.post!==routed){if(typeof window.post==='function')direct=window.post;window.post=routed;}}"
            "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install);else install();"
            "window.addEventListener('load',install);})();</script>";

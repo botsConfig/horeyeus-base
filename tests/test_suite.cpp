@@ -42,6 +42,9 @@
 #include "../src/vault.hpp"
 #include "../src/data_import.hpp"
 #include "../src/web_suggest.hpp"
+#include "../src/tools_pages.hpp"
+#include "../src/content_scripts.hpp"
+#include "../src/notes_page.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -51,6 +54,8 @@
 #include <limits>
 #include <regex>
 #include <map>
+#include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -81,11 +86,51 @@ static int run_passkey_tests();
         ++g_passed;                                                                            \
     } while (0)
 
+// Per-process scratch paths. Several test processes may run on one machine at once (CI shards, two coders), so a test
+// never uses a fixed name under temp_root_dir(): test_tmp_path("name") gives "<name>-<pid>-<random>" (the extension, if
+// any, stays last) and every path handed out is removed again when the process exits.
+static std::vector<fs::path>& test_tmp_registry() {
+    static std::vector<fs::path> v;
+    return v;
+}
+static void test_tmp_cleanup() {
+    std::error_code ec;
+    for (const fs::path& p : test_tmp_registry()) fs::remove_all(p, ec);
+}
+static fs::path test_tmp_path(const std::string& name) {
+    static const std::string tag = [] {
+        std::random_device rd;
+        std::ostringstream o;
+        o << horeyeus::platform::current_pid() << "-" << std::hex << rd() << rd();
+        test_tmp_registry();  // construct the list first, so it is destroyed after the exit sweep has used it
+        std::atexit(test_tmp_cleanup);
+        return o.str();
+    }();
+    const fs::path n(name);
+    const fs::path p = horeyeus::platform::temp_root_dir() / (n.stem().string() + "-" + tag + n.extension().string());
+    test_tmp_registry().push_back(p);
+    return p;
+}
+
+// Ideas packages: each file defines static int run_pkgN_tests().
+#include "test_pkg1.inc"
+#include "test_pkg2.inc"
+#include "test_pkg3.inc"
+#include "test_pkg4.inc"
+#include "test_tools.inc"
+#include "test_scripts.inc"
+#include "test_notes.inc"
+#include "test_logic_a.inc"
+#include "test_logic_b.inc"
+#include "test_logic_c.inc"
+#include "test_logic_d.inc"
+#include "test_logic_e.inc"
+
 // ==================== TEST MAIN ====================
 // Code under test saves to the default profile path, so point that at a throwaway folder: a test run must never
 // touch the settings of the person who runs it.
 static fs::path use_throwaway_profile() {
-    const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus-test-profile";
+    const fs::path dir = test_tmp_path("horeyeus-test-profile");
     fs::remove_all(dir);
     fs::create_directories(dir);
 #if defined(_WIN32)
@@ -96,6 +141,22 @@ static fs::path use_throwaway_profile() {
     setenv("XDG_DATA_HOME", dir.string().c_str(), 1);
 #endif
     return dir;
+}
+
+// Page-message names that a built-in page really posts but that are NOT on the whitelist in src/page_messages.hpp. They are
+// listed here (instead of being added to the whitelist, which this test file does not own) so the scan stays green while the
+// gap is visible; each entry names the page that posts it. Remove an entry as soon as the name is whitelisted: the test below
+// also fails when an entry here is no longer a gap, so this list cannot go stale.
+static const std::pair<const char*, const char*> kPageMessageKnownGaps[] = {
+    // Auto-fullscreen script injected into ordinary web pages, not a built-in page (src/js_payloads.hpp:213/240); it is
+    // accepted before the trusted-page check in browser_ui.cpp (media_fs:enter / media_fs:exit). Deliberately NOT on the
+    // whitelist, which lists what built-in pages may post. Reviewed: enter is ignored unless auto_fullscreen_videos is on
+    // (default off), and only for the visible, unsplit, non-horeyeus tab; exit only ends a fullscreen this script started.
+    {"media_fs:", "auto-fullscreen content script (js_payloads.hpp:213, :240)"},
+};
+static bool horeyeus_test_known_gap(const std::string& name) {
+    for (const auto& g : kPageMessageKnownGaps) if (name == g.first) return true;
+    return false;
 }
 
 int main(int argc, char** argv) {
@@ -141,7 +202,9 @@ int main(int argc, char** argv) {
     CHECK(horeyeus::url_encode("hello world&a=1") == "hello%20world%26a%3D1",
           "url_encode should percent-encode spaces and reserved characters");
 
-    const fs::path tmp_root = horeyeus::platform::temp_root_dir();
+    // One private scratch folder per test process; the fixed file names below live inside it.
+    const fs::path tmp_root = test_tmp_path("horeyeus-base-test-root");
+    fs::create_directories(tmp_root, ec);
 
     std::string tmp_cfg = (tmp_root / "horeyeus-base-test-cfg.ini").string();
     fs::remove(tmp_cfg, ec);
@@ -796,7 +859,7 @@ int main(int argc, char** argv) {
     {
         // Every button must post a name that is on the shared list, and every port must handle its names.
         namespace pmsg = horeyeus::page_messages;
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_page_messages";
+        const fs::path dir = test_tmp_path("horeyeus_test_page_messages");
         fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);
         horeyeus::UserConfig cfg;
@@ -837,6 +900,106 @@ int main(int argc, char** argv) {
                       "A built-in page posts '" + name + "', which no port handles");
             }
         CHECK(seen > 60, "The page message scan finds the buttons (" + std::to_string(seen) + ")");
+
+        // ---- Second net: the pages above are only the ones this test happens to render. Render every other built-in page
+        // builder as well (tools pages, reading list, onboarding, sessions, cookies, ...), then scan the SOURCE of every file
+        // that holds page or content-script JavaScript, so a page nobody renders still cannot post an unlisted name.
+        horeyeus::ReadingList reading_rl;
+        reading_rl.init((dir / "reading").string());
+        reading_rl.add("https://example.com/a", "A", 1000);
+        horeyeus::PageInfoData pinfo;
+        std::vector<std::string> more_pages = {
+            horeyeus::build_reading_page_html(reading_rl, cfg, 1000),
+            horeyeus::build_onboarding_page_html(cfg), horeyeus::build_onboarding_page_html(cfg, nullptr),
+            horeyeus::build_unavailable_page_html(cfg, "Feature", "Why"),
+            horeyeus::build_load_error_page_html(cfg, "https://a.example/", "Error"),
+            horeyeus::build_http_fallback_page_html(cfg, "https://a.example/", "http://a.example/"),
+            horeyeus::build_history_page_dated_html({}, cfg, 1000, 0),
+            horeyeus::build_ai_page_html(cfg, true), horeyeus::build_notes_page_html(cfg),
+            horeyeus::source_view_html("https://a.example/", "<p>x</p>"), horeyeus::recently_closed_html("[]", 1000),
+            horeyeus::recently_closed_html("[{\"index\":1,\"url\":\"https://c.example/\",\"title\":\"C\",\"closed_at\":990}]", 1000),
+            horeyeus::page_info_html(pinfo, &cfg), horeyeus::site_settings_html("{}", &cfg),
+            horeyeus::site_settings_html("{\"a.example\":{\"reader\":\"1\"}}", &cfg), horeyeus::clear_data_html(&cfg),
+            horeyeus::shortcuts_help_html("[]", &cfg), horeyeus::sessions_html({}, &cfg), horeyeus::sessions_html({"work"}, &cfg),
+            horeyeus::cookies_html("[]", &cfg), horeyeus::privacy_report_html("{}", &cfg)};
+        size_t seen_more = 0;
+        std::set<std::string> unlisted;  // everything missing is reported together, not one name per run
+        for (const auto& pg : more_pages)
+            for (const auto& name : pmsg::posted_by(pg)) {
+                ++seen_more;
+                if (!horeyeus_test_known_gap(name) && !pmsg::find(name) && !horeyeus::ai::AiBridge::wants(name, "horeyeus://ai/"))
+                    unlisted.insert("rendered page posts '" + name + "'");
+            }
+        CHECK(seen_more > 25, "The extra page scan finds the buttons (" + std::to_string(seen_more) + ")");
+
+        // Source scan. Wider than posted_by(): post("x"), post(`x`), post( 'x' ), window.post / bridge.post, postNative, a name
+        // glued to the prefix (BRIDGE_PREFIX+'x:'+...), data-post / data-msg, and the concatenation 'x:'+JSON.stringify(...) /
+        // 'x:'+encodeURIComponent(...) even when it is first stored in a variable. C++ source writes the quotes either plain
+        // or escaped (\"), so both are accepted.
+        const fs::path srcdir = fs::path(__FILE__).parent_path().parent_path() / "src";
+        const char* const page_sources[] = {"builtin_pages.hpp", "builtin_extra_pages.hpp", "tools_pages.hpp", "notes_page.hpp",
+                                            "content_scripts.hpp", "community_pages.hpp", "js_payloads.hpp", "page_actions.hpp",
+                                            "ai_panel.hpp", "page_art.hpp", "page_finish.hpp", "home_layouts.hpp", "reskin_runtime.hpp"};
+        size_t src_seen = 0, src_files = 0;
+        for (const char* file : page_sources) {
+            std::ifstream sf(srcdir / file);
+            if (!sf) continue;  // built outside the checkout
+            ++src_files;
+            std::stringstream sbuf;
+            sbuf << sf.rdbuf();
+            const std::string code = sbuf.str();
+            auto is_name_char = [](char c) { return (c >= 'a' && c <= 'z') || c == '_' || c == '-'; };
+            auto take_name = [&](size_t p, bool must_follow_quote) -> std::string {
+                while (p < code.size() && (code[p] == ' ' || code[p] == '\\')) ++p;
+                if (p >= code.size()) return "";
+                if (must_follow_quote) {
+                    if (code[p] != '\'' && code[p] != '"' && code[p] != '`') return "";
+                    ++p;
+                }
+                std::string n;
+                while (p < code.size() && is_name_char(code[p])) n.push_back(code[p++]);
+                if (n.size() > 1 && p < code.size() && code[p] == ':') n.push_back(':');
+                return n.size() > 1 ? n : std::string();
+            };
+            std::vector<std::pair<std::string, std::string>> found;  // name, how it was found
+            auto scan_after = [&](const std::string& mark, bool must_follow_quote) {
+                for (size_t at = code.find(mark); at != std::string::npos; at = code.find(mark, at + 1)) {
+                    const std::string n = take_name(at + mark.size(), must_follow_quote);
+                    if (!n.empty()) found.emplace_back(n, mark);
+                }
+            };
+            scan_after("post(", true);          // post('x'), post("x"), window.post(...), horeyeusBridge.post(...), postNative(...)
+            scan_after("postNative(", true);
+            scan_after("BRIDGE_PREFIX+", true);  // postMessage(BRIDGE_PREFIX+'x:'+...)
+            scan_after("data-post=", true);
+            scan_after("data-msg=", true);
+            // 'x:'+JSON.stringify( ... ) / 'x:'+encodeURIComponent( ... ) anywhere in the source.
+            for (const char* tail : {"'+JSON.stringify(", "'+encodeURIComponent(", "\"+JSON.stringify(", "\"+encodeURIComponent("}) {
+                const std::string t = tail;
+                for (size_t at = code.find(t); at != std::string::npos; at = code.find(t, at + 1)) {
+                    size_t b = at;
+                    while (b > 0 && (is_name_char(code[b - 1]) || code[b - 1] == ':')) --b;
+                    std::string n = code.substr(b, at - b);
+                    if (n.size() > 1 && n.find(':') == n.size() - 1 && b > 0 && (code[b - 1] == '\'' || code[b - 1] == '"')) found.emplace_back(n, "concat");
+                }
+            }
+            for (const auto& [name, how] : found) {
+                ++src_seen;
+                if (!horeyeus_test_known_gap(name) && !pmsg::find(name) && !horeyeus::ai::AiBridge::wants(name, "horeyeus://ai/"))
+                    unlisted.insert(std::string(file) + " posts '" + name + "' (found by " + how + ")");
+            }
+        }
+        {
+            std::string all_unlisted;
+            for (const auto& u : unlisted) all_unlisted += "\n  " + u;
+            CHECK(unlisted.empty(), "A built-in page or content script posts a name that is not on the page_messages whitelist (add it to "
+                                    "page_messages.hpp or, if it truly is handled elsewhere, to kPageMessageKnownGaps):" + all_unlisted);
+        }
+        // A known gap must really be a gap: once a name is whitelisted, delete it from the list.
+        for (const auto& g : kPageMessageKnownGaps)
+            CHECK(!pmsg::find(g.first), std::string("kPageMessageKnownGaps lists '") + g.first + "' (" + g.second +
+                                            ") but it is on the whitelist now: remove it from the known gaps");
+        CHECK(src_files == 0 || src_seen > 100, "The page source scan finds the posts (" + std::to_string(src_seen) + ")");
         CHECK(pmsg::data_command("clear_cookies") == "rc" && pmsg::data_command("cfg_theme:x").empty(),
               "Delete-browsing-data buttons map to browser commands");
         const fs::path src = fs::path(__FILE__).parent_path().parent_path() / "src";
@@ -866,7 +1029,7 @@ int main(int argc, char** argv) {
     // ==================== BOOKMARK ICON CACHE ====================
     {
         namespace fc = horeyeus::favicon_cache;
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_favicon_cache";
+        const fs::path dir = test_tmp_path("horeyeus_test_favicon_cache");
         fs::remove_all(dir, ec);
         fs::create_directories(fc::dir_of(dir), ec);
         CHECK(fc::host_of("https://www.Example.com/a?b#c") == "example.com", "host_of lower-cases and strips www.");
@@ -993,7 +1156,7 @@ int main(int argc, char** argv) {
                   "image_dims refuses SVG, empty and truncated data");
         }
         {
-            const fs::path fdir = horeyeus::platform::temp_root_dir() / "horeyeus_test_favicon_failures";
+            const fs::path fdir = test_tmp_path("horeyeus_test_favicon_failures");
             fs::remove_all(fdir, ec);
             const long long t0 = 1700000000;
             CHECK(fc::read_failures(fdir).empty() && !fc::recently_failed(fc::read_failures(fdir), "a.example", t0), "no failure file, no failures");
@@ -1024,7 +1187,7 @@ int main(int argc, char** argv) {
     // ==================== SHARED PORT CODE ====================
     {
         namespace port = horeyeus::port;
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_port_common";
+        const fs::path dir = test_tmp_path("horeyeus_test_port_common");
         fs::remove_all(dir, ec);
         fs::create_directories(dir, ec);
         horeyeus::UserConfig cfg;
@@ -1320,7 +1483,7 @@ int main(int argc, char** argv) {
                     to.tab_drag_mode = "other";
                     to.import_config_text(from.export_config_text());
                     CHECK(to.tab_drag_mode == mode, "Tab drag setting survives export and import");
-                    const std::string drag_ini = (horeyeus::platform::temp_root_dir() / "horeyeus-base-test-tabdrag.ini").string();
+                    const std::string drag_ini = (test_tmp_path("horeyeus-base-test-tabdrag.ini")).string();
                     from.save(drag_ini);
                     horeyeus::UserConfig loaded;
                     loaded.tab_drag_mode = "other";
@@ -1334,7 +1497,7 @@ int main(int argc, char** argv) {
                 horeyeus::UserConfig tc2;
                 tc2.import_config_text(tc.export_config_text());
                 CHECK(tc2.tab_min_size == "small" && tc2.tab_close_button == "always", "Tab options survive export and import");
-                const std::string tab_ini = (horeyeus::platform::temp_root_dir() / "horeyeus-base-test-tabs.ini").string();
+                const std::string tab_ini = (test_tmp_path("horeyeus-base-test-tabs.ini")).string();
                 tc.save(tab_ini);
                 horeyeus::UserConfig tc3;
                 tc3.load(tab_ini);
@@ -1681,7 +1844,7 @@ int main(int argc, char** argv) {
     // ==================== READING LIST ====================
     {
         using horeyeus::ReadingList;
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_reading_list";
+        const fs::path dir = test_tmp_path("horeyeus_test_reading_list");
         std::error_code ec;
         fs::remove_all(dir, ec);
         {
@@ -2457,7 +2620,7 @@ int main(int argc, char** argv) {
     // HOR EYE US: Per-site data saving, History, Unified Account, Extra UI pages, and Auto-Updater
     {
         std::error_code ec;
-        const fs::path tmp_hyu = horeyeus::platform::temp_root_dir() / "horeyeus_test_horeyeus";
+        const fs::path tmp_hyu = test_tmp_path("horeyeus_test_horeyeus");
         fs::remove_all(tmp_hyu, ec);
         fs::create_directories(tmp_hyu, ec);
 
@@ -2673,7 +2836,7 @@ int main(int argc, char** argv) {
         CHECK(lc.forum_url == "https://forum.example.org/", "Custom user URLs must be preserved");
 
         std::error_code ec;
-        const fs::path root = horeyeus::platform::temp_root_dir() / "horeyeus_test_legacy_migration";
+        const fs::path root = test_tmp_path("horeyeus_test_legacy_migration");
         fs::remove_all(root, ec);
         const fs::path old_dir = root / "prowseir-base";
         const fs::path new_dir = root / "horeyeus-base";
@@ -2878,6 +3041,19 @@ int main(int argc, char** argv) {
     if (run_ai_local_setup_tests() != 0) return 1;
 
     if (run_passkey_tests() != 0) return 1;
+
+    if (run_pkg1_tests() != 0) return 1;
+    if (run_pkg2_tests() != 0) return 1;
+    if (run_pkg3_tests() != 0) return 1;
+    if (run_pkg4_tests() != 0) return 1;
+    if (run_tools_tests() != 0) return 1;
+    if (run_scripts_tests() != 0) return 1;
+    if (run_notes_tests() != 0) return 1;
+    if (run_logic_a_tests() != 0) return 1;
+    if (run_logic_b_tests() != 0) return 1;
+    if (run_logic_c_tests() != 0) return 1;
+    if (run_logic_d_tests() != 0) return 1;
+    if (run_logic_e_tests() != 0) return 1;
 
     std::cout << "[PASS] All " << g_passed << " Horeyeus Base (No-AI) tests passed!\n";
     return 0;
@@ -3124,7 +3300,7 @@ static int run_data_import_tests() {
 
     // import_history de-duplicates, skips about:, persists, and reports the added count.
     {
-        const fs::path dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_import_history";
+        const fs::path dir = test_tmp_path("horeyeus_test_import_history");
         std::error_code ec;
         fs::remove_all(dir, ec);
         horeyeus::PrivacyManager pm;
@@ -3392,7 +3568,7 @@ static int run_passkey_tests() {
     }
 
     // ==================== AUTHENTICATOR CREATE AND GET, PIN RULES, STORE ====================
-    const fs::path pk_dir = horeyeus::platform::temp_root_dir() / "horeyeus_test_passkeys";
+    const fs::path pk_dir = test_tmp_path("horeyeus_test_passkeys");
     fs::remove_all(pk_dir, ec);
     const fs::path store_path = pk_dir / "passkeys.json";
     pk::Authenticator auth(crypto, store_path);

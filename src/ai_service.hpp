@@ -349,6 +349,11 @@ public:
             h.set("ram_total_mb", static_cast<long long>(hw.ram_total_mb)).set("ram_free_mb", static_cast<long long>(hw.ram_free_mb));
             h.set("cores", static_cast<int>(hw.cores)).set("ok", c.ok).set("tier", c.tier.name).set("model", c.tier.model).set("reason", c.reason);
             h.set("size_mb", static_cast<long long>(c.tier.disk_mb));
+            // Ready-made texts (ai_tiers.hpp) so the page shows the same figures and rounding as the refusal reason. When no tier
+            // fits, the figures are those of the smallest one, which is what the reason talks about.
+            const Tier& shown = c.ok ? c.tier : tiers().front();
+            h.set("need_free_mb", static_cast<long long>(free_ram_needed_mb(shown))).set("need_text", gb_text_up(free_ram_needed_mb(shown)));
+            h.set("size_text", gb_text_up(shown.disk_mb)).set("free_text", gb_text_down(hw.ram_free_mb)).set("total_text", gb_text_near(hw.ram_total_mb));
             const OllamaStatus os = ollama_status(http_);
             h.set("ollama", os.running).set("ollama_installed", os.running || !find_ollama_binary().empty());
             h.set("downloaded", c.ok && ollama_has_model(os, c.tier.model));

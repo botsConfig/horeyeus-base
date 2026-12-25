@@ -9,11 +9,16 @@
 #include "history_suggest.hpp"
 #include "updater.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace horeyeus {
+
+// How long one live-suggestion request may take in all before the answer is no longer worth showing.
+inline constexpr int kWebSuggestTimeoutMs = 800;
 
 // The provider's suggestion address for an already URL-encoded query. Every one answers in OpenSearch
 // form: ["typed",["a","b",...]]. Engines without an open suggestion service use DuckDuckGo's.
@@ -110,6 +115,123 @@ inline bool entry_ok(const std::string& e) {
     return true;
 }
 
+// Typed text (already suggest_normalize()d) that is an internal address or a search shortcut: never sent out.
+inline bool blocked_prefix(const std::string& t) {
+    for (const char* p : {"horeyeus://", "goudp://", "go://", "file:", "about:", "?w", "?s", "?b"}) {
+        if (t.rfind(p, 0) == 0) return true;
+    }
+    return false;
+}
+
+inline bool is_alpha(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+inline bool is_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+
+// "scheme://..." or one of the opaque schemes (mailto:, data:, javascript:, ...).
+inline bool has_scheme(const std::string& t) {
+    size_t i = 0;
+    if (t.empty() || !is_alpha(static_cast<unsigned char>(t[0]))) return false;
+    while (i < t.size() && (is_alpha(static_cast<unsigned char>(t[i])) || is_digit(static_cast<unsigned char>(t[i])) ||
+                            t[i] == '+' || t[i] == '-' || t[i] == '.')) ++i;
+    if (i >= t.size() || t[i] != ':') return false;
+    if (t.compare(i, 3, "://") == 0) return true;
+    if (i + 1 < t.size() && t[i + 1] == ' ') return false;  // "data: structures" is a search, not an address
+    const std::string scheme = t.substr(0, i);
+    for (const char* p : {"mailto", "tel", "data", "javascript", "blob", "view-source", "magnet", "ftp", "wss",
+                          "http", "https", "ipfs", "sftp"}) {
+        if (scheme == p) return true;
+    }
+    return false;
+}
+
+// The part before the first '/', '?' or '#': host, optional ":port".
+inline std::string host_part(const std::string& token) {
+    const size_t e = token.find_first_of("/?#");
+    return e == std::string::npos ? token : token.substr(0, e);
+}
+
+// Typed text as one token (no spaces) that reads as an address: host.tld, www.x, IPv4 (also a prefix of one),
+// IPv6, localhost, host:port, each with or without a path.
+inline bool looks_like_address(const std::string& token) {
+    if (token.empty()) return false;
+    std::string h = host_part(token);
+    if (h.empty()) return false;
+    // IPv6 in brackets, or bare hex-and-colons with at least two colons
+    if (h[0] == '[') return h.find(':') != std::string::npos;
+    size_t colons = 0;
+    bool hexish = true;
+    for (char c : h) {
+        if (c == ':') ++colons;
+        else if (!(is_digit(static_cast<unsigned char>(c)) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) hexish = false;
+    }
+    if (colons >= 2 && hexish) return true;
+    // optional :port
+    const size_t colon = h.rfind(':');
+    bool had_port = false;
+    if (colon != std::string::npos) {
+        const std::string port = h.substr(colon + 1);
+        if (port.empty() || port.size() > 5) return false;
+        for (char c : port)
+            if (!is_digit(static_cast<unsigned char>(c))) return false;
+        h = h.substr(0, colon);
+        had_port = true;
+        if (h.empty()) return false;
+    }
+    if (h == "localhost" || (!had_port && h.size() > 9 && h.compare(h.size() - 10, 10, ".localhost") == 0)) return true;
+    if (h.rfind("www.", 0) == 0) return true;
+    // digits and dots only: IPv4, complete or still being typed (two dots or more)
+    bool digits_dots = true;
+    size_t dots = 0;
+    for (char c : h) {
+        if (c == '.') ++dots;
+        else if (!is_digit(static_cast<unsigned char>(c))) digits_dots = false;
+    }
+    if (digits_dots) return dots >= 2 || (dots == 1 && had_port);
+    // host.tld: labels of letters, digits, '-', '_' or non-ASCII bytes; last label is a 2+ letter TLD or xn--
+    size_t last_dot = h.rfind('.');
+    if (last_dot == std::string::npos) return had_port;  // "intranet:8080"
+    if (last_dot == 0) return false;
+    size_t label = 0;
+    for (size_t i = 0; i < h.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(h[i]);
+        if (c == '.') {
+            if (label == 0) return false;
+            label = 0;
+            continue;
+        }
+        if (!(is_alpha(c) || is_digit(c) || c == '-' || c == '_' || c >= 0x80)) return false;
+        ++label;
+    }
+    const std::string tld = h.substr(last_dot + 1);
+    if (tld.empty()) return false;  // "example." still being typed
+    if (tld.rfind("xn--", 0) == 0) return true;
+    if (tld.size() < 2) return false;
+    for (unsigned char c : tld)
+        if (!is_alpha(c)) return false;
+    return true;
+}
+
+// A token that looks like a secret, API key, hash or session id.
+inline bool looks_like_secret(const std::string& token) {
+    if (token.size() >= 20) {
+        bool letter = false, digit = false;
+        for (unsigned char c : token) {
+            if (is_alpha(c)) letter = true;
+            else if (is_digit(c)) digit = true;
+        }
+        if (letter && digit) return true;
+    }
+    if (token.size() >= 32) {
+        bool hex = true, b64 = true, marker = false;
+        for (unsigned char c : token) {
+            if (!(is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) hex = false;
+            if (!(is_alpha(c) || is_digit(c) || c == '+' || c == '/' || c == '=' || c == '_' || c == '-')) b64 = false;
+            if (is_digit(c) || c == '+' || c == '/' || c == '=') marker = true;
+        }
+        if (hex || (b64 && marker)) return true;
+    }
+    return false;
+}
+
 }  // namespace web_suggest_detail
 
 // Pure parser for ["typed",["a","b",...]] (anything after the inner list is ignored). Empty on anything
@@ -152,8 +274,35 @@ inline bool web_suggest_wanted(const UserConfig& cfg, const std::string& typed, 
     if (!cfg.web_suggestions_enabled || cfg.tor_whole_browser || tor_active || cfg.search_engine == "custom") return false;
     const std::string t = suggest_normalize(typed);
     if (t.size() < 2 || t.size() > 256) return false;
-    for (const char* p : {"horeyeus://", "goudp://", "go://", "file:", "about:", "?w", "?s", "?b"}) {
-        if (t.rfind(p, 0) == 0) return false;
+    if (web_suggest_detail::blocked_prefix(t)) return false;
+    return true;
+}
+
+// Whether the typed text itself is fit to leave the machine as a search query, whatever the settings say
+// (call it next to web_suggest_wanted(), which holds the settings). False for: a private (isolated or Tor) tab;
+// text under 2 characters or over 200 bytes; internal addresses and search shortcuts; anything URL-like (scheme,
+// host.tld, IP address, localhost, host:port, with or without a path); anything with "@" (email, credentials);
+// and anything holding a long token that looks like a secret (20+ letters-and-digits, or 32+ hex/base64
+// characters). Ordinary multi-word searches are fine.
+inline bool should_query_web_suggest(const std::string& input, bool is_private_tab) {
+    using namespace web_suggest_detail;
+    if (is_private_tab || input.size() > 200) return false;
+    const std::string t = suggest_normalize(input);
+    size_t chars = 0;
+    for (unsigned char c : t) if ((c & 0xC0) != 0x80) ++chars;
+    if (chars < 2) return false;
+    if (blocked_prefix(t)) return false;
+    if (t.find('@') != std::string::npos) return false;
+    if (has_scheme(t)) return false;
+    size_t start = 0;
+    bool single = t.find(' ') == std::string::npos;
+    while (start < t.size()) {
+        size_t sp = t.find(' ', start);
+        const std::string token = t.substr(start, sp == std::string::npos ? std::string::npos : sp - start);
+        if (looks_like_secret(token)) return false;
+        if (single && looks_like_address(token)) return false;
+        if (sp == std::string::npos) break;
+        start = sp + 1;
     }
     return true;
 }
@@ -200,8 +349,12 @@ inline std::vector<std::string> fetch_web_suggestions(const std::string& engine,
 #endif
     std::string body;
     int code = -1;
-    const bool ok = updater::detail::run_argv({curl_bin, "--silent", "--fail", "--proto", "=https", "--max-time", "3",
-                                               "--connect-timeout", "2", "--max-filesize", "65536",
+    // curl takes seconds with a fraction: 800 ms -> "0.800"
+    const std::string max_time = std::to_string(kWebSuggestTimeoutMs / 1000) + "." +
+                                 std::string(3 - std::to_string(kWebSuggestTimeoutMs % 1000).size(), '0') +
+                                 std::to_string(kWebSuggestTimeoutMs % 1000);
+    const bool ok = updater::detail::run_argv({curl_bin, "--silent", "--fail", "--proto", "=https", "--max-time", max_time,
+                                               "--connect-timeout", max_time, "--max-filesize", "65536",
                                                "-H", "Accept: application/json", url},
                                               &body, &code);
     if (!ok || body.size() > 65536) return {};

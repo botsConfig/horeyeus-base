@@ -141,3 +141,23 @@ inline std::vector<size_t> rank(const std::vector<Item>& items, const std::strin
 }
 
 }  // namespace horeyeus::palette
+
+// ==================== ADDRESS BAR SECURITY BADGE ====================
+// Which state the badge next to the address bar shows. A page that failed to load (no connection, TLS
+// error, the built-in error page) keeps the address of the site it could not reach, so the address alone
+// must never decide: a failed load is never "Secure".
+namespace horeyeus::addrbar {
+
+enum class Security { Driftline, Secure, Local, NotSecure };
+
+// `uri` is the address shown for the tab (go:// already resolved to its target by the caller).
+inline Security security_state(const std::string& uri, bool load_failed) {
+    if (load_failed) return Security::NotSecure;
+    const auto starts = [&uri](const char* p) { return uri.rfind(p, 0) == 0; };
+    if (starts("goudp://")) return Security::Driftline;
+    if (starts("https://")) return Security::Secure;
+    if (starts("horeyeus://") || starts("file://") || starts("about:")) return Security::Local;
+    return Security::NotSecure;
+}
+
+}  // namespace horeyeus::addrbar

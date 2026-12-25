@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace horeyeus {
@@ -30,8 +33,17 @@ inline bool is_history_web_url(const std::string& url) {
     return url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0;
 }
 
+// The same page under different spellings has one key: "http://www.a.org/x/", "https://a.org/x" -> "a.org/x".
+// Differences in scheme, a leading "www.", letter case of the whole address and trailing slashes do not count.
+inline std::string history_dedupe_key(const std::string& url) {
+    std::string k = history_match_key(url);
+    while (k.size() > 1 && k.back() == '/') k.pop_back();
+    return k;
+}
+
 // Up to `max` history URLs for what is typed, best first: start of the address, then the start of a
 // word in it (after . / - ? = &), then anywhere; ties go to the more visited, then the more recent.
+// Spellings of one page (http/https, "www.", a trailing slash) show once: the one visited most, then the newest.
 // `history` is oldest first, as PrivacyManager keeps it. Only http(s) pages are recommended.
 inline std::vector<std::string> suggest_from_history(const std::vector<std::string>& history, const std::string& typed,
                                                      size_t max = 8) {
@@ -71,6 +83,30 @@ inline std::vector<std::string> suggest_from_history(const std::vector<std::stri
         }
         index.emplace(url, hits.size());
         hits.push_back(Hit{url, rank, 1, i});
+    }
+    // Fold spellings of one page into one hit: the shown address is the most visited spelling (then the newest),
+    // the ranking uses the best rank, the total visits and the newest visit of all spellings.
+    {
+        std::unordered_map<std::string, size_t> by_page;
+        std::vector<Hit> merged;
+        for (const Hit& h : hits) {
+            auto it = by_page.find(history_dedupe_key(h.url));
+            if (it == by_page.end()) {
+                by_page.emplace(history_dedupe_key(h.url), merged.size());
+                merged.push_back(h);
+                continue;
+            }
+            Hit& m = merged[it->second];
+            const bool better_spelling = h.visits > m.visits || (h.visits == m.visits && h.last > m.last);
+            const size_t visits = m.visits + h.visits;
+            const size_t last = std::max(m.last, h.last);
+            const int rank = std::max(m.rank, h.rank);
+            if (better_spelling) m.url = h.url;
+            m.visits = visits;
+            m.last = last;
+            m.rank = rank;
+        }
+        hits.swap(merged);
     }
     std::sort(hits.begin(), hits.end(), [](const Hit& x, const Hit& y) {
         if (x.rank != y.rank) return x.rank > y.rank;
@@ -366,6 +402,31 @@ inline std::vector<SuggestEntry> suggest_entries(const std::vector<std::string>&
         out.push_back(std::move(e));
         ++nb;
     }
+    // One row per page even when it was visited as http/https, with or without "www." or a trailing slash:
+    // shown as the spelling visited most (then the newest); the row sits where the newest visit of any spelling is.
+    std::unordered_map<std::string, std::string> page_spelling;
+    {
+        struct Seen { size_t visits = 0, last = 0; };
+        std::unordered_map<std::string, Seen> per_url;
+        for (size_t i = 0; i < history.size(); ++i) {
+            const std::string& url = history[i];
+            if (!is_history_web_url(url) || url.size() > 2048 || !search_query_from_url(url).empty()) continue;
+            Seen& sn = per_url[url];
+            ++sn.visits;
+            sn.last = i;
+        }
+        std::unordered_map<std::string, Seen> best;
+        for (const auto& [url, sn] : per_url) {
+            const std::string key = history_dedupe_key(url);
+            auto it = best.find(key);
+            if (it == best.end() || sn.visits > it->second.visits || (sn.visits == it->second.visits && sn.last > it->second.last)) {
+                best[key] = sn;
+                page_spelling[key] = url;
+            }
+        }
+    }
+    std::unordered_map<std::string, int> bookmarked;  // dedupe keys of bookmarked addresses
+    for (const auto& b : bookmarks) if (is_history_web_url(b.url)) bookmarked.emplace(history_dedupe_key(b.url), 1);
     for (size_t i = history.size(); i-- > 0 && out.size() < limit;) {
         const std::string& url = history[i];
         if (!is_history_web_url(url) || url.size() > 2048) continue;
@@ -378,11 +439,14 @@ inline std::vector<SuggestEntry> suggest_entries(const std::vector<std::string>&
             e.label = q;
             e.value = q;
         } else {
-            if (seen.count("b|" + url) || !seen.emplace("p|" + url, 1).second) continue;
+            const std::string page_key = history_dedupe_key(url);
+            if (seen.count("b|" + url) || bookmarked.count(page_key) || !seen.emplace("p|" + page_key, 1).second) continue;
+            const auto spelling = page_spelling.find(page_key);
+            const std::string& shown = spelling == page_spelling.end() ? url : spelling->second;
             e.kind = SuggestKind::Page;
-            e.key = suggest_url_key(url);
-            e.label = url;
-            e.value = url;
+            e.key = suggest_url_key(shown);
+            e.label = shown;
+            e.value = shown;
         }
         out.push_back(std::move(e));
     }
@@ -456,6 +520,232 @@ inline std::vector<Suggestion> suggest_combined(const std::vector<std::string>& 
                                                 const std::vector<SuggestBookmark>& bookmarks, const std::string& typed,
                                                 size_t max = 8) {
     return suggest_rank_entries(suggest_entries(history, bookmarks), typed, max);
+}
+
+// ==================== FUZZY MATCH (tab search) ====================
+// How well `query` matches `text` as scattered letters in order, case-insensitive (ASCII); spaces in the query are
+// ignored. -1 when some letter is missing, 0 for an empty query, otherwise higher is better: every matched letter
+// counts, a letter at the start of a word counts extra, letters that follow each other count extra, and letters
+// skipped between the first and the last match cost a little. The best way to place the letters is chosen.
+inline int fuzzy_score(const std::string& query, const std::string& text) {
+    std::string q;
+    for (unsigned char c : query) {
+        if (std::isspace(c)) continue;
+        q += static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+        if (q.size() >= 64) break;
+    }
+    if (q.empty()) return 0;
+    std::string t;
+    for (unsigned char c : text) {
+        t += static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+        if (t.size() >= 1024) break;
+    }
+    if (t.size() < q.size()) return -1;
+    constexpr int kNone = -1000000;
+    constexpr int kMatch = 10, kWordStart = 8, kRun = 6;
+    const size_t n = t.size();
+    auto word_start = [&](size_t i) { return i == 0 || !suggest_is_alnum_byte(static_cast<unsigned char>(t[i - 1])); };
+    std::vector<int> prev(n, kNone), cur(n, kNone);
+    for (size_t i = 0; i < n; ++i) {
+        if (t[i] == q[0]) prev[i] = kMatch + (word_start(i) ? kWordStart : 0);
+    }
+    for (size_t j = 1; j < q.size(); ++j) {
+        std::fill(cur.begin(), cur.end(), kNone);
+        int run_max = kNone;  // best prev[k] + k over k <= i - 2 (a gap of i - k - 1 letters costs that much)
+        for (size_t i = 1; i < n; ++i) {
+            if (i >= 2 && prev[i - 2] > kNone) run_max = std::max(run_max, prev[i - 2] + static_cast<int>(i - 2));
+            if (t[i] != q[j]) continue;
+            int best = kNone;
+            if (prev[i - 1] > kNone) best = prev[i - 1] + kRun;
+            if (run_max > kNone) best = std::max(best, run_max - static_cast<int>(i - 1));
+            if (best > kNone) cur[i] = best + kMatch + (word_start(i) ? kWordStart : 0);
+        }
+        prev.swap(cur);
+    }
+    int best = kNone;
+    for (size_t i = 0; i < n; ++i) best = std::max(best, prev[i]);
+    return best > kNone ? std::max(best, 0) : -1;
+}
+
+// ==================== HISTORY SEARCH OPERATORS ====================
+// The history page (shared by all ports) filters in its own JavaScript, histParse / histMatch in builtin_extra_pages.hpp,
+// with the same rules. These C++ functions are the reference for those rules and for a native history list; no port calls them yet.
+// What a person typed in the history search box: plain words plus `site:example.com`, `before:YYYY-MM-DD` and
+// `after:YYYY-MM-DD`. Words that are not a valid operator (a bad date, an empty site:) stay in `text`.
+// `after` is the start of that day, `before` too: a visit matches `after` when it happened at or after the start
+// of the day, `before` when it happened before the start of the day. Both are unix seconds, 0 = not set.
+struct HistoryQuery {
+    std::string text;
+    std::string site;
+    int64_t before = 0;
+    int64_t after = 0;
+    std::string title;  // title:word terms, space separated; every one must occur in the page title
+};
+
+// Seconds since 1970-01-01 00:00 UTC of local midnight on a calendar day, for a zone `utc_offset_seconds` east of
+// UTC; 0 when the date is not a real day from 1970 to 9999 (or lies before the epoch).
+inline int64_t history_day_start(const std::string& ymd, int utc_offset_seconds = 0) {
+    if (ymd.size() != 10 || ymd[4] != '-' || ymd[7] != '-') return 0;
+    for (size_t i = 0; i < ymd.size(); ++i) {
+        if (i != 4 && i != 7 && !std::isdigit(static_cast<unsigned char>(ymd[i]))) return 0;
+    }
+    const int y = std::stoi(ymd.substr(0, 4)), m = std::stoi(ymd.substr(5, 2)), d = std::stoi(ymd.substr(8, 2));
+    if (y < 1970 || m < 1 || m > 12 || d < 1) return 0;
+    static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    if (d > days[m - 1] + (m == 2 && leap ? 1 : 0)) return 0;
+    // Days from civil (Howard Hinnant's algorithm).
+    const int yy = m <= 2 ? y - 1 : y;
+    const int era = yy / 400;
+    const int yoe = yy - era * 400;
+    const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const int64_t day = static_cast<int64_t>(era) * 146097 + doe - 719468;
+    const int64_t t = day * 86400 - utc_offset_seconds;
+    return t > 0 ? t : 0;
+}
+
+inline HistoryQuery parse_history_query(const std::string& typed, int utc_offset_seconds = 0) {
+    HistoryQuery q;
+    std::string word, rest;
+    auto lower = [](std::string x) {
+        for (char& c : x) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return x;
+    };
+    std::string title_words;
+    auto keep = [&rest](const std::string& w) { if (!rest.empty()) rest += ' '; rest += w; };
+    auto handle = [&](const std::string& w) {
+        const auto colon = w.find(':');
+        if (colon != std::string::npos && colon > 0 && colon + 1 < w.size()) {
+            const std::string key = lower(w.substr(0, colon)), value = w.substr(colon + 1);
+            if (key == "site") {
+                std::string host = lower(value);
+                const auto scheme = host.find("://");
+                if (scheme != std::string::npos) host.erase(0, scheme + 3);
+                host.erase(host.find_first_of("/?#") == std::string::npos ? host.size() : host.find_first_of("/?#"));
+                if (host.rfind("www.", 0) == 0 && host.size() > 4) host.erase(0, 4);
+                if (!host.empty() && host.find_first_of("@ ") == std::string::npos) { q.site = host; return; }
+            } else if (key == "title") {
+                if (!title_words.empty()) title_words += ' ';
+                title_words += value;
+                return;
+            } else if (key == "before" || key == "after") {
+                const int64_t t = history_day_start(value, utc_offset_seconds);
+                if (t > 0) { (key == "before" ? q.before : q.after) = t; return; }
+            }
+        }
+        keep(w);
+    };
+    for (char c : typed) {
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            if (!word.empty()) { handle(word); word.clear(); }
+        } else {
+            word += c;
+        }
+    }
+    if (!word.empty()) handle(word);
+    q.text = rest;
+    q.title = title_words;
+    return q;
+}
+
+// Does one history entry fit the query? `site` matches the host of `url` and its subdomains; every word of `text`
+// must occur in the url or the title, every word of `title` in the title, ignoring case; `before` / `after` need a known visit time (visited_at > 0).
+inline bool history_query_matches(const HistoryQuery& q, const std::string& url, const std::string& title, int64_t visited_at) {
+    if (q.before > 0 && !(visited_at > 0 && visited_at < q.before)) return false;
+    if (q.after > 0 && !(visited_at > 0 && visited_at >= q.after)) return false;
+    auto lower = [](std::string x) {
+        for (char& c : x) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return x;
+    };
+    const std::string u = lower(url);
+    if (!q.site.empty()) {
+        size_t a = u.find("://");
+        a = a == std::string::npos ? 0 : a + 3;
+        size_t b = u.find_first_of("/?#", a);
+        std::string host = u.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        const auto at = host.rfind('@');
+        if (at != std::string::npos) host.erase(0, at + 1);
+        if (!host.empty() && host.front() != '[') {
+            const auto colon = host.find(':');
+            if (colon != std::string::npos) host.resize(colon);
+        }
+        const bool same = host == q.site;
+        const bool sub = host.size() > q.site.size() + 1 && host.compare(host.size() - q.site.size(), q.site.size(), q.site) == 0 &&
+                         host[host.size() - q.site.size() - 1] == '.';
+        if (!same && !sub) return false;
+    }
+    const std::string t = lower(title);
+    std::string word;
+    for (size_t i = 0; i <= q.title.size(); ++i) {
+        if (i == q.title.size() || std::isspace(static_cast<unsigned char>(q.title[i]))) {
+            if (!word.empty() && t.find(lower(word)) == std::string::npos) return false;
+            word.clear();
+        } else {
+            word += q.title[i];
+        }
+    }
+    auto found = [&](const std::string& w) { return u.find(w) != std::string::npos || t.find(w) != std::string::npos; };
+    for (size_t i = 0; i <= q.text.size(); ++i) {
+        if (i == q.text.size() || std::isspace(static_cast<unsigned char>(q.text[i]))) {
+            if (!word.empty() && !found(lower(word))) return false;
+            word.clear();
+        } else {
+            word += q.text[i];
+        }
+    }
+    return true;
+}
+
+// ==================== INLINE ADDRESS COMPLETION ====================
+// The host to complete into the address bar while typing: the most visited host (visits of all its pages added up)
+// that starts with the typed text, as "github.com/" for "git". Scheme and a leading "www." are ignored when
+// matching and the case does not matter; a typed "www." stays in front of the answer. Nothing for text with a
+// space, a scheme ("://") or a "/", shorter than 2 characters, or when no visited host starts with it.
+// `url_visit_counts` pairs an address with its number of visits; only http and https addresses count; on a tie the
+// host listed first wins.
+inline std::optional<std::string> inline_completion(const std::string& input,
+                                                    const std::vector<std::pair<std::string, int>>& url_visit_counts) {
+    if (input.size() < 2 || input.find_first_of(" \t\r\n/") != std::string::npos || input.find("://") != std::string::npos)
+        return std::nullopt;
+    std::string typed;
+    for (unsigned char c : input) typed += static_cast<char>(std::tolower(c));
+    std::string www;
+    if (typed.rfind("www.", 0) == 0) { www = "www."; typed.erase(0, 4); }
+    if (typed.empty()) return std::nullopt;
+    std::vector<std::pair<std::string, long long>> hosts;  // in first-seen order
+    for (const auto& [url, count] : url_visit_counts) {
+        std::string k = suggest_ascii_lower(url);
+        if (k.rfind("https://", 0) == 0) k.erase(0, 8);
+        else if (k.rfind("http://", 0) == 0) k.erase(0, 7);
+        else continue;
+        if (k.rfind("www.", 0) == 0) k.erase(0, 4);
+        k.erase(k.find_first_of("/?#") == std::string::npos ? k.size() : k.find_first_of("/?#"));
+        if (k.empty() || k.find('@') != std::string::npos) continue;
+        auto it = std::find_if(hosts.begin(), hosts.end(), [&](const auto& h) { return h.first == k; });
+        if (it == hosts.end()) hosts.emplace_back(k, std::max(count, 0));
+        else it->second += std::max(count, 0);
+    }
+    const std::pair<std::string, long long>* best = nullptr;
+    for (const auto& h : hosts) {
+        if (h.first.compare(0, typed.size(), typed) != 0) continue;
+        if (!best || h.second > best->second) best = &h;
+    }
+    if (!best) return std::nullopt;
+    return www + best->first + "/";
+}
+
+// ==================== SWITCH-TO-TAB MARKS ====================
+// For each suggestion address: is the same page already open in a tab? Compared with history_dedupe_key, so
+// http/https, "www.", letter case and a trailing slash do not matter, and a #fragment is ignored.
+inline std::vector<bool> mark_open_tabs(const std::vector<std::string>& suggestion_urls, const std::vector<std::string>& open_urls) {
+    auto key = [](const std::string& u) { return history_dedupe_key(u.substr(0, u.find('#'))); };
+    std::unordered_map<std::string, int> open;
+    for (const std::string& u : open_urls) open.emplace(key(u), 1);
+    std::vector<bool> out;
+    out.reserve(suggestion_urls.size());
+    for (const std::string& u : suggestion_urls) out.push_back(open.count(key(u)) != 0);
+    return out;
 }
 
 } // namespace horeyeus

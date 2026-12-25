@@ -9,7 +9,10 @@
 namespace horeyeus::page_messages {
 
 // ==================== MESSAGE LIST ====================
-enum Ports : unsigned { kLinux = 1, kMac = 2, kWindows = 4, kAll = 7 };
+enum Ports : unsigned { kLinux = 1, kMac = 2, kWindows = 4, kAll = 7,
+                        // Accepted from the page now, handler still to be wired in the port: no port is required to handle
+                        // it yet. The wiring change flips an entry to kLinux in the same commit as its handler.
+                        kPending = 0 };
 
 // A name ending in ':' carries a payload. `ports` lists the ports that must handle it.
 struct Message { const char* name; unsigned ports; };
@@ -54,6 +57,34 @@ inline const std::vector<Message>& all() {
         {"vault_add:", kLinux}, {"vault_update:", kLinux}, {"vault_delete:", kLinux},
         // Import data from other browsers (bookmarks/history on all ports; passwords CSV -> vault, Linux only)
         {"import_run:", kAll}, {"import_csv:", kLinux},
+        // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
+        // payload are listed with and without ':' because a page may post either form.
+        {"reopen-closed:", kLinux}, {"reading-open-offline:", kLinux},
+        // [fix3] 7: reading page buttons (verb:url). Linux handles the names as written here; macOS and Windows handle the same
+        // verbs but compare them without the colon, so they stay kLinux until those two files test for the literal with it.
+        {"reading_toggle:", kLinux}, {"reading_remove:", kLinux}, {"reading_open:", kLinux},
+        {"theme_install:", kAll},  // [fix3] 7: bridge installTheme from an https page; all three ports test the literal
+        {"site-pref-set:", kLinux}, {"site-pref-clear:", kLinux},
+        {"clear-data:", kLinux}, {"clear-site-data:", kLinux},
+        {"scroll-pos:", kLinux}, {"top-site-hide:", kLinux},
+        {"bookmark-edit:", kLinux}, {"bookmark-keyword:", kLinux}, {"bookmark-move:", kLinux},
+        {"session-save:", kLinux}, {"session-open:", kLinux}, {"session-delete:", kLinux},
+        {"download-open:", kLinux}, {"download-show:", kLinux}, {"download-copy-link:", kLinux},
+        {"cookie-delete:", kLinux},
+        {"password-generate:", kLinux},
+        {"history-remove:", kLinux},
+        {"autofill-save:", kLinux}, {"autofill-delete", kLinux},
+        // Settings pages (cfg_* follow the usual pattern) and later beta pages.
+        {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
+        {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kLinux}, {"download-retry:", kLinux},
+        {"hide-element:", kLinux}, {"gesture:", kPending},  // [fix] item 1: gestures are host-side now; the page script is no longer injected
+        {"vault-export", kLinux}, {"import-bookmarks-html", kLinux},
+        {"set-default-browser", kLinux},
+        {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
+        {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
+        {"cfg_smooth_scroll:", kLinux}, {"cfg_min_font:", kLinux}, {"cfg_bmbar_mode:", kLinux}, {"reload_tabs", kLinux},
+        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kLinux}, {"cfg_autofill:", kLinux},
+        {"cfg_clear_cookies_exit:", kLinux}, {"cfg_cookie_keep:", kLinux},
     };
     return list;
 }
@@ -80,7 +111,7 @@ inline std::vector<std::string> posted_by(const std::string& html) {
         for (size_t at = html.find(mark); at != std::string::npos; at = html.find(mark, at + 1)) {
             size_t p = at + mark.size();
             std::string name;
-            while (p < html.size() && ((html[p] >= 'a' && html[p] <= 'z') || html[p] == '_')) name.push_back(html[p++]);
+            while (p < html.size() && ((html[p] >= 'a' && html[p] <= 'z') || html[p] == '_' || html[p] == '-')) name.push_back(html[p++]);
             if (p < html.size() && html[p] == ':') name.push_back(':');
             else if (add_colon) name.push_back(':');
             if (name.size() > 1) out.push_back(name);

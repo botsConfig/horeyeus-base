@@ -10,8 +10,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <map>
+#include <deque>
 #include <filesystem>
+#include <limits>
 #include <fstream>
 #include <sstream>
 
@@ -151,6 +156,26 @@ bool PrivacyManager::init_directories(const std::string& custom_saved_dir) {
             if (!line.empty()) history_.push_back(line);
             if (history_.size() > kMaxHistory) history_.erase(history_.begin());
         }
+        // history_times.txt ("<unix>\t<url>" per line) is a sidecar: history.txt keeps its old plain format so an
+        // older build still reads it. Times are matched back by URL in order; anything unmatched stays 0.
+        std::map<std::string, std::deque<int64_t>> times_by_url;
+        std::ifstream tin(fs::path(saved_dir_) / "history_times.txt");
+        while (std::getline(tin, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t tab = line.find('\t');
+            if (tab == std::string::npos || tab == 0) continue;
+            char* end = nullptr;
+            const long long v = std::strtoll(line.c_str(), &end, 10);
+            if (end != line.c_str() + tab) continue;
+            times_by_url[line.substr(tab + 1)].push_back(v);
+        }
+        history_times_.assign(history_.size(), 0);
+        for (size_t i = 0; i < history_.size(); ++i) {
+            auto it = times_by_url.find(history_[i]);
+            if (it == times_by_url.end() || it->second.empty()) continue;
+            history_times_[i] = it->second.front();
+            it->second.pop_front();
+        }
     }
 
     return true;
@@ -174,6 +199,115 @@ void PrivacyManager::attach_webkit(WebKitWebContext* ctx, WebKitWebsiteDataManag
     (void)ctx;
     (void)wdm;
 #endif
+}
+
+// ==================== COOKIE GROUPING ====================
+namespace {
+
+std::string cookie_site_key(const std::string& domain) {
+    std::string d = trim_dot(domain);
+    if (d.rfind("www.", 0) == 0 && d.size() > 4) d.erase(0, 4);
+    return d;
+}
+
+void json_append_escaped(std::string& out, const std::string& s) {
+    static const char* kHex = "0123456789abcdef";
+    auto u_escape = [&](unsigned cp) {
+        out += "\\u";
+        out += kHex[(cp >> 12) & 15]; out += kHex[(cp >> 8) & 15]; out += kHex[(cp >> 4) & 15]; out += kHex[cp & 15];
+    };
+    out.push_back('"');
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            if (c == '"') out += "\\\"";
+            else if (c == '\\') out += "\\\\";
+            else if (c == '\n') out += "\\n";
+            else if (c == '\r') out += "\\r";
+            else if (c == '\t') out += "\\t";
+            else if (c < 0x20 || c == 0x7f || c == '<' || c == '>' || c == '&') u_escape(c);
+            else out.push_back(static_cast<char>(c));
+            ++i;
+            continue;
+        }
+        size_t len = 0;
+        unsigned cp = 0;
+        if (c >= 0xC2 && c <= 0xDF) { len = 2; cp = c & 0x1F; }
+        else if (c >= 0xE0 && c <= 0xEF) { len = 3; cp = c & 0x0F; }
+        else if (c >= 0xF0 && c <= 0xF4) { len = 4; cp = c & 0x07; }
+        bool ok = len != 0 && i + len <= s.size();
+        for (size_t k = 1; ok && k < len; ++k) {
+            const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0) != 0x80) ok = false;
+            else cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (ok) {
+            if ((len == 3 && cp < 0x800) || (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+                (cp >= 0xD800 && cp <= 0xDFFF)) ok = false;
+        }
+        if (!ok) { u_escape(0xFFFD); ++i; continue; }
+        if (cp == 0x2028 || cp == 0x2029) u_escape(cp);
+        else out.append(s, i, len);
+        i += len;
+    }
+    out.push_back('"');
+}
+
+} // namespace
+
+std::vector<std::pair<std::string, std::vector<CookieRow>>> group_cookies_by_site(const std::vector<CookieRow>& rows) {
+    std::set<std::string> present;
+    for (const auto& r : rows) present.insert(cookie_site_key(r.domain));
+    std::map<std::string, std::vector<CookieRow>> groups;
+    for (const auto& r : rows) {
+        const std::string key = cookie_site_key(r.domain);
+        std::string site = key;
+        // Topmost present ancestor wins (shortest suffix, at least one dot so a bare TLD never swallows sites).
+        for (size_t dot = key.find('.'); dot != std::string::npos; dot = key.find('.', dot + 1)) {
+            const std::string parent = key.substr(dot + 1);
+            if (parent.find('.') == std::string::npos) break;
+            if (present.count(parent)) site = parent;
+        }
+        groups[site].push_back(r);
+    }
+    std::vector<std::pair<std::string, std::vector<CookieRow>>> out;
+    out.reserve(groups.size());
+    for (auto& [site, cookies] : groups) {
+        std::stable_sort(cookies.begin(), cookies.end(), [](const CookieRow& a, const CookieRow& b) {
+            if (a.name != b.name) return a.name < b.name;
+            if (a.domain != b.domain) return a.domain < b.domain;
+            return a.path < b.path;
+        });
+        out.emplace_back(site, std::move(cookies));
+    }
+    return out;
+}
+
+std::string cookies_to_json(const std::vector<CookieRow>& rows) {
+    std::string out = "[";
+    bool first_site = true;
+    for (const auto& [site, cookies] : group_cookies_by_site(rows)) {
+        if (!first_site) out += ",";
+        first_site = false;
+        out += "{\"site\":";
+        json_append_escaped(out, site);
+        out += ",\"cookies\":[";
+        bool first = true;
+        for (const auto& c : cookies) {
+            if (!first) out += ",";
+            first = false;
+            out += "{\"domain\":"; json_append_escaped(out, c.domain);
+            out += ",\"name\":"; json_append_escaped(out, c.name);
+            out += ",\"path\":"; json_append_escaped(out, c.path);
+            out += ",\"expires\":" + std::to_string(static_cast<long long>(c.expires));
+            out += std::string(",\"secure\":") + (c.secure ? "true" : "false");
+            out += std::string(",\"httpOnly\":") + (c.http_only ? "true" : "false");
+            out += "}";
+        }
+        out += "]}";
+    }
+    out += "]";
+    return out;
 }
 
 // ==================== TRACKER CLASSIFICATION ====================
@@ -252,12 +386,41 @@ void PrivacyManager::observe_third_party_hosts(const std::vector<std::string>& h
     stats_.observed_trackers = observed_trackers_.size();
 }
 
+// ==================== BLOCKED TRACKER COUNTS ====================
+void PrivacyManager::note_blocked(const std::string& domain) {
+    const std::string key = trim_dot(domain);
+    if (key.empty()) return;
+    std::lock_guard<std::mutex> lock(blocked_mu_);
+    int& n = blocked_counts_[key];
+    if (n < std::numeric_limits<int>::max()) ++n;
+}
+
+std::vector<std::pair<std::string, int>> PrivacyManager::top_blocked(size_t n) const {
+    std::vector<std::pair<std::string, int>> all;
+    {
+        std::lock_guard<std::mutex> lock(blocked_mu_);
+        all.assign(blocked_counts_.begin(), blocked_counts_.end());
+    }
+    std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    if (all.size() > n) all.resize(n);
+    return all;
+}
+
 // ==================== HISTORY ====================
 void PrivacyManager::record_history(const std::string& url) {
+    record_history_at(url, static_cast<int64_t>(std::time(nullptr)));
+}
+
+void PrivacyManager::record_history_at(const std::string& url, int64_t visited_unix) {
     if (url.empty() || url.rfind("about:", 0) == 0) return;
     if (!history_.empty() && history_.back() == url) return;
+    history_times_.resize(history_.size(), 0);
     history_.push_back(url);
-    if (history_.size() > kMaxHistory) history_.erase(history_.begin());
+    history_times_.push_back(visited_unix > 0 ? visited_unix : 0);
+    if (history_.size() > kMaxHistory) {
+        history_.erase(history_.begin());
+        history_times_.erase(history_times_.begin());
+    }
 }
 
 size_t PrivacyManager::import_history(const std::vector<std::string>& urls) {
@@ -273,7 +436,9 @@ size_t PrivacyManager::import_history(const std::vector<std::string>& urls) {
     const size_t room = history_.size() < kMaxHistory ? kMaxHistory - history_.size() : 0;
     if (fresh.size() > room) fresh.erase(fresh.begin(), fresh.end() - static_cast<std::ptrdiff_t>(room));
     if (fresh.empty()) return 0;
+    history_times_.resize(history_.size(), 0);
     history_.insert(history_.begin(), fresh.begin(), fresh.end());
+    history_times_.insert(history_times_.begin(), fresh.size(), 0);
     persist_history();
     return fresh.size();
 }
@@ -284,14 +449,172 @@ void PrivacyManager::persist_history() const {
     fs::create_directories(saved_dir_, ec);
     std::ofstream out(fs::path(saved_dir_) / "history.txt", std::ios::trunc);
     for (const auto& u : history_) out << u << "\n";
+    std::ofstream tout(fs::path(saved_dir_) / "history_times.txt", std::ios::trunc);
+    for (size_t i = 0; i < history_.size(); ++i) {
+        const int64_t t = i < history_times_.size() ? history_times_[i] : 0;
+        if (t > 0) tout << t << '\t' << history_[i] << "\n";
+    }
 }
 
 void PrivacyManager::clear_history() {
     history_.clear();
+    history_times_.clear();
     std::error_code ec;
     if (!saved_dir_.empty()) {
         fs::remove(fs::path(saved_dir_) / "history.txt", ec);
+        fs::remove(fs::path(saved_dir_) / "history_times.txt", ec);
     }
+}
+
+size_t PrivacyManager::clear_history_since(int64_t since_unix) {
+    history_times_.resize(history_.size(), 0);
+    size_t removed = 0;
+    std::vector<std::string> kept;
+    std::vector<int64_t> kept_times;
+    kept.reserve(history_.size());
+    kept_times.reserve(history_.size());
+    for (size_t i = 0; i < history_.size(); ++i) {
+        const bool drop = since_unix <= 0 || (history_times_[i] > 0 && history_times_[i] >= since_unix);
+        if (drop) {
+            ++removed;
+        } else {
+            kept.push_back(std::move(history_[i]));
+            kept_times.push_back(history_times_[i]);
+        }
+    }
+    if (removed == 0) return 0;
+    history_ = std::move(kept);
+    history_times_ = std::move(kept_times);
+    persist_history();
+    return removed;
+}
+
+namespace {
+
+std::string iso_utc(int64_t t) {
+    if (t <= 0) return "";
+    // civil-from-days (Howard Hinnant), valid for the whole proleptic Gregorian range used here.
+    int64_t days = t / 86400;
+    const int64_t rem = t % 86400;
+    days += 719468;
+    const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+    const int64_t doe = days - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = yoe + era * 400;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const int64_t mp = (5 * doy + 2) / 153;
+    const int64_t d = doy - (153 * mp + 2) / 5 + 1;
+    const int64_t m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) ++y;
+    char buf[160];  // six long long fields (20 chars each at worst) plus separators
+    std::snprintf(buf, sizeof(buf), "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ", static_cast<long long>(y),
+                  static_cast<long long>(m), static_cast<long long>(d), static_cast<long long>(rem / 3600),
+                  static_cast<long long>((rem % 3600) / 60), static_cast<long long>(rem % 60));
+    return buf;
+}
+
+std::string csv_field(const std::string& s) {
+    if (s.find_first_of(",\"\r\n") == std::string::npos) return s;
+    std::string out = "\"";
+    for (char c : s) {
+        if (c == '"') out += "\"\"";
+        else out.push_back(c);
+    }
+    out += "\"";
+    return out;
+}
+
+std::string html_escape_text(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            default: out.push_back(c);
+        }
+    }
+    return out;
+}
+
+bool linkable_scheme(const std::string& url) {
+    const std::string low = lower_str(url.substr(0, 8));
+    return low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0 || low.rfind("file://", 0) == 0;
+}
+
+} // namespace
+
+std::string PrivacyManager::export_history_csv() const {
+    std::string out = "url,visited_at\r\n";
+    for (size_t k = history_.size(); k-- > 0;) {
+        out += csv_field(history_[k]) + "," + iso_utc(history_time(k)) + "\r\n";
+    }
+    return out;
+}
+
+std::string PrivacyManager::export_history_html() const {
+    std::string out =
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>History</title></head><body>\n"
+        "<h1>History</h1>\n<ul>\n";
+    for (size_t k = history_.size(); k-- > 0;) {
+        const std::string& u = history_[k];
+        const std::string esc = html_escape_text(u);
+        out += "<li>";
+        if (linkable_scheme(u)) out += "<a href=\"" + esc + "\" rel=\"noreferrer\">" + esc + "</a>";
+        else out += esc;
+        const std::string when = iso_utc(history_time(k));
+        if (!when.empty()) out += " <small>" + when + "</small>";
+        out += "</li>\n";
+    }
+    out += "</ul>\n</body></html>\n";
+    return out;
+}
+
+size_t PrivacyManager::remove_history_for_host(const std::string& host) {
+    auto key = [](const std::string& h) {
+        std::string k = trim_dot(h);
+        if (k.rfind("www.", 0) == 0 && k.size() > 4) k.erase(0, 4);
+        return k;
+    };
+    const std::string target = key(extract_site_host(host).empty() ? host : extract_site_host(host));
+    if (target.empty()) return 0;
+    history_times_.resize(history_.size(), 0);
+    size_t w = 0;
+    for (size_t i = 0; i < history_.size(); ++i) {
+        const std::string h = key(extract_site_host(history_[i]));
+        if (!h.empty() && host_matches_suffix(h, target)) continue;
+        if (w != i) {
+            history_[w] = std::move(history_[i]);
+            history_times_[w] = history_times_[i];
+        }
+        ++w;
+    }
+    const size_t removed = history_.size() - w;
+    if (removed == 0) return 0;
+    history_.resize(w);
+    history_times_.resize(w);
+    persist_history();
+    return removed;
+}
+
+bool PrivacyManager::remove_history_entry(const std::string& url) {
+    history_times_.resize(history_.size(), 0);
+    size_t w = 0;
+    for (size_t i = 0; i < history_.size(); ++i) {
+        if (history_[i] == url) continue;
+        if (w != i) {
+            history_[w] = std::move(history_[i]);
+            history_times_[w] = history_times_[i];
+        }
+        ++w;
+    }
+    if (w == history_.size()) return false;
+    history_.resize(w);
+    history_times_.resize(w);
+    persist_history();
+    return true;
 }
 
 // ==================== SAVED SITES INDEX ====================
@@ -511,8 +834,7 @@ void PrivacyManager::save_all_browsing_data(const std::vector<std::string>& open
 
     // 3. Save history
     {
-        std::ofstream out(fs::path(saved_dir_) / "history.txt", std::ios::trunc);
-        for (const auto& u : history_) out << u << "\n";
+        persist_history();
     }
 
     // 4. Save open tabs

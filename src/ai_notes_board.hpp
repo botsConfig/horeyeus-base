@@ -11,7 +11,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <map>
@@ -26,6 +28,190 @@ inline constexpr const char* kAiBoardId = "brd-prowseir-ai";
 inline constexpr std::size_t kAiBoardMaxCards = 200;
 
 inline std::mutex& notes_board_mutex() { static std::mutex m; return m; }
+
+// ---------- Revisions, modification times and tombstones (stale-tab safe saves) -----------------------------------
+// The stored document carries "rev" (a counter the host raises on every write), "tomb" (id -> deletion time in ms) and,
+// on every board, card and line, "mt" (time of its last change in ms). Old files have none of these: a missing mt is 0,
+// a missing rev is 0, a missing tomb is empty, so old notes load unchanged and nothing is rewritten until the next save.
+// notes_merge_stores() is the one merge rule, mirrored in the page's mergeNotesStores() (src/notes_page.hpp):
+//  - boards, cards and lines are matched by id; an item that exists in only one copy is kept;
+//  - when both copies have the item, the one with the newer mt wins (a tie goes to `local`);
+//  - an id in the tombstones is gone unless the item was changed after the deletion;
+//  - a board is dropped only when its tombstone is newer than the board AND everything on it, and the last board is
+//    never dropped. Lines whose card is gone are dropped.
+inline constexpr double kNotesTombMaxAgeMs = 180.0 * 24 * 3600 * 1000;
+inline constexpr std::size_t kNotesTombMax = 5000;
+
+inline double notes_now_ms() {
+    return static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+inline std::map<std::string, double> notes_read_tombs(const passkeys::Json& root) {
+    std::map<std::string, double> out;
+    if (const passkeys::Json* t = root.find("tomb"); t && t->is_object())
+        for (const auto& m : t->members)
+            if (m.second.is_number() && m.second.number > 0) out[m.first] = m.second.number;
+    return out;
+}
+
+inline passkeys::Json notes_merge_list(const passkeys::Json* la, const passkeys::Json* lb,
+                                       const std::map<std::string, double>& tomb) {
+    using passkeys::Json;
+    std::vector<Json> out;
+    std::map<std::string, std::size_t> at;
+    bool a_noid = false;
+    for (const Json* l : {la, lb}) {
+        if (!l || !l->is_array()) continue;
+        const bool is_b = (l == lb && l != la);
+        for (const Json& o : l->items) {
+            if (!o.is_object()) continue;
+            const std::string id = o.get_string("id");
+            if (id.empty()) {  // cannot be matched: take the local ones, the stored ones only when local has none
+                if (!is_b) { out.push_back(o); a_noid = true; }
+                else if (!a_noid) out.push_back(o);
+                continue;
+            }
+            const auto it = at.find(id);
+            if (it == at.end()) { at[id] = out.size(); out.push_back(o); }
+            else if (is_b && o.get_number("mt") > out[it->second].get_number("mt")) out[it->second] = o;
+        }
+    }
+    Json res = Json::array();
+    for (Json& o : out) {
+        const std::string id = o.get_string("id");
+        const auto t = tomb.find(id);
+        if (!id.empty() && t != tomb.end() && t->second >= o.get_number("mt")) continue;
+        res.push(std::move(o));
+    }
+    return res;
+}
+
+// Pure: merges two whole store documents. `local` is the copy being saved, `remote` the stored one.
+inline passkeys::Json notes_merge_stores(const passkeys::Json& local, const passkeys::Json& remote,
+                                         double now_ms = 0) {
+    using passkeys::Json;
+    std::map<std::string, double> tomb = notes_read_tombs(remote);
+    for (const auto& kv : notes_read_tombs(local)) {
+        double& t = tomb[kv.first];
+        t = std::max(t, kv.second);
+    }
+    if (now_ms > 0)
+        for (auto it = tomb.begin(); it != tomb.end();) it = (it->second < now_ms - kNotesTombMaxAgeMs) ? tomb.erase(it) : std::next(it);
+    if (tomb.size() > kNotesTombMax) {  // keep the newest
+        std::vector<std::pair<double, std::string>> by_age;
+        for (const auto& kv : tomb) by_age.emplace_back(kv.second, kv.first);
+        std::sort(by_age.begin(), by_age.end());
+        for (std::size_t i = 0; i + kNotesTombMax < by_age.size(); ++i) tomb.erase(by_age[i].second);
+    }
+    const Json* ba = local.find("boards");
+    const Json* bb = remote.find("boards");
+    std::vector<std::string> order;
+    std::map<std::string, std::pair<const Json*, const Json*>> sides;
+    for (int side = 0; side < 2; ++side) {
+        const Json* l = side == 0 ? ba : bb;
+        if (!l || !l->is_array()) continue;
+        for (const Json& b : l->items) {
+            if (!b.is_object()) continue;
+            const std::string id = b.get_string("id");
+            if (id.empty()) continue;
+            auto it = sides.find(id);
+            if (it == sides.end()) { order.push_back(id); it = sides.emplace(id, std::make_pair(nullptr, nullptr)).first; }
+            (side == 0 ? it->second.first : it->second.second) = &b;
+        }
+    }
+    auto activity = [](const Json& b) {
+        double a = b.get_number("mt");
+        for (const char* k : {"elements", "links"})
+            if (const Json* l = b.find(k); l && l->is_array())
+                for (const Json& o : l->items) a = std::max(a, o.get_number("mt"));
+        return a;
+    };
+    std::vector<Json> kept, dropped;
+    for (const std::string& id : order) {
+        const auto& pr = sides[id];
+        const Json* pa = pr.first;
+        const Json* pb = pr.second;
+        const Json* base = pa ? pa : pb;
+        if (pa && pb && pb->get_number("mt") > pa->get_number("mt")) base = pb;
+        Json merged = *base;
+        const Json* ea = pa ? pa->find("elements") : nullptr;
+        const Json* eb = pb ? pb->find("elements") : nullptr;
+        const Json* la = pa ? pa->find("links") : nullptr;
+        const Json* lb = pb ? pb->find("links") : nullptr;
+        Json els = notes_merge_list(ea, eb, tomb);
+        Json lks = notes_merge_list(la, lb, tomb);
+        std::set<std::string> have;
+        for (const Json& e : els.items) have.insert(e.get_string("id"));
+        Json lks2 = Json::array();
+        for (Json& l : lks.items)
+            if (have.count(l.get_string("from")) && have.count(l.get_string("to"))) lks2.push(std::move(l));
+        merged.set("elements", std::move(els));
+        merged.set("links", std::move(lks2));
+        const auto t = tomb.find(id);
+        if (t != tomb.end() && t->second >= activity(merged)) dropped.push_back(std::move(merged));
+        else kept.push_back(std::move(merged));
+    }
+    if (kept.empty() && !dropped.empty()) {  // never lose the last board
+        std::size_t best = 0;
+        for (std::size_t i = 1; i < dropped.size(); ++i)
+            if (activity(dropped[i]) > activity(dropped[best])) best = i;
+        tomb.erase(dropped[best].get_string("id"));
+        kept.push_back(std::move(dropped[best]));
+    }
+    Json boards = Json::array();
+    for (Json& b : kept) boards.push(std::move(b));
+    Json out = Json::object();
+    for (const Json* src : {&local, &remote})
+        for (const auto& m : src->members)
+            if (m.first != "boards" && m.first != "tomb" && m.first != "rev" && m.first != "activeBoardId" && !out.find(m.first))
+                out.set(m.first, m.second);
+    std::string active = local.get_string("activeBoardId");
+    auto has_board = [&](const std::string& id) {
+        for (const Json& b : boards.items) if (b.get_string("id") == id) return true;
+        return false;
+    };
+    if (!has_board(active)) active = remote.get_string("activeBoardId");
+    if (!has_board(active) && !boards.items.empty()) active = boards.items[0].get_string("id");
+    out.set("activeBoardId", active);
+    out.set("rev", std::max(local.get_number("rev"), remote.get_number("rev")));
+    Json tj = Json::object();
+    for (const auto& kv : tomb) tj.set(kv.first, kv.second);
+    out.set("tomb", std::move(tj));
+    out.set("boards", std::move(boards));
+    return out;
+}
+
+// Ids of every board, card and line in a store (what existed before the companion changed it).
+inline std::set<std::string> notes_collect_ids(const passkeys::Json& store) {
+    std::set<std::string> ids;
+    if (const passkeys::Json* b = store.find("boards"); b && b->is_array())
+        for (const auto& board : b->items) {
+            ids.insert(board.get_string("id"));
+            for (const char* k : {"elements", "links"})
+                if (const passkeys::Json* l = board.find(k); l && l->is_array())
+                    for (const auto& o : l->items) ids.insert(o.get_string("id"));
+        }
+    return ids;
+}
+
+// Called by the companion's writers right before saving: every board, card and line that is new gets mt = now and
+// the revision goes up by one, so an open Notes page sees that the stored copy is newer than its own.
+inline void notes_stamp_companion_write(passkeys::Json& store, const std::set<std::string>& before) {
+    using passkeys::Json;
+    const double now = notes_now_ms();
+    auto stamp = [&](Json& o) { if (!before.count(o.get_string("id"))) o.set("mt", now); };
+    for (auto& m : store.members) {
+        if (m.first != "boards" || !m.second.is_array()) continue;
+        for (Json& b : m.second.items) {
+            stamp(b);
+            for (auto& bm : b.members)
+                if ((bm.first == "elements" || bm.first == "links") && bm.second.is_array())
+                    for (Json& o : bm.second.items) stamp(o);
+        }
+    }
+    store.set("rev", store.get_number("rev") + 1);
+}
 
 // Appends one card (a clip card when source_url is an http(s) link) to the board "Prowseir AI research".
 // Returns "" on success or a short error.
@@ -43,6 +229,7 @@ inline std::string add_note_to_board(const std::filesystem::path& store_file, st
         if (passkeys::json_parse(raw, parsed) && parsed.is_object()) store = parsed;
         else return "notes store is unreadable";
     }
+    const std::set<std::string> ids_before = notes_collect_ids(store);
     Json boards = Json::array();
     if (const Json* b = store.find("boards"); b && b->is_array()) boards = *b;
     Json* board = nullptr;
@@ -73,6 +260,7 @@ inline std::string add_note_to_board(const std::filesystem::path& store_file, st
     board->set("elements", std::move(elements));
     store.set("boards", std::move(boards));
     if (!store.find("activeBoardId")) store.set("activeBoardId", kAiBoardId);
+    notes_stamp_companion_write(store, ids_before);
     if (!save_notes_store_json(store.dump(), store_file)) return "could not save the notes board";
     return "";
 }
@@ -184,10 +372,14 @@ inline bool merge_unseen_ai(const passkeys::Json& disk_boards, passkeys::Json& b
 // companion's own cards (ids starting "ai") always stay as they are on disk, the user's cards there come from the page.
 // Everything else comes from the page, except the items the companion wrote that the page has not saved yet
 // (merge_unseen_ai above), so the user's edits to their own notes are untouched.
-inline bool save_notes_store_keep_ai(const std::string& page_json, const std::filesystem::path& store_file = {}) {
+//
+// Stale tabs: a page that sends "rev" (the stored revision it last merged with) is saved conditionally. When that is the
+// stored revision, the page is newer than or equal to the file and is written as it is. When the file is newer (another
+// tab or the companion wrote since), the page copy and the file are merged per board, card and line by notes_merge_stores
+// first, so nothing the page never saw is lost. A page without "rev" (an old page) keeps the previous behaviour.
+// Caller holds notes_board_mutex.
+inline bool save_notes_store_keep_ai_locked(const std::string& page_json, const std::filesystem::path& file) {
     using passkeys::Json;
-    const std::filesystem::path file = store_file.empty() ? notes_store_file_path() : store_file;
-    std::lock_guard<std::mutex> lock(notes_board_mutex());
     Json disk, page;
     const std::string raw = load_notes_store_json(file);
     if (raw.empty() || !passkeys::json_parse(raw, disk) || !passkeys::json_parse(page_json, page) || !page.is_object())
@@ -228,6 +420,57 @@ inline bool save_notes_store_keep_ai(const std::string& page_json, const std::fi
     if (!changed) return save_notes_store_json(page_json, file);
     page.set("boards", std::move(boards));
     return save_notes_store_json(page.dump(), file);
+}
+
+// The merged document that a save from `page_json` should store, or "" when the page is an old one (no "rev") or the
+// file cannot be merged with. Pure apart from reading the file. `unchanged` is set when the result equals what the file
+// already holds (a page that only asks for the latest data), so the caller can skip the write and the revision bump.
+// Caller holds notes_board_mutex.
+inline std::string notes_prepare_save(const std::string& page_json, const std::filesystem::path& file, bool* unchanged = nullptr) {
+    using passkeys::Json;
+    Json page, disk;
+    if (!passkeys::json_parse(page_json, page) || !page.is_object() || !page.find("rev") || !page.find("rev")->is_number())
+        return {};
+    const std::string raw = load_notes_store_json(file);
+    double disk_rev = 0;
+    Json merged = page;
+    if (!raw.empty() && passkeys::json_parse(raw, disk) && disk.is_object() && disk.find("boards")) {
+        disk_rev = disk.get_number("rev");
+        if (page.get_number("rev") != disk_rev) merged = notes_merge_stores(page, disk, notes_now_ms());
+        else merged = notes_merge_stores(page, Json::object(), notes_now_ms());  // only prunes old tombstones
+    }
+    merged.set("rev", disk_rev);
+    if (unchanged && disk.is_object() && merged.dump() == notes_merge_stores(disk, passkeys::Json::object(), notes_now_ms()).dump())
+        *unchanged = true;
+    merged.set("rev", disk_rev + 1);
+    return merged.dump();
+}
+
+inline bool save_notes_store_keep_ai(const std::string& page_json, const std::filesystem::path& store_file = {}) {
+    const std::filesystem::path file = store_file.empty() ? notes_store_file_path() : store_file;
+    std::lock_guard<std::mutex> lock(notes_board_mutex());
+    bool unchanged = false;
+    const std::string prepared = notes_prepare_save(page_json, file, &unchanged);
+    if (unchanged) return true;  // the file already holds exactly this
+    return save_notes_store_keep_ai_locked(prepared.empty() ? page_json : prepared, file);
+}
+
+// The JavaScript that hands the stored document to an open Notes page (window.horeyeusNotesAdopt in notes_page.hpp),
+// which merges it into what it shows. Run it in the sending tab after every "notes_sync:" save (the page also saves
+// when it is shown or focused, which makes this its refresh), and in the other open Notes tabs. page_rev "" always
+// answers; otherwise it returns "" when the page's revision is already the newest.
+inline std::string notes_adopt_script(const std::string& page_rev = {}, const std::filesystem::path& store_file = {}) {
+    const std::filesystem::path file = store_file.empty() ? notes_store_file_path() : store_file;
+    std::lock_guard<std::mutex> lock(notes_board_mutex());
+    const std::string raw = load_notes_store_json(file);
+    if (raw.empty()) return {};
+    if (!page_rev.empty()) {
+        passkeys::Json disk;
+        char* end = nullptr;
+        const double pr = std::strtod(page_rev.c_str(), &end);
+        if (end != page_rev.c_str() && passkeys::json_parse(raw, disk) && disk.is_object() && disk.get_number("rev") <= pr) return {};
+    }
+    return "window.horeyeusNotesAdopt&&window.horeyeusNotesAdopt(JSON.parse(" + passkeys::json_quote(raw) + "));";
 }
 
 // ---------- Board plans: what the companion may build ------------------------------------------------------------
@@ -615,6 +858,7 @@ inline std::string apply_board_plan(const std::filesystem::path& store_file, Boa
         if (passkeys::json_parse(raw, parsed) && parsed.is_object()) store = parsed;
         else return "error: notes store is unreadable";
     }
+    const std::set<std::string> ids_before = notes_collect_ids(store);
     Json boards = Json::array();
     if (const Json* b = store.find("boards"); b && b->is_array()) boards = *b;
     Json* board = nullptr;
@@ -779,6 +1023,7 @@ inline std::string apply_board_plan(const std::filesystem::path& store_file, Boa
     board->set("links", std::move(links));
     store.set("boards", std::move(boards));
     store.set("activeBoardId", board_id);  // Notes opens on the new content next time
+    notes_stamp_companion_write(store, ids_before);
     if (!save_notes_store_json(store.dump(), store_file)) return "error: could not save the notes board";
 
     AiUnseen& u = ai_unseen();

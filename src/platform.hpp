@@ -2,6 +2,7 @@
 // Small cross-platform OS helpers: data and temp dirs, atomic file writes, env vars, download saving.
 
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -15,9 +16,13 @@
   #include <process.h>
   #include <windows.h>
 #elif defined(__APPLE__)
+  #include <fcntl.h>
   #include <mach-o/dyld.h>
+  #include <sys/stat.h>
   #include <unistd.h>
 #else
+  #include <fcntl.h>
+  #include <sys/stat.h>
   #include <unistd.h>
 #endif
 
@@ -31,6 +36,55 @@ inline void atomic_replace_file(const std::filesystem::path& from, const std::fi
     else ec.clear();
 #else
     std::filesystem::rename(from, to, ec);
+#endif
+}
+
+// Creates the directory if needed and, on Linux/macOS, makes it owner-only (0700), also tightening an older 0755 one.
+// Only this one directory: nothing above or below it is touched. Windows keeps its per-user profile ACLs. Returns
+// whether the directory exists afterwards.
+inline bool ensure_private_dir(const std::filesystem::path& dir) {
+    if (dir.empty()) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (!std::filesystem::is_directory(dir, ec)) return false;
+#if !defined(_WIN32)
+    ::chmod(dir.c_str(), 0700);  // fails harmlessly on a directory owned by someone else
+#endif
+    return true;
+}
+
+// Writes the bytes to `target` so that no other user can ever read them. Linux/macOS: a sibling temp file created
+// 0600 (never a looser mode, even briefly), written through the descriptor, then renamed over `target`; an old 0644
+// file is replaced by a 0600 one and a crash mid-write leaves the previous file whole. Windows: a plain write.
+inline bool write_private_file(const std::filesystem::path& target, const std::string& content) {
+#if defined(_WIN32)
+    std::ofstream out(target, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.close();
+    return static_cast<bool>(out);
+#else
+    std::error_code ec;
+    const std::filesystem::path tmp = target.string() + ".tmp";
+    std::filesystem::remove(tmp, ec);
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return false;
+    bool ok = ::fchmod(fd, 0600) == 0;
+    const char* p = content.data();
+    size_t left = content.size();
+    while (ok && left > 0) {
+        const ssize_t n = ::write(fd, p, left);
+        if (n < 0) { if (errno == EINTR) continue; ok = false; break; }
+        p += n;
+        left -= static_cast<size_t>(n);
+    }
+    if (::close(fd) != 0) ok = false;
+    if (ok) {
+        atomic_replace_file(tmp, target, ec);
+        ok = !ec;
+    }
+    if (!ok) std::filesystem::remove(tmp, ec);
+    return ok;
 #endif
 }
 

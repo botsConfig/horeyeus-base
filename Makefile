@@ -96,7 +96,7 @@ go-udp: build/horeyeus-udp build/chatd build/app.wasm
 test: $(TEST_TARGET)
 	./$(TEST_TARGET)
 
-$(TEST_TARGET): $(CORE_OBJS) tests/test_suite.cpp src/*.hpp
+$(TEST_TARGET): $(CORE_OBJS) tests/test_suite.cpp src/*.hpp tests/*.inc
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $(CORE_OBJS) tests/test_suite.cpp $(TEST_LIBS)
 

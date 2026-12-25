@@ -1,6 +1,8 @@
 #pragma once
 // AI companion core: secret redaction, sandbox file tools, onboarding flag, hardware tier choice.
 // Header-only, no UI and no network, so it can be unit tested. Secrets themselves live in ai_secrets.hpp.
+#include "ai_tiers.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -116,23 +118,6 @@ struct Hardware {
     std::uint64_t disk_free_mb = 0;
 };
 
-struct Tier {
-    std::string name;  // tiny | small | medium
-    std::string model; // Ollama model tag (Apache-2.0 Qwen2.5 family, redistribution allowed)
-    std::uint64_t need_mb = 0; // RAM the model needs when loaded
-    std::uint64_t disk_mb = 0; // download size
-};
-
-inline const std::vector<Tier>& tiers() {
-    static const std::vector<Tier> kTiers = {
-        {"tiny", "qwen2.5:1.5b", 2000, 1000},
-        {"light", "qwen2.5:3b", 3500, 1900},
-        {"small", "qwen2.5:7b", 6000, 4700},
-        {"medium", "qwen2.5:14b", 11000, 9000},
-    };
-    return kTiers;
-}
-
 struct TierChoice {
     bool ok = false;
     Tier tier;
@@ -142,9 +127,8 @@ struct TierChoice {
 // Largest tier whose RAM need fits in 50% of FREE RAM, so the browser keeps room; disk must also fit.
 inline TierChoice pick_tier(const Hardware& hw) {
     TierChoice c;
-    const std::uint64_t budget = hw.ram_free_mb / 2;
     for (const Tier& t : tiers()) {
-        if (t.need_mb <= budget && (hw.disk_free_mb == 0 || t.disk_mb + 512 <= hw.disk_free_mb)) {
+        if (free_ram_needed_mb(t) <= hw.ram_free_mb && (hw.disk_free_mb == 0 || t.disk_mb + 512 <= hw.disk_free_mb)) {
             c.ok = true;
             c.tier = t;
         }
@@ -152,11 +136,11 @@ inline TierChoice pick_tier(const Hardware& hw) {
     if (!c.ok) {
         const Tier& min = tiers().front();
         std::ostringstream o;
-        if (budget < min.need_mb) {
-            o << "needs about " << (min.need_mb * 2 / 1024) << " GB free RAM, you have "
-              << (hw.ram_free_mb / 1024) << "." << ((hw.ram_free_mb % 1024) * 10 / 1024) << " GB";
+        if (free_ram_needed_mb(min) > hw.ram_free_mb) {
+            // Same figure and rounding as the AI page (ai_tiers.hpp): the need rounds up, what you have rounds down.
+            o << "needs about " << free_ram_needed_text(min) << " free RAM, you have " << gb_text_down(hw.ram_free_mb) << " GB";
         } else {
-            o << "needs about " << ((min.disk_mb + 512) / 1024 + 1) << " GB free disk space";
+            o << "needs about " << gb_text_up(min.disk_mb + 512) << " GB free disk space";
         }
         c.reason = o.str();
     }

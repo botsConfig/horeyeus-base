@@ -27,15 +27,26 @@ struct Action {
 inline const std::vector<Action>& actions() {
     static const std::vector<Action> k = {
         {"tab_switcher", "Tab switcher with previews", {"shift_r"}},
+        {"tab_search", "Search open tabs", {"ctrl+shift+e"}},  // [tabs] A54
         {"new_tab", "New tab", {"ctrl+t"}},
+        {"new_window", "New window", {"ctrl+n"}},
         {"new_iso_tab", "New isolated tab", {"ctrl+alt+i"}},
         {"new_tor_tab", "New Tor tab", {"ctrl+alt+o"}},
         {"reopen_tab", "Reopen closed tab", {"ctrl+shift+t"}},
+        {"reopen_window", "Reopen closed window", {"ctrl+shift+n"}},
         {"close_tab", "Close tab", {"ctrl+w"}},
-        {"next_tab", "Next tab", {"ctrl+tab"}},
-        {"prev_tab", "Previous tab", {"ctrl+shift+tab"}},
-        {"focus_url", "Focus address bar", {"ctrl+l"}},
+        // [keys] B42: closes the window through the same confirmation as the window close button
+        {"close_window", "Close window", {"ctrl+shift+w"}},
+        // [fix5] 3: quit through the window close button path (the "Close N tabs?" question and the exit clean-up)
+        {"quit_app", "Quit Prowseir", {"ctrl+q"}},
+        {"next_tab", "Next tab", {"ctrl+tab", "ctrl+page_down"}},
+        {"prev_tab", "Previous tab", {"ctrl+shift+tab", "ctrl+page_up"}},
+        {"move_tab_right", "Move tab right", {"ctrl+shift+page_down"}},
+        {"move_tab_left", "Move tab left", {"ctrl+shift+page_up"}},
+        {"focus_url", "Focus address bar", {"ctrl+l", "alt+d", "f6", "ctrl+e"}},
         {"reload", "Reload", {"ctrl+r", "f5"}},
+        // [keys] B82: reload without the cache
+        {"hard_reload", "Reload without cache", {"ctrl+shift+r", "shift+f5"}},
         {"back", "Back", {"alt+left"}},
         {"forward", "Forward", {"alt+right"}},
         {"find", "Find in page", {"ctrl+f"}},
@@ -43,11 +54,15 @@ inline const std::vector<Action>& actions() {
         {"bookmark", "Bookmark page", {"ctrl+d"}},
         {"read_later", "Save page to reading list", {"ctrl+shift+d"}},
         {"downloads", "Downloads", {"ctrl+j"}},
+        {"clear_data", "Delete browsing data", {"ctrl+shift+delete"}},
+        {"view_source", "View page source", {"ctrl+u"}},
         {"history", "History", {"ctrl+h"}},
         {"bookmarks_bar", "Show or hide the bookmarks bar", {"ctrl+shift+b"}},
         {"mute", "Mute tab", {"ctrl+m"}},
         {"pin_tab", "Pin or unpin tab", {"ctrl+shift+p"}},
         {"print", "Print / save PDF", {"ctrl+p"}},
+        {"save_page", "Save page as", {"ctrl+s"}},
+        {"save_pdf", "Save page as PDF", {}},
         {"screenshot", "Screenshot of the visible page", {"ctrl+shift+s"}},
         {"screenshot_full", "Screenshot of the whole page", {"ctrl+alt+s"}},
         {"settings", "Settings", {"ctrl+comma"}},
@@ -57,8 +72,15 @@ inline const std::vector<Action>& actions() {
         {"zoom_in", "Zoom in", {"ctrl+plus", "ctrl+equal"}},
         {"zoom_out", "Zoom out", {"ctrl+minus"}},
         {"zoom_reset", "Reset zoom", {"ctrl+0"}},
+        // [keys] A85: caret browsing (session only)
+        {"caret_browsing", "Caret browsing on/off", {"f7"}},
         {"fullscreen", "Full screen", {"f11"}},
         {"devtools", "Developer tools", {"f12", "ctrl+shift+i"}},
+        {"copy_text_link", "Copy link to selected text", {"ctrl+alt+c"}},
+        {"print_selection", "Print selection", {"ctrl+alt+p"}},
+        {"copy_markdown", "Copy page as Markdown", {"ctrl+alt+m"}},
+        {"hide_element", "Hide an element on this page", {"ctrl+alt+h"}},
+        {"add_search_keyword", "Add search keyword from the focused search box", {}},
     };
     return k;
 }

@@ -9,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <cstddef>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -34,6 +35,9 @@ struct HoreyeusExtension {
     std::string dock_icon;      // eye|lock|book|palette|shield|star|bolt|grid, else empty
     std::string dock_subtitle;  // plain text, <= 40 chars
     std::vector<std::pair<std::string, std::string>> dock_actions;  // id -> label, max 4
+    // Hosts where the user turned this extension off (a host also covers its subdomains). Stored as an extra
+    // "excluded_hosts=a.org,b.org" line; older files have none and older browsers ignore the line.
+    std::vector<std::string> excluded_hosts;
 };
 
 // ==================== EXTENSIONS MANAGER ====================
@@ -96,6 +100,10 @@ public:
             }
         }
         if (ext.installed_at.empty()) ext.installed_at = current_timestamp();
+        if (ext.excluded_hosts.empty()) {
+            // Pages that edit an extension do not know its per-site exclusions: keep what is stored.
+            if (const HoreyeusExtension* old = find(ext.id)) ext.excluded_hosts = old->excluded_hosts;
+        }
 
         if (!save_pext_file(ext)) return {};
         for (auto& existing : extensions_) {
@@ -141,6 +149,72 @@ public:
         *ext = updated;
         return true;
     }
+
+    // ==================== TURNING AN EXTENSION OFF PER SITE ====================
+    // The lower-case host of an address or a bare host name ("" when it is neither); "www." is kept.
+    static std::string normalize_exclusion_host(const std::string& url_or_host) {
+        std::string h = url_or_host;
+        const auto a = h.find_first_not_of(" \t\r\n");
+        if (a == std::string::npos) return {};
+        h = h.substr(a, h.find_last_not_of(" \t\r\n") - a + 1);
+        const auto scheme = h.find("://");
+        if (scheme != std::string::npos) h.erase(0, scheme + 3);
+        h = h.substr(0, h.find_first_of("/?#:"));
+        for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        while (!h.empty() && h.back() == '.') h.pop_back();
+        if (h.empty() || h.size() > 253 || h.front() == '.' || h.front() == '-') return {};
+        for (unsigned char c : h) if (!(std::isalnum(c) || c == '-' || c == '.')) return {};
+        if (h.find("..") != std::string::npos) return {};
+        return h;
+    }
+
+    // Turns the extension off (excluded = true) or back on (false) for a host and its subdomains. False when the
+    // extension is unknown, the host is not valid or the file cannot be saved. Adding a host twice and removing a
+    // host that is not listed both succeed.
+    bool set_extension_excluded(const std::string& ext_id, const std::string& host, bool excluded) {
+        HoreyeusExtension* ext = find_mut(ext_id);
+        const std::string h = normalize_exclusion_host(host);
+        if (!ext || h.empty()) return false;
+        HoreyeusExtension updated = *ext;
+        auto it = std::find(updated.excluded_hosts.begin(), updated.excluded_hosts.end(), h);
+        if (excluded && it == updated.excluded_hosts.end()) {
+            if (updated.excluded_hosts.size() >= kMaxExcludedHosts) return false;
+            updated.excluded_hosts.push_back(h);
+        } else if (!excluded && it != updated.excluded_hosts.end()) {
+            updated.excluded_hosts.erase(it);
+        } else {
+            return true;
+        }
+        if (!save_pext_file(updated)) return false;
+        *ext = updated;
+        return true;
+    }
+
+    std::vector<std::string> excluded_hosts(const std::string& ext_id) const {
+        const HoreyeusExtension* ext = find(ext_id);
+        return ext ? ext->excluded_hosts : std::vector<std::string>();
+    }
+
+    // False when the extension is unknown or when the host of `url_or_host`, or a parent domain of it, is on the
+    // extension's excluded list; true otherwise. This is only the per-site switch: whether the extension is enabled
+    // and whether its site_pattern fits is still decided by matches_url and the page script, unchanged.
+    bool is_extension_allowed(const std::string& ext_id, const std::string& url_or_host) const {
+        const HoreyeusExtension* ext = find(ext_id);
+        if (!ext) return false;
+        return !host_is_excluded(*ext, url_or_host);
+    }
+
+    static bool host_is_excluded(const HoreyeusExtension& ext, const std::string& url_or_host) {
+        const std::string h = normalize_exclusion_host(url_or_host);
+        if (h.empty()) return false;
+        for (const std::string& x : ext.excluded_hosts) {
+            if (h == x) return true;
+            if (h.size() > x.size() + 1 && h.compare(h.size() - x.size(), x.size(), x) == 0 && h[h.size() - x.size() - 1] == '.') return true;
+        }
+        return false;
+    }
+
+    static constexpr size_t kMaxExcludedHosts = 200;
 
     // ==================== ID AND URL MATCHING ====================
     static std::string sanitize_id(const std::string& raw) {
@@ -233,6 +307,12 @@ public:
         return out;
     }
 
+    static std::string excluded_hosts_js(const std::vector<std::string>& hosts) {
+        std::string out = "[";
+        for (size_t i = 0; i < hosts.size(); ++i) out += (i ? "," : "") + js_string_literal(hosts[i]);
+        return out + "]";
+    }
+
     static std::string build_live_remove_script(const std::string& ext_id) {
         std::ostringstream js;
         js << "(function(){\n"
@@ -262,6 +342,9 @@ public:
            << "    function matchSite() {\n"
            << "      var u; try {u=new URL(href);} catch(_){return false;}\n"
            << "      if (!/^https?:$/.test(u.protocol)) return false;\n"
+           << (ext.excluded_hosts.empty() ? std::string() :
+               "      var excluded = " + excluded_hosts_js(ext.excluded_hosts) + ";\n"
+               "      for (var xi = 0; xi < excluded.length; xi++) { if (u.hostname === excluded[xi] || u.hostname.slice(-(excluded[xi].length + 1)) === '.' + excluded[xi]) return false; }\n")
            << "      if (isGlobal) return true;\n"
            << "      return pattern.split(/[,;\\s]+/).some(function(t){\n"
            << "        if(t==='*'||t==='<all_urls>')return true;\n"
@@ -445,6 +528,59 @@ public:
         return out;
     }
 
+    // The text of a .pext file: "key=value" lines, then "---CODE---" and the script, then "---CSS---" and the style.
+    static void parse_pext_text(const std::string& content, HoreyeusExtension& ext) {
+        const std::string kCodeMarker = "\n---CODE---\n";
+        const std::string kCssMarker = "\n---CSS---\n";
+        size_t code_pos = content.find(kCodeMarker);
+        std::string header = (code_pos == std::string::npos) ? content : content.substr(0, code_pos);
+        if (code_pos != std::string::npos) {
+            std::string rest = content.substr(code_pos + kCodeMarker.size());
+            size_t css_pos = rest.find(kCssMarker);
+            if (css_pos == std::string::npos) {
+                ext.js_code = rest;
+            } else {
+                ext.js_code = rest.substr(0, css_pos);
+                ext.css_code = rest.substr(css_pos + kCssMarker.size());
+            }
+        }
+
+        std::istringstream hs(header);
+        std::string line;
+        while (std::getline(hs, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq);
+            std::string v = line.substr(eq + 1);
+            if (k == "id") ext.id = v;
+            else if (k == "name") ext.name = v;
+            else if (k == "version") ext.version = v;
+            else if (k == "author") ext.author = v;
+            else if (k == "description") ext.description = v;
+            else if (k == "site_pattern") ext.site_pattern = v;
+            else if (k == "global") ext.global = (v == "1" || v == "true");
+            else if (k == "enabled") ext.enabled = (v == "1" || v == "true");
+            else if (k == "installed_at") ext.installed_at = v;
+            else if (k == "dock_icon") ext.dock_icon = clean_dock_icon(v);
+            else if (k == "dock_subtitle") ext.dock_subtitle = clean_dock_subtitle(v);
+            else if (k == "dock_actions") ext.dock_actions = parse_dock_actions(v);
+            else if (k == "excluded_hosts") ext.excluded_hosts = parse_excluded_hosts(v);
+        }
+    }
+
+    // "a.org,b.org" -> clean, lower-case, no duplicates; anything that is not a host is dropped.
+    static std::vector<std::string> parse_excluded_hosts(const std::string& v) {
+        std::vector<std::string> out;
+        std::istringstream in(v);
+        std::string t;
+        while (std::getline(in, t, ',') && out.size() < kMaxExcludedHosts) {
+            const std::string h = normalize_exclusion_host(t);
+            if (!h.empty() && std::find(out.begin(), out.end(), h) == out.end()) out.push_back(h);
+        }
+        return out;
+    }
+
 private:
     // ==================== PERSISTENCE (.PEXT FILES) ====================
     static std::string current_timestamp() {
@@ -489,6 +625,11 @@ private:
             if (!ext.dock_icon.empty()) out << "dock_icon=" << strip_newlines(ext.dock_icon) << "\n";
             if (!ext.dock_subtitle.empty()) out << "dock_subtitle=" << strip_newlines(ext.dock_subtitle) << "\n";
             if (!ext.dock_actions.empty()) out << "dock_actions=" << strip_newlines(format_dock_actions(ext.dock_actions)) << "\n";
+            if (!ext.excluded_hosts.empty()) {
+                out << "excluded_hosts=";
+                for (size_t i = 0; i < ext.excluded_hosts.size(); ++i) out << (i ? "," : "") << strip_newlines(ext.excluded_hosts[i]);
+                out << "\n";
+            }
             out << "---CODE---\n"
                 << ext.js_code << "\n"
                 << "---CSS---\n"
@@ -514,42 +655,7 @@ private:
         ss << in.rdbuf();
         std::string content = ss.str();
 
-        const std::string kCodeMarker = "\n---CODE---\n";
-        const std::string kCssMarker = "\n---CSS---\n";
-        size_t code_pos = content.find(kCodeMarker);
-        std::string header = (code_pos == std::string::npos) ? content : content.substr(0, code_pos);
-        if (code_pos != std::string::npos) {
-            std::string rest = content.substr(code_pos + kCodeMarker.size());
-            size_t css_pos = rest.find(kCssMarker);
-            if (css_pos == std::string::npos) {
-                ext.js_code = rest;
-            } else {
-                ext.js_code = rest.substr(0, css_pos);
-                ext.css_code = rest.substr(css_pos + kCssMarker.size());
-            }
-        }
-
-        std::istringstream hs(header);
-        std::string line;
-        while (std::getline(hs, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            size_t eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            std::string k = line.substr(0, eq);
-            std::string v = line.substr(eq + 1);
-            if (k == "id") ext.id = v;
-            else if (k == "name") ext.name = v;
-            else if (k == "version") ext.version = v;
-            else if (k == "author") ext.author = v;
-            else if (k == "description") ext.description = v;
-            else if (k == "site_pattern") ext.site_pattern = v;
-            else if (k == "global") ext.global = (v == "1" || v == "true");
-            else if (k == "enabled") ext.enabled = (v == "1" || v == "true");
-            else if (k == "installed_at") ext.installed_at = v;
-            else if (k == "dock_icon") ext.dock_icon = clean_dock_icon(v);
-            else if (k == "dock_subtitle") ext.dock_subtitle = clean_dock_subtitle(v);
-            else if (k == "dock_actions") ext.dock_actions = parse_dock_actions(v);
-        }
+        parse_pext_text(content, ext);
         if (ext.id.empty()) ext.id = path.stem().string();
         if (ext.id != sanitize_id(ext.id)) return false;
         if (ext.name.empty()) ext.name = ext.id;
@@ -622,5 +728,73 @@ private:
     std::string dir_;
     std::vector<HoreyeusExtension> extensions_;
 };
+
+// ==================== INSTALL CHECKS IN PLAIN WORDS ====================
+// The largest .pext file the install page should take: a script and a style, not a program.
+constexpr size_t kMaxPextBytes = 512 * 1024;
+
+// Why an extension cannot work, in a sentence a person understands; "" when it is fine. Only explains: what
+// install_or_update accepts is unchanged.
+inline std::string validate_pext(const HoreyeusExtension& ext) {
+    auto blank = [](const std::string& v) { return v.find_first_not_of(" \t\r\n") == std::string::npos; };
+    if (blank(ext.name)) return "The extension has no name. Add a name (a line name=My extension).";
+    if (!ext.global && !ext.site_pattern.empty() && ext.site_pattern != "*") {
+        std::string patterns = ext.site_pattern;
+        for (char& c : patterns) {
+            if (c == ';' || std::isspace(static_cast<unsigned char>(c))) c = ',';
+        }
+        std::istringstream in(patterns);
+        std::string t;
+        while (std::getline(in, t, ',')) {
+            if (t.empty() || t == "*" || t == "<all_urls>") continue;
+            const bool absolute = t.find("://") != std::string::npos;
+            std::string host_part = t;
+            if (host_part.rfind("*.", 0) == 0) host_part = host_part.substr(2);
+            if (!parse_web_address(absolute ? host_part : ("https://" + host_part)).valid)
+                return "The site pattern \"" + t + "\" is not valid. Use a site like example.com, *.example.com or https://example.com/page.";
+        }
+    }
+    if (blank(ext.js_code) && blank(ext.css_code))
+        return "The extension has no script and no style, so it would do nothing. Add a script after ---CODE--- or a style after ---CSS---.";
+    return {};
+}
+
+// The same for a file about to be installed: `file_name` is the name it has on disk or in the file picker
+// ("" when not known), `content` its text (a .pext file, or the JSON the install page sends).
+inline std::string validate_pext(const std::string& file_name, const std::string& content) {
+    if (!file_name.empty()) {
+        const auto dot = file_name.rfind('.');
+        std::string ext = dot == std::string::npos ? std::string() : file_name.substr(dot);
+        for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (ext != ".pext" && ext != ".json" && ext != ".txt")
+            return "This is not a .pext file. Extension files end in .pext.";
+    }
+    if (content.size() > kMaxPextBytes)
+        return "The file is too large (" + std::to_string((content.size() + 1023) / 1024) + " KB). A .pext file can be at most " +
+               std::to_string(kMaxPextBytes / 1024) + " KB.";
+    const auto first = content.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "The file is empty, so there is no extension to install.";
+    HoreyeusExtension ext;
+    if (content[first] == '{') {
+        ext = ExtensionsManager::parse_json_payload(content);
+    } else {
+        const bool has_marker = content.find("---CODE---") != std::string::npos;
+        bool has_key = false;
+        std::istringstream hs(content.substr(0, content.find("\n---CODE---\n")));
+        std::string line;
+        while (std::getline(hs, line)) {
+            const auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string k = line.substr(0, eq);
+            if (k == "id" || k == "name" || k == "version" || k == "author" || k == "description" || k == "site_pattern" ||
+                k == "global" || k == "enabled") has_key = true;
+        }
+        if (!has_marker && !has_key) return "This is not a .pext file: it has no name= line and no ---CODE--- section.";
+        ExtensionsManager::parse_pext_text(content, ext);
+    }
+    if (ext.name.empty()) ext.name = ext.id;  // a file with only an id is named after it, as when it is loaded from disk
+    return validate_pext(ext);
+}
+
 
 } // namespace horeyeus

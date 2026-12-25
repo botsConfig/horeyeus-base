@@ -9,6 +9,7 @@
   #include "gtk_webkit_abi.hpp"
 #endif
 
+#include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -17,6 +18,9 @@
 #include <vector>
 #if !defined(_WIN32)
   #include "updater.hpp"
+  #include <signal.h>
+  #include <sys/stat.h>
+  #include <sys/types.h>
   #include <unistd.h>
 #endif
 
@@ -60,6 +64,67 @@ void print_help(const char* prog) {
         << "  Ctrl+M Mute tab | Ctrl+P Print/PDF | Ctrl+, Settings | F11 Fullscreen | F12 DevTools | Alt+Left/Right History\n";
 }
 
+// ==================== TEMPORARY SESSION DIRECTORY SWEEP ====================
+// The browser keeps all WebKit data and cache of a run (and of isolated and Tor tabs, which use their own
+// in-memory contexts but share the session cache folder) in <temp>/horeyeus-base-session-<pid>-<token>.
+// PrivacyManager deletes it at exit, but WebKit's network process can write to it again afterwards
+// (HSTS, resource-load statistics and storage files contain the visited host names), and a killed
+// browser never deletes it. Only directories with exactly this name pattern are ever touched.
+constexpr const char* kSessionDirPrefix = "horeyeus-base-session-";
+
+// "horeyeus-base-session-<pid>-<token>" -> pid, or -1 when the name is not one of ours.
+long long session_dir_pid(const std::string& name) {
+    const std::string prefix = kSessionDirPrefix;
+    if (name.size() <= prefix.size() || name.compare(0, prefix.size(), prefix) != 0) return -1;
+    size_t i = prefix.size();
+    long long pid = 0;
+    size_t digits = 0;
+    while (i < name.size() && name[i] >= '0' && name[i] <= '9' && digits < 10) { pid = pid * 10 + (name[i] - '0'); ++i; ++digits; }
+    if (digits == 0 || i >= name.size() || name[i] != '-' || i + 1 >= name.size()) return -1;
+    for (size_t k = i + 1; k < name.size(); ++k) {
+        const char c = name[k];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return -1;
+    }
+    return pid;
+}
+
+#if defined(__linux__)
+void sweep_stale_session_dirs() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = horeyeus::platform::temp_root_dir();
+    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        const long long pid = session_dir_pid(name);
+        if (pid <= 0) continue;
+        std::error_code sec;
+        const fs::file_status st = it->symlink_status(sec);
+        if (sec || st.type() != fs::file_type::directory) continue;  // never follow a link
+        struct stat sb;
+        if (::lstat(it->path().c_str(), &sb) != 0 || sb.st_uid != ::geteuid()) continue;  // only our own
+        if (::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM) continue;  // that browser still runs
+        fs::remove_all(it->path(), sec);
+    }
+}
+
+void final_session_sweep(const std::string& session_dir) {
+    namespace fs = std::filesystem;
+    if (session_dir.empty()) return;
+    if (session_dir_pid(fs::path(session_dir).filename().string()) < 0) return;
+    std::error_code ec;
+    int stable = 0;
+    for (int round = 0; round < 6 && stable < 2; ++round) {
+        if (fs::exists(session_dir, ec)) { fs::remove_all(session_dir, ec); stable = 0; }
+        else ++stable;
+        ::usleep(120 * 1000);  // give WebKit's helper processes time to finish their last write
+    }
+    if (fs::exists(session_dir, ec)) fs::remove_all(session_dir, ec);
+}
+#else
+void sweep_stale_session_dirs() {}
+void final_session_sweep(const std::string&) {}
+#endif
+
 // ==================== HAND-OVER TO THE LAUNCHER ====================
 // Started directly with horeyeus-launcher next to it: the launcher checks for an update and starts the
 // newest installed browser, with the same arguments. Windows shortcuts start the launcher themselves.
@@ -100,9 +165,13 @@ int main(int argc, char** argv) {
     hand_over_to_launcher(argc, argv);
 
     horeyeus::migrate_legacy_data_dir();  // no-op unless a pre-rename data dir exists and the new one doesn't
+#if !defined(_WIN32)
+    horeyeus::platform::ensure_private_dir(horeyeus::UserConfig::data_root_dir());  // profile root: owner-only (0700)
+#endif
     horeyeus::UserConfig config;
     config.load();
-    config.reset_session_privacy_controls();
+    config.reset_session_privacy_controls();  // only clamps ui_scale now; the privacy switches persist
+    sweep_stale_session_dirs();  // browser sessions of earlier runs that were killed or crashed
 
 #if defined(__linux__)
     std::error_code dri_ec;
@@ -140,11 +209,14 @@ int main(int argc, char** argv) {
     gtk_init(&argc, &argv);
 #endif
 
-    horeyeus::BrowserApp app(privacy, bookmarks, config);
-    app.init_ui(initial_url);
-    app.run();
+    {
+        horeyeus::BrowserApp app(privacy, bookmarks, config);
+        app.init_ui(initial_url);
+        app.run();
+    }  // the web contexts are released here; WebKit's network process may write once more as it ends
 
     privacy.shutdown_and_delete_cache();
+    final_session_sweep(privacy.session_dir());
     g_privacy = nullptr;
     return 0;
 }

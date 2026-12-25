@@ -46,6 +46,7 @@ typedef void (*GDestroyNotify)(gpointer data);
 struct GInputStream;
 
 void g_free(gpointer mem);
+const gchar* g_quark_to_string(uint32_t quark);
 gpointer g_malloc(gsize n_bytes);
 void g_error_free(GError* error);
 void g_list_free(GList* list);
@@ -124,6 +125,7 @@ enum GdkModifierType : guint {
 constexpr gint GDK_ENTER_NOTIFY_MASK = 1 << 12;
 constexpr gint GDK_LEAVE_NOTIFY_MASK = 1 << 13;
 constexpr gint GDK_BUTTON_PRESS_MASK = 1 << 8;
+constexpr gint GDK_BUTTON_PRESS = 4;  // [tabs] B33: middle click on empty tab strip space
 constexpr gint GDK_2BUTTON_PRESS = 5;
 // GdkWindowEdge (gtk_window_begin_resize_drag)
 constexpr gint GDK_WINDOW_EDGE_NORTH_WEST = 0;
@@ -173,6 +175,15 @@ GdkScreen* gdk_screen_get_default(void);
 GdkAtom gdk_atom_intern(const gchar* atom_name, gboolean only_if_exists);
 gboolean gdk_event_get_keyval(const GdkEvent* event, guint* keyval);
 gboolean gdk_event_get_state(const GdkEvent* event, guint* state);
+gboolean gdk_event_get_scroll_direction(const GdkEvent* event, guint* direction);  // [keys] B61 (GDK_SCROLL_UP 0, DOWN 1, LEFT 2, RIGHT 3, SMOOTH 4)
+gboolean gdk_event_get_scroll_deltas(const GdkEvent* event, double* delta_x, double* delta_y);  // [keys] B61
+gboolean gtk_get_current_event_state(guint* state);  // [keys] B82: Shift+click on the reload button
+// [fix] item 1: host-side mouse gestures keep a copy of the right-button press and replay it when no gesture was drawn
+GdkEvent* gdk_event_copy(const GdkEvent* event);
+void gdk_event_free(GdkEvent* event);
+constexpr gint GDK_BUTTON3_MOTION_MASK = 1 << 7;
+constexpr gint GDK_BUTTON_RELEASE_MASK = 1 << 9;
+constexpr guint GDK_BUTTON3_MASK = 1u << 10;
 
 // ==================== GTK 3 ====================
 struct GtkWidget;
@@ -242,6 +253,7 @@ void gtk_window_fullscreen(GtkWindow* window);
 void gtk_window_unfullscreen(GtkWindow* window);
 void gtk_window_present(GtkWindow* window);
 gboolean gtk_window_is_active(GtkWindow* window);
+void gtk_window_set_urgency_hint(GtkWindow* window, gboolean setting);  // [save] B91
 void gtk_window_iconify(GtkWindow* window);
 void gtk_window_maximize(GtkWindow* window);
 void gtk_window_unmaximize(GtkWindow* window);
@@ -322,15 +334,30 @@ struct GtkFileFilter;
 GtkFileChooserNative* gtk_file_chooser_native_new(const gchar* title, GtkWindow* parent, gint action,
                                                   const gchar* accept_label, const gchar* cancel_label);
 gint gtk_native_dialog_run(GtkNativeDialog* self);
+struct GtkDialog;
+GtkWidget* gtk_dialog_new(void);
+GtkWidget* gtk_dialog_add_button(GtkDialog* dialog, const gchar* button_text, gint response_id);
+GtkWidget* gtk_dialog_get_content_area(GtkDialog* dialog);
+void gtk_dialog_set_default_response(GtkDialog* dialog, gint response_id);
+gint gtk_dialog_run(GtkDialog* dialog);
 GtkFileFilter* gtk_file_filter_new(void);
 void gtk_file_filter_set_name(GtkFileFilter* filter, const gchar* name);
 void gtk_file_filter_add_pattern(GtkFileFilter* filter, const gchar* pattern);
 void gtk_file_chooser_add_filter(GtkFileChooser* chooser, GtkFileFilter* filter);
 gchar* gtk_file_chooser_get_filename(GtkFileChooser* chooser);
+gboolean gtk_file_chooser_set_current_folder(GtkFileChooser* chooser, const gchar* filename);
+void gtk_file_chooser_set_current_name(GtkFileChooser* chooser, const gchar* name);
+void gtk_file_chooser_set_do_overwrite_confirmation(GtkFileChooser* chooser, gboolean do_overwrite_confirmation);
 void gtk_entry_set_max_length(GtkEntry* entry, gint max);
 void gtk_entry_set_width_chars(GtkEntry* entry, gint n_chars);
 void gtk_entry_set_max_width_chars(GtkEntry* entry, gint n_chars);
 void gtk_editable_select_region(GtkEditable* editable, gint start_pos, gint end_pos);
+// [sugg] B93/A35: inline address completion and paste-and-go.
+gboolean gtk_editable_get_selection_bounds(GtkEditable* editable, gint* start, gint* end);
+gint gtk_editable_get_position(GtkEditable* editable);
+void gtk_editable_insert_text(GtkEditable* editable, const gchar* new_text, gint new_text_length, gint* position);
+typedef void (*GtkClipboardTextReceivedFunc)(GtkClipboard* clipboard, const gchar* text, gpointer user_data);
+void gtk_clipboard_request_text(GtkClipboard* clipboard, GtkClipboardTextReceivedFunc callback, gpointer user_data);
 
 GtkWidget* gtk_label_new(const gchar* str);
 void gtk_label_set_text(GtkLabel* label, const gchar* str);
@@ -378,11 +405,18 @@ void gtk_widget_set_size_request(GtkWidget* widget, gint width, gint height);
 void gtk_widget_get_size_request(GtkWidget* widget, gint* width, gint* height);
 void gtk_widget_get_preferred_width(GtkWidget* widget, gint* minimum_width, gint* natural_width);
 void gtk_widget_set_tooltip_text(GtkWidget* widget, const gchar* text);
+// [tabs] B51: tab tooltips are built when asked (query-tooltip), always as plain text
+void gtk_widget_set_has_tooltip(GtkWidget* widget, gboolean has_tooltip);
+struct GtkTooltip;
+void gtk_tooltip_set_text(GtkTooltip* tooltip, const gchar* text);
 void gtk_widget_set_hexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_vexpand(GtkWidget* widget, gboolean expand);
 void gtk_widget_set_halign(GtkWidget* widget, GtkAlign align);
 void gtk_widget_set_name(GtkWidget* widget, const gchar* name);
 void gtk_widget_add_events(GtkWidget* widget, gint events);
+gboolean gtk_widget_event(GtkWidget* widget, GdkEvent* event);  // [fix] item 1: replay of the held right-button press
+GtkWidget* gtk_event_box_new(void);
+void gtk_event_box_set_visible_window(GtkWidget* event_box, gboolean visible_window);
 struct GtkAllocation { int x; int y; int width; int height; };
 gboolean gtk_widget_get_visible(GtkWidget* widget);
 GdkWindow* gtk_widget_get_window(GtkWidget* widget);
@@ -443,11 +477,18 @@ const char* soup_cookie_get_path(SoupCookie* cookie);
 gboolean soup_cookie_get_secure(SoupCookie* cookie);
 gboolean soup_cookie_get_http_only(SoupCookie* cookie);
 void soup_cookie_free(SoupCookie* cookie);
+struct GDateTime;
+GDateTime* soup_cookie_get_expires(SoupCookie* cookie);
+gint64 g_date_time_to_unix(GDateTime* datetime);
 
 // ==================== JAVASCRIPTCORE ====================
 struct JSCValue;
 struct JSCContext;
 gboolean jsc_value_is_string(JSCValue* value);
+gboolean jsc_value_is_boolean(JSCValue* value);
+gboolean jsc_value_is_null(JSCValue* value);
+gboolean jsc_value_is_undefined(JSCValue* value);
+gboolean jsc_value_to_boolean(JSCValue* value);
 gchar* jsc_value_to_string(JSCValue* value);
 JSCContext* jsc_value_get_context(JSCValue* value);
 JSCValue* jsc_value_new_string(JSCContext* context, const char* string);
@@ -526,8 +567,12 @@ enum WebKitUserScriptInjectionTime : int {
 };
 
 enum WebKitNavigationType : int {
+    WEBKIT_NAVIGATION_TYPE_LINK_CLICKED = 0,
+    WEBKIT_NAVIGATION_TYPE_FORM_SUBMITTED = 1,
     WEBKIT_NAVIGATION_TYPE_BACK_FORWARD = 2,
-    WEBKIT_NAVIGATION_TYPE_RELOAD = 3
+    WEBKIT_NAVIGATION_TYPE_RELOAD = 3,
+    WEBKIT_NAVIGATION_TYPE_FORM_RESUBMITTED = 4,
+    WEBKIT_NAVIGATION_TYPE_OTHER = 5
 };
 
 enum WebKitLoadEvent : int {
@@ -601,6 +646,8 @@ void webkit_web_context_set_cache_model(WebKitWebContext* context, WebKitCacheMo
 void webkit_web_context_clear_cache(WebKitWebContext* context);
 struct WebKitFaviconDatabase;
 void webkit_web_context_set_favicon_database_directory(WebKitWebContext* context, const gchar* path);
+void webkit_web_context_set_spell_checking_enabled(WebKitWebContext* context, gboolean enabled);
+void webkit_web_context_set_spell_checking_languages(WebKitWebContext* context, const gchar* const* languages);
 WebKitFaviconDatabase* webkit_web_context_get_favicon_database(WebKitWebContext* context);
 void webkit_favicon_database_clear(WebKitFaviconDatabase* database);
 WebKitCookieManager* webkit_web_context_get_cookie_manager(WebKitWebContext* context);
@@ -645,6 +692,9 @@ void webkit_cookie_manager_delete_cookie(WebKitCookieManager* cookie_manager,
                                          GAsyncReadyCallback callback,
                                          gpointer user_data);
 void webkit_cookie_manager_delete_all_cookies(WebKitCookieManager* cookie_manager);
+gboolean webkit_cookie_manager_delete_cookie_finish(WebKitCookieManager* cookie_manager, GAsyncResult* result, GError** error);
+struct GMainContext;
+gboolean g_main_context_iteration(GMainContext* context, gboolean may_block);
 
 WebKitUserContentManager* webkit_user_content_manager_new(void);
 struct WebKitWebInspector;
@@ -658,6 +708,19 @@ WebKitUserScript* webkit_user_script_new(const gchar* source,
 void webkit_user_script_unref(WebKitUserScript* user_script);
 void webkit_user_content_manager_add_script(WebKitUserContentManager* manager, WebKitUserScript* script);
 void webkit_user_content_manager_remove_all_scripts(WebKitUserContentManager* manager);
+struct GBytes;
+GBytes* g_bytes_new(const void* data, gsize size);
+void g_bytes_unref(GBytes* bytes);
+struct WebKitUserContentFilterStore;
+struct WebKitUserContentFilter;
+WebKitUserContentFilterStore* webkit_user_content_filter_store_new(const gchar* storage_path);
+void webkit_user_content_filter_store_save(WebKitUserContentFilterStore* store, const gchar* identifier, GBytes* source,
+                                           GCancellable* cancellable, GAsyncReadyCallback callback, gpointer user_data);
+WebKitUserContentFilter* webkit_user_content_filter_store_save_finish(WebKitUserContentFilterStore* store, GAsyncResult* result,
+                                                                      GError** error);
+void webkit_user_content_manager_add_filter(WebKitUserContentManager* manager, WebKitUserContentFilter* filter);
+void webkit_user_content_manager_remove_all_filters(WebKitUserContentManager* manager);
+void webkit_user_content_filter_unref(WebKitUserContentFilter* filter);
 gboolean webkit_user_content_manager_register_script_message_handler(WebKitUserContentManager* manager,
                                                                      const gchar* name);
 void webkit_user_content_manager_unregister_script_message_handler(WebKitUserContentManager* manager, const gchar* name);
@@ -677,18 +740,82 @@ typedef void (*HoreyeusScriptMessageReplyReturnValueFn)(WebKitScriptMessageReply
 
 GType webkit_web_view_get_type(void);
 void webkit_web_view_load_uri(WebKitWebView* web_view, const gchar* uri);
+struct GFile;
+GFile* g_file_new_for_path(const char* path);
+typedef gint WebKitSaveMode;  // WEBKIT_SAVE_MODE_MHTML = 0
+void webkit_web_view_save_to_file(WebKitWebView* web_view, GFile* file, WebKitSaveMode save_mode, GCancellable* cancellable,
+                                  GAsyncReadyCallback callback, gpointer user_data);
+gboolean webkit_web_view_save_to_file_finish(WebKitWebView* web_view, GAsyncResult* result, GError** error);
+// [save] A65: print a page to a PDF file (WebKitPrintOperation + GtkPrintSettings "output-uri"). All present in libwebkit2gtk-4.1 / libgtk-3.
+struct WebKitPrintOperation;
+struct GtkPrintSettings;
+struct GtkPrinter;
+typedef gint WebKitPrintOperationResponse;  // WEBKIT_PRINT_OPERATION_RESPONSE_PRINT = 0, _CANCEL = 1
+WebKitPrintOperation* webkit_print_operation_new(WebKitWebView* web_view);
+void webkit_print_operation_set_print_settings(WebKitPrintOperation* op, GtkPrintSettings* settings);
+void webkit_print_operation_print(WebKitPrintOperation* op);
+WebKitPrintOperationResponse webkit_print_operation_run_dialog(WebKitPrintOperation* op, GtkWindow* parent);
+GtkPrintSettings* gtk_print_settings_new(void);
+void gtk_print_settings_set(GtkPrintSettings* settings, const gchar* key, const gchar* value);
+typedef gboolean (*GtkPrinterFunc)(GtkPrinter* printer, gpointer data);
+void gtk_enumerate_printers(GtkPrinterFunc func, gpointer data, GDestroyNotify destroy, gboolean wait);
+const gchar* gtk_printer_get_name(GtkPrinter* printer);
+const gchar* g_dgettext(const gchar* domain, const gchar* msgid);
+// [save] A66/B91: desktop notifications over the freedesktop notification service (session bus, GIO and GLib, already linked).
+struct GVariant;
+struct GVariantType;
+struct GVariantBuilder;
+struct GDBusConnection;
+typedef void (*GDBusSignalCallback)(GDBusConnection* connection, const gchar* sender_name, const gchar* object_path,
+                                    const gchar* interface_name, const gchar* signal_name, GVariant* parameters, gpointer user_data);
+void g_bus_get(gint bus_type, GCancellable* cancellable, GAsyncReadyCallback callback, gpointer user_data);  // G_BUS_TYPE_SESSION = 2
+GDBusConnection* g_bus_get_finish(GAsyncResult* res, GError** error);
+void g_dbus_connection_call(GDBusConnection* connection, const gchar* bus_name, const gchar* object_path, const gchar* interface_name,
+                            const gchar* method_name, GVariant* parameters, const GVariantType* reply_type, gint flags, gint timeout_msec,
+                            GCancellable* cancellable, GAsyncReadyCallback callback, gpointer user_data);
+GVariant* g_dbus_connection_call_finish(GDBusConnection* connection, GAsyncResult* res, GError** error);
+guint g_dbus_connection_signal_subscribe(GDBusConnection* connection, const gchar* sender, const gchar* interface_name,
+                                         const gchar* member, const gchar* object_path, const gchar* arg0, gint flags,
+                                         GDBusSignalCallback callback, gpointer user_data, GDestroyNotify user_data_free_func);
+GVariant* g_variant_new(const gchar* format_string, ...);
+GVariant* g_variant_new_string(const gchar* string);
+GVariant* g_variant_new_strv(const gchar* const* strv, gssize length);
+void g_variant_get(GVariant* value, const gchar* format_string, ...);
+void g_variant_unref(GVariant* value);
+GVariantBuilder* g_variant_builder_new(const GVariantType* type);
+void g_variant_builder_add(GVariantBuilder* builder, const gchar* format_string, ...);
+GVariant* g_variant_builder_end(GVariantBuilder* builder);
+void g_variant_builder_unref(GVariantBuilder* builder);
 void webkit_web_view_load_html(WebKitWebView* web_view, const gchar* content, const gchar* base_uri);
 void webkit_web_view_load_alternate_html(WebKitWebView* web_view, const gchar* content, const gchar* content_uri,
                                          const gchar* base_uri);
 const gchar* webkit_web_view_get_uri(WebKitWebView* web_view);
+struct WebKitWebResource;
+WebKitWebResource* webkit_web_view_get_main_resource(WebKitWebView* web_view);
+void webkit_web_resource_get_data(WebKitWebResource* resource, GCancellable* cancellable, GAsyncReadyCallback callback,
+                                  gpointer user_data);
+unsigned char* webkit_web_resource_get_data_finish(WebKitWebResource* resource, GAsyncResult* result, gsize* length, GError** error);
+struct GTlsCertificate;
+gboolean webkit_web_view_get_tls_info(WebKitWebView* web_view, GTlsCertificate** certificate, guint* errors);
 const gchar* webkit_web_view_get_title(WebKitWebView* web_view);
 double webkit_web_view_get_estimated_load_progress(WebKitWebView* web_view);
 gboolean webkit_web_view_is_loading(WebKitWebView* web_view);
+// Memory saver: the history of a view is kept as session state while its page is unloaded, and restored on wake-up.
+struct WebKitWebViewSessionState;
+struct WebKitBackForwardList;
+struct WebKitBackForwardListItem;
+WebKitWebViewSessionState* webkit_web_view_get_session_state(WebKitWebView* web_view);
+void webkit_web_view_restore_session_state(WebKitWebView* web_view, const WebKitWebViewSessionState* state);
+void webkit_web_view_session_state_unref(WebKitWebViewSessionState* state);
+WebKitBackForwardList* webkit_web_view_get_back_forward_list(WebKitWebView* web_view);
+WebKitBackForwardListItem* webkit_back_forward_list_get_current_item(WebKitBackForwardList* back_forward_list);
+void webkit_web_view_go_to_back_forward_list_item(WebKitWebView* web_view, WebKitBackForwardListItem* list_item);
 void webkit_web_view_go_back(WebKitWebView* web_view);
 void webkit_web_view_go_forward(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_back(WebKitWebView* web_view);
 gboolean webkit_web_view_can_go_forward(WebKitWebView* web_view);
 void webkit_web_view_reload(WebKitWebView* web_view);
+void webkit_web_view_reload_bypass_cache(WebKitWebView* web_view);  // [keys] B82
 void webkit_web_view_stop_loading(WebKitWebView* web_view);
 void webkit_web_view_set_zoom_level(WebKitWebView* web_view, double zoom_level);
 double webkit_web_view_get_zoom_level(WebKitWebView* web_view);
@@ -710,15 +837,21 @@ void webkit_settings_set_enable_webaudio(WebKitSettings* settings, gboolean enab
 void webkit_settings_set_enable_webgl(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_accelerated_2d_canvas(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_smooth_scrolling(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_minimum_font_size(WebKitSettings* settings, guint font_size);
 void webkit_settings_set_enable_page_cache(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_encrypted_media(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_enable_site_specific_quirks(WebKitSettings* settings, gboolean enabled);
+void webkit_settings_set_enable_caret_browsing(WebKitSettings* settings, gboolean enabled);  // [keys] A85
+void webkit_settings_set_zoom_text_only(WebKitSettings* settings, gboolean zoom_text_only);  // [keys] A87
 void webkit_settings_set_media_playback_allows_inline(WebKitSettings* settings, gboolean enabled);
 void webkit_settings_set_media_playback_requires_user_gesture(WebKitSettings* settings, gboolean enabled);
 gboolean webkit_web_view_is_playing_audio(WebKitWebView* web_view);
 void webkit_web_view_set_is_muted(WebKitWebView* web_view, gboolean muted);
 gboolean webkit_web_view_get_is_muted(WebKitWebView* web_view);
 WebKitFindController* webkit_web_view_get_find_controller(WebKitWebView* web_view);
+GtkWidget* gtk_overlay_new(void);  // [keys] A31
+void gtk_overlay_add_overlay(GtkWidget* overlay, GtkWidget* widget);  // [keys] A31 (a GtkOverlay*)
+void gtk_overlay_set_overlay_pass_through(GtkWidget* overlay, GtkWidget* widget, gboolean pass_through);  // [keys] A31
 void webkit_find_controller_search(WebKitFindController* fc, const gchar* search_text, guint find_options, guint max_match_count);
 void webkit_find_controller_search_next(WebKitFindController* fc);
 void webkit_find_controller_search_previous(WebKitFindController* fc);
@@ -740,10 +873,28 @@ WebKitNavigationAction* webkit_navigation_policy_decision_get_navigation_action(
 WebKitURIRequest* webkit_navigation_action_get_request(WebKitNavigationAction* navigation);
 gboolean webkit_navigation_action_is_user_gesture(WebKitNavigationAction* navigation);
 WebKitNavigationType webkit_navigation_action_get_navigation_type(WebKitNavigationAction* navigation);
+// [life] A43: the mouse button (1 left, 2 middle, 0 none) and the GdkModifierType bits of the click that started a navigation.
+guint webkit_navigation_action_get_mouse_button(WebKitNavigationAction* navigation);
+guint webkit_navigation_action_get_modifiers(WebKitNavigationAction* navigation);
+// [life] A44: page context menu ("context-menu" signal: view, WebKitContextMenu*, GdkEvent*, WebKitHitTestResult*, user data).
+struct WebKitContextMenu;
+struct WebKitContextMenuItem;
+struct WebKitHitTestResult;
+struct GAction;
+struct GSimpleAction;
+GSimpleAction* g_simple_action_new(const gchar* name, const GVariantType* parameter_type);
+WebKitContextMenuItem* webkit_context_menu_item_new_from_gaction(GAction* action, const gchar* label, GVariant* target);
+WebKitContextMenuItem* webkit_context_menu_item_new_separator(void);
+void webkit_context_menu_append(WebKitContextMenu* menu, WebKitContextMenuItem* item);
+gboolean webkit_hit_test_result_context_is_link(WebKitHitTestResult* hit_test_result);
+gboolean webkit_hit_test_result_context_is_selection(WebKitHitTestResult* hit_test_result);
+gboolean webkit_hit_test_result_context_is_editable(WebKitHitTestResult* hit_test_result);
+const gchar* webkit_hit_test_result_get_link_uri(WebKitHitTestResult* hit_test_result);
 const gchar* webkit_uri_request_get_uri(WebKitURIRequest* request);
 WebKitURIResponse* webkit_response_policy_decision_get_response(WebKitResponsePolicyDecision* decision);
 gboolean webkit_response_policy_decision_is_mime_type_supported(WebKitResponsePolicyDecision* decision);
 const gchar* webkit_uri_response_get_suggested_filename(WebKitURIResponse* response);
+guint64 webkit_uri_response_get_content_length(WebKitURIResponse* response);
 void webkit_policy_decision_use(WebKitPolicyDecision* decision);
 void webkit_policy_decision_ignore(WebKitPolicyDecision* decision);
 void webkit_policy_decision_download(WebKitPolicyDecision* decision);
@@ -779,6 +930,8 @@ GtkWidget* gtk_separator_menu_item_new(void);
 void gtk_menu_item_set_submenu(GtkMenuItem* menu_item, GtkWidget* submenu);
 void gtk_menu_shell_append(GtkMenuShell* menu_shell, GtkWidget* child);
 void gtk_menu_popup_at_pointer(GtkMenu* menu, const GdkEvent* trigger_event);
+// [fix3] 1: GdkGravity values are plain ints here (NORTH_WEST=1, SOUTH_WEST=7). Pops a menu up without a trigger event.
+void gtk_menu_popup_at_widget(GtkMenu* menu, GtkWidget* widget, gint widget_anchor, gint menu_anchor, const GdkEvent* trigger_event);
 void gtk_menu_attach_to_widget(GtkMenu* menu, GtkWidget* attach_widget, void* detacher);
 GtkWidget* gtk_grid_new(void);
 void gtk_grid_attach(GtkGrid* grid, GtkWidget* child, gint left, gint top, gint width, gint height);
@@ -876,6 +1029,7 @@ void gtk_style_context_get_color(GtkStyleContext* context, guint state, GdkRGBA*
 void g_object_get(gpointer object, const gchar* first_property_name, ...);
 void g_object_set_data(gpointer object, const gchar* key, gpointer data);
 gpointer g_object_get_data(gpointer object, const gchar* key);
+void g_object_set_data_full(gpointer object, const gchar* key, gpointer data, GDestroyNotify destroy);
 GtkSettings* gtk_settings_get_default(void);
 GtkWidget* gtk_switch_new(void);
 void gtk_switch_set_active(GtkSwitch* sw, gboolean is_active);
@@ -924,7 +1078,9 @@ struct GtkTargetEntry {
     guint flags;  // GtkTargetFlags: 0 = usable by this app and by other apps
     guint info;
 };
+constexpr guint GDK_ACTION_COPY = 1u << 1;  // [tabs] A96: links and text dropped on the tab strip
 constexpr guint GDK_ACTION_MOVE = 1u << 2;
+constexpr guint GDK_ACTION_LINK = 1u << 3;
 constexpr guint GTK_DEST_DEFAULT_MOTION = 1u << 0;
 // GtkDragResult values delivered to "drag-failed".
 constexpr gint GTK_DRAG_RESULT_SUCCESS = 0;
