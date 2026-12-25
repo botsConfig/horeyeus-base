@@ -11681,43 +11681,29 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         // ==================== SETTINGS TOGGLES (cfg_*) ====================
         app->config_.auto_update_enabled = (msg.substr(16) == "1");
         app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("AUTO-UPDATE LAUNCHER -> ") + (app->config_.auto_update_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_strict_trk:", 0) == 0) {
         app->config_.strict_tracker_block_on_start = (msg.substr(15) == "1");
         app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("STRICT 3P TRACKER BLOCK -> ") + (app->config_.strict_tracker_block_on_start ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_hardware:",0)==0) {
         app->config_.hardware_acceleration=msg.substr(13)=="1";app->config_.save();
         app->sync_media_settings_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("HARDWARE ACCELERATION -> ") + (app->config_.hardware_acceleration ? "ON" : "OFF (default)"));
     } else if (msg.rfind("cfg_cleantrack:",0)==0) {
         app->config_.strip_tracking_params=msg.substr(15)=="1";app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("STRIP TRACKING PARAMS -> ") + (app->config_.strip_tracking_params ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_engage:",0)==0) {
         app->config_.engagement_badges_enabled=msg.substr(11)=="1";app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(std::string("HOME PROGRESS AND BADGES -> ") + (app->config_.engagement_badges_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_debuglogs:", 0) == 0) {
         if (app->ai_bridge_) app->ai_bridge_->set_debug_logs(msg.substr(14) == "1");
     } else if (msg.rfind("cfg_suganim:",0)==0) {
         app->config_.suggestion_animation_enabled=msg.substr(12)=="1";app->config_.save();
         app->apply_theme_css();  // the suggestion-row fade lives in the theme CSS
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("ANIMATE SUGGESTIONS -> ") + (app->config_.suggestion_animation_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_websug:",0)==0) {
         app->config_.web_suggestions_enabled=msg.substr(11)=="1";app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("LIVE SEARCH SUGGESTIONS -> ") + (app->config_.web_suggestions_enabled ? "ON" : "OFF"));
     } else if (msg.rfind("websug:",0)==0) {
         // Start page search box: same live suggestions as the address bar (trusted horeyeus:// page with the
@@ -11748,8 +11734,6 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         }).detach();
     } else if (msg.rfind("cfg_winbtn:",0)==0) {
         app->config_.linux_window_buttons=msg.substr(11)=="1";app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=appearance");
         app->show_status_toast(std::string("WINDOW BUTTONS -> ") + (app->config_.linux_window_buttons ? "ON" : "OFF"));
     } else if (trusted && msg.rfind("password-generate:", 0) == 0 && source_uri.rfind("horeyeus://passwords", 0) == 0) {
         // The passwords page: {"length":N,"symbols":bool}; the answer goes to window.__pwGenerated of the asking tab.
@@ -11894,8 +11878,9 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         if (msg.size() > 16 + 8192) return;
         app->config_.cookie_keep_sites = UserConfig::sanitize_cookie_keep_sites(msg.substr(16));
         app->config_.save();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");  // the field shows the cleaned list
+        // The field shows the cleaned list: redraw only when cleaning changed what the user typed (else the field is already right).
+        if (app->config_.cookie_keep_sites != msg.substr(16) && app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
+            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/?tab=privacy");
         app->show_status_toast(app->config_.cookie_keep_sites.empty() ? "KEPT COOKIE SITES -> NONE" : "KEPT COOKIE SITES SAVED");
     } else if (msg == "reload_tabs") {
         // Settings -> Privacy "Reload open tabs": every web page of every window, not built-in pages or goudp:// tabs.
@@ -11927,16 +11912,12 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->config_.save();
         app->rebuild_user_scripts();
         app->sync_media_settings_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("AUTO FULL-SCREEN VIDEOS -> ") + (app->config_.auto_fullscreen_videos ? "ON" : "OFF"));
     } else if (msg.rfind("cfg_smooth_media:", 0) == 0) {
         app->config_.smooth_media_playback = (msg.substr(17) == "1");
         app->config_.save();
         app->rebuild_user_scripts();
         app->sync_media_settings_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("SMOOTH MEDIA PLAYBACK -> ") + (app->config_.smooth_media_playback ? "ON (GPU video & MSE enabled)" : "OFF"));
     } else if (msg == "cfg_theme:cycle") {
         // ==================== THEMES ====================
@@ -11985,16 +11966,12 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         app->config_.allow_popups = (msg.substr(11) == "1");
         app->config_.save();
         app->sync_popup_setting_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("POP-UP WINDOWS -> ") + (app->config_.allow_popups ? "ALLOWED" : "BLOCKED"));
     } else if (msg.rfind("cfg_zoom:", 0) == 0) {
         try {
             double pct = std::stod(msg.substr(9));
             app->config_.default_zoom = std::clamp(pct / 100.0, 0.5, 2.5);
             app->config_.save();
-            if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-                app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
             app->show_status_toast("DEFAULT ZOOM -> " + std::to_string(static_cast<int>(pct)) + "%");
         } catch (...) {}
     } else if (msg.rfind("cfg_homepage:", 0) == 0) {
@@ -12022,8 +11999,6 @@ void BrowserApp::handle_page_message(BrowserApp* app, BrowserTab* sender, std::s
         }
         app->rebuild_user_scripts();
         app->sync_theme_to_webviews();
-        if (app->current_tab_ && app->current_tab_->uri.rfind("horeyeus://settings", 0) == 0)
-            app->load_uri_in_tab(app->current_tab_, "horeyeus://settings/");
         app->show_status_toast(std::string("VIM ':' MODE -> ") + (app->config_.vim_mode_enabled ? "ON (press : to open command bar)" : "OFF (DEFAULT)"));
     } else if (msg.rfind("cfg_confirm_close:", 0) == 0) {
         app->config_.confirm_close_tabs = (msg.substr(18) == "1");
@@ -12781,7 +12756,11 @@ void BrowserApp::on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer da
             finish_builtin_page(html, app->config_, lang_picker) +
                 // The AI page polls and streams, so it keeps the real message bridge: rerouting each post() through a
                 // horeyeus://act/ navigation would reload it every second.
-                (host == "ai" ? std::string() : page_actions::route_script(app->config_.bridge_token)),
+                // Settings keeps the real bridge for its cfg_* messages (page_actions::settings_direct_messages): a plain switch
+                // saves without the whole page reloading and jumping back to the first section.
+                (host == "ai" ? std::string()
+                              : page_actions::route_script(app->config_.bridge_token,
+                                    lang_picker ? page_actions::settings_direct_messages() : std::vector<std::string>())),
             html_mime);
     };
 

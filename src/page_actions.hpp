@@ -106,21 +106,52 @@ inline const std::vector<std::string>& live_page_messages() {
     return k;
 }
 
+// Settings (horeyeus://settings/): every cfg_* message keeps the real bridge. The settings page was written for it: a plain
+// switch or drop-down saves with a "Saved" flash and no reload, and a control that does change what the page shows reloads
+// the page itself (data-reload, location.reload()) or is redrawn by its handler. A horeyeus://act/ round trip would instead
+// reload the whole page after every single change. The page keeps its section and scroll position across any reload
+// (sessionStorage "hy_sec", see build_settings_page_html). The other settings messages (shortcuts, site modes, extensions,
+// reskins ...) keep the act route: their lists are redrawn by the reload that comes with it.
+inline const std::vector<std::string>& settings_direct_messages() {
+    static const std::vector<std::string> k = {"cfg_"};
+    return k;
+}
+
 // Script injected into built-in pages (GTK): reroutes post() through horeyeus://act/ after load.
-inline std::string route_script(const std::string& token) {
+// `extra_direct` are further message prefixes of this one page that keep the real bridge (see settings_direct_messages()).
+//
+// An act round trip loads the page again. So that the user does not notice it, the script remembers the scroll position
+// (and calls the page's own window.__hyKeep() hook, which the settings page uses to remember its open section) just before
+// it navigates, and the page that comes back within 5 seconds scrolls to the same place without its entrance animation.
+inline std::string route_script(const std::string& token, const std::vector<std::string>& extra_direct = {}) {
     std::string tok;
     for (char c : token) if (std::isalnum(static_cast<unsigned char>(c))) tok.push_back(c);
     // "websug:" (start page, sent on every typed key) keeps the real bridge: a horeyeus://act/ navigation per key
     // would reload the start page and throw away what the user is typing in its search field. The other prefixes
     // of live_page_messages() keep it for the reason given there.
     std::string live = "[";
-    for (const std::string& p : live_page_messages()) live += std::string(live.size() > 1 ? "," : "") + "'" + p + "'";
+    auto add_prefix = [&](const std::string& p) {
+        std::string safe;
+        for (char c : p) if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == ':') safe.push_back(c);
+        if (safe.empty()) return;
+        live += std::string(live.size() > 1 ? "," : "") + "'" + safe + "'";
+    };
+    for (const std::string& p : live_page_messages()) add_prefix(p);
+    for (const std::string& p : extra_direct) add_prefix(p);
     live += "]";
     return "<script>(function(){var T='" + tok + "',L=" + live + ",Q=[],timer=0,direct=null;"
+           // Back from an act round trip: same scroll position, no entrance animation. Same page (address without ?/#), under 5 s.
+           "function pg(){return location.href.replace(/[?#].*$/,'');}"
+           "function keep(){try{if(typeof window.__hyKeep==='function')window.__hyKeep();"
+           "sessionStorage.setItem('hy_pos',JSON.stringify({p:pg(),y:Math.round(window.pageYOffset||0),t:Date.now()}));}catch(_){}}"
+           "(function(){try{var o=JSON.parse(sessionStorage.getItem('hy_pos')||'null');if(!o)return;sessionStorage.removeItem('hy_pos');"
+           "if(Date.now()-o.t>5000||o.p!==pg())return;document.documentElement.classList.add('hy-noenter');"
+           "var go=function(){window.scrollTo(0,o.y);};go();document.addEventListener('DOMContentLoaded',go);"
+           "window.addEventListener('load',go);setTimeout(go,150);}catch(_){}})();"
            "function flush(){timer=0;if(!Q.length)return;var u='horeyeus://act/?t='+T;"
            "Q.forEach(function(m){u+='&m='+encodeURIComponent(m);});Q=[];"
            "u+='&n='+Date.now().toString(36)+Math.random().toString(36).slice(2);"
-           "u+='&back='+encodeURIComponent(location.href);location.replace(u);}"
+           "u+='&back='+encodeURIComponent(location.href);keep();location.replace(u);}"
            "function routed(m){m=String(m);if(m.length>" + std::to_string(kMaxMessageChars) + ")return;"
            "for(var i=0;i<L.length;i++)if(m.lastIndexOf(L[i],0)===0){if(direct){try{direct(m);}catch(_){}}return;}Q.push(m);if(!timer)timer=setTimeout(flush,0);}"
            "function install(){if(window.post!==routed){if(typeof window.post==='function')direct=window.post;window.post=routed;}}"

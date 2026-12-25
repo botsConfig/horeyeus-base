@@ -1981,12 +1981,15 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << page_base_css(pal) << reskin_preview_css() << settings_page_css()
         << ".rp{height:150px}"
         << "</style><script>"
-        << "try{if(sessionStorage.getItem('hy_sec'))document.documentElement.classList.add('hy-noenter');}catch(_){}"
+        << "try{const o=JSON.parse(sessionStorage.getItem('hy_sec')||'null');if(o&&Date.now()-o.t<5000)document.documentElement.classList.add('hy-noenter');}catch(_){}"
         << "const SETTINGS_INITIAL=" << ExtensionsManager::js_string_literal(active_sec) << ";"
         << "const BRIDGE_PREFIX = " << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "let CUR_SEC=SETTINGS_INITIAL;"
-        // Remember the section so a bridge call that reloads this page returns to it.
-        << "function post(m){try{sessionStorage.setItem('hy_sec',JSON.stringify({s:CUR_SEC,t:Date.now()}));}catch(_){}try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+        // Remember the section and the scroll position so a change that reloads this page (its own location.reload(), a handler
+        // that redraws it, or the horeyeus://act/ round trip, which calls window.__hyKeep first) returns to the same place.
+        << "function keepPlace(){try{sessionStorage.setItem('hy_sec',JSON.stringify({s:CUR_SEC,y:Math.round(window.pageYOffset||0),t:Date.now()}));}catch(_){}}"
+        << "window.__hyKeep=keepPlace;"
+        << "function post(m){keepPlace();try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
         << "function toggle(el){if(el.dataset.msg){post(el.dataset.msg);if(el.dataset.reload!=='0')setTimeout(()=>location.reload(),150);}else{post(el.dataset.post+':'+(el.checked?'1':'0'));flashSaved();}}"
         << "let HY_SAVED_T=0;function flashSaved(){const t=document.getElementById('hy-saved');if(!t)return;t.hidden=false;clearTimeout(HY_SAVED_T);HY_SAVED_T=setTimeout(()=>{t.hidden=true;},1500);}"
         << "function choose(el){post(el.dataset.post+':'+el.value);if(el.dataset.reload==='1')setTimeout(()=>location.reload(),150);else flashSaved();}"
@@ -2124,7 +2127,8 @@ function previewTheme(el){const pv=document.getElementById('theme-preview');if(!
  for(const k of ['bg','bar','card','fg','muted','border','accent'])pv.style.setProperty('--pv-'+k,p[k]);}
 document.addEventListener('DOMContentLoaded',()=>{
  try{const o=JSON.parse(sessionStorage.getItem('hy_sec')||'null');sessionStorage.removeItem('hy_sec');
-  if(o&&Date.now()-o.t<5000&&document.getElementById('sec-'+o.s))setSection(o.s);}catch(_){}
+  if(o&&Date.now()-o.t<5000&&document.getElementById('sec-'+o.s)){setSection(o.s);
+   const y=Math.max(0,Number(o.y)||0);if(y){window.scrollTo(0,y);window.addEventListener('load',()=>window.scrollTo(0,y));}}}catch(_){}
  document.querySelectorAll('.navlink').forEach(b=>b.addEventListener('click',()=>setSection(b.dataset.sec)));
  gotoHash();
  try{if(sessionStorage.getItem('hy_rh'))reloadHint(true);}catch(_){}
