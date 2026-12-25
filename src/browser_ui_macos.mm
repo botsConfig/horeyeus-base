@@ -5325,7 +5325,7 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
         if (msg.rfind("cfg_restore_tabs:", 0) == 0) horeyeus::closed_tabs_save();  // port part 3: the closed list follows the setting
         if (set.layout_changed) self.impl->apply_layout();  // Settings -> Layout
         if (set.pages_changed) self.impl->reload_reskin_pages();
-        else [message.webView reload];
+        else if (msg.rfind("cfg_", 0) != 0) [message.webView reload];  // a settings switch is saved in place: the page keeps its section and scroll
         if (!set.toast.empty()) self.impl->show_toast(set.toast);
     }
     else if (msg.rfind("kb_record:", 0) == 0) {
@@ -5376,9 +5376,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     } else if(msg.rfind("cfg_hardware:",0)==0) {
         self.impl->config.hardware_acceleration=msg.substr(13)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_autofs:",0)==0) {
-        self.impl->config.auto_fullscreen_videos=msg.substr(11)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();reply("horeyeus://settings/");
+        self.impl->config.auto_fullscreen_videos=msg.substr(11)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();
     } else if(msg.rfind("cfg_smooth_media:",0)==0) {
-        self.impl->config.smooth_media_playback=msg.substr(17)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();reply("horeyeus://settings/");
+        self.impl->config.smooth_media_playback=msg.substr(17)=="1";self.impl->config.save();self.impl->sync_theme_to_tabs();
     } else if(msg.rfind("cfg_cleantrack:",0)==0) {
         self.impl->config.strip_tracking_params=msg.substr(15)=="1";self.impl->config.save();
     } else if(msg.rfind("cfg_debuglogs:",0)==0) {
@@ -5561,11 +5561,9 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     } else if (msg.rfind("cfg_auto_update:", 0) == 0) {
         self.impl->config.auto_update_enabled = (msg.substr(16) == "1");
         self.impl->config.save();
-        reply("horeyeus://settings/");
     } else if (msg.rfind("cfg_strict_trk:", 0) == 0) {
         self.impl->config.strict_tracker_block_on_start = (msg.substr(15) == "1");
         self.impl->config.save();
-        reply("horeyeus://settings/?tab=privacy");
     } else if (msg.rfind("cfg_engine:", 0) == 0) {
         self.impl->config.search_engine = msg.substr(11);
         self.impl->config.save();
