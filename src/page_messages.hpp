@@ -59,32 +59,32 @@ inline const std::vector<Message>& all() {
         {"import_run:", kAll}, {"import_csv:", kLinux},
         // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
         // payload are listed with and without ':' because a page may post either form.
-        {"reopen-closed:", kLinux}, {"reading-open-offline:", kLinux},
+        {"reopen-closed:", kLinux | kWindows}, {"reading-open-offline:", kLinux | kWindows},
         // [fix3] 7: reading page buttons (verb:url). Linux handles the names as written here; macOS and Windows handle the same
         // verbs but compare them without the colon, so they stay kLinux until those two files test for the literal with it.
-        {"reading_toggle:", kLinux}, {"reading_remove:", kLinux}, {"reading_open:", kLinux},
+        {"reading_toggle:", kLinux | kWindows}, {"reading_remove:", kLinux | kWindows}, {"reading_open:", kLinux | kWindows},
         {"theme_install:", kAll},  // [fix3] 7: bridge installTheme from an https page; all three ports test the literal
-        {"site-pref-set:", kLinux}, {"site-pref-clear:", kLinux},
-        {"clear-data:", kLinux}, {"clear-site-data:", kLinux},
-        {"scroll-pos:", kLinux}, {"top-site-hide:", kLinux},
-        {"bookmark-edit:", kLinux}, {"bookmark-keyword:", kLinux}, {"bookmark-move:", kLinux},
-        {"session-save:", kLinux}, {"session-open:", kLinux}, {"session-delete:", kLinux},
-        {"download-open:", kLinux}, {"download-show:", kLinux}, {"download-copy-link:", kLinux},
-        {"cookie-delete:", kLinux},
-        {"password-generate:", kLinux},
-        {"history-remove:", kLinux},
-        {"autofill-save:", kLinux}, {"autofill-delete", kLinux},
+        {"site-pref-set:", kLinux | kWindows}, {"site-pref-clear:", kLinux | kWindows},
+        {"clear-data:", kLinux | kWindows}, {"clear-site-data:", kLinux | kWindows},
+        {"scroll-pos:", kLinux | kWindows}, {"top-site-hide:", kLinux | kWindows},
+        {"bookmark-edit:", kLinux | kWindows}, {"bookmark-keyword:", kLinux | kWindows}, {"bookmark-move:", kLinux | kWindows},
+        {"session-save:", kLinux | kWindows}, {"session-open:", kLinux | kWindows}, {"session-delete:", kLinux | kWindows},
+        {"download-open:", kLinux | kWindows}, {"download-show:", kLinux | kWindows}, {"download-copy-link:", kLinux | kWindows},
+        {"cookie-delete:", kLinux | kWindows},
+        {"password-generate:", kLinux | kWindows},
+        {"history-remove:", kLinux | kWindows},
+        {"autofill-save:", kLinux | kWindows}, {"autofill-delete", kLinux | kWindows},
         // Settings pages (cfg_* follow the usual pattern) and later beta pages.
-        {"cfg_confirm_close:", kLinux}, {"cfg_force_dark:", kLinux}, {"cfg_search_keywords:", kLinux}, {"cfg_reset_defaults", kLinux},
-        {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kLinux}, {"download-retry:", kLinux},
-        {"hide-element:", kLinux}, {"gesture:", kPending},  // [fix] item 1: gestures are host-side now; the page script is no longer injected
-        {"vault-export", kLinux}, {"import-bookmarks-html", kLinux},
+        {"cfg_confirm_close:", kLinux | kWindows}, {"cfg_force_dark:", kLinux | kWindows}, {"cfg_search_keywords:", kLinux | kWindows}, {"cfg_reset_defaults", kLinux | kWindows},
+        {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kLinux | kWindows}, {"download-retry:", kLinux | kWindows},
+        {"hide-element:", kLinux | kWindows}, {"gesture:", kPending},  // [fix] item 1: gestures are host-side now; the page script is no longer injected
+        {"vault-export", kLinux}, {"import-bookmarks-html", kLinux | kWindows},
         {"set-default-browser", kLinux},
-        {"cfg_startup_url:", kLinux}, {"cfg_spell_langs:", kLinux}, {"cfg_filter_list:", kLinux},
-        {"cfg_ask_download:", kLinux}, {"cfg_adblock:", kLinux}, {"cfg_spell:", kLinux},
-        {"cfg_smooth_scroll:", kLinux}, {"cfg_min_font:", kLinux}, {"cfg_bmbar_mode:", kLinux}, {"reload_tabs", kLinux},
-        {"cfg_unload_minutes:", kLinux}, {"cfg_gestures:", kLinux}, {"cfg_autofill:", kLinux},
-        {"cfg_clear_cookies_exit:", kLinux}, {"cfg_cookie_keep:", kLinux},
+        {"cfg_startup_url:", kLinux | kWindows}, {"cfg_spell_langs:", kLinux | kWindows}, {"cfg_filter_list:", kLinux | kWindows},
+        {"cfg_ask_download:", kLinux | kWindows}, {"cfg_adblock:", kLinux | kWindows}, {"cfg_spell:", kLinux | kWindows},
+        {"cfg_smooth_scroll:", kLinux | kWindows}, {"cfg_min_font:", kLinux | kWindows}, {"cfg_bmbar_mode:", kLinux | kWindows}, {"reload_tabs", kLinux | kWindows},
+        {"cfg_unload_minutes:", kLinux | kWindows}, {"cfg_gestures:", kLinux | kWindows}, {"cfg_autofill:", kLinux | kWindows},
+        {"cfg_clear_cookies_exit:", kLinux | kWindows}, {"cfg_cookie_keep:", kLinux | kWindows},
     };
     return list;
 }
