@@ -42,6 +42,10 @@ printf '%s\n' "$VERSION" > "$WORK/VERSION.txt"
 
 # Files first, then checksums, then the version: until the last step nobody is offered a half upload.
 for key in $KEYS SHA256SUMS.txt VERSION.txt; do r2 put "$BUCKET/$key" --file "$WORK/$key"; done
+# Per-platform markers take precedence over VERSION.txt in the releases API.
+for platform in windows macos linux; do
+  r2 put "$BUCKET/VERSION-$platform.txt" --file "$WORK/VERSION.txt"
+done
 
 for _ in $(seq 1 30); do [ "$(live)" = "$VERSION" ] && break; sleep 10; done
 [ "$(live)" = "$VERSION" ] || { echo "uploaded, but $SITE still reports v$(live) (is releases.js deployed?)" >&2; exit 1; }

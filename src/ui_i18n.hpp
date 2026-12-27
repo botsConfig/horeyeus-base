@@ -6,6 +6,7 @@
 
 #include "config.hpp"
 #include "ui_i18n_data.hpp"
+#include "ui_i18n_fr_extra.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -41,6 +42,7 @@ inline std::string localize(const std::string& html, const std::string& lang_in,
     if (lang != "en") {
         const char* const* parts = ui_i18n_data::dict_parts(lang);
         if (parts) inject += "<script>" + ui_i18n_data::join(parts) + "</script>";
+        if (lang == "fr") inject += ui_i18n_data::kFrenchExtra;
     }
     inject += "<script>" + ui_i18n_data::join(ui_i18n_data::kRuntimeJs) + "</script>";
     // The runtime must run while the document is still loading, so place it early in <head>.

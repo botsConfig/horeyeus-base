@@ -3,11 +3,14 @@
 #include "config.hpp"
 #include "platform.hpp"
 #include "updater.hpp"
+#include "launcher_ui.hpp"
 
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <iostream>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -27,6 +30,19 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Keep GTK responsive while a network or archive operation runs.  This is
+// intentionally also used by headless/no-op UI builds so the launcher follows
+// one code path on every platform.
+template <typename Fn>
+auto wait_with_ui(horeyeus::launcher_ui::Window& ui, Fn&& fn) -> decltype(fn()) {
+    auto work = std::async(std::launch::async, std::forward<Fn>(fn));
+    while (work.wait_for(std::chrono::milliseconds(40)) != std::future_status::ready) {
+        ui.pulse();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return work.get();
+}
+
 // ==================== HELP TEXT ====================
 void print_help() {
     std::cout << "PEROW Auto-Updating Launcher v" << horeyeus::updater::kHorEyeUsVersion << " (by roman a. s. arco)\n"
@@ -44,7 +60,8 @@ void print_help() {
 #if !defined(_WIN32)
 // Downloads in a detached process and waits for it up to budget_ms. A slower download goes on while
 // the browser starts, and the next start applies it: startup never hangs on a slow server.
-void download_within(const std::string& url, const fs::path& dest, int budget_ms) {
+void download_within(const std::string& url, const fs::path& dest, int budget_ms,
+                     horeyeus::launcher_ui::Window* ui) {
     int done[2];
     if (::pipe(done) != 0) return;
     const pid_t child = ::fork();
@@ -64,7 +81,15 @@ void download_within(const std::string& url, const fs::path& dest, int budget_ms
     if (child > 0) {
         ::waitpid(child, nullptr, 0);
         pollfd ended{done[0], POLLIN, 0};
-        ::poll(&ended, 1, budget_ms);  // the pipe closes when the download ends
+        const auto began = std::chrono::steady_clock::now();
+        int left = budget_ms;
+        while (left > 0) {
+            ::poll(&ended, 1, std::min(left, 100));  // the pipe closes when the download ends
+            if (ui) ui->pulse();
+            if (ended.revents & (POLLIN | POLLHUP | POLLERR)) break;
+            left = budget_ms - static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - began).count());
+        }
     }
     ::close(done[0]);
 }
@@ -157,18 +182,38 @@ int main(int argc, char* argv[]) {
 
     horeyeus::UserConfig cfg;
     cfg.load();
-    const std::string data_dir = horeyeus::UserConfig::data_root_dir();
     const fs::path exe_dir = horeyeus::platform::executable_dir();
+    std::string data_dir = horeyeus::UserConfig::data_root_dir();
+#if !defined(_WIN32)
+    // When an older launcher starts a browser from its legacy app directory,
+    // stage subsequent updates where that launcher will look for them.
+    std::error_code dir_ec;
+    for (const char* legacy : horeyeus::kLegacyDataDirNames) {
+        const fs::path root = horeyeus::platform::user_data_dir(legacy);
+        if (fs::equivalent(exe_dir, root / "app", dir_ec) && !dir_ec) {
+            data_dir = root.string();
+            break;
+        }
+        dir_ec.clear();
+    }
+#endif
     const std::string installed_ver = horeyeus::updater::read_installed_version(data_dir);
     const std::string installed_sha = horeyeus::updater::read_installed_sha256(data_dir);
     const std::string manifest_url = manifest_override.empty() ? cfg.update_manifest_url : manifest_override;
-
     const bool should_check = !no_update && (check_only || update_only || cfg.auto_update_enabled);
+    // Explicit checks are intended for scripts and terminals; never pop up a
+    // window for --check-only.  Auto-update and --update-only remain visual.
+    horeyeus::launcher_ui::Window update_window((should_check && !check_only) ? installed_ver : "");
+    if (should_check) update_window.set_status("Checking for updates…", "Current version  " + installed_ver);
     if (should_check) {
         const auto began = std::chrono::steady_clock::now();
         std::string body, err;
-        if (!horeyeus::updater::fetch_url_text(manifest_url, body, err)) {
+        const bool fetched = wait_with_ui(update_window, [&] {
+            return horeyeus::updater::fetch_url_text(manifest_url, body, err);
+        });
+        if (!fetched) {
             if (check_only || update_only) {
+                update_window.close();
                 std::cout << "Update check unavailable (" << err << ") — current v" << installed_ver << "\n";
                 return update_only ? 1 : 0;
             }
@@ -178,10 +223,12 @@ int main(int argc, char* argv[]) {
             if (!man.valid()) {
                 if (check_only || update_only) {
                     std::cout << "PEROW v" << installed_ver << " (no remote package in manifest)\n";
+                    update_window.close();
                     return update_only ? 1 : 0;
                 }
             } else if (horeyeus::updater::should_apply_update(man, installed_ver, installed_sha)) {
                 if (check_only) {
+                    update_window.close();
                     if (horeyeus::updater::compare_semver(man.version, installed_ver) > 0) {
                         std::cout << "Update available: v" << installed_ver << " -> v" << man.version << " (" << man.file << ")\n";
                     } else {
@@ -190,13 +237,20 @@ int main(int argc, char* argv[]) {
                     return 0;
                 }
                 std::string pkg_name = man.file.empty() ? "perow-update.pkg" : horeyeus::platform::sanitize_filename(man.file, "perow-update.pkg");
+                update_window.set_status("Downloading the update…", "PEROW " + installed_ver + " → " + man.version);
                 fs::path tmp_pkg = horeyeus::platform::temp_root_dir() / ("perow-upd-" + pkg_name);
                 bool have_package = false;
 #if defined(_WIN32)
-                have_package = horeyeus::updater::download_url_to_file(man.url, tmp_pkg, err);
+                // Keep the native status window responsive during the synchronous
+                // WinHTTP transfer; this path cannot use the detached POSIX helper.
+                have_package = wait_with_ui(update_window, [&] {
+                    return horeyeus::updater::download_url_to_file(man.url, tmp_pkg, err);
+                });
 #else
                 if (update_only) {  // asked for from the browser: nothing waits for the window
-                    have_package = horeyeus::updater::download_url_to_file(man.url, tmp_pkg, err);
+                    have_package = wait_with_ui(update_window, [&] {
+                        return horeyeus::updater::download_url_to_file(man.url, tmp_pkg, err);
+                    });
                 } else {
                     std::error_code dir_ec;
                     tmp_pkg = fs::path(data_dir) / "updates" / pkg_name;
@@ -207,36 +261,45 @@ int main(int argc, char* argv[]) {
                         fs::remove(tmp_pkg, dir_ec);
                         const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - began).count();
-                        download_within(man.url, tmp_pkg, spent < 5000 ? static_cast<int>(5000 - spent) : 0);
+                        download_within(man.url, tmp_pkg, spent < 5000 ? static_cast<int>(5000 - spent) : 0, &update_window);
                         have_package = fs::is_regular_file(tmp_pkg, dir_ec);
                         if (!have_package) err = "still downloading; applied at the next start";
                     }
                 }
 #endif
-                if (have_package && horeyeus::updater::apply_update_package(tmp_pkg, man, exe_dir, data_dir, err)) {
+                const bool applied = have_package && wait_with_ui(update_window, [&] {
+                    return horeyeus::updater::apply_update_package(tmp_pkg, man, exe_dir, data_dir, err);
+                });
+                if (applied) {
+                    update_window.set_status("Update installed", "PEROW " + man.version + " is ready");
                     std::error_code ec;
                     fs::remove(tmp_pkg, ec);
                     if (update_only) {
+                        update_window.close();
                         std::cout << "Updated PEROW to v" << man.version << " — restart browser to apply\n";
                         return 0;
                     }
                     std::cout << "Updated PEROW to v" << man.version << "\n";
                 } else {
+                    update_window.set_status("Update will continue next time", err.empty() ? "The browser can start safely" : err);
                     std::error_code ec;
                     fs::remove(tmp_pkg, ec);
                     if (update_only) {
+                        update_window.close();
                         std::cerr << "Update failed (" << err << ")\n";
                         return 1;
                     }
                     std::cerr << "[launcher] Update skipped (" << err << ")\n";
                 }
             } else if (check_only || update_only) {
+                update_window.close();
                 std::cout << "PEROW is up to date (v" << installed_ver << ")\n";
                 return 0;
             }
         }
     }
 
+    update_window.close();
     if (check_only || update_only) return 0;
 
     return launch_binary(horeyeus::updater::resolve_browser_binary(exe_dir, data_dir), pass_args);

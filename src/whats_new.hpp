@@ -106,7 +106,7 @@ inline bool should_announce(const std::string& id, const std::string& seen) { re
 inline bool should_announce(const UserConfig& cfg) { return should_announce(kBetaRelease, cfg.release_seen); }
 
 // The About page card for the release `id` with these notes; "" without an id or without entries.
-inline std::string about_card_for(const std::string& id, const std::string& notes) {
+inline std::string about_card_for(const std::string& id, const std::string& notes, bool beta = true) {
     const std::vector<NoteGroup> groups = parse_notes(notes);
     if (id.empty() || groups.empty()) return "";
     size_t total = 0;
@@ -114,7 +114,7 @@ inline std::string about_card_for(const std::string& id, const std::string& note
     std::ostringstream out;
     out << "<style>.wn-list{list-style:none;margin:0;padding:0;gap:12px 24px;grid-template-columns:repeat(2,minmax(0,1fr))}"
         << "@media(max-width:600px){.wn-list{grid-template-columns:minmax(0,1fr)}}</style>"
-        << "<section class=\"card\" id=\"whats-new\"><h2>What is new in beta " << detail::esc(id) << "</h2>";
+        << "<section class=\"card\" id=\"whats-new\"><h2>What is new in " << (beta ? "beta " : "") << detail::esc(beta ? id : id.substr(0, id.find('-'))) << "</h2>";
     size_t at = 0;
     for (const NoteGroup& g : groups) {
         const char* group_hidden = at >= kShownEntries ? " hidden" : "";  // nothing of the group is in the first part
@@ -139,7 +139,7 @@ inline std::string about_card_for(const std::string& id, const std::string& note
     return out.str();
 }
 
-inline std::string about_card_html(const UserConfig&) { return about_card_for(kBetaRelease, kReleaseNotes); }
+inline std::string about_card_html(const UserConfig&) { return about_card_for(kBetaRelease, kReleaseNotes, false); }
 
 // The About page's part of the script: "Show all", and once it has loaded the note that this release was seen.
 inline std::string about_script(const UserConfig& cfg) {
@@ -153,13 +153,13 @@ inline std::string about_script(const UserConfig& cfg) {
 
 // The start page card for the release `id`; it has the look of the other start page cards. "Hide this card" saves the
 // release as seen, removes the card and moves the focus to the search field.
-inline std::string home_card_for(const std::string& id, const std::string& notes) {
+inline std::string home_card_for(const std::string& id, const std::string& notes, bool beta = true) {
     if (id.empty()) return "";
     const std::string safe = detail::esc(id);
     std::ostringstream out;
     out << "<details class=\"card\" id=\"home-news\" open><summary>PEROW was updated</summary>"
         << "<div class=\"row\" style=\"flex-wrap:wrap\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("wand")
-        << "</span><div class=\"grow\"><span class=\"row-title\">You now have beta " << safe << ".</span>";
+        << "</span><div class=\"grow\"><span class=\"row-title\">You now have " << (beta ? "beta " : "") << (beta ? safe : detail::esc(id.substr(0, id.find('-')))) << ".</span>";
     size_t named = 0;
     for (const NoteGroup& g : parse_notes(notes))
         for (const Note& n : g.entries)
@@ -178,7 +178,7 @@ inline std::string home_card_for(const std::string& id, const std::string& notes
 
 // "" when the card is not due.
 inline std::string home_card_html(const UserConfig& cfg) {
-    return should_announce(cfg) ? home_card_for(kBetaRelease, kReleaseNotes) : std::string();
+    return should_announce(cfg) ? home_card_for(kBetaRelease, kReleaseNotes, false) : std::string();
 }
 
 }  // namespace horeyeus::whats_new

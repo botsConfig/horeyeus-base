@@ -16,6 +16,8 @@
 #include <ws2tcpip.h>
 #endif
 #include "navigation.hpp"
+#include "copy_address.hpp"
+#include "open_file.hpp"
 #if defined(_WIN32)
 
 #ifndef NOMINMAX
@@ -2922,6 +2924,62 @@ struct BrowserApp::Impl {
         SendInput(4, in, sizeof(INPUT));
     }
 
+    void find_step(bool backwards) {
+        if (!native_find) open_find();
+        if (backwards) {
+            INPUT in[4] = {};
+            for (auto& e : in) e.type = INPUT_KEYBOARD;
+            in[0].ki.wVk = VK_SHIFT;
+            in[1].ki.wVk = VK_RETURN;
+            in[2].ki.wVk = VK_RETURN; in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+            in[3].ki.wVk = VK_SHIFT; in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+            // Shift+Enter moves to the preceding match in WebView2's find bar.
+            SendInput(4, in, sizeof(INPUT));
+        } else {
+            INPUT in[2] = {};
+            in[0].type = in[1].type = INPUT_KEYBOARD;
+            in[0].ki.wVk = in[1].ki.wVk = VK_RETURN;
+            in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+            SendInput(2, in, sizeof(INPUT));
+        }
+    }
+
+    void open_file_dialog() {
+        wchar_t file[MAX_PATH * 4] = {};
+        std::wstring filter = L"Files PEROW can show (";
+        const auto& endings = open_file::patterns();
+        for (size_t i = 0; i < endings.size(); ++i) {
+            if (i) filter += L";";
+            filter += L"*.";
+            filter += to_wide(endings[i]);
+        }
+        filter += L")";
+        filter.push_back(L'\0');
+        for (size_t i = 0; i < endings.size(); ++i) {
+            if (i) filter += L";";
+            filter += L"*.";
+            filter += to_wide(endings[i]);
+        }
+        filter.push_back(L'\0');
+        filter += L"All files";
+        filter.push_back(L'\0');
+        filter += L"*.*";
+        filter.push_back(L'\0');
+        filter.push_back(L'\0');
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = hwnd;
+        ofn.lpstrFile = file;
+        ofn.nMaxFile = static_cast<DWORD>(sizeof(file) / sizeof(file[0]));
+        ofn.lpstrTitle = L"Open file";
+        ofn.lpstrFilter = filter.c_str();
+        ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (!GetOpenFileNameW(&ofn)) return;
+        const std::string path = to_utf8(std::wstring(file));
+        if (open_file::showable(path)) open_tab(p3win::file_uri_from_generic_path(to_utf8(fs::path(file).generic_wstring())), true);
+        else set_toast("PEROW cannot show this kind of file.");
+    }
+
     void set_zoom(double delta) {
         config.default_zoom = delta == 0 ? 1.0 : std::clamp(config.default_zoom + delta, 0.5, 2.5);
         config.save();
@@ -2961,6 +3019,20 @@ struct BrowserApp::Impl {
         else if (id == "back") go_step(cur, -1);
         else if (id == "forward") go_step(cur, 1);
         else if (id == "find") open_find();
+        else if (id == "find_next") find_step(false);
+        else if (id == "find_prev") find_step(true);
+        else if (id == "open_file") open_file_dialog();
+        else if (id == "reader") toggle_reader_mode();
+        else if (id == "home") navigate(config.homepage);
+        else if (id == "bookmarks_page") open_page("perow://bookmarks/");
+        else if (id == "notes") open_page("perow://notes/");
+        else if (id == "reading_list") open_reading_list();
+        else if (id == "close_other_tabs") close_other_tabs(cur);
+        else if (id == "close_tabs_right") close_tabs_to_the_right(cur);
+        else if (id == "duplicate_tab") { if (cur) open_tab(cur->url, true, cur->isolated, cur->tor); }
+        else if (id == "copy_address" || id == "copy_clean_address") { const auto copy = id == "copy_address" ? copy_address::plain(cur_url()) : copy_address::clean(cur_url()); if (!copy.text.empty()) copy_text_win32(hwnd, copy.text); set_toast(copy.message); }
+        else if (id == "recently_closed") open_page("perow://recently-closed/");
+        else if (id == "tabs_page") open_page("perow://tabs/");
         else if (id == "bookmark") toggle_bookmark();
         else if (id == "downloads") open_page("perow://downloads/");
         else if (id == "history") open_page("perow://history/");

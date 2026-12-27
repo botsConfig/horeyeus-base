@@ -187,6 +187,8 @@ static int run_b2_08_tests() {
         const horeyeus::AboutInfo built = horeyeus::collect(cfg, 0, "", "", "");
         CHECK(built.release == id && built.release_date == horeyeus::kBetaDate, "b2-08: the About page takes the values of this build");
         page = horeyeus::about_page_html(built, cfg);
+        CHECK(!has(page, "Beta release") && !has(page, "What is new in beta"),
+              "b2-08: stable build keeps release notes without a beta label");
         CHECK(!id.empty() == has(page, "id=\"whats-new\""), "b2-08: the About page of a beta build has the card");
         CHECK(id.empty() || page.find("id=\"whats-new\"") < page.find("<h2>Details</h2>"), "b2-08: the card is before the details");
         cfg.release_seen = id;

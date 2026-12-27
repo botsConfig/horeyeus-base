@@ -2,6 +2,8 @@
 // PEROW Passkeys glue, goudp:// app tabs and the perow:// page scheme handler.
 // ==================== INCLUDES ====================
 #include "navigation.hpp"
+#include "copy_address.hpp"
+#include "open_file.hpp"
 #if defined(__APPLE__)
 
 #import <Cocoa/Cocoa.h>
@@ -3281,8 +3283,10 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     NSStackView* row = [[NSStackView alloc] initWithFrame:NSZeroRect];
     row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     row.alignment = NSLayoutAttributeCenterY;
+    // Let the title consume the remaining width so controls stay at the trailing edge.
+    row.distribution = NSStackViewDistributionFill;
     row.spacing = 6;
-    row.edgeInsets = NSEdgeInsetsMake(0, (pinned && !vertical) ? 0 : 12, 0, 0);
+    row.edgeInsets = NSEdgeInsetsMake(0, (pinned && !vertical) ? 0 : 12, 0, (pinned && !vertical) ? 0 : 4);
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [pill addSubview:row];
     [NSLayoutConstraint activateConstraints:@[
@@ -6020,6 +6024,20 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     else if (action == "back") [self onBack:nil];
     else if (action == "forward") [self onFwd:nil];
     else if (action == "find") [self showFind:YES];
+    else if (action == "find_next") [self findStep:NO];
+    else if (action == "find_prev") [self findStep:YES];
+    else if (action == "open_file") [self openFileDialog];
+    else if (action == "reader") [self onReader:nil];
+    else if (action == "home") [self onHome:nil];
+    else if (action == "bookmarks_page") [self openPageTab:@"perow://bookmarks/" reusing:@[@"perow://bookmarks"]];
+    else if (action == "notes") [self openPageTab:@"perow://notes/" reusing:@[@"perow://notes"]];
+    else if (action == "reading_list") [self openPageTab:@"perow://reading/" reusing:@[@"perow://reading"]];
+    else if (action == "close_other_tabs") [self closeTabsOtherThan:cur rightOnly:NO];
+    else if (action == "close_tabs_right") [self closeTabsOtherThan:cur rightOnly:YES];
+    else if (action == "duplicate_tab") [self duplicateTabAtIndex:cur];
+    else if (action == "copy_address" || action == "copy_clean_address") { const std::string url = wv.URL.absoluteString.UTF8String ?: ""; const auto copy = action == "copy_address" ? horeyeus::copy_address::plain(url) : horeyeus::copy_address::clean(url); if (!copy.text.empty()) impl->copy_to_clipboard(copy.text); impl->show_toast(copy.message); }
+    else if (action == "recently_closed") [self openPageTab:@"perow://recently-closed/" reusing:@[@"perow://recently-closed"]];
+    else if (action == "tabs_page") [self openPageTab:@"perow://tabs/" reusing:@[@"perow://tabs"]];
     else if (action == "bookmark") [self onToggleBookmark:nil];
     else if (action == "downloads") [self openPageTab:@"perow://downloads/" reusing:@[@"perow://downloads"]];
     else if (action == "history") [self openPageTab:@"perow://history/" reusing:@[@"perow://history"]];
@@ -6165,6 +6183,29 @@ static bool hy_icon_data_to_png(NSData* data, const std::string& out_path) {
     } else {
         [impl->window makeFirstResponder:impl->active_view()];
     }
+}
+- (void)openFileDialog {
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = NO;
+    NSMutableArray<NSString*>* types = [NSMutableArray array];
+    for (const auto& ending : horeyeus::open_file::patterns())
+        [types addObject:[NSString stringWithUTF8String:ending.c_str()]];
+    panel.allowedFileTypes = types;
+    [panel beginSheetModalForWindow:self.impl->window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK || panel.URL == nil) return;
+        const std::string path = panel.URL.path.UTF8String ?: "";
+        if (!horeyeus::open_file::showable(path)) {
+            self.impl->show_toast("PEROW cannot show this kind of file.");
+            return;
+        }
+        [self p2OpenTab:panel.URL.absoluteString select:YES];
+    }];
+}
+- (void)findStep:(BOOL)backwards {
+    if (self.impl->find_h.constant <= 0) { [self showFind:YES]; return; }
+    self.impl->p0_find_run(self.impl->find_field, backwards);
 }
 - (void)onFind:(NSSearchField*)sender {
     // Count ("3 of 12"), match case and the "No match" toast live in port_mac_part0.inc.

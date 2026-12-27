@@ -24,6 +24,7 @@ namespace horeyeus {
 struct AboutInfo {
     std::string version, engine, toolkit, system, processor, display, data_dir;
     std::string release, release_date;  // the beta release id and its date (release_info.hpp); "" = not a beta build
+    bool is_beta = true;
     bool hardware_acceleration = false;
     bool js_blocker = false;
     bool isolate_tabs = false;
@@ -65,6 +66,7 @@ inline AboutInfo collect(const UserConfig& cfg, int extensions_on, const std::st
     AboutInfo info;
     info.version = updater::kHorEyeUsVersion;
     info.release = kBetaRelease;
+    info.is_beta = false;  // Stable release; keep the release notes.
     info.release_date = kBetaDate;
     info.engine = engine;
     info.toolkit = toolkit;
@@ -124,7 +126,7 @@ inline Rows settings(const AboutInfo& i) {
 // What "Copy details" copies: the two groups as plain text, one detail per line.
 inline std::string report_text(const AboutInfo& info) {
     std::string out = "PEROW " + info.version + "\n";
-    if (!info.release.empty()) out += "Beta release: " + info.release + "\n";
+    if (info.is_beta && !info.release.empty()) out += "Beta release: " + info.release + "\n";
     for (const auto& [label, value] : about_detail::details(info)) out += label + ": " + value + "\n";
     out += "\nSettings\n";
     for (const auto& [label, value] : about_detail::settings(info)) out += label + ": " + value + "\n";
@@ -142,7 +144,7 @@ inline std::string about_page_html(const AboutInfo& info, const UserConfig& cfg)
          << "<section class=\"card\"><div class=\"brand\">" << build_horeyeus_mark_svg(72, cfg.brand_logo)
          << "<div><h2 class=\"ab-v\">PEROW " << d::esc(info.version)
          << "</h2>"
-         << (info.release.empty() ? std::string() : "<p class=\"muted\">" + d::esc(whats_new::release_line(info.release, info.release_date)) + "</p>")
+         << (!info.is_beta || info.release.empty() ? std::string() : "<p class=\"muted\">" + d::esc(whats_new::release_line(info.release, info.release_date)) + "</p>")
          << "<p class=\"muted\">Free native browser by roman a. s. arco</p></div></div>"
          << "<div class=\"actions\" style=\"margin-top:16px\">"
          << "<button type=\"button\" class=\"btn\" onclick=\"post('check_updates')\">Check for updates</button>"

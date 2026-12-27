@@ -1,6 +1,7 @@
 UNAME_S  := $(shell uname -s)
 CXX      := g++
 CXXFLAGS := -std=c++20 -O2 -pthread -Wall -Wextra -Wno-unused-parameter
+LAUNCHER_CXXFLAGS :=
 PREFIX   ?= $(HOME)/.local
 VERSION  ?= 2.8.0
 
@@ -15,6 +16,8 @@ ifeq ($(UNAME_S),Darwin)
   LIBS      := -framework Cocoa -framework WebKit -framework QuartzCore -framework Security -framework LocalAuthentication
   TEST_LIBS :=
   PLATFORM  := macos-$(shell uname -m)
+  LAUNCHER_OBJ := build/launcher.o build/launcher_ui_macos.o
+  LAUNCHER_LIBS := -framework Cocoa
 else
   UI_OBJ   := build/browser_ui.o
   HAVE_PKG := $(shell pkg-config --exists webkit2gtk-4.1 gtk+-3.0 2>/dev/null && echo yes || echo no)
@@ -44,6 +47,13 @@ else
   LIBS      += -ldl
   TEST_LIBS := $(LIBS)
   PLATFORM  := linux-$(shell uname -m)
+  LAUNCHER_GTK_CFLAGS := $(shell pkg-config --cflags gtk+-3.0 2>/dev/null)
+  LAUNCHER_GTK_LIBS := $(shell pkg-config --libs gtk+-3.0 2>/dev/null)
+  ifneq ($(strip $(LAUNCHER_GTK_LIBS)),)
+    LAUNCHER_CXXFLAGS := $(LAUNCHER_GTK_CFLAGS) -DPEROW_LAUNCHER_GTK=1
+  endif
+  LAUNCHER_OBJ := build/launcher.o
+  LAUNCHER_LIBS := $(LAUNCHER_GTK_LIBS)
 endif
 
 BROWSER_OBJS := $(CORE_OBJS) $(UI_OBJ) build/main.o
@@ -66,8 +76,16 @@ build/browser_ui_macos.o: src/browser_ui_macos.mm src/*.hpp
 $(TARGET): $(BROWSER_OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(BROWSER_OBJS) $(LIBS)
 
-$(LAUNCHER_TARGET): src/launcher.cpp src/updater.hpp src/config.hpp src/platform.hpp
-	$(CXX) $(CXXFLAGS) src/launcher.cpp -o $@
+build/launcher.o: src/launcher.cpp src/*.hpp
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(LAUNCHER_CXXFLAGS) -c $< -o $@
+
+build/launcher_ui_macos.o: src/launcher_ui_macos.mm src/launcher_ui.hpp
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -ObjC++ -fobjc-arc -c $< -o $@
+
+$(LAUNCHER_TARGET): $(LAUNCHER_OBJ) src/launcher_ui.hpp src/updater.hpp src/config.hpp src/platform.hpp
+	$(CXX) $(CXXFLAGS) $(LAUNCHER_CXXFLAGS) -o $@ $(LAUNCHER_OBJ) $(LAUNCHER_LIBS)
 
 # Optional Go parts, `make` alone needs no Go: the interpreter for text/go pages and the goudp:// helper.
 GOENV := GOPROXY=off GOTOOLCHAIN=local
