@@ -2,7 +2,7 @@ UNAME_S  := $(shell uname -s)
 CXX      := g++
 CXXFLAGS := -std=c++20 -O2 -pthread -Wall -Wextra -Wno-unused-parameter
 PREFIX   ?= $(HOME)/.local
-VERSION  ?= 2.7.0
+VERSION  ?= 2.8.0
 
 CORE_OBJS := \
   build/bookmarks.o \
@@ -47,8 +47,8 @@ else
 endif
 
 BROWSER_OBJS := $(CORE_OBJS) $(UI_OBJ) build/main.o
-TARGET       := horeyeus-base
-LAUNCHER_TARGET := horeyeus-launcher
+TARGET       := perow
+LAUNCHER_TARGET := perow-launcher
 TEST_TARGET  := build/test_suite
 
 .PHONY: all test test-package install uninstall package clean go-runtime go-udp legend legend-check
@@ -117,48 +117,62 @@ legend-check: build/legend
 ifneq ($(UNAME_S),Darwin)
   PACKAGE_GO := build/goruntime.wasm build/horeyeus-udp build/chatd build/app.wasm
 endif
-PACKAGE_FILE = dist/horeyeus-base-$(VERSION)-$(PLATFORM).tar.gz
+PACKAGE_FILE = dist/perow-$(PLATFORM).tar.gz
 
 package: $(TARGET) $(LAUNCHER_TARGET) $(PACKAGE_GO)
-	@mkdir -p dist/horeyeus-base-$(PLATFORM)/assets
-	cp $(TARGET) $(LAUNCHER_TARGET) $(PACKAGE_GO) dist/horeyeus-base-$(PLATFORM)/
-	cp -r assets/* dist/horeyeus-base-$(PLATFORM)/assets/
-	cp README.md LICENSE dist/horeyeus-base-$(PLATFORM)/
-	tar -czf dist/horeyeus-base-$(VERSION)-$(PLATFORM).tar.gz -C dist horeyeus-base-$(PLATFORM)
-	@echo "Packaged dist/horeyeus-base-$(VERSION)-$(PLATFORM).tar.gz"
+	@mkdir -p dist/perow-$(PLATFORM)/assets
+	cp $(TARGET) $(LAUNCHER_TARGET) $(PACKAGE_GO) dist/perow-$(PLATFORM)/
+# Copies installed from an earlier release look for the old program names inside an update package. Hard links, not
+# symbolic ones: the install script takes regular files only.
+	ln -f dist/perow-$(PLATFORM)/$(TARGET) dist/perow-$(PLATFORM)/horeyeus-base
+	ln -f dist/perow-$(PLATFORM)/$(LAUNCHER_TARGET) dist/perow-$(PLATFORM)/horeyeus-launcher
+	cp -r assets/* dist/perow-$(PLATFORM)/assets/
+	cp README.md LICENSE dist/perow-$(PLATFORM)/
+	tar -czf $(PACKAGE_FILE) -C dist perow-$(PLATFORM)
+	@echo "Packaged $(PACKAGE_FILE)"
 
 # Applies the built package the way an installed launcher does.
 test-package: package $(TEST_TARGET)
 	HOREYEUS_TEST_PACKAGE=$(CURDIR)/$(PACKAGE_FILE) ./$(TEST_TARGET)
 
+# What an install under the earlier names put there. Single files only: share/horeyeus-base is also the old profile
+# folder, which stays.
+OLD_INSTALL = $(PREFIX)/bin/horeyeus-base $(PREFIX)/bin/horeyeus-launcher \
+  $(PREFIX)/share/applications/horeyeus-base.desktop $(PREFIX)/share/icons/hicolor/scalable/apps/horeyeus-base.svg \
+  $(foreach sz,48 64 128 256,$(PREFIX)/share/icons/hicolor/$(sz)x$(sz)/apps/horeyeus-base.png) \
+  $(addprefix $(PREFIX)/share/horeyeus-base/,goruntime.wasm horeyeus-udp chatd app.wasm)
+
 install: $(TARGET) $(LAUNCHER_TARGET)
 	install -Dm755 $(TARGET) $(PREFIX)/bin/$(TARGET)
 	install -Dm755 $(LAUNCHER_TARGET) $(PREFIX)/bin/$(LAUNCHER_TARGET)
-	if [ -f build/goruntime.wasm ]; then install -Dm644 build/goruntime.wasm $(PREFIX)/share/horeyeus-base/goruntime.wasm; fi
-	if [ -f build/horeyeus-udp ]; then install -Dm755 build/horeyeus-udp $(PREFIX)/share/horeyeus-base/horeyeus-udp; fi
-	if [ -f build/chatd ]; then install -Dm755 build/chatd $(PREFIX)/share/horeyeus-base/chatd; fi
-	if [ -f build/app.wasm ]; then install -Dm644 build/app.wasm $(PREFIX)/share/horeyeus-base/app.wasm; fi
-	for f in assets/icons/*.svg; do install -Dm644 $$f $(PREFIX)/share/horeyeus-base/icons/$$(basename $$f); done
-	install -Dm644 assets/horeyeus-base.desktop $(PREFIX)/share/applications/horeyeus-base.desktop
-	install -Dm644 assets/horeyeus-mark.svg $(PREFIX)/share/icons/hicolor/scalable/apps/horeyeus-base.svg
+	if [ -f build/goruntime.wasm ]; then install -Dm644 build/goruntime.wasm $(PREFIX)/share/perow/goruntime.wasm; fi
+	if [ -f build/horeyeus-udp ]; then install -Dm755 build/horeyeus-udp $(PREFIX)/share/perow/horeyeus-udp; fi
+	if [ -f build/chatd ]; then install -Dm755 build/chatd $(PREFIX)/share/perow/chatd; fi
+	if [ -f build/app.wasm ]; then install -Dm644 build/app.wasm $(PREFIX)/share/perow/app.wasm; fi
+	for f in assets/icons/*.svg; do install -Dm644 $$f $(PREFIX)/share/perow/icons/$$(basename $$f); done
+	install -Dm644 assets/perow.desktop $(PREFIX)/share/applications/perow.desktop
+	-if [ "$$(xdg-settings get default-web-browser 2>/dev/null)" = horeyeus-base.desktop ]; then xdg-settings set default-web-browser perow.desktop; fi
+	rm -f $(OLD_INSTALL)
+	install -Dm644 assets/perow-mark.svg $(PREFIX)/share/icons/hicolor/scalable/apps/perow.svg
 	@for sz in 48 64 128 256; do \
-	  if [ -f assets/horeyeus-$${sz}.png ]; then \
-	    install -Dm644 assets/horeyeus-$${sz}.png $(PREFIX)/share/icons/hicolor/$${sz}x$${sz}/apps/horeyeus-base.png; \
+	  if [ -f assets/perow-$${sz}.png ]; then \
+	    install -Dm644 assets/perow-$${sz}.png $(PREFIX)/share/icons/hicolor/$${sz}x$${sz}/apps/perow.png; \
 	  fi; \
 	done
 	-update-desktop-database $(PREFIX)/share/applications 2>/dev/null || true
 	-gtk-update-icon-cache -f -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true
 
 uninstall:
+	rm -f $(OLD_INSTALL)
 	rm -f $(PREFIX)/bin/$(TARGET)
 	rm -f $(PREFIX)/bin/$(LAUNCHER_TARGET)
-	rm -f $(PREFIX)/share/horeyeus-base/goruntime.wasm $(PREFIX)/share/horeyeus-base/horeyeus-udp $(PREFIX)/share/horeyeus-base/chatd $(PREFIX)/share/horeyeus-base/app.wasm
-	rm -f $(PREFIX)/share/applications/horeyeus-base.desktop
-	rm -f $(PREFIX)/share/icons/hicolor/scalable/apps/horeyeus-base.svg
-	rm -f $(PREFIX)/share/icons/hicolor/48x48/apps/horeyeus-base.png
-	rm -f $(PREFIX)/share/icons/hicolor/64x64/apps/horeyeus-base.png
-	rm -f $(PREFIX)/share/icons/hicolor/128x128/apps/horeyeus-base.png
-	rm -f $(PREFIX)/share/icons/hicolor/256x256/apps/horeyeus-base.png
+	rm -f $(PREFIX)/share/perow/goruntime.wasm $(PREFIX)/share/perow/horeyeus-udp $(PREFIX)/share/perow/chatd $(PREFIX)/share/perow/app.wasm
+	rm -f $(PREFIX)/share/applications/perow.desktop
+	rm -f $(PREFIX)/share/icons/hicolor/scalable/apps/perow.svg
+	rm -f $(PREFIX)/share/icons/hicolor/48x48/apps/perow.png
+	rm -f $(PREFIX)/share/icons/hicolor/64x64/apps/perow.png
+	rm -f $(PREFIX)/share/icons/hicolor/128x128/apps/perow.png
+	rm -f $(PREFIX)/share/icons/hicolor/256x256/apps/perow.png
 	-update-desktop-database $(PREFIX)/share/applications 2>/dev/null || true
 	-gtk-update-icon-cache -f -t $(PREFIX)/share/icons/hicolor 2>/dev/null || true
 

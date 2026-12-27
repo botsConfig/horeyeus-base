@@ -364,6 +364,7 @@ void gtk_label_set_text(GtkLabel* label, const gchar* str);
 void gtk_label_set_line_wrap(GtkLabel* label, gboolean wrap);
 void gtk_label_set_line_wrap_mode(GtkLabel* label, int pango_wrap_mode);
 void gtk_label_set_xalign(GtkLabel* label, float xalign);
+void gtk_label_set_mnemonic_widget(GtkLabel* label, GtkWidget* widget);
 void gtk_label_set_selectable(GtkLabel* label, gboolean setting);
 void gtk_label_set_ellipsize(GtkLabel* label, int mode);
 void gtk_label_set_max_width_chars(GtkLabel* label, gint n_chars);
@@ -480,6 +481,15 @@ void soup_cookie_free(SoupCookie* cookie);
 struct GDateTime;
 GDateTime* soup_cookie_get_expires(SoupCookie* cookie);
 gint64 g_date_time_to_unix(GDateTime* datetime);
+GDateTime* g_date_time_new_from_unix_utc(gint64 t);
+void g_date_time_unref(GDateTime* datetime);
+enum SoupSameSitePolicy { SOUP_SAME_SITE_POLICY_NONE = 0, SOUP_SAME_SITE_POLICY_LAX = 1, SOUP_SAME_SITE_POLICY_STRICT = 2 };
+SoupCookie* soup_cookie_new(const char* name, const char* value, const char* domain, const char* path, int max_age);
+void soup_cookie_set_expires(SoupCookie* cookie, GDateTime* expires);
+void soup_cookie_set_secure(SoupCookie* cookie, gboolean secure);
+void soup_cookie_set_http_only(SoupCookie* cookie, gboolean http_only);
+SoupSameSitePolicy soup_cookie_get_same_site_policy(SoupCookie* cookie);
+void soup_cookie_set_same_site_policy(SoupCookie* cookie, SoupSameSitePolicy policy);
 
 // ==================== JAVASCRIPTCORE ====================
 struct JSCValue;
@@ -693,6 +703,9 @@ void webkit_cookie_manager_delete_cookie(WebKitCookieManager* cookie_manager,
                                          gpointer user_data);
 void webkit_cookie_manager_delete_all_cookies(WebKitCookieManager* cookie_manager);
 gboolean webkit_cookie_manager_delete_cookie_finish(WebKitCookieManager* cookie_manager, GAsyncResult* result, GError** error);
+void webkit_cookie_manager_add_cookie(WebKitCookieManager* cookie_manager, SoupCookie* cookie, GCancellable* cancellable,
+                                      GAsyncReadyCallback callback, gpointer user_data);
+gboolean webkit_cookie_manager_add_cookie_finish(WebKitCookieManager* cookie_manager, GAsyncResult* result, GError** error);
 struct GMainContext;
 gboolean g_main_context_iteration(GMainContext* context, gboolean may_block);
 
@@ -1043,6 +1056,7 @@ constexpr int GTK_RELIEF_NONE = 2;
 void gtk_widget_set_opacity(GtkWidget* widget, double opacity);
 GType gtk_menu_shell_get_type(void);
 gboolean g_type_check_instance_is_a(gpointer instance, GType iface_type);
+const gchar* g_type_name_from_instance(gpointer instance);
 void gtk_widget_set_no_show_all(GtkWidget* widget, gboolean no_show_all);
 
 // ==================== TAB DRAG (REORDER / PULL OUT INTO A NEW WINDOW) ====================
@@ -1058,6 +1072,15 @@ void gtk_widget_get_pointer(GtkWidget* widget, gint* x, gint* y);
 gboolean gtk_widget_get_realized(GtkWidget* widget);
 GtkOrientation gtk_orientable_get_orientation(GtkOrientable* orientable);
 void gtk_window_move(GtkWindow* window, gint x, gint y);
+// Window geometry for "reopen at the last size and place" (window_state.hpp). GtkAllocation has the layout of GdkRectangle.
+struct GdkDisplay;
+void gtk_window_get_size(GtkWindow* window, gint* width, gint* height);
+void gtk_window_get_position(GtkWindow* window, gint* root_x, gint* root_y);
+void gtk_window_resize(GtkWindow* window, gint width, gint height);
+gint gdk_screen_get_monitor_at_point(GdkScreen* screen, gint x, gint y);
+void gdk_screen_get_monitor_workarea(GdkScreen* screen, gint monitor_num, GtkAllocation* dest);
+GdkDisplay* gdk_display_get_default(void);
+const gchar* gdk_display_get_name(GdkDisplay* display);
 struct GtkAdjustment;
 GtkAdjustment* gtk_scrolled_window_get_hadjustment(GtkScrolledWindow* sw);
 GtkAdjustment* gtk_scrolled_window_get_vadjustment(GtkScrolledWindow* sw);

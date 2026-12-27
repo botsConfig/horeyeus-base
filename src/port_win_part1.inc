@@ -92,9 +92,9 @@
     }
     // Privacy group: replaces the single "Delete browsing data..." row.
     void p1_menu_privacy_rows(int column) {
-        p1_menu_row(column, L"Site settings (zoom, permissions, user agent)", [this]() { open_tab("horeyeus://site-settings/", true); }, L"\xE713");
-        p1_menu_row(column, L"Cookie manager", [this]() { open_tab("horeyeus://cookies/", true); });
-        p1_menu_row(column, L"Privacy report", [this]() { open_tab("horeyeus://privacy-report/", true); });  // [data] A61
+        p1_menu_row(column, L"Site settings (zoom, permissions, user agent)", [this]() { open_tab("perow://site-settings/", true); }, L"\xE713");
+        p1_menu_row(column, L"Cookie manager", [this]() { open_tab("perow://cookies/", true); });
+        p1_menu_row(column, L"Privacy report", [this]() { open_tab("perow://privacy-report/", true); });  // [data] A61
         const std::string cur_host = PrivacyManager::extract_site_host(cur_url());
         p1_menu_row(column, to_wide("Forget this site" + std::string(cur_host.empty() ? " (open a site first)" : (": " + cur_host))),
                     [this]() { if (cur) forget_site_for_tab(cur); }, L"\xE74D");  // [data] A49
@@ -102,7 +102,7 @@
     }
     // Settings and help group: replaces the single "Keyboard shortcuts" row.
     void p1_menu_help_rows(int column) {
-        p1_menu_row(column, L"Saved sessions", [this]() { open_tab("horeyeus://sessions/", true); });
+        p1_menu_row(column, L"Saved sessions", [this]() { open_tab("perow://sessions/", true); });
         // [gaps] A59: "Restore previous session" opens the newest autosave (written only while "Reopen tabs from last time" is on).
         if (last_autosave(sessions_dir())) {
             p1_menu_row(column, L"Restore previous session", [this]() {
@@ -122,7 +122,7 @@
                 else set_toast("The previous session has no tabs to open.");
             });
         }
-        p1_menu_row(column, L"Keyboard shortcuts", [this]() { open_tab("horeyeus://shortcuts/", true); });
+        p1_menu_row(column, L"Keyboard shortcuts", [this]() { open_tab("perow://shortcuts/", true); });
     }
 
     // ==================== FORGET THIS SITE (A49) ====================
@@ -185,12 +185,14 @@
         if (!tab) return;
         const size_t history_removed = privacy.remove_history_for_host(site);
         p3win::g_history_titles.keep_only(privacy.history());  // [fix4] 3
+        // Also subdomains only another window stored.
+        if (!g_site_prefs_path.empty()) g_site_prefs.refresh(UserConfig::path_from_utf8(g_site_prefs_path));
         for (const auto& h : ui_data::site_prefs_hosts_for(g_site_prefs, site)) g_site_prefs.clear(h);
         site_prefs_save();
         g_closed_tabs = ui_data::closed_tabs_without_host(g_closed_tabs, site);
         closed_tabs_save();
         for (const auto& t : tabs)
-            if (t->webview && t->url.rfind("horeyeus://history", 0) == 0) navigate_tab(t.get(), "horeyeus://history/");
+            if (t->webview && t->url.rfind("perow://history", 0) == 0) navigate_tab(t.get(), "perow://history/");
         set_toast("Forgot " + site + ": " + std::to_string(history_removed) + (history_removed == 1 ? " history entry" : " history entries") + " removed.");
         p1_delete_site_data(tab);  // cookies, storage and cache; reloads the tab when done
     }
@@ -378,7 +380,7 @@
     void p1_open_hook(WinTab* t, bool switch_to) {
         if (!t || !life_lazy_open_ || t->goudp_view) return;
         const bool shown = (switch_to || !cur) && !g_restore_defer_shown;
-        if (!ui_life::starts_unloaded(shown, t->tor, true) || t->url == "horeyeus://tor-blocked/") return;
+        if (!ui_life::starts_unloaded(shown, t->tor, true) || t->url == "perow://tor-blocked/") return;
         TabExtra& lx = tab_extra(t);
         lx.lazy = true;
         lx.sleeping = true;
@@ -912,16 +914,16 @@
         } else if (!first_run) {
             // Settings -> General "Open this page at start-up" replaces the home page (reopened tabs still win above).
             open_tab(!config.startup_url.empty() && UserConfig::valid_startup_url(config.startup_url) ? config.startup_url
-                     : config.homepage.empty() ? "horeyeus://home/" : config.homepage, true);
+                     : config.homepage.empty() ? "perow://home/" : config.homepage, true);
         }
         // At most ONE tab opens by itself next to the tabs the user asked for. First run (fresh install, or first launch after
         // updating from a build without reskins): only the onboarding page. Later runs: the AI choice, once per options revision,
         // never blocks the first tab, and not when one of the opened tabs is already the AI page.
         if (first_run) {
-            open_tab("horeyeus://reskins/", initial_url.empty());
+            open_tab("perow://reskins/", initial_url.empty());
         } else if (fix3::ai_autoopen_due(ai::needs_onboarding(config.ai_onboarded_version), config.ai_autoopen_shown, ai::kOnboardingRevision) &&
-                   !port::opens_page(reopen, "horeyeus://ai")) {
-            open_tab("horeyeus://ai/", false);
+                   !port::opens_page(reopen, "perow://ai")) {
+            open_tab("perow://ai/", false);
             // [fix3] 8: it opens by itself once per options revision (the page still shows its choices whenever it is opened, because
             // it reads ai_onboarded_version, which stays as it is until the user answers).
             config.ai_autoopen_shown = ai::onboarding_done_value();

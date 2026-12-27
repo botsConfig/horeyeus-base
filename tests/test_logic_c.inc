@@ -661,7 +661,7 @@ static int run_logic_c_tests() {
                             "0123456789abcdef0123456789abcdef",
                             "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/==",
                             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1",
-                            "horeyeus://settings",
+                            "perow://settings",
                             "goudp://host/room",
                             "go://x",
                             "file:///etc/hosts",
@@ -697,7 +697,7 @@ static int run_logic_c_tests() {
         CHECK(!ul::closed_tabs_may_persist(false, true), "life: both off -> memory only");
         for (const char* ok : {"https://example.org/a?b=c", "http://example.org/", "file:///home/x/doc.html"})
             CHECK(ul::closed_tab_address_ok(ok), std::string("life: closed address kept: ") + ok);
-        for (const char* no : {"", "about:blank", "horeyeus://home/", "horeyeus://reskins/", "horeyeus://page-info/", "goudp://host/room",
+        for (const char* no : {"", "about:blank", "perow://home/", "perow://reskins/", "perow://page-info/", "goudp://host/room",
                                "go://x", "data:text/html,hi", "javascript:alert(1)", "https://a/\nb", "https://x/@internal:tok:y",
                                "ftp://example.org/"})
             CHECK(!ul::closed_tab_address_ok(no), std::string("life: closed address refused: ") + no);
@@ -744,7 +744,7 @@ static int run_logic_c_tests() {
         CHECK(!ul::starts_unloaded(false, true, true), "life: private tabs are never lazy");
         CHECK(ul::lazy_tab_title("https://www.example.org/path?q=1") == "example.org", "life: lazy title is the site name");
         CHECK(ul::lazy_tab_title("https://user:pw@secret.example/x") == "secret.example", "life: lazy title never shows a password");
-        CHECK(ul::lazy_tab_title("horeyeus://settings/") == "settings", "life: lazy title of a built-in page");
+        CHECK(ul::lazy_tab_title("perow://settings/") == "settings", "life: lazy title of a built-in page");
         CHECK(ul::lazy_tab_title("") == "New Tab", "life: lazy title of nothing");
         CHECK(ul::lazy_tab_title("https://" + std::string(200, 'a') + ".org/").size() <= 60, "life: lazy title is short");
         CHECK(ul::session_address("https://a.org/", "https://a.org/", true, "") == "https://a.org/", "life: unloaded tab writes its pending address");
@@ -759,10 +759,10 @@ static int run_logic_c_tests() {
         for (const char* bad : {"running-.lock", "running-12a.lock", "running-1.lock.bak", "closed_tabs.txt", "running-99999999999.lock", "xrunning-1.lock", ""})
             CHECK(ul::recovery_lock_pid(bad) == 0, std::string("life: not a lock file name: ") + bad);
         {
-            const std::vector<ul::RecoveryTab> tabs = {{"https://a.org/", false}, {"https://b.org/x?y=1", true}, {"horeyeus://home/", false},
+            const std::vector<ul::RecoveryTab> tabs = {{"https://a.org/", false}, {"https://b.org/x?y=1", true}, {"perow://home/", false},
                                                        {"file:///etc/passwd", false}, {"about:blank", false}, {"https://c.org/\nhttps://evil/", false}};
             const std::string text = ul::serialize_recovery_lock(77, 123456, tabs);
-            CHECK(text.find("horeyeus://") == std::string::npos && text.find("file://") == std::string::npos && text.find("about:") == std::string::npos,
+            CHECK(text.find("perow://") == std::string::npos && text.find("file://") == std::string::npos && text.find("about:") == std::string::npos,
                   "life: lock holds no internal, file or blank address");
             CHECK(text.find("evil") == std::string::npos, "life: an address with a line break is dropped");
             const ul::RecoveryLock l = ul::parse_recovery_lock(text);
@@ -772,7 +772,7 @@ static int run_logic_c_tests() {
             CHECK(!ul::parse_recovery_lock("").valid && !ul::parse_recovery_lock("garbage\npid 1\nstart 2\n").valid &&
                       !ul::parse_recovery_lock("PWLOCK 1\npid x\nstart 2\n").valid && !ul::parse_recovery_lock("PWLOCK 1\npid 1\n").valid,
                   "life: damaged lock files do not parse");
-            const ul::RecoveryLock hostile = ul::parse_recovery_lock("PWLOCK 1\r\npid 5\r\nstart 6\r\nhoreyeus://passwords/\r\nhttps://ok.org/\r\njavascript:1\r\n");
+            const ul::RecoveryLock hostile = ul::parse_recovery_lock("PWLOCK 1\r\npid 5\r\nstart 6\r\nperow://passwords/\r\nhttps://ok.org/\r\njavascript:1\r\n");
             CHECK(hostile.valid && hostile.tabs.size() == 1 && hostile.tabs[0].url == "https://ok.org/", "life: a hand-edited lock only yields web addresses");
             std::vector<ul::RecoveryTab> many;
             for (int i = 0; i < 300; ++i) many.push_back({"https://h" + std::to_string(i) + ".org/", false});
@@ -789,14 +789,14 @@ static int run_logic_c_tests() {
         CHECK(!ul::lock_owner_alive(true, 5, 6), "life: reused pid -> lock is stale");
         CHECK(ul::lock_owner_alive(true, 0, 6), "life: unknown start time -> assume running (no offer by mistake)");
         {
-            const std::vector<ul::RecoveryTab> rec = {{"https://a.org/", false}, {"https://b.org/", true}, {"https://a.org/", false}, {"horeyeus://home/", false}};
+            const std::vector<ul::RecoveryTab> rec = {{"https://a.org/", false}, {"https://b.org/", true}, {"https://a.org/", false}, {"perow://home/", false}};
             CHECK(ul::recovery_to_offer(rec, {}).size() == 2, "life: offer drops duplicates and internal pages");
             CHECK(ul::recovery_to_offer(rec, {"https://a.org/"}).size() == 1, "life: offer drops tabs that are already open");
             CHECK(ul::recovery_to_offer(rec, {"https://a.org/", "https://b.org/"}).empty(), "life: nothing to offer when everything is open");
             CHECK(ul::recovery_to_offer({}, {}).empty(), "life: nothing recovered, nothing offered");
         }
-        CHECK(ul::recovery_offer_text(1) == "Prowseir closed unexpectedly. Restore your tab?", "life: offer text, one tab");
-        CHECK(ul::recovery_offer_text(5) == "Prowseir closed unexpectedly. Restore your 5 tabs?", "life: offer text, several tabs");
+        CHECK(ul::recovery_offer_text(1) == "PEROW closed unexpectedly. Restore your tab?", "life: offer text, one tab");
+        CHECK(ul::recovery_offer_text(5) == "PEROW closed unexpectedly. Restore your 5 tabs?", "life: offer text, several tabs");
 
         // A43: link clicks
         using LO = ul::LinkOpen;
@@ -811,7 +811,8 @@ static int run_logic_c_tests() {
         CHECK(ul::link_open_mode(true, true, 2, ul::kModSuper) == LO::Normal, "life: Super+middle is untouched");
         CHECK(ul::link_open_mode(false, true, 2, 0) == LO::Normal, "life: not a link click -> untouched");
         CHECK(ul::link_open_mode(true, false, 2, ul::kModCtrl) == LO::Normal, "life: a script's click without a gesture is untouched");
-        CHECK(ul::link_open_mode(true, true, 0, ul::kModCtrl) == LO::Normal, "life: no mouse button (script event) is untouched");
+        CHECK(ul::link_open_mode(true, true, 0, 0) == LO::Normal, "life: no mouse button and no Ctrl (plain Enter) is untouched");
+        CHECK(ul::link_open_mode(true, false, 0, ul::kModCtrl) == LO::Normal, "life: no mouse button without a gesture (script) is untouched");
         {
             ul::TabMode m = ul::inherited_tab_mode(false, false, false);
             CHECK(!m.isolated && !m.tor, "life: a normal tab opens normal tabs");

@@ -237,20 +237,21 @@ inline std::vector<RecoveryTab> recovery_to_offer(const std::vector<RecoveryTab>
     return out;
 }
 inline std::string recovery_offer_text(size_t tabs) {
-    return "Prowseir closed unexpectedly. Restore your " + (tabs == 1 ? std::string("tab") : std::to_string(tabs) + " tabs") + "?";
+    return "PEROW closed unexpectedly. Restore your " + (tabs == 1 ? std::string("tab") : std::to_string(tabs) + " tabs") + "?";
 }
 
 // ==================== BACKGROUND TABS FROM LINKS (A43) ====================
 enum class LinkOpen { Normal, Background, Foreground };
 constexpr unsigned kModShift = 1u << 0, kModCtrl = 1u << 2, kModAlt = 1u << 3, kModSuper = 1u << 26;
-// A user click on a link: Ctrl+click or middle-click opens a background tab, with Shift in front. Alt or Super with the
-// click, other buttons and everything that is not a user's link click stay as they are.
+// A user click on a link: Ctrl+click or middle-click opens a background tab, with Shift in front. Ctrl+Enter on the focused
+// link comes as button 0 and counts like Ctrl+click. Alt or Super with the click, other buttons and everything that is not a
+// user's link click stay as they are.
 inline LinkOpen link_open_mode(bool link_clicked, bool user_gesture, unsigned button, unsigned modifiers) {
     if (!link_clicked || !user_gesture) return LinkOpen::Normal;
     if (modifiers & (kModAlt | kModSuper)) return LinkOpen::Normal;
     const bool shift = (modifiers & kModShift) != 0, ctrl = (modifiers & kModCtrl) != 0;
     if (button == 2) return shift ? LinkOpen::Foreground : LinkOpen::Background;
-    if (button == 1 && ctrl) return shift ? LinkOpen::Foreground : LinkOpen::Background;
+    if ((button == 1 || button == 0) && ctrl) return shift ? LinkOpen::Foreground : LinkOpen::Background;
     return LinkOpen::Normal;
 }
 struct TabMode {

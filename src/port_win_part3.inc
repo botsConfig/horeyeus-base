@@ -6,7 +6,7 @@
 // Shared state this part READS and that part 0 DEFINES (port_win_part0.hpp, included before Impl):
 //   g_site_prefs, site_prefs_save()           part 0 (loads the file at start-up)
 //   g_closed_tabs, closed_tabs_save()         part 0 (closed-tab store)
-//   g_page_info_target / _tls / _cookies / _failed, g_source_url, g_source_text, g_qr_url   the menu actions that open those pages
+//   g_page_info_target / _certificate / _cookies / _failed, g_source_url, g_source_text, g_qr_url   the menu actions that open those pages
 
     // Page-info and error-page state kept per tab id (not part of TabExtra because it holds no history).
     std::set<int> p3_error_tabs;            // tabs now showing the built-in error page ("Not secure" badge)
@@ -123,7 +123,7 @@
         t->webview->NavigateToString(to_wide(html).c_str());
     }
     static std::string p3_placeholder_html() {
-        return "<!doctype html><html><head><meta charset=\"utf-8\"><title>Prowseir</title></head><body></body></html>";
+        return "<!doctype html><html><head><meta charset=\"utf-8\"><title>PEROW</title></head><body></body></html>";
     }
 
     // The cookies page and the privacy report: the cookie list comes asynchronously, the page is loaded when it is here.
@@ -166,12 +166,12 @@
     // The built-in pages added in 2.7.0. True = handled (`html` is the page, or a placeholder for a page that loads itself).
     bool p3_page(WinTab* t, const std::string& u, std::string& html) {
         namespace d = tools_pages_detail;
-        if (u.find("horeyeus://cookies") == 0) { p3_cookies_page(t, u, false); html = p3_placeholder_html(); return true; }
-        if (u.find("horeyeus://privacy-report") == 0) { p3_cookies_page(t, u, true); html = p3_placeholder_html(); return true; }
-        if (u.find("horeyeus://sessions") == 0) { html = sessions_html(list_sessions(sessions_dir()), &config); return true; }
-        if (u.find("horeyeus://shortcuts") == 0) { html = shortcuts_help_html(p3win::shortcuts_rows_json(keymap), &config); return true; }
-        if (u.find("horeyeus://source") == 0) { html = source_view_html(g_source_url, g_source_text, &config); return true; }
-        if (u.find("horeyeus://qr") == 0) {  // the address is the last "QR code" share choice, kept in memory only
+        if (u.find("perow://cookies") == 0) { p3_cookies_page(t, u, false); html = p3_placeholder_html(); return true; }
+        if (u.find("perow://privacy-report") == 0) { p3_cookies_page(t, u, true); html = p3_placeholder_html(); return true; }
+        if (u.find("perow://sessions") == 0) { html = sessions_html(list_sessions(sessions_dir()), &config); return true; }
+        if (u.find("perow://shortcuts") == 0) { html = shortcuts_help_html(p3win::shortcuts_rows_json(keymap), &config); return true; }
+        if (u.find("perow://source") == 0) { html = source_view_html(g_source_url, g_source_text, &config); return true; }
+        if (u.find("perow://qr") == 0) {  // the address is the last "QR code" share choice, kept in memory only
             const std::string svg = qr_svg(g_qr_url);
             const std::string body = svg.empty()
                 ? "<section class=\"card\"><p>" + std::string(g_qr_url.empty() ? "There is no address to show." : "This address is too long for a QR code (up to 213 bytes).") + "</p></section>"
@@ -179,12 +179,14 @@
             html = d::page("QR code", "Scan it with a phone", "", body, "", "QR code", &config);
             return true;
         }
-        if (u.find("horeyeus://page-info") == 0) {
+        if (u.find("perow://page-info") == 0) {
             PageInfoData info;
             info.url = g_page_info_target;
             info.host = SitePrefs::host_of(info.url);
-            info.secure = !g_page_info_failed && addrbar::security_state(info.url, false) == addrbar::Security::Secure;
-            info.tls_summary = g_page_info_tls;
+            info.certificate = g_page_info_certificate;
+            info.kind = page_facts::kind_of(info.url, g_page_info_failed, info.certificate);
+            info.is_tor = g_page_info_tor || config.tor_whole_browser;
+            info.is_private = g_page_info_private || info.is_tor;
             info.cookie_count = g_page_info_cookies;
             info.tracker_count = static_cast<int>(privacy.stats().observed_trackers);
             if (!info.host.empty()) {
@@ -196,24 +198,26 @@
                                        (p == Perm::Allow ? "allow" : p == Perm::Block ? "block" : i == 5 ? "allow" : "ask") + "\"";  // autoplay is allowed unless blocked
                 }
                 info.perms_json += "}";
+                if (const std::optional<double> z = g_site_prefs.zoom(info.host)) info.zoom = site_cards::zoom_percent(*z);
+                info.reader = g_site_prefs.reader_default(info.host);
             }
             html = page_info_html(info, &config);
             return true;
         }
-        if (u.find("horeyeus://site-settings") == 0) {
+        if (u.find("perow://site-settings") == 0) {
             std::vector<std::array<std::string, 3>> presets;
             for (const auto& up : ua_presets()) presets.push_back({up.id, up.label, up.ua});
             html = ui_gaps::autoplay_without_ask(site_settings_html(g_site_prefs.to_json(), presets, &config));
             return true;
         }
-        if (u.find("horeyeus://clear-data") == 0) { html = clear_data_html(&config); return true; }
-        if (u.find("horeyeus://recently-closed") == 0) { html = recently_closed_html(g_closed_tabs.to_json(), 0, &config); return true; }
-        if (u.find("horeyeus://onboarding") == 0) {
+        if (u.find("perow://clear-data") == 0) { html = clear_data_html(&config); return true; }
+        if (u.find("perow://recently-closed") == 0) { html = recently_closed_html(g_closed_tabs.to_json(), 0, &config); return true; }
+        if (u.find("perow://onboarding") == 0) {
             const std::vector<std::string> names = p3_import_names(true);
             html = build_onboarding_page_html(config, names.empty() ? nullptr : &names);
             return true;
         }
-        if (u.find("horeyeus://history") == 0) {
+        if (u.find("perow://history") == 0) {
             const auto& urls = privacy.history();
             std::vector<HistoryEntry> entries;
             entries.reserve(urls.size());
@@ -289,7 +293,6 @@
         std::fill(pw.begin(), pw.end(), '\0');
     }
     // The passwords page generator ({"length":N,"symbols":bool}); the answer goes to window.__pwGenerated of the asking tab.
-    // (The passwords page is a notice page on this system, so this is reachable only if a vault is added later.)
     void p3_password_page(WinTab* tab, const std::string& payload) {
         if (payload.size() > 200) return;
         const int len = std::clamp(p3win::json_int_field(payload, "length", 20), 8, 64);
@@ -369,8 +372,12 @@
         std::map<std::string, std::string> f;
         if (!p3win::json_string_members(payload, f)) return;
         const std::string host = f.count("host") ? f["host"] : std::string();
+        // Page info may set, not clear, and only for the site it was opened for; Site settings only for a site it lists.
+        const bool from_page_info = tab && tab->url.rfind("perow://page-info", 0) == 0;
+        if (from_page_info && (clearing || !page_facts::may_choose(host, SitePrefs::host_of(g_page_info_target),
+                                                                   g_page_info_private || config.tor_whole_browser, f.count("kind") ? f["kind"] : std::string()))) return;
         const auto known = g_site_prefs.hosts();
-        if (host.empty() || host.size() > 253 || std::find(known.begin(), known.end(), host) == known.end()) return;
+        if (host.empty() || host.size() > 253 || (!from_page_info && std::find(known.begin(), known.end(), host) == known.end())) return;
         std::string what_changed;
         if (clearing) {
             g_site_prefs.clear(host);
@@ -410,7 +417,6 @@
             p3_apply_zoom(t.get());
             apply_site_view_settings(t.get(), t->url);  // part 0: user agent, autoplay
         }
-        (void)tab;
         set_toast("Site settings for " + host + ": " + what_changed + (what_changed == "user_agent" ? " (reload the site to use it)" : ""));
     }
 
@@ -453,27 +459,35 @@
     // ----- cookie manager, site data, browsing data -----
     void p3_cookie_delete(WinTab* tab, const std::string& payload) {
         // The site and name only select among the cookies the manager itself lists.
+        // Parsed here: json_string_members stops at 4096 bytes, and an escaped cookie name can be longer.
+        passkeys::Json j;
+        if (payload.size() > 16 * 1024 || !passkeys::json_parse(payload, j, 4) || !j.is_object() || !tab->webview) return;
         std::map<std::string, std::string> f;
-        if (payload.size() > 1024 || !p3win::json_string_members(payload, f) || !f.count("domain") || !tab->webview) return;
+        for (const auto& m : j.members) {
+            if (!m.second.is_string()) return;
+            f[m.first] = m.second.string;
+        }
+        if (!f.count("domain")) return;
         const std::string site = cookie_site_key(f["domain"].c_str());
-        const std::string name = f.count("name") ? f["name"] : std::string();
+        const bool one = f.count("name") != 0;  // a name member, also an empty one: only cookies of exactly that name go
+        const std::string name = one ? f["name"] : std::string();
         if (site.empty() || site.size() > 253) return;
         std::shared_ptr<bool> ia = alive;
-        p3_list_cookies(tab->webview.Get(), L"", [this, site, name, ia](ComPtr<ICoreWebView2CookieManager> jar, std::vector<P3Cookie>& cookies) {
+        p3_list_cookies(tab->webview.Get(), L"", [this, site, one, name, ia](ComPtr<ICoreWebView2CookieManager> jar, std::vector<P3Cookie>& cookies) {
             if (!*ia || !jar) return;
             // One cookie: prefer the one on exactly that domain, else any on the site. A whole site: every cookie under it.
             bool exact = false;
-            if (!name.empty())
+            if (one)
                 for (const auto& c : cookies) if (cookie_site_key(c.row.domain.c_str()) == site && c.row.name == name) exact = true;
             int removed = 0;
             for (const auto& c : cookies) {
                 const std::string key = cookie_site_key(c.row.domain.c_str());
-                const bool hit = name.empty() ? cookie_domain_under(key, site)
-                                              : (exact ? key == site : cookie_domain_under(key, site)) && name == c.row.name;
+                const bool hit = !one ? cookie_domain_under(key, site)
+                                      : (exact ? key == site : cookie_domain_under(key, site)) && name == c.row.name;
                 if (hit && c.ref) { jar->DeleteCookie(c.ref.Get()); ++removed; }
             }
             update_badges();
-            p3_refresh_pages("horeyeus://cookies");
+            p3_refresh_pages("perow://cookies");
             set_toast(removed ? "Deleted " + std::to_string(removed) + (removed == 1 ? " cookie" : " cookies") + " of " + site
                               : std::string("No matching cookie found."));
         });
@@ -505,7 +519,11 @@
         const std::string host = SitePrefs::host_of(g_page_info_target);
         if (host.empty() || f["host"] != host) return;
         WinTab* hit = nullptr;
-        for (const auto& t : tabs) if (t->webview && !t->goudp_view && SitePrefs::host_of(t->url) == host) { hit = t.get(); break; }
+        for (const auto& t : tabs) {  // a private tab has its own cookies: taken only when no other tab shows the host
+            if (!t->webview || t->goudp_view || SitePrefs::host_of(t->url) != host) continue;
+            if (!p3_private(t.get())) { hit = t.get(); break; }
+            if (!hit) hit = t.get();
+        }
         if (!hit) { set_toast("Open " + host + " in a tab first, then delete its data."); return; }
         p3_delete_site_data(hit);
     }
@@ -565,7 +583,7 @@
     void p3_history_export(const std::string& kind) {
         if (kind != "csv" && kind != "html") return;
         const std::string data = kind == "csv" ? privacy.export_history_csv() : privacy.export_history_html();
-        const std::string picked = p3_choose_file_path("Export history", true, "prowseir-history." + kind, false);
+        const std::string picked = p3_choose_file_path("Export history", true, "perow-history." + kind, false);
         if (picked.empty()) return;
         set_toast(platform::write_private_file(p3_path(picked), data) ? "History exported." : "The history could not be exported.");
     }
@@ -582,19 +600,9 @@
         if (ec || size > 8u * 1024 * 1024) { answer("That file is not a bookmarks file or is larger than 8 MB."); return; }
         std::ifstream in(file, std::ios::binary);
         std::string html((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        size_t added = 0, known = 0;
-        for (const PageBookmark& b : parse_netscape_bookmarks(html)) {
-            if (added >= 2000) break;
-            if (!is_web_uri(b.url) || b.url.size() > 2048 || b.url.find_first_of("\t\r\n") != std::string::npos) continue;
-            if (bookmarks.find_equivalent(b.url)) { ++known; continue; }
-            if (!bookmarks.add_or_update_page(b.url, b.title)) continue;
-            bookmarks.move_to_folder(b.url, "Imported");
-            ++added;
-        }
+        const std::string result = data_import::apply_bookmarks_html(html, bookmarks);  // the helper all three ports share
         bookmarks_changed();
-        answer(added ? "Imported " + std::to_string(added) + (added == 1 ? " bookmark" : " bookmarks") + " into folder Imported" +
-                           (known ? " (" + std::to_string(known) + " were already saved)" : std::string())
-                     : std::string(known ? "Nothing new: all links were already saved." : "No bookmarks found in that file."));
+        answer(result);
     }
 
     // ----- bookmarks page -----
@@ -614,7 +622,7 @@
         if (bookmarks.set_keyword(url, kw)) {
             set_toast(kw.empty() ? "Bookmark keyword removed." : "Bookmark keyword set. Type \"" + kw + "\" in the address bar.");
             bookmarks_changed();
-            p3_refresh_pages("horeyeus://bookmarks");
+            p3_refresh_pages("perow://bookmarks");
         } else {
             set_toast("That keyword cannot be used: it needs 1-" + std::to_string(BookmarkManager::kMaxKeywordChars) +
                       " letters, digits or hyphens, and another bookmark may already have it.");
@@ -645,7 +653,7 @@
         }
         if (ok) {
             bookmarks_changed();
-            p3_refresh_pages("horeyeus://bookmarks");
+            p3_refresh_pages("perow://bookmarks");
         }
     }
     // ----- reading list -----
@@ -703,7 +711,7 @@
         layout();
         for (const auto& t : tabs) {
             if (!t->webview || t->goudp_view) continue;
-            if (t->url.rfind("horeyeus://", 0) == 0) { navigate_tab(t.get(), t->url); continue; }
+            if (t->url.rfind("perow://", 0) == 0) { navigate_tab(t.get(), t->url); continue; }
             p3_apply_zoom(t.get());
         }
         set_toast(tor_was_on ? "Settings reset. Tor for the whole browser stays active until you restart." : "Settings reset to the defaults.");
@@ -740,7 +748,7 @@
         if (js.empty()) return;
         p3_run(sender, js);
         for (const auto& t : tabs)
-            if (t.get() != sender && t->webview && t->internal_doc && t->url.rfind("horeyeus://notes", 0) == 0) p3_run(t.get(), js);
+            if (t.get() != sender && t->webview && t->internal_doc && t->url.rfind("perow://notes", 0) == 0) p3_run(t.get(), js);
     }
 
     // ----- Ctrl+click / middle-click on a link: a background tab with the privacy of the tab the click was in -----

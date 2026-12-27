@@ -127,7 +127,8 @@ static int run_scripts_tests() {
                               "WIDTHS=[48,58,68,80,96]", "--fs", "--mw"})
             CHECK(r.find(x) != std::string::npos, std::string("reader controls: ") + x);
         CHECK(r.find("aria-label") != std::string::npos, "reader controls have aria-labels");
-        CHECK(r.find("try{ var v=parseInt") == std::string::npos && r.find("catch(_){}\n    return 2;") != std::string::npos,
+        CHECK(r.find("try{ var v=parseInt") == std::string::npos && r.find("catch(_){}\n    return d;") != std::string::npos &&
+                  r.find("var si=load(KEY_S,2),wi=load(KEY_W,2);") != std::string::npos,
               "reader storage access is guarded");
         CHECK(r.find("e.key==='Escape'") != std::string::npos, "Escape still closes the reader");
         for (unsigned char c : t) CHECK(c < 0x80, "translated reader script is ASCII only");

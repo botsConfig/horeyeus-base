@@ -76,17 +76,13 @@ SitePrefs g_site_prefs;
 std::string g_site_prefs_path;
 
 void site_prefs_save() {
-    if (g_site_prefs_path.empty()) return;
-    std::error_code ec;
-    fs::create_directories(UserConfig::path_from_utf8(g_site_prefs_path).parent_path(), ec);
-    platform::write_private_file(UserConfig::path_from_utf8(g_site_prefs_path), g_site_prefs.serialize());
+    // Keeps what other windows changed.
+    if (!g_site_prefs_path.empty()) g_site_prefs.save_file(UserConfig::path_from_utf8(g_site_prefs_path));
 }
 
 void site_prefs_load(const std::string& root) {
     g_site_prefs_path = UserConfig::path_to_utf8(UserConfig::path_from_utf8(root) / "site_prefs.ini");
-    std::ifstream in(UserConfig::path_from_utf8(g_site_prefs_path), std::ios::binary);
-    if (!in) return;
-    g_site_prefs = SitePrefs::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+    g_site_prefs.load_file(UserConfig::path_from_utf8(g_site_prefs_path));
 }
 
 // The user agent a site has of its own ("" = the browser's). Private tabs never have one.
@@ -118,7 +114,7 @@ struct TabExtra {
     bool lazy = false;            // [life] A76: restored from a session and never loaded yet; WinTab::url is its pending address
     bool grouped = false;         // [tabs] A55: the tab belongs to a group; the strip draws an accent top border
     std::wstring autoplay_script;  // id of the document-created script that blocks autoplay for the page being loaded
-    std::string tls_summary;       // subject / issuer of the page certificate (from DevTools Security events), "" when unknown
+    page_facts::Certificate certificate;  // of the shown page (from DevTools Security events), empty when unknown
 };
 int64_t memory_saver_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -215,9 +211,10 @@ std::string json_unquote(const std::string& j) {
 
 // ==================== PAGE INFO, VIEW SOURCE, SESSION-ONLY TOGGLES ====================
 // Page info target, picked at the click and checked again when the page is served.
-std::string g_page_info_target, g_page_info_tls;
+std::string g_page_info_target;
+page_facts::Certificate g_page_info_certificate;
 int g_page_info_cookies = 0;
-bool g_page_info_failed = false;
+bool g_page_info_failed = false, g_page_info_private = false, g_page_info_tor = false;
 
 // View source: the text of the last page asked for. Memory only, replaced by the next request, 5 MB at most.
 std::string g_source_url, g_source_text;
@@ -227,7 +224,7 @@ constexpr size_t kSourceCap = 5u * 1024u * 1024u;
     return url.size() < 2048 && (url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 || url.rfind("file://", 0) == 0);
 }
 
-// [keys] A85 / A87 / A95: session-only toggles and the address shown on horeyeus://qr/ (memory only, never written to disk).
+// [keys] A85 / A87 / A95: session-only toggles and the address shown on perow://qr/ (memory only, never written to disk).
 // Caret browsing and "zoom text only" have no WebView2 switch: the flags exist so shared code links, nothing reads them here.
 bool g_caret_browsing = false, g_zoom_text_only = false;
 std::string g_qr_url;

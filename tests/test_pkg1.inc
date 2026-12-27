@@ -121,8 +121,8 @@ static int run_pkg1_tests() {
     // FIX-3: a failed load is never "Secure"
     CHECK(ab::security_state("https://example.com/", false) == ab::Security::Secure, "https page is Secure");
     CHECK(ab::security_state("https://example.com/", true) == ab::Security::NotSecure, "failed https load is not Secure");
-    CHECK(ab::security_state("horeyeus://home/", true) == ab::Security::NotSecure, "failed local load is not Local");
-    CHECK(ab::security_state("horeyeus://home/", false) == ab::Security::Local, "built-in page is Local");
+    CHECK(ab::security_state("perow://home/", true) == ab::Security::NotSecure, "failed local load is not Local");
+    CHECK(ab::security_state("perow://home/", false) == ab::Security::Local, "built-in page is Local");
     CHECK(ab::security_state("http://example.com/", false) == ab::Security::NotSecure, "http is Not secure");
     CHECK(ab::security_state("goudp://x", false) == ab::Security::Driftline, "goudp is Driftline");
     CHECK(ab::security_state("goudp://x", true) == ab::Security::NotSecure, "failed goudp is not Driftline");
@@ -145,7 +145,7 @@ static int run_pkg1_tests() {
     CHECK(!horeyeus::should_query_web_suggest("user@example.com", false), "email-like text never leaves the machine");
     CHECK(horeyeus::should_record_history("https://example.com/", false) && !horeyeus::should_record_history("https://example.com/", true),
           "history is not recorded for private tabs");
-    CHECK(!horeyeus::should_record_history("horeyeus://home/", false), "internal pages are not recorded in history");
+    CHECK(!horeyeus::should_record_history("perow://home/", false), "internal pages are not recorded in history");
     CHECK(horeyeus::port::download_failure_reason("g-io-error-quark", 39, "x") == "Network problem", "download failure text for refused connection");
     CHECK(horeyeus::port::download_failure_reason("g-io-error-quark", 19, "x") == "Cancelled", "download failure text for cancel");
     {
@@ -240,7 +240,7 @@ static int run_pkg1_tests() {
         CHECK(!c.set_bookmarks_bar_mode("sometimes") && c.bookmarks_bar_mode_effective() == "new_tab_only", "an unknown mode changes nothing");
         CHECK(c.set_bookmarks_bar_mode("always") && c.bookmarks_bar_enabled, "always sets the boolean");
         // the router keeps a fragment: it only uses the part before ? and # to pick the page
-        CHECK(horeyeus::normalize_browser_input("horeyeus://settings#privacy", c) == "horeyeus://settings#privacy",
+        CHECK(horeyeus::normalize_browser_input("perow://settings#privacy", c) == "perow://settings#privacy",
               "the address bar keeps the #fragment of a settings address");
     }
 

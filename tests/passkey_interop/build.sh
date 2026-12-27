@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the HOR EYE US Passkeys interop harness with the same compiler and flags as the
-# horeyeus-base Makefile (CXX, CXXFLAGS incl. `pkg-config --cflags libcrypto`, libcrypto libs).
-# Output: horeyeus-base/build/passkey_interop (build/ is git-ignored).
+# perow Makefile (CXX, CXXFLAGS incl. `pkg-config --cflags libcrypto`, libcrypto libs).
+# Output: perow/build/passkey_interop (build/ is git-ignored).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE="$(cd "$HERE/../.." && pwd)"

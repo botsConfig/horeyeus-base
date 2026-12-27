@@ -53,7 +53,7 @@ public:
     PrivacyManager();
     ~PrivacyManager();
 
-    // Initializes ephemeral runtime session directories (horeyeus-base-session-*)
+    // Initializes ephemeral runtime session directories (perow-session-*)
     // and restores saved browsing data (cookies, storage, trackers, tabs) if `:s` was previously used.
     // Cache is NEVER restored and is ALWAYS auto-deleted on close.
     bool init_directories(const std::string& custom_saved_dir = "");
@@ -110,6 +110,8 @@ public:
     bool save_site_domain(const std::string& domain);
     bool remove_saved_domain(const std::string& domain);
     size_t clear_all_saved_sites();
+    // Reads saved_sites.txt again: every window is a process and changes the same file.
+    void refresh_saved_sites();
     bool save_site_storage_snapshot(const std::string& host_or_url, const std::string& local_storage_json);
     std::string load_site_storage_snapshot(const std::string& host_or_url) const;
     std::string build_site_storage_restore_script(const std::string& host_or_url) const;
@@ -155,6 +157,14 @@ public:
 
 private:
     bool persist_saved_sites_index() const;
+    // "Keep history" (history_keep.hpp).
+    std::string keep_setting() const;  // as config.ini beside saved_dir_ says now
+    void keep_new_pages();             // after a visit: write what is not on disk yet, drop what is too old
+    size_t drop_from_memory(const std::function<bool(const std::string&, int64_t)>& drop);
+    size_t forget_history(const std::function<bool(const std::string&, int64_t)>& drop);  // memory and files
+    mutable size_t unwritten_ = 0;  // this many of the newest history_ entries are not in the files yet
+    std::string pruned_for_;        // the setting and the day of the last removal of old pages
+    int64_t pruned_day_ = 0;
     std::string session_dir_;
     std::string cache_dir_;
     std::string data_dir_;

@@ -3,6 +3,12 @@
 
 #include "platform.hpp"
 #include "beta_layouts.hpp"
+#include "history_keep.hpp"
+#include "legacy_names.hpp"
+#include "permission_defaults.hpp"
+#include "reader_look.hpp"
+#include "release_info.hpp"
+#include "tab_order.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -12,6 +18,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <sstream>
 #include <string>
@@ -25,12 +32,14 @@
 namespace horeyeus {
 
 // ==================== LEGACY COMPATIBILITY (PRE-RENAME) ====================
-// Builds released before the 2026-11 rename stored user data under "prowseir-base", used the
-// internal "prowseir://" scheme and pointed at the old Worker origin. Carry that state forward.
+// Builds released before the 2026-11 rename stored user data under "prowseir-base" and pointed at the old Worker
+// origin; the internal address schemes of older builds are listed in legacy_names.hpp. Carry that state forward.
 inline constexpr const char* kDefaultOrigin = "https://horeyeus.com";
 inline constexpr const char* kLegacyOrigin = "https://prowseir.prowseir.workers.dev";
 inline constexpr const char* kLegacyDataDirName = "prowseir-base";
-inline constexpr const char* kLegacyScheme = "prowseir://";
+// The profile folder under the user's data directory, and the older ones, newest first.
+inline constexpr const char* kDataDirName = "perow";
+inline constexpr const char* kLegacyDataDirNames[] = {"horeyeus-base", kLegacyDataDirName};
 
 // Linux window buttons (close / minimize / maximize) colours, macOS traffic-light palette.
 inline constexpr const char* kTrafficClose = "#FF5F57";
@@ -44,13 +53,7 @@ inline std::string migrate_legacy_url(std::string v) {
         const char next = v.size() > legacy_origin.size() ? v[legacy_origin.size()] : '/';
         if (next == '/' || next == '?' || next == '#') v = std::string(kDefaultOrigin) + v.substr(legacy_origin.size());
     }
-    const std::string legacy_scheme(kLegacyScheme);
-    if (v.size() >= legacy_scheme.size()) {
-        std::string head = v.substr(0, legacy_scheme.size());
-        std::transform(head.begin(), head.end(), head.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (head == legacy_scheme) v = "horeyeus://" + v.substr(legacy_scheme.size());
-    }
-    return v;
+    return migrate_legacy_scheme(v);
 }
 
 // ==================== URL ENCODING ====================
@@ -217,6 +220,8 @@ struct UserConfig {
         tab_drag_mode = v;
         return true;
     }
+    std::string tab_links_open = "beside";   // beside | end: where a tab opened from a page stands (tab_order.hpp)
+    std::string tab_after_close = "opener";  // opener | recent | next: which tab comes up after closing the shown one
     bool set_tab_min_size(const std::string& v) {
         if (v != "tiny" && v != "small" && v != "readable") return false;
         tab_min_size = v;
@@ -235,7 +240,7 @@ struct UserConfig {
     std::string download_dir;           // "" = the system Downloads folder
     std::string corner_style = "round"; // square | round | angle-s | angle-l (Appearance -> Corners)
     std::string ui_language = "en"; // en | fr | de | ru | es | zh (built-in pages only)
-    std::string homepage = "horeyeus://home/";
+    std::string homepage = "perow://home/";
     std::string extensions_store_url = std::string(kDefaultOrigin) + "/extensions";
     std::string forum_url = std::string(kDefaultOrigin) + "/forum";
     std::string update_manifest_url = std::string(kDefaultOrigin) + "/api/releases";
@@ -246,30 +251,46 @@ struct UserConfig {
     bool isolate_tabs = false;
     bool tor_whole_browser = false;
     bool js_blocker_enabled = false;
+    std::string permission_defaults;  // kinds refused for every site without asking; "" = ask for everything
     int tor_socks_port = 9050;
 
     // Friendlier defaults and start page tidy-up
     bool confirm_close_tabs = true;   // ask before closing a window that has several tabs
     bool force_dark_web = false;      // experimental: draw websites dark (Settings -> Tabs and browsing)
     std::string hidden_top_sites;     // start page tiles the user removed: lower-case hosts, one per line (no www.)
+    std::string home_pins;            // the user's own start page tiles, one per line: address TAB name (start_tiles.hpp)
+    std::string home_sites = "bookmarks";  // what fills the other tiles: bookmarks | visited | own (top_sites.hpp)
+    int home_sites_count = 8;              // how many tiles: 4, 8, 12 or 16
     bool show_tips = true;            // one short tip under the start page search box; "Hide tips" turns it off
     std::string hidden_home_cards;    // start page cards the user hid with "Hide this card": ids tools, driftline, progress, extensions; comma list
+    std::string release_seen;         // the beta release whose news the user has seen (whats_new.hpp); "" = none
     std::string search_keywords;      // address-bar search keywords; "" = built-in defaults. Opaque, single-line-safe text
-    bool clear_cookies_on_exit = false;   // delete cookies when Prowseir closes, except for cookie_keep_sites (off by default)
+    bool clear_cookies_on_exit = false;   // delete cookies when PEROW closes, except for cookie_keep_sites (off by default)
     std::string cookie_keep_sites;        // hosts whose cookies stay (and their subdomains): lower-case, comma separated, "" = none
+    std::string email_links = "program";  // where email links open: program | gmail | custom (external_links.hpp)
+    std::string email_links_url;          // the web mail address for "custom" (rule of the custom search address)
     bool mouse_gestures = false;      // hold the right button and drag: left back, right forward, up then down reload, down then right close tab (off by default)
     int unload_idle_tabs_minutes = 0; // memory saver: 0 = off, else 15, 30 or 60 minutes of not being used before a background tab is unloaded
     std::string bookmarks_bar_mode = "never";   // always | new_tab_only | never. Source of truth with bookmarks_bar_enabled (see bookmarks_bar_mode_effective)
     int min_font_size = 0;            // smallest text size on websites in px: 0 = off, otherwise 9..24 (Settings -> Appearance -> Text and motion)
     bool smooth_scrolling = true;     // animated scrolling in web pages (Settings -> Tabs and browsing -> Media); applies webkit enable-smooth-scrolling
+    int reader_size = 2, reader_width = 2;    // Reader mode: steps 0..4 (reader_look.hpp), Settings -> Tabs and browsing
+    std::string reader_font = "serif";        // serif | sans | mono
+    std::string reader_colors = "auto";       // auto | light | sepia | dark
     bool autofill_enabled = false;    // offer "Fill address" on forms (Settings -> Writing); off by default
     std::string autofill_profile;     // the saved address as one JSON object (the passwords page, Addresses); "" = none
     bool adblock_enabled = false;     // block ads and trackers with the filter list below (never downloads a list itself)
     std::string filter_list_path;     // "" or the absolute path of an EasyList-format file the user downloaded
     bool spell_check = true;                  // check spelling in text fields with dictionaries installed on this computer
     std::string spell_check_languages;        // "" = the interface language; else a comma list like "en_US,de_DE" (see sanitize_spell_languages)
-    std::string startup_url;          // "" = the usual start; else an http, https or horeyeus:// address opened at start-up
+    std::string startup_url;          // "" = the usual start; else an http, https or perow:// address opened at start-up
+    std::string startup_pages;        // pages opened at start-up, one address per line (startup_pages.hpp); "" = startup_url
     bool ask_download_location = false; // ask where to save each download (Settings -> General)
+    bool remember_downloads = false;    // keep the downloads list after closing (download_log.hpp)
+    std::string history_keep = "session";  // how long visited addresses stay on disk (history_keep.hpp)
+    // key -> value as this window last read or wrote it in config.ini (see save); nothing before the first load or save
+    mutable std::map<std::string, std::string> synced_;
+    mutable bool has_synced_ = false;
 
     // Developer beta layouts (HOREYEUS_DEV=1 only; see beta_layouts.hpp)
     beta::Layout beta;
@@ -282,10 +303,10 @@ struct UserConfig {
         ui_scale = std::clamp(ui_scale, 0.75, 2.0);
     }
 
-    // Address allowed for startup_url: http, https or horeyeus:// only, one line, no spaces or quote characters.
+    // Address allowed for startup_url: http, https or perow:// only, one line, no spaces or quote characters.
     static bool valid_startup_url(const std::string& u) {
         if (u.empty() || u.size() > 2000) return false;
-        const bool ok = u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("horeyeus://", 0) == 0;
+        const bool ok = u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("perow://", 0) == 0;
         if (!ok) return false;
         const size_t scheme_end = u.find("://") + 3;
         if (scheme_end >= u.size()) return false;  // no host or page after the scheme
@@ -427,6 +448,14 @@ struct UserConfig {
         fresh.beta.vote_id = beta.vote_id;
         fresh.beta.voted = beta.voted;
         fresh.autofill_profile = autofill_profile;  // the saved address is data, not a setting
+        fresh.home_pins = home_pins;  // so are the own sites on the start page
+        fresh.release_seen = release_seen;  // a reset does not announce the same release again
+        fresh.history_keep = history_keep;  // the reset promises that the history stays
+        // A reset is a choice made here: save() writes every key, except the kept ones, which stay as another window has them.
+        for (const char* k : {"autofill_profile", "home_pins", "release_seen", "history_keep", "beta_reskins_prompted",
+                              "beta_reskins_installed", "beta_vote_consent", "beta_vote_id", "beta_voted"})
+            if (const auto it = synced_.find(k); it != synced_.end()) fresh.synced_.insert(*it);
+        fresh.has_synced_ = has_synced_;
         *this = fresh;
     }
 
@@ -515,8 +544,10 @@ struct UserConfig {
 
     // ---- Start page: hidden cards (hidden_home_cards) ----
     // The cards of the start page, in the order they are listed in the config. Nothing else is accepted.
+    // "import" (switching from another browser) and "setup" (the setup walkthrough) have no Settings switch; they are hidden
+    // with their own x and come back with Settings -> Start page -> Show hidden cards.
     static const std::vector<std::string>& home_card_ids() {
-        static const std::vector<std::string> ids = {"tools", "driftline", "progress", "extensions"};
+        static const std::vector<std::string> ids = {"tools", "driftline", "progress", "extensions", "import", "setup"};
         return ids;
     }
 
@@ -627,7 +658,7 @@ struct UserConfig {
     }
 
     static std::string data_root_dir() {
-        return platform::user_data_dir("horeyeus-base");
+        return platform::user_data_dir(kDataDirName);
     }
 
     // ==================== THEME LIST AND SANITIZERS ====================
@@ -1059,7 +1090,7 @@ struct UserConfig {
     std::string new_tab_url() const {
         if (new_tab_page == "blank") return "about:blank";
         if (new_tab_page == "homepage" && !homepage.empty()) return homepage;
-        return "horeyeus://home/";
+        return "perow://home/";
     }
     // The start page picture, saved as a data: address by Settings -> Start page.
     static std::string home_background_path() {
@@ -1133,6 +1164,7 @@ struct UserConfig {
             if (eq == std::string::npos) continue;
             std::string k = line.substr(0, eq);
             std::string v = line.substr(eq + 1);
+            chosen(k);  // an import is a choice made here (load() takes its snapshot afterwards)
             if (k.rfind("beta_", 0) == 0) { beta.import_kv(k, v); continue; }
             if (k == "custom_theme_code" && !v.empty()) import_shared_theme(v, false);
             else if (k == "theme") set_theme_by_name(v);
@@ -1225,6 +1257,10 @@ struct UserConfig {
                 set_tab_close_button(v);
             } else if (k == "tab_drag_mode") {
                 set_tab_drag_mode(v);
+            } else if (k == "tab_links_open") {
+                tab_links_open = tab_order::valid_links(v) ? v : "beside";
+            } else if (k == "tab_after_close") {
+                tab_after_close = tab_order::valid_after_close(v) ? v : "opener";
             } else if (k == "auto_update_enabled") {
                 auto_update_enabled = (v == "1" || v == "true" || v == "on");
             } else if (k == "update_manifest_url" && !v.empty()) {
@@ -1242,12 +1278,21 @@ struct UserConfig {
                 tor_whole_browser = (v == "1" || v == "true" || v == "on");
             } else if (k == "js_blocker_enabled") {
                 js_blocker_enabled = (v == "1" || v == "true" || v == "on");
+            } else if (k == "permission_defaults") {
+                permission_defaults = permission_defaults::sanitize(v);
             } else if (k == "confirm_close_tabs") {
                 confirm_close_tabs = !(v == "0" || v == "false" || v == "off");
             } else if (k == "force_dark_web") {
                 force_dark_web = (v == "1" || v == "true" || v == "on");
             } else if (k == "hidden_top_sites") {
                 hidden_top_sites = sanitize_hidden_top_sites(unescape_config_line(v));
+            } else if (k == "home_pins") {
+                const std::string text = unescape_config_line(v);
+                home_pins = text.size() <= 32768 ? text : "";  // each line is checked when it is read (start_tiles::parse)
+            } else if (k == "home_sites") {
+                home_sites = (v == "visited" || v == "own") ? v : "bookmarks";
+            } else if (k == "home_sites_count") {
+                home_sites_count = v == "4" ? 4 : v == "12" ? 12 : v == "16" ? 16 : 8;
             } else if (k == "show_tips") {
                 show_tips = !(v == "0" || v == "false" || v == "off");
             } else if (k == "hidden_home_cards") {
@@ -1256,13 +1301,23 @@ struct UserConfig {
                 hidden_home_cards = without_switch_cards(v, &tools_listed, &driftline_listed);
                 if (tools_listed) home_show_tools = false;
                 if (driftline_listed) home_show_driftline = false;
+            } else if (k == "release_seen") {
+                release_seen = valid_release_id(v) ? v : std::string();
             } else if (k == "search_keywords") {
                 std::string text = unescape_config_line(v);
                 search_keywords = text.size() > kMaxSearchKeywordsText ? std::string() : text;
             } else if (k == "ask_download_location") {
                 ask_download_location = (v == "1" || v == "true" || v == "on");
+            } else if (k == "remember_downloads") {
+                remember_downloads = (v == "1" || v == "true" || v == "on");
+            } else if (k == "history_keep") {
+                history_keep = history_keep::valid(v) ? v : "session";
             } else if (k == "startup_url") {
-                startup_url = valid_startup_url(v) ? v : "";
+                const std::string address = migrate_legacy_scheme(v);
+                startup_url = valid_startup_url(address) ? address : "";
+            } else if (k == "startup_pages") {
+                const std::string text = unescape_config_line(v);
+                startup_pages = text.size() <= 32768 ? text : "";  // each line is checked when it is read
             } else if (k == "spell_check") {
                 spell_check = !(v == "0" || v == "false" || v == "off");
             } else if (k == "spell_check_languages") {
@@ -1278,6 +1333,14 @@ struct UserConfig {
                 autofill_profile = valid_autofill_profile(text) ? text : "";
             } else if (k == "smooth_scrolling") {
                 smooth_scrolling = !(v == "0" || v == "false" || v == "off");
+            } else if (k == "reader_size") {
+                reader_size = reader_look::step_from_text(v);
+            } else if (k == "reader_width") {
+                reader_width = reader_look::step_from_text(v);
+            } else if (k == "reader_font") {
+                reader_font = reader_look::valid_font(v) ? v : "serif";
+            } else if (k == "reader_colors") {
+                reader_colors = reader_look::valid_colors(v) ? v : "auto";
             } else if (k == "min_font_size") {
                 try { min_font_size = clamp_min_font_size(std::stoll(v)); } catch (...) { min_font_size = 0; }
             } else if (k == "bookmarks_bar_mode") {
@@ -1293,6 +1356,10 @@ struct UserConfig {
                 clear_cookies_on_exit = (v == "1" || v == "true" || v == "on");
             } else if (k == "cookie_keep_sites") {
                 cookie_keep_sites = sanitize_cookie_keep_sites(v);
+            } else if (k == "email_links") {
+                email_links = (v == "gmail" || v == "custom") ? v : "program";
+            } else if (k == "email_links_url") {
+                email_links_url = valid_custom_search_url(v) ? v : "";
             } else if (k == "ui_scale") {
                 try { set_ui_scale(std::stod(v)); } catch (...) {}
             } else if (k == "tor_socks_port") {
@@ -1314,8 +1381,13 @@ struct UserConfig {
     }
 
     std::string export_config_text() const {
+        return "# PEROW Config Export (by roman a. s. arco)\n" + settings_text();
+    }
+
+private:
+    // Every key=value line of config.ini, from the values in memory.
+    std::string settings_text() const {
         std::ostringstream out;
-        out << "# HorEYEuS BASE Config Export (by roman a. s. arco)\n";
         if (has_custom_theme) out << "custom_theme_code=" << export_custom_theme_share_code() << "\n";
         out << "theme=" << theme_name() << "\n"
             << "search_engine=" << search_engine << "\n"
@@ -1361,6 +1433,8 @@ struct UserConfig {
             << "tab_min_size=" << tab_min_size << "\n"
             << "tab_close_button=" << tab_close_button << "\n"
             << "tab_drag_mode=" << tab_drag_mode << "\n"
+            << "tab_links_open=" << tab_links_open << "\n"
+            << "tab_after_close=" << tab_after_close << "\n"
             << "update_manifest_url=" << update_manifest_url << "\n"
             << "homepage=" << homepage << "\n"
             << "extensions_store_url=" << extensions_store_url << "\n"
@@ -1370,14 +1444,22 @@ struct UserConfig {
             << "isolate_tabs=" << (isolate_tabs ? "1" : "0") << "\n"
             << "tor_whole_browser=" << (tor_whole_browser ? "1" : "0") << "\n"
             << "js_blocker_enabled=" << (js_blocker_enabled ? "1" : "0") << "\n"
+            << "permission_defaults=" << permission_defaults::sanitize(permission_defaults) << "\n"
             << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
             << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
             << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
+            << "home_pins=" << escape_config_line(home_pins) << "\n"
+            << "home_sites=" << home_sites << "\n"
+            << "home_sites_count=" << home_sites_count << "\n"
             << "show_tips=" << (show_tips ? "1" : "0") << "\n"
             << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
+            << "release_seen=" << release_seen << "\n"
             << "search_keywords=" << escape_config_line(search_keywords) << "\n"
             << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
+            << "remember_downloads=" << (remember_downloads ? "1" : "0") << "\n"
+            << "history_keep=" << history_keep << "\n"
             << "startup_url=" << startup_url << "\n"
+            << "startup_pages=" << escape_config_line(startup_pages) << "\n"
             << "spell_check=" << (spell_check ? "1" : "0") << "\n"
             << "spell_check_languages=" << spell_check_languages << "\n"
             << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
@@ -1385,23 +1467,109 @@ struct UserConfig {
             << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
             << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
             << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
+            << "reader_size=" << std::to_string(reader_size) << "\n"
+            << "reader_width=" << std::to_string(reader_width) << "\n"
+            << "reader_font=" << reader_font << "\n"
+            << "reader_colors=" << reader_colors << "\n"
             << "min_font_size=" << min_font_size << "\n"
             << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
             << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
             << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
             << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
             << "cookie_keep_sites=" << cookie_keep_sites << "\n"
+            << "email_links=" << email_links << "\n"
+            << "email_links_url=" << email_links_url << "\n"
             << beta.export_text();
         return out.str();
     }
 
+    // ---- several windows: what changed here, and what only in the file ----
+    // Marks a key that has no line (custom_theme_code, the two vote keys). A real value never holds a line break.
+    static constexpr const char* kAbsent = "\n";
+
+    static std::map<std::string, std::string> setting_values(const std::string& text) {
+        std::map<std::string, std::string> out;
+        std::istringstream in(text);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t eq = line.find('=');
+            if (eq != std::string::npos) out[line.substr(0, eq)] = line.substr(eq + 1);
+        }
+        for (const char* k : {"custom_theme_code", "beta_vote_id", "beta_voted"}) out.emplace(k, kAbsent);
+        return out;
+    }
+
+    // A list both windows changed: the file's entries, without the ones removed here, plus the ones added here.
+    static std::string combine_lists(const std::string& was, const std::string& theirs, const std::string& mine, char sep) {
+        const auto split = [sep](const std::string& s) {
+            std::vector<std::string> out;
+            std::istringstream in(s);
+            std::string item;
+            while (std::getline(in, item, sep)) if (!item.empty()) out.push_back(item);
+            return out;
+        };
+        const auto has = [](const std::vector<std::string>& v, const std::string& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+        const auto before = split(was), here = split(mine);
+        std::vector<std::string> out;
+        for (const auto& x : split(theirs))
+            if (!(has(before, x) && !has(here, x)) && !has(out, x)) out.push_back(x);
+        for (const auto& x : here)
+            if (!has(before, x) && !has(out, x)) out.push_back(x);
+        std::string joined;
+        for (const auto& x : out) joined += (joined.empty() ? std::string() : std::string(1, sep)) + x;
+        return joined;
+    }
+
+    // What save() writes when the file is there: own_text, except that a key not changed in this window has the file's value.
+    std::string merged_settings_text(const std::string& own_text, const std::map<std::string, std::string>& file) const {
+        const auto own = setting_values(own_text);
+        const auto changed = [&](const std::string& key) {
+            const auto was = synced_.find(key);
+            return was == synced_.end() || own.at(key) != was->second;
+        };
+        const auto pick = [&](const std::string& key) -> std::string {
+            const std::string& mine = own.at(key);
+            const auto theirs = file.find(key);
+            if (theirs == file.end()) return mine;
+            // one setting in two keys: both from here or both from the file
+            if (key == "bookmarks_bar_mode" || key == "bookmarks_bar_enabled")
+                return changed("bookmarks_bar_mode") || changed("bookmarks_bar_enabled") ? mine : theirs->second;
+            const auto was = synced_.find(key);
+            if (was == synced_.end()) return mine;
+            if (mine == was->second) return theirs->second;
+            if (theirs->second == was->second) return mine;
+            if (key == "home_pins" || key == "hidden_top_sites")
+                return escape_config_line(combine_lists(unescape_config_line(was->second), unescape_config_line(theirs->second),
+                                                        unescape_config_line(mine), '\n'));
+            if (key == "cookie_keep_sites") return combine_lists(was->second, theirs->second, mine, ',');
+            return mine;
+        };
+        std::string out;
+        const auto add = [&](const std::string& key) {
+            const std::string value = pick(key);
+            if (value != kAbsent) out += key + "=" + value + "\n";
+        };
+        add("custom_theme_code");  // first: the theme line below may select it
+        std::istringstream in(own_text);
+        std::string line;
+        while (std::getline(in, line)) {
+            const std::string key = line.substr(0, line.find('='));
+            if (key.size() < line.size() && key != "custom_theme_code") add(key);
+        }
+        for (const char* k : {"beta_vote_id", "beta_voted"})
+            if (own.at(k) == kAbsent) add(k);
+        return out;
+    }
+
+public:
     std::string export_config_to_file(const std::string& override_dir = "") const {
         std::error_code ec;
         std::filesystem::path dir = override_dir.empty()
             ? (std::filesystem::path(data_root_dir()) / "exports")
             : std::filesystem::path(override_dir);
         std::filesystem::create_directories(dir, ec);
-        std::filesystem::path out_path = dir / ("horeyeus-base-config-" + std::to_string(static_cast<long long>(std::time(nullptr))) + ".ini");
+        std::filesystem::path out_path = dir / ("perow-config-" + std::to_string(static_cast<long long>(std::time(nullptr))) + ".ini");
         std::ofstream out(out_path, std::ios::trunc);
         out << export_config_text();
         return out_path.string();
@@ -1411,109 +1579,65 @@ struct UserConfig {
     void load(const std::string& override_path = "") {
         std::string p = override_path.empty() ? config_path() : override_path;
         std::ifstream in(p);
-        if (!in) return;
-        std::ostringstream ss;
-        ss << in.rdbuf();
-        import_config_text(ss.str());
+        std::error_code ec;
+        const bool missing = !std::filesystem::exists(p, ec);
+        if (missing) release_seen = kBetaRelease;  // a new profile: nothing is news
+        if (in) {
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            import_config_text(ss.str());
+        } else if (!missing) {
+            return;
+        }
+        synced_ = setting_values(settings_text());
+        has_synced_ = true;
     }
 
+    // Every window is a process and writes the whole file, so a key this window did not change keeps what the file says.
+    // The members stay as they are: live settings do not jump.
     void save(const std::string& override_path = "") const {
         std::string p = override_path.empty() ? config_path() : override_path;
         std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(p).parent_path(), ec);
+        const std::filesystem::path folder = std::filesystem::path(p).parent_path();
+        std::filesystem::create_directories(folder, ec);
+        const std::string own = settings_text();
+        const platform::FolderLock lock(folder.empty() ? std::filesystem::path(".") : folder);  // between the read and the write
+        std::string text = own;
+        if (has_synced_) {
+            std::ifstream in(p);
+            std::ostringstream ss;
+            // missing, unreadable or empty is not "all defaults": then everything comes from here
+            if (in && ss << in.rdbuf()) {
+                UserConfig on_disk;
+                on_disk.import_config_text(ss.str());  // old spellings are normalised
+                // a folder that is gone for now (drive not mounted) is not a changed setting
+                if (on_disk.download_dir.empty()) {
+                    const auto raw = setting_values(ss.str());
+                    if (const auto it = raw.find("download_dir"); it != raw.end()) on_disk.download_dir = it->second;
+                }
+                text = merged_settings_text(own, setting_values(on_disk.settings_text()));
+            }
+        }
         // The file holds a postal address, search keywords and start-up address: write it privately.
-        // On Linux/macOS the content goes to a sibling file created owner-only (0600), then replaces
-        // config.ini by rename, so it is never readable by others, even briefly, and an old 0644 file
-        // is replaced by a 0600 one.
-        std::string write_path = p;
-#if !defined(_WIN32)
-        write_path = p + ".tmp";
-        std::filesystem::remove(write_path, ec);
-        const int private_fd = ::open(write_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        if (private_fd >= 0) ::close(private_fd);
-#endif
-        std::ofstream out(write_path, std::ios::trunc);
-        if (has_custom_theme) out << "custom_theme_code=" << export_custom_theme_share_code() << "\n";
-        out << "theme=" << theme_name() << "\n"
-            << "search_engine=" << search_engine << "\n"
-            << "default_zoom=" << default_zoom << "\n"
-            << "strict_tracker_block_on_start=" << (strict_tracker_block_on_start ? "1" : "0") << "\n"
-            << "allow_popups=" << (allow_popups ? "1" : "0") << "\n"
-            << "vim_mode_enabled=" << (vim_mode_enabled ? "1" : "0") << "\n"
-            << "ui_language=" << ui_language << "\n"
-            << "home_show_greeting=" << (home_show_greeting ? "1" : "0") << "\n"
-            << "home_show_sites=" << (home_show_sites ? "1" : "0") << "\n"
-            << "home_show_tools=" << (home_show_tools ? "1" : "0") << "\n"
-            << "home_show_driftline=" << (home_show_driftline ? "1" : "0") << "\n"
-            << "home_background=" << home_background << "\n"
-            << "home_background_image=" << (home_background_image ? "1" : "0") << "\n"
-            << "home_art=" << home_art << "\n"
-            << "brand_logo=" << brand_logo << "\n"
-            << "page_font=" << page_font << "\n"
-            << "page_text_size=" << page_text_size << "\n"
-            << "page_animations=" << (page_animations ? "1" : "0") << "\n"
-            << "restore_tabs=" << (restore_tabs ? "1" : "0") << "\n"
-            << "new_tab_page=" << new_tab_page << "\n"
-            << "custom_search_url=" << custom_search_url << "\n"
-            << "download_dir=" << download_dir << "\n"
-            << "corner_style=" << corner_style << "\n"
-            << "theme_follows_reskin=" << (theme_follows_reskin ? "1" : "0") << "\n"
-            << "hardware_acceleration=" << (hardware_acceleration ? "1" : "0") << "\n"
-            << "strip_tracking_params=" << (strip_tracking_params ? "1" : "0") << "\n"
-            << "auto_fullscreen_videos=" << (auto_fullscreen_videos ? "1" : "0") << "\n"
-            << "smooth_media_playback=" << (smooth_media_playback ? "1" : "0") << "\n"
-            << "auto_update_enabled=" << (auto_update_enabled ? "1" : "0") << "\n"
-            << "password_manager_enabled=" << (password_manager_enabled ? "1" : "0") << "\n"
-            << "engagement_badges_enabled=" << (engagement_badges_enabled ? "1" : "0") << "\n"
-            << "ai_mode=" << ai_mode << "\n"
-            << "ai_onboarded_version=" << ai_onboarded_version << "\n"
-            << "ai_autoopen_shown=" << ai_autoopen_shown << "\n"
-            << "ai_local_model=" << ai_local_model << "\n"
-            << "ai_idle_unload_min=" << ai_idle_unload_min << "\n"
-            << "debug_logs_enabled=" << (debug_logs_enabled ? "1" : "0") << "\n"
-            << "suggestion_animation_enabled=" << (suggestion_animation_enabled ? "1" : "0") << "\n"
-            << "web_suggestions_enabled=" << (web_suggestions_enabled ? "1" : "0") << "\n"
-            << "linux_window_buttons=" << (linux_window_buttons ? "1" : "0") << "\n"
-            << "bookmarks_bar_enabled=" << (bookmarks_bar_enabled ? "1" : "0") << "\n"
-            << "tab_min_size=" << tab_min_size << "\n"
-            << "tab_close_button=" << tab_close_button << "\n"
-            << "tab_drag_mode=" << tab_drag_mode << "\n"
-            << "update_manifest_url=" << update_manifest_url << "\n"
-            << "homepage=" << homepage << "\n"
-            << "extensions_store_url=" << extensions_store_url << "\n"
-            << "forum_url=" << forum_url << "\n"
-            << "ui_scale=" << ui_scale << "\n"
-            << "tor_socks_port=" << tor_socks_port << "\n"
-            << "isolate_tabs=" << (isolate_tabs ? "1" : "0") << "\n"
-            << "tor_whole_browser=" << (tor_whole_browser ? "1" : "0") << "\n"
-            << "js_blocker_enabled=" << (js_blocker_enabled ? "1" : "0") << "\n"
-            << "confirm_close_tabs=" << (confirm_close_tabs ? "1" : "0") << "\n"
-            << "force_dark_web=" << (force_dark_web ? "1" : "0") << "\n"
-            << "hidden_top_sites=" << escape_config_line(hidden_top_sites) << "\n"
-            << "show_tips=" << (show_tips ? "1" : "0") << "\n"
-            << "hidden_home_cards=" << sanitize_hidden_home_cards(hidden_home_cards) << "\n"
-            << "search_keywords=" << escape_config_line(search_keywords) << "\n"
-            << "ask_download_location=" << (ask_download_location ? "1" : "0") << "\n"
-            << "startup_url=" << startup_url << "\n"
-            << "spell_check=" << (spell_check ? "1" : "0") << "\n"
-            << "spell_check_languages=" << spell_check_languages << "\n"
-            << "adblock_enabled=" << (adblock_enabled ? "1" : "0") << "\n"
-            << "filter_list_path=" << filter_list_path << "\n"
-            << "autofill_enabled=" << (autofill_enabled ? "1" : "0") << "\n"
-            << "autofill_profile=" << escape_config_line(autofill_profile) << "\n"
-            << "smooth_scrolling=" << (smooth_scrolling ? "1" : "0") << "\n"
-            << "min_font_size=" << min_font_size << "\n"
-            << "bookmarks_bar_mode=" << bookmarks_bar_mode_effective() << "\n"
-            << "unload_idle_tabs_minutes=" << unload_idle_tabs_minutes << "\n"
-            << "mouse_gestures=" << (mouse_gestures ? "1" : "0") << "\n"
-            << "clear_cookies_on_exit=" << (clear_cookies_on_exit ? "1" : "0") << "\n"
-            << "cookie_keep_sites=" << cookie_keep_sites << "\n"
-            << beta.export_text();
-        out.close();
-#if !defined(_WIN32)
-        std::filesystem::rename(write_path, p, ec);
-        if (ec) std::filesystem::remove(write_path, ec);
-#endif
+        if (!platform::write_private_file(p, text)) return;  // the change goes out with the next save
+        synced_ = setting_values(own);  // own values, never the merged ones: this window still shows its old ones
+        has_synced_ = true;
+    }
+
+    // ---- what counts as changed here ----
+    // Chosen in this window although the value may look unchanged (a switch showing an old state): save() writes it.
+    void chosen(const std::string& key) { synced_.erase(key); }
+    // The value was just taken over from the shared file: it is not a change made here.
+    void adopt(const std::string& key) {
+        if (!has_synced_) return;
+        const auto own = setting_values(settings_text());
+        if (const auto it = own.find(key); it != own.end()) synced_[key] = it->second;
+    }
+    // "Keep history" as last read or written; "" after chosen().
+    std::string synced_history_keep() const {
+        if (!has_synced_) return "session";
+        const auto it = synced_.find("history_keep");
+        return it == synced_.end() ? std::string() : it->second;
     }
 };
 
@@ -1564,19 +1688,34 @@ inline AccountSession load_account_session(const std::string& data_dir = UserCon
 }
 
 // ==================== LEGACY DATA DIR MIGRATION ====================
-// One-time copy of a legacy "prowseir-base" data directory into the current one, so users of
-// pre-rename builds keep bookmarks, settings, notes, saved sites, extensions and their account.
-// Only runs when the current directory does not exist yet. The legacy directory is left intact.
-// The old auto-updater payload (app/, staging, backup, installed version) is skipped so the new
-// launcher fetches a fresh build. Returns true when a migration happened.
-inline bool migrate_legacy_data_dir(const std::string& new_dir = UserConfig::data_root_dir(),
-                                    const std::string& old_dir = platform::user_data_dir(kLegacyDataDirName)) {
+// True when `dir` holds only what an install puts there (helpers that `make install` copies, the installer's first
+// choices): not a profile yet, so older data still moves in beside those files.
+inline bool holds_only_install_files(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    static const char* const kInstalled[] = {"goruntime.wasm", "horeyeus-udp", "chatd", "app.wasm", "icons",
+                                             "language.seed", "reskins.seed"};
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return false;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (std::find(std::begin(kInstalled), std::end(kInstalled), name) == std::end(kInstalled)) return false;
+    }
+    return !ec;
+}
+
+// One-time copy of an older data directory into the current one, so users of earlier builds keep bookmarks, settings,
+// notes, saved sites, extensions and their account. Only runs when the current directory holds no profile yet. The
+// older directory is left intact. The old auto-updater payload (app/, staging, backup, downloads, installed version)
+// is skipped so the new launcher fetches a fresh build. Returns true when a migration happened.
+inline bool migrate_legacy_data_dir(const std::string& new_dir, const std::string& old_dir) {
     namespace fs = std::filesystem;
     std::error_code ec;
     if (new_dir.empty() || old_dir.empty() || fs::path(new_dir) == fs::path(old_dir)) return false;
-    if (fs::exists(new_dir, ec) || !fs::is_directory(old_dir, ec)) return false;
+    if (!fs::is_directory(old_dir, ec)) return false;
+    const bool install_files = holds_only_install_files(new_dir);
+    if (fs::exists(new_dir, ec) && !install_files) return false;
 
-    static const char* const kSkip[] = {"app", "app.staging", "app.backup", "installed_version.ini"};
+    static const char* const kSkip[] = {"app", "app.staging", "app.backup", "updates", "installed_version.ini"};
     const fs::path staging = fs::path(new_dir + ".migrating-" + std::to_string(platform::current_pid()));
     fs::remove_all(staging, ec);
     ec.clear();
@@ -1592,6 +1731,12 @@ inline bool migrate_legacy_data_dir(const std::string& new_dir = UserConfig::dat
         if (cec) ok = false;
     }
     if (ec) ok = false;
+    if (ok && install_files) {  // what the install put there stays, over the older copies
+        std::error_code cec;
+        fs::copy(new_dir, staging, fs::copy_options::recursive | fs::copy_options::copy_symlinks | fs::copy_options::overwrite_existing, cec);
+        if (!cec) fs::remove_all(new_dir, cec);
+        if (cec) ok = false;
+    }
     if (ok) {
         fs::rename(staging, new_dir, ec);  // atomic; loses cleanly if another process won the race
         ok = !ec;
@@ -1606,6 +1751,26 @@ inline bool migrate_legacy_data_dir(const std::string& new_dir = UserConfig::dat
                     fs::perm_options::replace, ec);
 #endif
     return true;
+}
+
+// Only the newest older folder that holds a profile is carried over: an older one must never take the place of a newer
+// one, so a copy that failed is left for the next start. A folder with only install files does not hide an older profile.
+inline bool migrate_data_dir_chain(const std::string& new_dir, const std::vector<std::string>& old_dirs) {
+    std::error_code ec;
+    std::string pick;
+    for (const auto& old_dir : old_dirs) {
+        if (!std::filesystem::is_directory(old_dir, ec)) continue;
+        if (!holds_only_install_files(old_dir)) { pick = old_dir; break; }
+        if (pick.empty()) pick = old_dir;  // carried only when no older folder holds a profile
+    }
+    return !pick.empty() && migrate_legacy_data_dir(new_dir, pick);
+}
+
+// Run at start by the browser and the launcher, before anything reads the profile.
+inline bool migrate_legacy_data_dir() {
+    std::vector<std::string> old_dirs;
+    for (const char* name : kLegacyDataDirNames) old_dirs.push_back(platform::user_data_dir(name));
+    return migrate_data_dir_chain(UserConfig::data_root_dir(), old_dirs);
 }
 
 inline bool save_account_session(const AccountSession& acc, const std::string& data_dir = UserConfig::data_root_dir()) {

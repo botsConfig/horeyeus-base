@@ -1,6 +1,6 @@
 #pragma once
 
-// Prowseir Passkeys — Linux glue (GTK 3 / WebKitGTK 4.1).
+// PEROW Passkeys — Linux glue (GTK 3 / WebKitGTK 4.1).
 //
 //  * Registers the unprivileged "horeyeusPasskey" script message handler on each tab's
 //    WebKitUserContentManager. With WebKitGTK >= 2.40 it uses the reply-capable handler
@@ -240,7 +240,7 @@ inline void show_prompt_dialog(GtkWindow* parent, const std::shared_ptr<GtkCerem
     GtkWidget* dlg = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(dlg, "ext-dialog");
     gtk_window_set_title(reinterpret_cast<GtkWindow*>(dlg),
-                         create ? "Prowseir Passkeys — Create a passkey" : "Prowseir Passkeys — Sign in");
+                         create ? "PEROW Passkeys — Create a passkey" : "PEROW Passkeys — Sign in");
     gtk_window_set_default_size(reinterpret_cast<GtkWindow*>(dlg), 520, notice ? 200 : 300);
     gtk_window_set_resizable(reinterpret_cast<GtkWindow*>(dlg), 0);
     if (parent) {
@@ -267,7 +267,7 @@ inline void show_prompt_dialog(GtkWindow* parent, const std::shared_ptr<GtkCerem
     if (create && !notice) {
         if (!req.rp_name.empty()) add(label("The page calls itself: “" + req.rp_name + "”", "panel-meta"));
         add(label("Account (named by the page): " + account_label(req.user_name, req.user_display_name), "panel-meta", true));
-        if (!consent) add(label("The passkey is saved in Prowseir Passkeys on this computer.", "panel-summary"));
+        if (!consent) add(label("The passkey is saved in PEROW Passkeys on this computer.", "panel-summary"));
     }
 
     auto* st = new DialogState{c, sh, seq, dlg, nullptr, nullptr, nullptr, 0, false, notice};
@@ -285,13 +285,13 @@ inline void show_prompt_dialog(GtkWindow* parent, const std::shared_ptr<GtkCerem
     }
     if (!req.notice.empty()) add(label(req.notice, "panel-summary"));
     if (req.private_mode && !notice)
-        add(label("This tab is in Isolation / Tor mode. Prowseir Passkeys still work here, and using one "
+        add(label("This tab is in Isolation / Tor mode. PEROW Passkeys still work here, and using one "
                   "lets this site recognise your account.",
                   "panel-summary"));
     if (!notice && !consent) {
         if (req.setup_pin) {
             add(label("Set a passkey PIN (" + (req.pin_rule.empty() ? std::string("at least 6 characters") : req.pin_rule) +
-                          "). It protects every Prowseir passkey and is asked each time a passkey is used. A long PIN "
+                          "). It protects every PEROW passkey and is asked each time a passkey is used. A long PIN "
                           "matters: anyone who copies your passkey file can try to guess it.",
                       "panel-summary"));
             st->pin1 = pin_entry("New passkey PIN");
@@ -476,7 +476,7 @@ public:
     }
 
     // ==================== PASSKEY MANAGEMENT PAGE ====================
-    // horeyeus://passkeys helpers (main thread). Listing reads the atomically-replaced file directly.
+    // perow://passkeys helpers (main thread). Listing reads the atomically-replaced file directly.
     std::vector<PasskeyEntry> list(std::string* err = nullptr) const {
         PasskeyStoreData d;
         if (!core_->auth.store().load(d, err)) return {};
@@ -594,7 +594,7 @@ private:
         auto* sh = static_cast<std::shared_ptr<BridgeShared>*>(data);
         JSCContext* ctx = value ? jsc_value_get_context(value) : nullptr;
         if (!sh || !(*sh)->ok()) {
-            reply_with_json(reply, ctx, error_reply("NotAllowedError", "Prowseir Passkeys is shutting down."));
+            reply_with_json(reply, ctx, error_reply("NotAllowedError", "PEROW Passkeys is shutting down."));
             return 1;
         }
         (*sh)->bridge->on_message(ucm, jsc_string(value), reply, ctx);

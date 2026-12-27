@@ -203,7 +203,8 @@ static void read_cookies(Impl* impl, bool with_names, std::function<void(std::ve
     }];
 }
 
-static void delete_cookies(Impl* impl, const std::string& site_arg, const std::string& name_arg) {
+// one = the message had a name member (also an empty one): only cookies of exactly that name go.
+static void delete_cookies(Impl* impl, const std::string& site_arg, bool one, const std::string& name_arg) {
     const std::string site = site_arg, name = name_arg;  // the block keeps its own copies
     WKHTTPCookieStore* store = impl->shared_store.httpCookieStore;
     auto alive = impl->alive;
@@ -211,20 +212,20 @@ static void delete_cookies(Impl* impl, const std::string& site_arg, const std::s
         if (!alive || !alive->load()) return;
         // One cookie: prefer the one on exactly that domain, else any on the site. A whole site: every cookie under it.
         bool exact = false;
-        if (!name.empty())
+        if (one)
             for (NSHTTPCookie* ck in cookies)
                 if (cookie_key(ck.domain) == site && stdstr(ck.name) == name) exact = true;
         int removed = 0;
         for (NSHTTPCookie* ck in cookies) {
             const std::string key = cookie_key(ck.domain);
-            const bool hit = name.empty() ? under_site(key, site)
-                                          : (exact ? key == site : under_site(key, site)) && stdstr(ck.name) == name;
+            const bool hit = !one ? under_site(key, site)
+                                  : (exact ? key == site : under_site(key, site)) && stdstr(ck.name) == name;
             if (!hit) continue;
             [store deleteCookie:ck completionHandler:^{}];
             ++removed;
         }
         impl->update_toolbar_state();
-        reload_pages(impl, "horeyeus://cookies");
+        reload_pages(impl, "perow://cookies");
         impl->show_toast(removed ? "Deleted " + std::to_string(removed) + (removed == 1 ? " cookie" : " cookies") + " of " + site
                                  : std::string("No matching cookie found."));
     }];
@@ -253,7 +254,7 @@ static void clear_site_data(Impl* impl, WKWebView* wv, const std::string& host_a
     }];
 }
 
-// ==================== PAGE SERVING (horeyeus:// hosts added or changed in 2.7.0) ====================
+// ==================== PAGE SERVING (perow:// hosts added or changed in 2.7.0) ====================
 static void send_task(id<WKURLSchemeTask> task, const std::string& body, const std::string& mime) {
     NSData* data = [NSData dataWithBytes:body.data() length:body.size()];
     NSURLResponse* resp = [[NSURLResponse alloc] initWithURL:task.request.URL
@@ -350,8 +351,10 @@ bool serve_page(HoreyeusBaseSchemeHandler* h, id<WKURLSchemeTask> task, const st
         PageInfoData d;
         d.url = g_page_info_target;
         d.host = SitePrefs::host_of(d.url);
-        d.secure = !g_page_info_failed && addrbar::security_state(d.url, false) == addrbar::Security::Secure;
-        d.tls_summary = g_page_info_tls;
+        d.certificate = g_page_info_certificate;
+        d.kind = page_facts::kind_of(d.url, g_page_info_failed, d.certificate);
+        d.is_tor = g_page_info_tor || impl->config.tor_whole_browser;
+        d.is_private = g_page_info_private || d.is_tor;
         d.cookie_count = g_page_info_cookies;
         d.tracker_count = static_cast<int>(impl->privacy.stats().observed_trackers);
         if (!d.host.empty()) {
@@ -362,6 +365,8 @@ bool serve_page(HoreyeusBaseSchemeHandler* h, id<WKURLSchemeTask> task, const st
                 d.perms_json += std::string(i ? "," : "") + "\"" + kKinds[i] + "\":\"" + (p == Perm::Allow ? "allow" : p == Perm::Block ? "block" : i == 5 ? "allow" : "ask") + "\"";  // [gaps] A86
             }
             d.perms_json += "}";
+            if (const std::optional<double> z = g_site_prefs.zoom(d.host)) d.zoom = site_cards::zoom_percent(*z);
+            d.reader = g_site_prefs.reader_default(d.host);
         }
         send_html(impl, task, page_info_html(d, &cfg));
         return true;
@@ -583,7 +588,7 @@ void notes_synced(HoreyeusBaseMacController* c, WKWebView* from) {  // Notes tab
     if (js.empty()) return;
     eval_js(from, js);
     for (WKWebView* wv : c.impl->tabs)
-        if (wv != from && starts(url_of(wv), "horeyeus://notes")) eval_js(wv, js);
+        if (wv != from && starts(url_of(wv), "perow://notes")) eval_js(wv, js);
 }
 
 void blocked_resources(Impl* impl, WKWebView* from, const std::vector<std::string>& hosts) {  // [data] A48
@@ -670,7 +675,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         if (payload.size() > 200 || !known_tab || !main_frame) return true;
         HoreyeusTabExtra* ex = tab_extra(from);
         const int64_t now_ms = mono_ms();
-        if (from_page("horeyeus://passwords")) {
+        if (from_page("perow://passwords")) {
             const int len = std::clamp(extract_json_num(payload, "length", 20), 8, 64);
             const bool symbols = payload.find("\"symbols\":false") == std::string::npos;
             if (now_ms - ex.last_pw_ms < 150) return true;
@@ -750,13 +755,17 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
     }
 
     // ---- site settings, sessions, cookies, clear data ----
-    if ((is("site-pref-set:") || is("site-pref-clear:")) && from_page("horeyeus://site-settings")) {
+    const bool pref_from_page_info = is("site-pref-set:") && from_page("perow://page-info");
+    if (pref_from_page_info || ((is("site-pref-set:") || is("site-pref-clear:")) && from_page("perow://site-settings"))) {
         const bool clearing = is("site-pref-clear:");
         std::map<std::string, std::string> f;
         if (!json_members(msg.substr(clearing ? 16 : 14), f)) return true;
         const std::string host = f.count("host") ? f["host"] : std::string();
+        // Page info may set, not clear, and only for the site it was opened for; Site settings only for a site it lists.
+        if (pref_from_page_info && !page_facts::may_choose(host, SitePrefs::host_of(g_page_info_target),
+                                                           g_page_info_private || impl->config.tor_whole_browser, f.count("kind") ? f["kind"] : std::string())) return true;
         const auto known = g_site_prefs.hosts();
-        if (host.empty() || host.size() > 253 || std::find(known.begin(), known.end(), host) == known.end()) return true;
+        if (host.empty() || host.size() > 253 || (!pref_from_page_info && std::find(known.begin(), known.end(), host) == known.end())) return true;
         std::string what_changed;
         if (clearing) {
             g_site_prefs.clear(host);
@@ -801,7 +810,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         toast("Site settings for " + host + ": " + what_changed + (what_changed == "user_agent" ? " (reload the site to use it)" : ""));
         return true;
     }
-    if ((is("session-save:") || is("session-open:") || is("session-delete:")) && from_page("horeyeus://sessions")) {
+    if ((is("session-save:") || is("session-open:") || is("session-delete:")) && from_page("perow://sessions")) {
         const size_t colon = msg.find(':');
         const std::string verb = msg.substr(0, colon);
         std::map<std::string, std::string> f;
@@ -847,30 +856,41 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         }
         return true;
     }
-    if (is("cookie-delete:") && from_page("horeyeus://cookies")) {
+    if (is("cookie-delete:") && from_page("perow://cookies")) {
         // Cookie manager: the site and name only select among the cookies the manager itself lists.
+        // Parsed here: json_members stops at 4096 bytes, and an escaped cookie name can be longer.
+        passkeys::Json j;
+        if (msg.size() > 16 * 1024 || !passkeys::json_parse(msg.substr(14), j, 4) || !j.is_object()) return true;
         std::map<std::string, std::string> f;
-        if (msg.size() > 1024 || !json_members(msg.substr(14), f) || !f.count("domain")) return true;
+        for (const auto& m : j.members) {
+            if (!m.second.is_string()) return true;
+            f[m.first] = m.second.string;
+        }
+        if (!f.count("domain")) return true;
         const std::string site = cookie_key(nss(f["domain"]));
-        const std::string name = f.count("name") ? f["name"] : std::string();
+        const bool one = f.count("name") != 0;
+        const std::string name = one ? f["name"] : std::string();
         if (site.empty() || site.size() > 253) return true;
-        delete_cookies(impl, site, name);
+        delete_cookies(impl, site, one, name);
         return true;
     }
-    if (is("clear-site-data:") && from_page("horeyeus://page-info")) {
+    if (is("clear-site-data:") && from_page("perow://page-info")) {
         // Page info button: only the site this page was opened for, and only a tab that still shows it.
         std::map<std::string, std::string> f;
         if (!json_members(msg.substr(16), f) || !f.count("host")) return true;
         const std::string host = SitePrefs::host_of(g_page_info_target);
         if (host.empty() || f["host"] != host) return true;
         WKWebView* hit = nil;
-        for (size_t i = 0; i < impl->tabs.size(); ++i)
-            if (!tab_is_goudp(impl, i) && SitePrefs::host_of(url_of(impl->tabs[i])) == host) { hit = impl->tabs[i]; break; }
+        for (size_t i = 0; i < impl->tabs.size(); ++i) {  // a private tab has its own data store: taken only when no other tab shows the host
+            if (tab_is_goudp(impl, i) || SitePrefs::host_of(url_of(impl->tabs[i])) != host) continue;
+            if (!tab_private(impl, i)) { hit = impl->tabs[i]; break; }
+            if (!hit) hit = impl->tabs[i];
+        }
         if (!hit) { toast("Open " + host + " in a tab first, then delete its data."); return true; }
         clear_site_data(impl, hit, host);
         return true;
     }
-    if (is("clear-data:") && from_page("horeyeus://clear-data")) {
+    if (is("clear-data:") && from_page("perow://clear-data")) {
         // Delete browsing data page: the payload is checked against the page's own item and range names first.
         const std::string payload = msg.substr(11);
         if (payload.size() > 512 || !valid_clear_data_payload(payload)) return true;
@@ -928,16 +948,16 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         if (!f["url"].empty()) { impl->privacy.remove_history_entry(f["url"]); history_cleared(impl); }  // [fix4] 3
         return true;
     }
-    if (is("history-export:") && from_page("horeyeus://history")) {
+    if (is("history-export:") && from_page("perow://history")) {
         const std::string kind = msg.substr(15);
         if (kind != "csv" && kind != "html") return true;
         const std::string data = kind == "csv" ? impl->privacy.export_history_csv() : impl->privacy.export_history_html();
-        const std::string picked = choose_path("Export history", true, "prowseir-history." + kind);
+        const std::string picked = choose_path("Export history", true, "perow-history." + kind);
         if (picked.empty()) return true;
         toast(platform::write_private_file(pfs::path(picked), data) ? "History exported." : "The history could not be exported.");
         return true;
     }
-    if (is("import-bookmarks-html") && from_page("horeyeus://import")) {
+    if (is("import-bookmarks-html") && from_page("perow://import")) {
         // A bookmarks file of another browser (Netscape HTML): read as text, links kept only when http(s), put in the folder "Imported".
         const std::string picked = choose_path("Import bookmarks", false, "");
         if (picked.empty()) return true;
@@ -947,24 +967,14 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         if (ec || size > 8u * 1024 * 1024) { answer("That file is not a bookmarks file or is larger than 8 MB."); return true; }
         std::ifstream in(picked, std::ios::binary);
         std::string html((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        size_t added = 0, known = 0;
-        for (const PageBookmark& b : parse_netscape_bookmarks(html)) {
-            if (added >= 2000) break;
-            if (!is_web(b.url) || b.url.size() > 2048 || b.url.find_first_of("\t\r\n") != std::string::npos) continue;
-            if (impl->bookmarks.find_equivalent(b.url)) { ++known; continue; }
-            if (!impl->bookmarks.add_or_update_page(b.url, b.title)) continue;
-            impl->bookmarks.move_to_folder(b.url, "Imported");
-            ++added;
-        }
+        const std::string result = data_import::apply_bookmarks_html(html, impl->bookmarks);  // the helper all three ports share
         impl->bookmarks_changed();
-        answer(added ? "Imported " + std::to_string(added) + (added == 1 ? " bookmark" : " bookmarks") + " into folder Imported" +
-                           (known ? " (" + std::to_string(known) + " were already saved)" : std::string())
-                     : std::string(known ? "Nothing new: all links were already saved." : "No bookmarks found in that file."));
+        answer(result);
         return true;
     }
 
     // ---- bookmarks and reading list ----
-    if (is("bookmark-keyword:") && from_page("horeyeus://bookmarks")) {
+    if (is("bookmark-keyword:") && from_page("perow://bookmarks")) {
         std::map<std::string, std::string> f;
         if (msg.size() > 6000 || !json_members(msg.substr(17), f) || !f.count("url")) return true;
         const std::string url = f["url"];
@@ -979,14 +989,14 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         if (impl->bookmarks.set_keyword(url, kw)) {
             toast(kw.empty() ? "Bookmark keyword removed." : "Bookmark keyword set. Type \"" + kw + "\" in the address bar.");
             impl->bookmarks_changed();
-            reload_pages(impl, "horeyeus://bookmarks");
+            reload_pages(impl, "perow://bookmarks");
         } else {
             toast("That keyword cannot be used: it needs 1-" + std::to_string(BookmarkManager::kMaxKeywordChars) +
                   " letters, digits or hyphens, and another bookmark may already have it.");
         }
         return true;
     }
-    if ((is("bookmark-edit:") || is("bookmark-move:")) && from_page("horeyeus://bookmarks")) {
+    if ((is("bookmark-edit:") || is("bookmark-move:")) && from_page("perow://bookmarks")) {
         std::map<std::string, std::string> f;
         if (msg.size() > 6000 || !json_members(msg.substr(14), f)) return true;
         const bool moving = is("bookmark-move:");
@@ -1010,11 +1020,11 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         }
         if (ok) {
             impl->bookmarks_changed();
-            reload_pages(impl, "horeyeus://bookmarks");
+            reload_pages(impl, "perow://bookmarks");
         }
         return true;
     }
-    if (is("reading-open-offline:") && from_page("horeyeus://reading")) {
+    if (is("reading-open-offline:") && from_page("perow://reading")) {
         // The path comes only from the list (offline_path_of(url)), never from the message, and must be a regular file directly
         // inside reading_offline. A web archive (.webarchive) is what this port saves; an old .mhtml cannot be shown here.
         std::map<std::string, std::string> f;
@@ -1063,7 +1073,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         toast(std::string("ADDRESS AUTOFILL -> ") + (v ? "ON (fill from the menu: Fill address form)" : "OFF"));
         return true;
     }
-    if (is("autofill-save:") && from_page("horeyeus://passwords")) {
+    if (is("autofill-save:") && from_page("perow://passwords")) {
         // One address profile in config.ini. Only the known keys, strings, control characters dropped, 200 characters each.
         if (!cfg.autofill_enabled) { toast("Turn on address autofill in Settings first."); return true; }
         std::map<std::string, std::string> f;
@@ -1089,7 +1099,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         toast(kept ? "ADDRESS SAVED" : "ADDRESS CLEARED");
         return true;
     }
-    if ((msg == "autofill-delete" || msg == "autofill-delete:") && from_page("horeyeus://passwords")) {
+    if ((msg == "autofill-delete" || msg == "autofill-delete:") && from_page("perow://passwords")) {
         cfg.autofill_profile.clear();
         cfg.save();
         toast("ADDRESS DELETED");
@@ -1153,7 +1163,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         if (msg.size() > 16 + 8192) return true;
         cfg.cookie_keep_sites = UserConfig::sanitize_cookie_keep_sites(msg.substr(16));
         cfg.save();
-        if (starts(url_of(from), "horeyeus://settings")) [from loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"horeyeus://settings/?tab=privacy"]]];  // the field shows the cleaned list
+        if (starts(url_of(from), "perow://settings")) [from loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"perow://settings/?tab=privacy"]]];  // the field shows the cleaned list
         toast(cfg.cookie_keep_sites.empty() ? "KEPT COOKIE SITES -> NONE" : "KEPT COOKIE SITES SAVED");
         return true;
     }
@@ -1174,7 +1184,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         toast(std::string("CONFIRM CLOSING MANY TABS -> ") + (cfg.confirm_close_tabs ? "ON" : "OFF"));
         return true;
     }
-    if (msg == "cfg_reset_defaults" && from_page("horeyeus://settings")) {
+    if (msg == "cfg_reset_defaults" && from_page("perow://settings")) {
         // Settings -> Advanced -> Reset settings. Bookmarks, history and extensions are other files.
         const bool tor_was_on = cfg.tor_whole_browser;
         cfg.reset_to_defaults();
@@ -1187,7 +1197,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
         apply_all_view_settings(impl);
         apply_spell_to_context(impl->config);
         filter_list_reload(impl->config, impl->alive);
-        for (WKWebView* wv : impl->tabs) if ([wv.URL.scheme isEqualToString:@"horeyeus"]) [wv reload];
+        for (WKWebView* wv : impl->tabs) if ([wv.URL.scheme isEqualToString:@"perow"]) [wv reload];
         toast(tor_was_on ? "Settings reset. Tor for the whole browser stays active until you restart." : "Settings reset to the defaults.");
         return true;
     }
@@ -1201,7 +1211,7 @@ bool handle_page_message(HoreyeusBaseMacController* c, WKScriptMessage* message,
     }
     if (is("cfg_startup_url:")) {
         const std::string v = msg.substr(16);
-        if (!v.empty() && !UserConfig::valid_startup_url(v)) { toast("That start-up address is not accepted: use http://, https:// or horeyeus://"); return true; }
+        if (!v.empty() && !UserConfig::valid_startup_url(v)) { toast("That start-up address is not accepted: use http://, https:// or perow://"); return true; }
         cfg.startup_url = v;
         cfg.save();
         toast(v.empty() ? "START-UP PAGE: the usual start" : "START-UP PAGE SAVED");

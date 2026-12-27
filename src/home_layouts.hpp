@@ -1,5 +1,5 @@
 #pragma once
-// Prowseir start page layouts of the reskins (by roman a. s. arco).
+// PEROW start page layouts of the reskins (by roman a. s. arco).
 // The start page is one HTML skeleton (build_home_page_html in builtin_pages.hpp). A reskin only adds the body
 // class "hl layout-<name>" and one of the arrangements below, so reading and focus order never change.
 

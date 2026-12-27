@@ -1,17 +1,22 @@
 #pragma once
-// Prowseir per-site tab modes (by roman a. s. arco).
+// PEROW per-site tab modes (by roman a. s. arco).
 // When a link is entered, the site's saved mode decides how its tab opens:
 //   iso - always in an isolated container    tor - always over Tor (isolated)    std - standard site
 // Sites without a rule trigger a one-time question (unless "don't ask again" turned asking off).
 // A rule for example.com also covers www.example.com and any other subdomain unless that has its own.
-// Stored in <data_root>/site_modes.ini: "ask=1" and "site.<host>=iso|tor|std".
+// Stored in <data_root>/site_modes.ini: "ask=1" and "site.<host>=iso|tor|std". Every window is its own process, so
+// save() combines what changed here with what the file holds by then.
 
 #include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
+#include <system_error>
 #include <vector>
+
+#include "platform.hpp"
+#include "site_prefs.hpp"  // site_prefs_detail::read_state_file
 
 namespace horeyeus::site_modes {
 
@@ -135,15 +140,48 @@ public:
         return std::filesystem::path(data_root) / "site_modes.ini";
     }
     void load(const std::string& data_root) {
-        std::ifstream in(path(data_root), std::ios::binary);
-        if (!in) return;
-        parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+        std::string text;
+        const auto state = site_prefs_detail::read_state_file(path(data_root), text);
+        if (state == site_prefs_detail::FileState::Ok) {
+            parse(text);
+            base_sites_ = sites;
+            base_ask_ = ask;
+        } else if (state == site_prefs_detail::FileState::Missing) {
+            base_sites_.clear();
+            base_ask_ = true;
+        }
     }
-    void save(const std::string& data_root) const {
+    // Reads the file again, puts the changes made here (rules set or removed, the ask switch) on top of it, writes the
+    // result and takes it over. False, with nothing changed, when the file cannot be read or written.
+    bool save(const std::string& data_root) {
         std::error_code ec;
         std::filesystem::create_directories(data_root, ec);
-        std::ofstream(path(data_root), std::ios::binary | std::ios::trunc) << serialize();
+        const platform::FolderLock lock(data_root);
+        std::string text;
+        const auto state = site_prefs_detail::read_state_file(path(data_root), text);
+        if (state == site_prefs_detail::FileState::Unreadable) return false;
+        Rules merged = *this;
+        if (state == site_prefs_detail::FileState::Ok) {
+            merged.parse(text);
+            for (const auto& [h, m] : base_sites_)
+                if (sites.count(h) == 0) merged.sites.erase(h);  // removed here
+            for (const auto& [h, m] : sites) {
+                const auto it = base_sites_.find(h);
+                if (it == base_sites_.end() || it->second != m) merged.sites[h] = m;
+            }
+            if (ask != base_ask_) merged.ask = ask;
+        }
+        if (!platform::write_private_file(path(data_root), merged.serialize())) return false;
+        sites = merged.sites;
+        ask = merged.ask;
+        base_sites_ = sites;
+        base_ask_ = ask;
+        return true;
     }
+
+private:
+    std::map<std::string, std::string> base_sites_;  // the state last read from or written to the file
+    bool base_ask_ = true;
 };
 
 } // namespace horeyeus::site_modes

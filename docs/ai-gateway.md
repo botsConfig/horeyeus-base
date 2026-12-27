@@ -1,4 +1,4 @@
-# Prowseir AI gateway contract (for the horeyeus board)
+# PEROW AI gateway contract (for the horeyeus board)
 
 The desktop browser (`src/ai_providers.hpp`, `src/ai_service.hpp`, `src/debug_log.hpp`) already speaks this contract.
 The Worker routes are NOT built yet. Until they exist, Subscription mode shows "Could not reach the subscription service".

@@ -8,6 +8,7 @@
 #include "extensions_manager.hpp"
 #include "history_suggest.hpp"
 #include "tab_groups.hpp"
+#include "tab_order.hpp"
 #include "privacy_manager.hpp"
 #include "tor_proxy.hpp"
 
@@ -69,6 +70,8 @@ struct BrowserTab {
     bool reader_mode = false;
     std::string custom_title;       // set from the tab's right-click menu ("" = page title)
     uint64_t tab_id = 0;            // [tabs] A55: unique in this window, never reused; tab groups are kept by it
+    uint64_t opener_id = 0;         // [tabs] tab_order.hpp: the page this tab was opened from; memory only, never saved
+    int64_t shown_order = 0;        // [tabs] tab_order.hpp: grows each time a tab is shown; 0 = never shown
     GtkWidget* group_chip = nullptr;  // [tabs] A55: the group name button, packed at the start of tab_row (first tab of a group)
     GdkPixbuf* thumb = nullptr;     // last preview for the tab switcher
     std::chrono::steady_clock::time_point last_thumb{};  // when a preview was last requested (throttle)
@@ -93,7 +96,10 @@ public:
                          bool switch_to = true,
                          bool force_isolated = false,
                          bool force_tor = false);
+    // [tabs] A tab opened from the page of `from` (tab_order.hpp): placed by the setting "Links open", remembers that page.
+    BrowserTab* open_link_tab(BrowserTab* from, const std::string& url, bool switch_to, bool isolated, bool tor);
     void close_tab(BrowserTab* tab);
+    bool may_stop_downloads();  // asks while downloads run; false = keep the window
     void reopen_closed_tab();
     // [life] A77 "Unload tab" (tab menu), A76 lazy session restore, B92 crash recovery offer.
     void unload_tab(BrowserTab* tab);
@@ -126,7 +132,7 @@ public:
     void open_downloads_page();
     void open_history_page();
     void open_account_page();
-    void share_current_url();
+    void share_current_url(BrowserTab* tab = nullptr);  // nullptr = the current tab
     void toggle_save_current_site();
     void toggle_mute_current_tab();
     void toggle_mute_tab(BrowserTab* tab);
@@ -149,10 +155,10 @@ public:
     void open_password_menu();
     void toggle_password_manager();
     static void on_passwords_btn_clicked(GtkButton* btn, gpointer data);
-    void open_pdf_dialog();
+    void open_file_dialog();
     void handle_vault_message(const std::string& msg);
     void handle_import_message(const std::string& msg);
-    // AI companion (ai_service.hpp): the horeyeus://ai page talks to these through the token-checked bridge.
+    // AI companion (ai_service.hpp): the perow://ai page talks to these through the token-checked bridge.
     static void on_ai_btn_clicked(GtkButton* btn, gpointer data);
     void open_ai_page();   // the AI in a normal tab (onboarding, "Open in a tab")
     // The AI as a drop-down under the toolbar's AI button (ai_panel.hpp). One long-lived web view sits in a popover; it is
@@ -232,6 +238,7 @@ public:
     // Homebar fits the window: narrower windows hide less-used buttons (they move into the ⋮ menu).
     void fit_homebar_to_window();
     std::vector<GtkWidget*> homebar_fit_hidden() const;
+    static int homebar_fit_width(GtkWidget* w);
     int homebar_fit_rank(GtkWidget* w) const;
     void apply_homebar_fit();
     std::vector<GtkWidget*> homebar_fit_took_;  // buttons the fit hid itself (only these come back)
@@ -267,6 +274,7 @@ public:
     GtkWidget* bm_bar_ = nullptr;         // #bookmarks-bar
     GtkWidget* bm_more_btn_ = nullptr;    // "»" for the bookmarks that do not fit
     GtkWidget* bm_pop_ = nullptr;         // open context menu or overflow list
+    std::string bm_last_folder_;          // folder chosen last in the bookmark window; this window only, never saved
     std::vector<GtkWidget*> bm_buttons_;  // one per bookmark shown (capped), in bookmark order
     size_t bm_fitted_ = 0;                // buttons that fit; the bookmarks after them are in the overflow list
     int bm_fit_width_ = -1;               // scroller width the buttons were last fitted for
@@ -402,7 +410,7 @@ private:
     static void on_horeyeus_scheme(WebKitURISchemeRequest* request, gpointer data);
 
     // ==================== SITE MODES, MANAGERS AND TOOLBAR WIDGETS ====================
-    std::deque<std::string> recent_act_nonces_;  // horeyeus://act/ replay guard
+    std::deque<std::string> recent_act_nonces_;  // perow://act/ replay guard
     // Per-site tab modes (site_modes.hpp) and the bar that asks for unknown sites.
     site_modes::Rules site_rules_;
     keybinds::Keymap keymap_;
@@ -492,7 +500,8 @@ private:
     // Tab right-click menu.
     void show_tab_menu(BrowserTab* tab, GdkEvent* event);
     void rename_tab(BrowserTab* tab);
-    void delete_site_data_for_tab(BrowserTab* tab);
+    // shared_too: for a tab with its own store (isolated, Tor) the normal store is cleaned as well.
+    void delete_site_data_for_tab(BrowserTab* tab, bool shared_too = false);
     bool tab_alive(BrowserTab* tab) const;
     void attach_mouse_gestures(BrowserTab* tab);                    // [fix] item 1: host-side right-button drag gestures
     void run_mouse_gesture(BrowserTab* tab, const std::string& name);  // [fix] item 1: back|forward|reload|close
@@ -544,6 +553,13 @@ private:
     // [tabs] A55 tab groups: the model is tab_groups.hpp; the strip shows a chip on the first tab of a group.
     TabGroups tab_groups_;
     uint64_t next_tab_id_ = 1;
+    // [tabs] tab_order.hpp
+    uint64_t link_from_id_ = 0;  // from open_link_tab to open_tab: the page the next tab comes from
+    uint64_t shown_id_ = 0;      // the tab shown last, by id
+    int64_t shown_count_ = 0;
+    std::vector<tab_order::Ref> tab_order_refs() const;
+    size_t link_tab_place(const BrowserTab& tab);  // strip position of a tab opened from a page; it joins the page's group
+    void tab_order_shown(BrowserTab* tab);
     void tab_groups_refresh();                       // chips, group marker and collapsed tabs follow the model
     void tab_group_new(BrowserTab* tab);             // asks for a name, then puts the tab in a new group
     void tab_group_assign(BrowserTab* tab, int group);
@@ -683,7 +699,7 @@ private:
     bool fs_restore_notebook_ = false;
 
     // ==================== PASSKEYS AND PASSWORD VAULT ====================
-    // Prowseir Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
+    // PEROW Passkeys ("horeyeusPasskey" handler + top-frame shim); see passkeys_gtk.hpp.
     std::unique_ptr<passkeys::GtkPasskeyBridge> passkeys_;
     // Password vault (vault.hpp); vault_ refers to vault_crypto_, so keep this order.
     std::unique_ptr<passkeys::OpenSslCryptoBackend> vault_crypto_;

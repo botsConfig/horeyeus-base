@@ -1,8 +1,10 @@
 #pragma once
 // Reading list ("read later"): a small saved-pages list kept next to the bookmarks file. Plain tab-separated
 // text so a damaged line costs one entry, never the list. No UI calls here; the browser and the
-// horeyeus://reading/ page both use this class.
+// perow://reading/ page both use this class. Every browser window is its own process, so saving reads the files
+// again under a folder lock and combines them with what this window changed: no window drops or restores another's work.
 
+#include "platform.hpp"
 #include "port_common.hpp"
 
 #include <algorithm>
@@ -13,6 +15,7 @@
 #include <fstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace horeyeus {
@@ -94,7 +97,11 @@ public:
         items_.clear();
         std::error_code ec;
         std::filesystem::create_directories(dir_, ec);
-        load();
+        {
+            const platform::FolderLock lock(dir_);
+            load(items_);
+        }
+        base_ = items_;
         return true;
     }
 
@@ -143,8 +150,10 @@ public:
         ReadingItem* it = find_mut(url);
         if (!it) return false;
         const int w = std::clamp(words, 0, 10000000);
-        if (it->words != w) { it->words = w; save(); }
-        return true;
+        if (it->words == w) return true;
+        it->words = w;
+        save();
+        return contains(url);  // false when another window removed the page meanwhile
     }
     int words_of(const std::string& url) const {
         const ReadingItem* it = find(url);
@@ -163,7 +172,16 @@ public:
     bool remove(const std::string& url, std::string& offline_path_out) {
         offline_path_out.clear();
         const ReadingItem* it = find(url);
-        if (it) offline_path_out = it->offline_path;
+        if (it) {
+            offline_path_out = it->offline_path;
+            // Another window may have saved (or moved) the copy since this one read the list.
+            std::vector<ReadingItem> file;
+            {
+                const platform::FolderLock lock(dir_);
+                load(file);
+            }
+            for (const auto& f : file) if (f.url == url && !f.offline_path.empty()) offline_path_out = f.offline_path;
+        }
         return remove(url);
     }
     // Offline copies (.mhtml) of saved pages. Kept in reading_offline.tsv beside the list, like the word counts.
@@ -171,8 +189,11 @@ public:
     bool set_offline_path(const std::string& url, const std::string& path) {
         ReadingItem* it = find_mut(url);
         if (!it || path.size() > 4096 || path.find_first_of("\t\r\n") != std::string::npos) return false;
-        if (it->offline_path != path) { it->offline_path = path; save(); }
-        return true;
+        it->offline_path = path;
+        // Saved even when the path is the same: a page another window removed meanwhile must answer false here, so the
+        // caller deletes the copy it has just written.
+        save();
+        return contains(url);
     }
     std::string offline_path_of(const std::string& url) const {
         const ReadingItem* it = find(url);
@@ -222,10 +243,19 @@ private:
         return nullptr;
     }
 
-    void load() {
+    enum class FileState { Missing, Read, Unreadable };
+
+    // Reads the three files into `out` (expected empty). Up to 2 * kMaxItems: two windows may each have added some.
+    FileState load(std::vector<ReadingItem>& out) const {
+        std::error_code ec;
+        const std::filesystem::file_status st = std::filesystem::status(file_path(), ec);
+        if (st.type() == std::filesystem::file_type::not_found) return FileState::Missing;
+        if (!std::filesystem::is_regular_file(st)) return FileState::Unreadable;
         std::ifstream in(file_path());
+        if (!in) return FileState::Unreadable;
+        std::unordered_set<std::string> seen;
         std::string line;
-        while (std::getline(in, line) && items_.size() < kMaxItems) {
+        while (std::getline(in, line) && out.size() < 2 * kMaxItems) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             const size_t t1 = line.find('\t');
             if (t1 == std::string::npos) continue;
@@ -243,16 +273,18 @@ private:
             if (when.empty() || *end != '\0' || item.added < 0) continue;
             if (flag != "0" && flag != "1") continue;
             item.read = flag == "1";
-            if (!is_savable_url(item.url) || contains(item.url)) continue;
+            if (!is_savable_url(item.url) || !seen.insert(item.url).second) continue;
             if (item.title.empty()) item.title = item.url;
-            items_.push_back(std::move(item));
+            out.push_back(std::move(item));
         }
-        load_words();
-        load_offline();
+        if (in.bad()) return FileState::Unreadable;
+        load_words(out);
+        load_offline(out);
+        return FileState::Read;
     }
 
     // reading_offline.tsv: "<url>\t<path>" lines; missing or damaged lines mean "no offline copy".
-    void load_offline() {
+    void load_offline(std::vector<ReadingItem>& out) const {
         std::ifstream in(offline_list_path());
         std::string line;
         std::unordered_map<std::string, std::string> by_url;
@@ -262,33 +294,21 @@ private:
             if (t == std::string::npos || t + 1 >= line.size()) continue;
             by_url[line.substr(0, t)] = line.substr(t + 1);
         }
-        for (auto& i : items_) {
-            auto it = by_url.find(i.url);
-            if (it != by_url.end()) i.offline_path = it->second;
-        }
-    }
-
-    void save_offline() const {
         std::error_code ec;
-        const std::filesystem::path dest = offline_list_path();
-        bool any = false;
-        for (const auto& i : items_) if (!i.offline_path.empty()) { any = true; break; }
-        if (!any) { std::filesystem::remove(dest, ec); return; }
-        std::filesystem::path tmp = dest;
-        tmp += ".tmp";
-        {
-            std::ofstream out(tmp, std::ios::trunc);
-            if (!out) return;
-            for (const auto& i : items_) if (!i.offline_path.empty()) out << i.url << '\t' << i.offline_path << '\n';
-            out.flush();
-            if (!out) { std::filesystem::remove(tmp, ec); return; }
+        for (auto& i : out) {
+            auto it = by_url.find(i.url);
+            if (it == by_url.end()) continue;
+            // The data folder was renamed: a copy recorded in the older folder is taken from this one when it is here.
+            const std::filesystem::path recorded(it->second);
+            const std::filesystem::path here = std::filesystem::path(dir_) / "reading_offline" / recorded.filename();
+            const bool moved = recorded.parent_path().filename() == "reading_offline" && recorded != here &&
+                               std::filesystem::is_regular_file(here, ec);
+            i.offline_path = moved ? here.string() : it->second;
         }
-        std::filesystem::rename(tmp, dest, ec);
-        if (ec) std::filesystem::remove(tmp, ec);
     }
 
     // reading_words.tsv: "<url>\t<words>" lines; a missing or damaged file just means "not known" (0).
-    void load_words() {
+    void load_words(std::vector<ReadingItem>& out) const {
         std::ifstream in(words_path());
         std::string line;
         std::unordered_map<std::string, int> by_url;
@@ -302,55 +322,97 @@ private:
             if (num.empty() || *end != '\0' || w <= 0 || w > 10000000) continue;
             by_url[line.substr(0, t)] = static_cast<int>(w);
         }
-        for (auto& i : items_) {
+        for (auto& i : out) {
             auto it = by_url.find(i.url);
             if (it != by_url.end()) i.words = it->second;
         }
     }
 
-    void save_words() const {
+    // Written to a temporary file first and renamed over the old one, so a crash never leaves half a list.
+    static bool replace_file(const std::filesystem::path& dest, const std::string& content) {
         std::error_code ec;
-        const std::filesystem::path dest = words_path();
-        bool any = false;
-        for (const auto& i : items_) if (i.words > 0) { any = true; break; }
-        if (!any) { std::filesystem::remove(dest, ec); return; }
         std::filesystem::path tmp = dest;
         tmp += ".tmp";
-        {
-            std::ofstream out(tmp, std::ios::trunc);
-            if (!out) return;
-            for (const auto& i : items_) if (i.words > 0) out << i.url << '\t' << i.words << '\n';
-            out.flush();
-            if (!out) { std::filesystem::remove(tmp, ec); return; }
-        }
-        std::filesystem::rename(tmp, dest, ec);
-        if (ec) std::filesystem::remove(tmp, ec);
+        if (!platform::write_private_file(tmp, content)) { std::filesystem::remove(tmp, ec); return false; }
+        platform::atomic_replace_file(tmp, dest, ec);
+        if (!ec) return true;
+        std::filesystem::remove(tmp, ec);
+        return false;
     }
 
-    // Written to a temporary file first and renamed over the old one, so a crash never leaves half a list.
-    void save() const {
+    // A side list with nothing in it has no file.
+    static void save_side(const std::filesystem::path& dest, const std::string& content) {
+        std::error_code ec;
+        if (content.empty()) std::filesystem::remove(dest, ec);
+        else replace_file(dest, content);
+    }
+
+    // Three-way combine by address: `base` is the list as this window last saw it, `here` its list now, `file` the list
+    // on disk. New entries come first (newest first), the others keep the file's order.
+    static std::vector<ReadingItem> combine(const std::vector<ReadingItem>& base, const std::vector<ReadingItem>& here,
+                                            const std::vector<ReadingItem>& file) {
+        auto index = [](const std::vector<ReadingItem>& v) {
+            std::unordered_map<std::string, const ReadingItem*> m;
+            for (const auto& i : v) m.emplace(i.url, &i);
+            return m;
+        };
+        const auto was = index(base), mine = index(here), theirs = index(file);
+        std::vector<ReadingItem> fresh, kept;
+        // Only here: kept when new; one that was in `base` has been removed by another window.
+        for (const auto& h : here) if (!was.count(h.url) && !theirs.count(h.url)) fresh.push_back(h);
+        for (const auto& f : file) {
+            const auto b = was.find(f.url);
+            const auto h = mine.find(f.url);
+            ReadingItem item = f;
+            if (b == was.end()) {
+                if (h != mine.end()) {  // added in both
+                    if (item.words == 0) item.words = h->second->words;
+                    if (item.offline_path.empty()) item.offline_path = h->second->offline_path;
+                }
+                fresh.push_back(std::move(item));
+            } else if (h != mine.end()) {  // not here but in `base`: removed by this window
+                const ReadingItem& old = *b->second;
+                const ReadingItem& now = *h->second;
+                if (now.title != old.title) item.title = now.title;
+                if (now.read != old.read) item.read = now.read;
+                if (now.words != old.words) item.words = now.words;
+                if (now.offline_path != old.offline_path) item.offline_path = now.offline_path;
+                kept.push_back(std::move(item));
+            }
+        }
+        std::stable_sort(fresh.begin(), fresh.end(), [](const ReadingItem& a, const ReadingItem& b) { return a.added > b.added; });
+        fresh.insert(fresh.end(), kept.begin(), kept.end());
+        return fresh;
+    }
+
+    // Reads the files again, combines them with this window's changes and writes the result. Replaces items_: no
+    // reference, pointer or iterator into it survives this call. Nothing changes when it returns false.
+    bool save() {
         std::error_code ec;
         std::filesystem::create_directories(dir_, ec);
-        const std::filesystem::path dest = file_path();
-        std::filesystem::path tmp = dest;
-        tmp += ".tmp";
-        {
-            std::ofstream out(tmp, std::ios::trunc);
-            if (!out) return;
-            for (const auto& i : items_)
-                out << i.url << '\t' << i.title << '\t' << i.added << '\t' << (i.read ? '1' : '0') << '\n';
-            out.flush();
-            if (!out) { std::filesystem::remove(tmp, ec); return; }
+        const platform::FolderLock lock(dir_);
+        std::vector<ReadingItem> file;
+        const FileState state = load(file);
+        if (state == FileState::Unreadable) return false;
+        std::vector<ReadingItem> merged = state == FileState::Missing ? items_ : combine(base_, items_, file);
+        std::string list, words, offline;
+        for (const auto& i : merged) {
+            list += i.url + '\t' + i.title + '\t' + std::to_string(i.added) + '\t' + (i.read ? '1' : '0') + '\n';
+            if (i.words > 0) words += i.url + '\t' + std::to_string(i.words) + '\n';
+            if (!i.offline_path.empty()) offline += i.url + '\t' + i.offline_path + '\n';
         }
-        std::filesystem::rename(tmp, dest, ec);
-        if (ec) std::filesystem::remove(tmp, ec);
-        save_words();
-        save_offline();
+        if (!replace_file(file_path(), list)) return false;
+        save_side(words_path(), words);
+        save_side(offline_list_path(), offline);
+        items_ = merged;
+        base_ = std::move(merged);
+        return true;
     }
 
     std::string dir_;
     std::vector<std::string> evicted_offline_;
     std::vector<ReadingItem> items_;
+    std::vector<ReadingItem> base_;  // items_ as last read from or written to the files
 };
 
 }  // namespace horeyeus

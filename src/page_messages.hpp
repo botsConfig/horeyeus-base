@@ -23,7 +23,10 @@ inline const std::vector<Message>& all() {
         {"cfg_engine:", kAll}, {"cfg_homepage:", kAll}, {"cfg_theme:", kAll}, {"cfg_zoom:", kAll}, {"priv_scale:", kAll},
         {"theme_import:", kAll}, {"cfg_auto_update:", kAll}, {"check_updates", kAll}, {"share_url", kAll},
         {"cfg_engage:", kAll}, {"cfg_beta:", kAll}, {"cfg_beta_preset:", kLinux},
+        {"cfg_release_seen:", kLinux},
         {"cfg_home_show:", kAll}, {"cfg_home_bg:", kAll}, {"cfg_home_bg_image:", kAll}, {"cfg_home_art:", kAll}, {"cfg_brand_logo:", kAll}, {"cfg_page_font:", kAll},
+        {"cfg_home_pin:", kLinux},
+        {"cfg_home_sites:", kLinux}, {"cfg_home_sites_count:", kLinux},
         {"cfg_text_size:", kAll}, {"cfg_motion:", kAll}, {"cfg_restore_tabs:", kAll}, {"cfg_newtab:", kAll},
         {"cfg_search_custom:", kAll}, {"cfg_download_dir:", kAll},
         {"cfg_suganim:", kAll}, {"cfg_websug:", kAll}, {"websug:", kAll}, {"cfg_winbtn:", kLinux}, {"cfg_bmbar:", kAll},
@@ -40,7 +43,7 @@ inline const std::vector<Message>& all() {
         // Tabs, media, tools
         {"cfg_popups:", kAll}, {"split_toggle", kAll}, {"cfg_smooth_media:", kAll}, {"cfg_autofs:", kAll},
         {"cfg_vim_mode:", kAll}, {"cfg_hardware:", kAll}, {"devtools", kAll},
-        {"kb_record:", kAll}, {"kb_del:", kAll}, {"kb_reset:", kAll}, {"kb_reset_all", kAll},
+        {"kb_record:", kAll}, {"kb_del:", kAll}, {"kb_reset:", kAll}, {"kb_reset_all", kAll}, {"kb_preset:", kAll},
         // Downloads, bookmarks, notes
         {"dl_clear_done:", kAll}, {"dl_cancel:", kAll}, {"bm_del_page:", kAll}, {"bm_export", kAll},
         {"notes_sync:", kAll}, {"notes_save:", kAll},
@@ -51,24 +54,27 @@ inline const std::vector<Message>& all() {
         {"api_call:", kWindows},  // market / forum data where the page itself cannot fetch it
         // Driftline server on this computer
         {"driftline_local_start", kAll}, {"driftline_local_stop", kAll},
-        // Passkeys (no store on Windows yet) and the password vault (Linux only)
-        {"passkey_delete:", kLinux | kMac}, {"pwm_toggle", kLinux},
-        {"vault_create:", kLinux}, {"vault_unlock:", kLinux}, {"vault_lock:", kLinux},
-        {"vault_add:", kLinux}, {"vault_update:", kLinux}, {"vault_delete:", kLinux},
-        // Import data from other browsers (bookmarks/history on all ports; passwords CSV -> vault, Linux only)
-        {"import_run:", kAll}, {"import_csv:", kLinux},
+        // Passkeys (no store on Windows yet) and the password vault (all ports)
+        {"passkey_delete:", kLinux | kMac}, {"pwm_toggle", kAll},
+        {"vault_create:", kAll}, {"vault_unlock:", kAll}, {"vault_lock:", kAll},
+        {"vault_add:", kAll}, {"vault_update:", kAll}, {"vault_delete:", kAll},
+        // Import data from other browsers (bookmarks/history and passwords CSV -> vault, all ports)
+        {"import_run:", kAll}, {"import_csv:", kAll},
         // Beta pages (Linux): the page posts them, the handler is added by the wiring in browser_ui.cpp. Entries without a
         // payload are listed with and without ':' because a page may post either form.
         {"reopen-closed:", kAll}, {"reading-open-offline:", kAll},
-        // [fix3] 7: reading page buttons (verb:url). Linux handles the names as written here; macOS and Windows handle the same
-        // verbs but compare them without the colon, so they stay kLinux until those two files test for the literal with it.
+        // [fix3] 7: reading page buttons (verb:url), handled by all three ports.
         {"reading_toggle:", kAll}, {"reading_remove:", kAll}, {"reading_open:", kAll},
         {"theme_install:", kAll},  // [fix3] 7: bridge installTheme from an https page; all three ports test the literal
         {"site-pref-set:", kAll}, {"site-pref-clear:", kAll},
         {"clear-data:", kAll}, {"clear-site-data:", kAll},
         {"scroll-pos:", kAll}, {"top-site-hide:", kAll},
         {"bookmark-edit:", kAll}, {"bookmark-keyword:", kAll}, {"bookmark-move:", kAll},
+        {"bookmarks-bulk:", kLinux},
         {"session-save:", kAll}, {"session-open:", kAll}, {"session-delete:", kAll},
+        {"session-rename:", kLinux}, {"session-drop-tab:", kLinux},
+        {"storage-delete:", kLinux},
+        {"tabs-select:", kLinux}, {"tabs-close:", kLinux}, {"tabs-bookmark:", kLinux},
         {"download-open:", kAll}, {"download-show:", kAll}, {"download-copy-link:", kAll},
         {"cookie-delete:", kAll},
         {"password-generate:", kAll},
@@ -76,15 +82,22 @@ inline const std::vector<Message>& all() {
         {"autofill-save:", kAll}, {"autofill-delete", kAll},
         // Settings pages (cfg_* follow the usual pattern) and later beta pages.
         {"cfg_confirm_close:", kAll}, {"cfg_force_dark:", kAll}, {"cfg_search_keywords:", kAll}, {"cfg_reset_defaults", kAll},
-        {"totp-refresh:", kLinux}, {"totp-set:", kLinux}, {"history-export:", kAll}, {"download-retry:", kAll},
+        {"totp-refresh:", kAll}, {"totp-set:", kAll}, {"history-export:", kAll}, {"download-retry:", kAll},
         {"hide-element:", kAll}, {"gesture:", kPending},  // [fix] item 1: gestures are host-side now; the page script is no longer injected
-        {"vault-export", kLinux}, {"import-bookmarks-html", kAll},
-        {"set-default-browser", kLinux},
+        {"vault-export", kAll}, {"import-bookmarks-html", kAll},
+        {"set-default-browser", kAll},  // all ports: the Windows and macOS handlers are added next to the Linux one
         {"cfg_startup_url:", kAll}, {"cfg_spell_langs:", kAll}, {"cfg_filter_list:", kAll},
+        {"cfg_startup_pages:", kLinux}, {"startup-from-tabs", kLinux},
         {"cfg_ask_download:", kAll}, {"cfg_adblock:", kAll}, {"cfg_spell:", kAll},
+        {"cfg_remember_downloads:", kLinux},
+        {"cfg_history_keep:", kLinux},
         {"cfg_smooth_scroll:", kAll}, {"cfg_min_font:", kAll}, {"cfg_bmbar_mode:", kAll}, {"reload_tabs", kAll},
         {"cfg_unload_minutes:", kAll}, {"cfg_gestures:", kAll}, {"cfg_autofill:", kAll},
+        {"cfg_tab_links:", kLinux}, {"cfg_tab_after_close:", kLinux},
+        {"cfg_email_links:", kLinux},
+        {"cfg_reader:", kLinux},
         {"cfg_clear_cookies_exit:", kAll}, {"cfg_cookie_keep:", kAll},
+        {"cfg_perm_default:", kLinux},
     };
     return list;
 }

@@ -1,5 +1,5 @@
 #pragma once
-// Model providers for the AI companion: Anthropic API (BYOK), the Prowseir gateway (subscription) and local
+// Model providers for the AI companion: Anthropic API (BYOK), the PEROW gateway (subscription) and local
 // Ollama. Pure request building and reply parsing plus thin calls through an injectable HttpFn, so tests use canned
 // JSON. Secrets are passed in by the caller for ONE request and never stored or logged here.
 #include "ai_core.hpp"

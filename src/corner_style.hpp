@@ -1,11 +1,11 @@
 #pragma once
-// Prowseir corner style (by roman a. s. arco): Themes -> Corners.
+// PEROW corner style (by roman a. s. arco): Themes -> Corners.
 //   theme   - each theme/reskin keeps its own corners (default; nothing changes)
 //   square  - every corner square
 //   round   - rounded corners
 //   angle-s - corners cut at 45 degrees, small cut
 //   angle-l - corners cut at 45 degrees, large cut
-// Built-in horeyeus:// pages get real cut corners (CSS clip-path). The GTK3 browser frame cannot cut
+// Built-in perow:// pages get real cut corners (CSS clip-path). The GTK3 browser frame cannot cut
 // corners (its CSS has no clip-path), so the angled styles use tight rounding there.
 
 #include <algorithm>
@@ -32,7 +32,7 @@ inline bool is_style(const std::string& s) {
     return false;
 }
 
-// "round" from "horeyeus://settings/?tab=themes&corners=round"; "" when absent or unknown.
+// "round" from "perow://settings/?tab=themes&corners=round"; "" when absent or unknown.
 inline std::string style_from_uri(const std::string& uri) {
     size_t q = uri.find('?');
     if (q == std::string::npos) return "";

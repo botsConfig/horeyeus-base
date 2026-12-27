@@ -1,9 +1,10 @@
 #pragma once
-// Built-in Notes board page (horeyeus://notes/): on-disk store helpers and the HTML/JS page builder.
+// Built-in Notes board page (perow://notes/): on-disk store helpers and the HTML/JS page builder.
 
 #include "config.hpp"
 #include "page_art.hpp"
 #include "page_style.hpp"
+#include "legacy_names.hpp"
 #include "platform.hpp"
 
 #include <filesystem>
@@ -41,7 +42,7 @@ inline std::string load_notes_store_json(const std::filesystem::path& override_p
     ss << in.rdbuf();
     std::string s = ss.str();
     if (s.size() < 2 || s.front() != '{') return {};
-    return s;
+    return migrate_legacy_board_ids(std::move(s));
 }
 
 inline bool save_notes_store_json(const std::string& json_str, const std::filesystem::path& override_path = {}) {
@@ -94,7 +95,7 @@ inline std::string handle_notes_save_file_message(const std::string& body,
 }
 
 // ==================== NOTES PAGE HTML ====================
-// Notes page (horeyeus://notes/): infinite canvas, mindmaps, red-string links, checklists.
+// Notes page (perow://notes/): infinite canvas, mindmaps, red-string links, checklists.
 // Sparse (x, y) distance-from-center storage; empty space is not saved.
 // Themes and backgrounds: soft grid, dots, paper, corkboard, slate, blueprint, custom color.
 // Exports: standalone .html, .pnote.json, .md outline, .svg and .png.
@@ -111,7 +112,7 @@ inline std::string build_notes_page_html(const UserConfig& cfg,
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Notes // Prowseir</title>
+<title>Notes // PEROW</title>
 <style>
 )N1" << page_vars_css(p) << page_motion_css() << R"N1(
 :root{--sidebar-w:296px;--line:var(--border);--float:0 1px 2px rgba(0,0,0,.12),0 8px 24px rgba(0,0,0,.16)}
@@ -285,7 +286,7 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
   <aside id="sidebar" aria-label="Notes panel">
     <div class="sb-head">
       <span class="sb-brand-title">Notes</span>
-      <a id="btn-home-link" class="btn icon quiet" href="horeyeus://home/" title="Start page" aria-label="Start page"><svg class="ic"><use href="#i-home"/></svg></a>
+      <a id="btn-home-link" class="btn icon quiet" href="perow://home/" title="Start page" aria-label="Start page"><svg class="ic"><use href="#i-home"/></svg></a>
     </div>
     <div class="sb-scroll">
       <div class="sb-sec">
@@ -435,7 +436,7 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
       window.webkit.messageHandlers.horeyeus.postMessage(wire);
     } catch (_) {}
   }
-  if (location.protocol !== 'horeyeus:' && !hasNativeBridge) {
+  if (location.protocol !== 'perow:' && !hasNativeBridge) {
     const hl = document.getElementById('btn-home-link');
     if (hl) hl.style.display = 'none';
   }
@@ -761,7 +762,7 @@ input[type="color"]{width:36px;height:36px;flex:none;padding:3px;border:1px soli
       }
     } catch (_) {}
 
-    // 2. Check native Prowseir disk-persisted multi-board store (survives auto-delete cache!)
+    // 2. Check native PEROW disk-persisted multi-board store (survives auto-delete cache!)
     try {
       const stEl = document.getElementById('horeyeus-notes-store');
       if (stEl && stEl.textContent && stEl.textContent.trim() !== 'null') {

@@ -2,7 +2,7 @@ module Descriptions.LinuxUi (files, symbols) where
 
 files :: [(FilePath, String)]
 files =
-    [ ("src/browser_ui.cpp", "Linux browser window and tabs: GTK3 + WebKitGTK UI, menus, drag, page bridge, horeyeus:// pages.")
+    [ ("src/browser_ui.cpp", "Linux browser window and tabs: GTK3 + WebKitGTK UI, menus, drag, page bridge, perow:// pages.")
     ]
 
 symbols :: [(FilePath, [(String, String)])]
@@ -29,7 +29,7 @@ symbols =
         ("BrowserApp::~BrowserApp", "Shuts down passkeys, privacy cache, timers, tab contexts and Tor so the process can exit cleanly."),
         ("BrowserApp::release_tab_context", "Unrefs a tab's own content manager, web context and data manager when it has private ones."),
         ("BrowserApp::apply_tor_proxy_to_wdm", "Points a WebKit data manager at the Tor SOCKS proxy, or back to no proxy."),
-        ("BrowserApp::apply_js_policy_for_tab", "Applies the JS blocker to a tab: page scripts off when blocked, horeyeus:// pages stay on."),
+        ("BrowserApp::apply_js_policy_for_tab", "Applies the JS blocker to a tab: page scripts off when blocked, perow:// pages stay on."),
         ("BrowserApp::apply_theme_css", "Rebuilds the theme CSS and installs it as the application style provider on the screen."),
         ("beta_move_into_box", "Moves a widget into a GtkBox at a position with packing, keeping it alive during the reparent."),
         ("ascii_upper", "Upper-cases only the ASCII letters of a string."),
@@ -40,7 +40,7 @@ symbols =
         ("BrowserApp::arrange_toolbar", "Orders and shows or hides toolbar buttons for the toolbar style, inline tabs and new-tab button."),
         ("BrowserApp::reload_beta_pages", "Reloads open home/settings pages (and others if the theme changed) after a beta layout change."),
         ("BrowserApp::run_extension_action", "Fires an extension's dock action on the current or last web tab through a page event, with a toast."),
-        ("BrowserApp::reload_reskin_pages", "Reloads open horeyeus:// pages so they pick up the newly applied reskin."),
+        ("BrowserApp::reload_reskin_pages", "Reloads open perow:// pages so they pick up the newly applied reskin."),
         ("BrowserApp::switch_reskin", "Applies a reskin preset: saves config, restyles window, tabs and pages, then shows a toast."),
         ("BrowserApp::send_reskin_vote", "Sends the anonymous reskin vote on a worker thread (through Tor if on) and reports the result."),
         ("BrowserApp::build_user_agent", "Builds the browser's user-agent string with version and theme name."),
@@ -55,9 +55,9 @@ symbols =
         ("BrowserApp::apply_extension_live_to_all_tabs", "Injects a just-enabled extension into all open web tabs without a reload."),
         ("BrowserApp::remove_extension_live_from_all_tabs", "Removes a just-disabled extension's effects from all open web tabs."),
         ("BrowserApp::open_settings", "Opens the settings (or extensions) page on a given tab, reusing an already open one."),
-        ("BrowserApp::open_downloads_page", "Opens or focuses the horeyeus://downloads page."),
-        ("BrowserApp::open_history_page", "Opens or focuses the horeyeus://history page."),
-        ("BrowserApp::open_account_page", "Opens or focuses the horeyeus://account page."),
+        ("BrowserApp::open_downloads_page", "Opens or focuses the perow://downloads page."),
+        ("BrowserApp::open_history_page", "Opens or focuses the perow://history page."),
+        ("BrowserApp::open_account_page", "Opens or focuses the perow://account page."),
         ("BrowserApp::copy_text_to_clipboard", "Puts text on both the CLIPBOARD and PRIMARY selections."),
         ("BrowserApp::share_current_url", "Copies the current tab's URL to the clipboard and shows a toast."),
         ("BrowserApp::toggle_save_current_site", "Saves or forgets the site's localStorage in the privacy store, reading it from the page async."),
@@ -67,7 +67,7 @@ symbols =
         ("BrowserApp::toggle_reader_mode", "Injects or removes a themed reader-style stylesheet on the active web page."),
         ("BrowserApp::print_current_page", "Calls window.print() in the active page."),
         ("BrowserApp::update_downloads_button", "Shows the downloads button with an in-progress badge and tooltip, hidden until a download exists."),
-        ("BrowserApp::sync_account_to_project_origins", "Pushes the signed-in account token and name into pages on the account origin and horeyeus://."),
+        ("BrowserApp::sync_account_to_project_origins", "Pushes the signed-in account token and name into pages on the account origin and perow://."),
         ("BrowserApp::check_for_updates_now", "Runs the colocated launcher with --update-only in a child process and toasts its output."),
         ("BrowserApp::open_three_dots_menu", "Rebuilds the three-dots menu content and pops it up."),
         ("BrowserApp::open_extensions_popover", "Puzzle-piece popover listing extensions with on/off switches and a Manage extensions row."),
@@ -145,7 +145,7 @@ symbols =
         ("BrowserApp::on_passwords_btn_clicked", "Toolbar key button click: opens the password menu."),
         ("BrowserApp::open_password_menu", "Pops up the toolbar key menu: fill password(s), open passwords page, lock the vault."),
         ("BrowserApp::toggle_password_manager", "Turns the built-in password manager on or off, locking the vault and refreshing pages and toolbar."),
-        ("BrowserApp::handle_vault_message", "Runs vault actions (create, unlock, lock, add, update, delete) sent from horeyeus://passwords."),
+        ("BrowserApp::handle_vault_message", "Runs vault actions (create, unlock, lock, add, update, delete) sent from perow://passwords."),
         ("BrowserApp::update_security_badge", "Sets the address-bar badge (Secure, Local, Not secure, Driftline) from the current URL."),
         ("BrowserApp::load_uri_in_tab", "Loads a URL in a tab: normalizes it, handles Tor-blocked, goudp:// and go:// shells, updates bar."),
         ("BrowserApp::navigate_active", "Loads an address in the active tab, or opens a tab when none exists, then focuses the page."),
@@ -186,7 +186,7 @@ symbols =
         ("BrowserApp::on_back_clicked", "Back button click: steps the active tab back in history."),
         ("BrowserApp::on_forward_clicked", "Forward button click: steps the active tab forward in history."),
         ("BrowserApp::on_reload_clicked", "Reload button click: stops loading while a page loads, otherwise reloads."),
-        ("BrowserApp::on_home_clicked", "Home button click: opens horeyeus://home/ in the active tab."),
+        ("BrowserApp::on_home_clicked", "Home button click: opens perow://home/ in the active tab."),
         ("BrowserApp::on_new_tab_clicked", "New-tab button click: opens a home tab."),
         ("BrowserApp::on_bookmark_clicked", "Bookmark button click: toggles the bookmark of the current page."),
         ("BrowserApp::on_bookmarks_open_clicked", "Opens the bookmarks page in a new tab."),
@@ -225,13 +225,13 @@ symbols =
         ("BrowserApp::on_enter_fullscreen", "Page asked for fullscreen: hides the browser chrome and fullscreens the window."),
         ("BrowserApp::on_leave_fullscreen", "Page left fullscreen: restores the browser chrome."),
         ("BrowserApp::on_load_failed", "Handles failed loads: go:// retry, Tor blocked page, or a themed 'Page failed to load' error page."),
-        ("BrowserApp::on_horeyeus_scheme", "Serves horeyeus:// pages (home, settings, market, history, act, passwords, __api, logo) to WebKit.")
+        ("BrowserApp::on_horeyeus_scheme", "Serves perow:// pages (home, settings, market, history, act, passwords, __api, logo) to WebKit.")
       , ("HiddenJob", "State of one invisible page load for the AI companion: lock, result or error, offscreen view.")
       , ("hidden_find", "Looks up a running hidden-page job by the id stored on its view; null when it already ended.")
       , ("hidden_finish", "Ends a hidden-page job once: stores the result, frees the view and wakes the waiting agent thread.")
       , ("hidden_start", "Starts a private offscreen WebKit view on the page, then reads its text or a screenshot.")
       , ("BrowserApp::on_ai_btn_clicked", "Toolbar AI button handler: opens or focuses the AI companion page.")
-      , ("BrowserApp::open_ai_page", "Remembers the current web page, then focuses the horeyeus://ai tab or opens one.")
+      , ("BrowserApp::open_ai_page", "Remembers the current web page, then focuses the perow://ai tab or opens one.")
       , ("BrowserApp::apply_ai_settings", "Tells the AI bridge to reload its settings after they change.")
       , ("BrowserApp::push_ai_status", "Runs the AI bridge's status script inside a tab so the AI page shows the current state.")
       , ("BrowserApp::handle_ai_message", "Hands a checked AI page message to the AI bridge and runs the script it returns in that tab.")

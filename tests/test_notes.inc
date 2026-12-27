@@ -249,21 +249,6 @@ static int run_notes_tests() {
               "gesture: one per 300 ms");
     }
     {
-        using horeyeus::ui_fix::cookie_exit_plan;
-        auto p = cookie_exit_plan(true, true, 3, false, true);
-        CHECK(p.copy && p.create_dir && !p.remove_saved, "cookies at exit: kept cookies create the saved folder");
-        p = cookie_exit_plan(true, true, 3, true, true);
-        CHECK(p.copy && !p.create_dir && p.remove_saved, "cookies at exit: an existing folder is refreshed");
-        p = cookie_exit_plan(true, true, 0, false, true);
-        CHECK(!p.copy && !p.create_dir, "cookies at exit: nothing kept, nothing stored");
-        p = cookie_exit_plan(true, true, 0, true, true);
-        CHECK(!p.copy && p.remove_saved, "cookies at exit: nothing kept, old stored cookies go");
-        p = cookie_exit_plan(false, true, 3, true, true);
-        CHECK(!p.copy && p.remove_saved && !p.create_dir, "cookies at exit: a deletion that did not finish stores nothing");
-        p = cookie_exit_plan(true, false, 3, false, true);
-        CHECK(!p.copy && !p.create_dir, "cookies at exit: no keep list, nothing stored");
-        p = cookie_exit_plan(true, true, 3, false, false);
-        CHECK(!p.copy && !p.create_dir, "cookies at exit: no cookie file, nothing to copy");
         // the keep list decides per host
         horeyeus::UserConfig c;
         c.cookie_keep_sites = "127.0.0.1, example.com";
@@ -331,7 +316,7 @@ static int run_notes_tests() {
         fs::remove_all(root, ec);
 
         // The data root helper: creates it 0700, tightens an existing 0755 one, leaves the parent alone.
-        const fs::path profile = root / "share" / "horeyeus-base";
+        const fs::path profile = root / "share" / "perow";
         fs::create_directories(root / "share", ec);
         ::chmod((root / "share").c_str(), 0755);
         CHECK(horeyeus::platform::ensure_private_dir(profile), "private: the data root is created");

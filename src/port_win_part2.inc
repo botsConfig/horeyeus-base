@@ -111,14 +111,14 @@ static void p2_register_popup_class() {
     wc.lpfnWndProc = p2_popup_proc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    wc.lpszClassName = L"HoreyeusP2Popup";
+    wc.lpszClassName = L"PerowP2Popup";
     RegisterClassW(&wc);
 }
 
 HWND p2_make_popup(P2Popup* data) {
     p2_register_popup_class();
     const DWORD ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | (data->kind == 2 ? 0 : WS_EX_NOACTIVATE);
-    return CreateWindowExW(ex, L"HoreyeusP2Popup", L"", WS_POPUP, 0, 0, 10, 10, hwnd, nullptr, GetModuleHandleW(nullptr), data);
+    return CreateWindowExW(ex, L"PerowP2Popup", L"", WS_POPUP, 0, 0, 10, 10, hwnd, nullptr, GetModuleHandleW(nullptr), data);
 }
 
 void p2_popup_paint(HWND h, const P2Popup& d) {
@@ -499,7 +499,7 @@ void undo_bookmark_removal() {
         return;
     }
     bookmarks_changed();
-    for (auto& t : tabs) if (t->internal_doc && t->url.rfind("horeyeus://bookmarks", 0) == 0) navigate_tab(t.get(), "horeyeus://bookmarks/");
+    for (auto& t : tabs) if (t->internal_doc && t->url.rfind("perow://bookmarks", 0) == 0) navigate_tab(t.get(), "perow://bookmarks/");
     set_toast("BOOKMARK RESTORED");
 }
 
@@ -508,7 +508,7 @@ void p2_remove_bookmark_with_undo(const std::string& url) {
     bookmarks.remove_page(url);
     forget_bookmark_icon(url);
     bookmarks_changed();
-    if (cur && cur->url.rfind("horeyeus://bookmarks", 0) == 0) navigate_tab(cur, "horeyeus://bookmarks/");
+    if (cur && cur->url.rfind("perow://bookmarks", 0) == 0) navigate_tab(cur, "perow://bookmarks/");
     show_status_toast_action("REMOVED BOOKMARK: " + url, "Undo", [this]() { undo_bookmark_removal(); });
 }
 
@@ -518,7 +518,7 @@ bool p2_bmbar_wanted() const {
     if (mode == "always") return true;
     if (mode != "new_tab_only" || !cur) return false;
     const std::string& u = cur->url;
-    return u.empty() || u == "about:blank" || u.rfind("horeyeus://home", 0) == 0 || u == config.new_tab_url();
+    return u.empty() || u == "about:blank" || u.rfind("perow://home", 0) == 0 || u == config.new_tab_url();
 }
 
 // The bar follows the tab shown in "new tab only" mode: re-layout when it has to appear or disappear.
@@ -608,7 +608,7 @@ bool p2_run_action(const std::string& id) {
     if (id == "tab_search") { toggle_tab_search(); return true; }
     if (id == "new_window") {
         // Another window with one home tab, started the way a torn-off tab is (a new process).
-        if (!spawn_window(config.homepage.empty() ? std::string("horeyeus://home/") : config.homepage)) set_toast("Could not open a new window.");
+        if (!spawn_window(config.homepage.empty() ? std::string("perow://home/") : config.homepage)) set_toast("Could not open a new window.");
         return true;
     }
     if (id == "reopen_window") { p2_reopen_window(); return true; }
@@ -619,8 +619,8 @@ bool p2_run_action(const std::string& id) {
     }
     if (id == "hard_reload") { p2_hard_reload(cur); return true; }
     if (id == "clear_data") {
-        for (auto& t : tabs) if (t->url.rfind("horeyeus://clear-data", 0) == 0) { select_tab(t.get()); return true; }
-        open_tab("horeyeus://clear-data/", true);
+        for (auto& t : tabs) if (t->url.rfind("perow://clear-data", 0) == 0) { select_tab(t.get()); return true; }
+        open_tab("perow://clear-data/", true);
         return true;
     }
     if (id == "save_offline") { p2_save_offline(); return true; }
@@ -653,12 +653,7 @@ bool p2_run_action(const std::string& id) {
     }
     if (id == "add_search_keyword") { p2_add_search_keyword(); return true; }
     if (id == "fill_address") {
-        // Only on request, only on a web page, only with address autofill on and a saved address.
-        if (!is_web(cur) || !config.autofill_enabled || config.autofill_profile.empty()) return true;
-        p2_eval_text(cur->webview.Get(), autofill_fill_js(config.autofill_profile), [this](bool has, std::string n) {
-            set_toast(has && n != "0" ? "Filled " + n + (n == "1" ? " field" : " fields") + " from your address"
-                                      : std::string("No address fields found on this page."));
-        });
+        fill_address(cur);  // browser_ui_windows.cpp; the page's context menu uses the same one
         return true;
     }
     return false;
@@ -1000,7 +995,7 @@ void p2_download_progress(uint64_t id, INT64 got, INT64 total) {
 void p2_downloads_push() {
     const std::string js = build_downloads_update_js(downloads, &p2_dl_live);
     for (auto& t : tabs)
-        if (t->webview && t->internal_doc && t->url.rfind("horeyeus://downloads", 0) == 0) t->webview->ExecuteScript(to_wide(js).c_str(), nullptr);
+        if (t->webview && t->internal_doc && t->url.rfind("perow://downloads", 0) == 0) t->webview->ExecuteScript(to_wide(js).c_str(), nullptr);
 }
 
 void p2_download_forget(uint64_t id) {

@@ -193,7 +193,7 @@ inline void eval_js_bool(WKWebView* wv, const std::string& js, std::shared_ptr<s
         if (!bookmarks.restore_last_removed()) { show_toast("NOTHING TO RESTORE"); return; }
         bookmarks_changed();
         for (WKWebView* wv : tabs)
-            if ([wv.URL.scheme isEqualToString:@"horeyeus"] && [wv.URL.host isEqualToString:@"bookmarks"]) [wv reload];
+            if ([wv.URL.scheme isEqualToString:@"perow"] && [wv.URL.host isEqualToString:@"bookmarks"]) [wv reload];
         show_toast("BOOKMARK RESTORED");
     }
 
@@ -204,7 +204,7 @@ inline void eval_js_bool(WKWebView* wv, const std::string& js, std::shared_ptr<s
         if (mode != "new_tab_only" || tabs.empty()) return false;
         WKWebView* wv = tabs[active_index()];
         const std::string u = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
-        return u.empty() || u == "about:blank" || u.rfind("horeyeus://home", 0) == 0 || u == config.new_tab_url();
+        return u.empty() || u == "about:blank" || u.rfind("perow://home", 0) == 0 || u == config.new_tab_url();
     }
     // new_tab_only follows the shown page: show or hide the row without rebuilding it unless it appears.
     void p2_sync_bookmarks_bar() {
@@ -293,8 +293,8 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     if (action == "tab_search") { [self p2ToggleTabSearch]; return YES; }
     if (action == "new_window") {
         // Another window with one home tab, started the way a torn-off tab is (a new process).
-        const std::string url = impl->config.homepage.empty() ? std::string("horeyeus://home/") : impl->config.homepage;
-        const std::string exe = (horeyeus::platform::executable_dir() / "horeyeus-base").string();
+        const std::string url = impl->config.homepage.empty() ? std::string("perow://home/") : impl->config.homepage;
+        const std::string exe = (horeyeus::platform::executable_dir() / "perow").string();
         NSString* exePath = [NSString stringWithUTF8String:exe.c_str()];
         NSString* arg = [NSString stringWithUTF8String:url.c_str()];
         BOOL started = NO;
@@ -345,7 +345,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
         return YES;
     }
     if (action == "clear_data") {
-        [self openPageTab:@"horeyeus://clear-data/" reusing:@[@"horeyeus://clear-data"]];
+        [self openPageTab:@"perow://clear-data/" reusing:@[@"perow://clear-data"]];
         return YES;
     }
     // view_source, save_page, save_pdf, add_search_keyword, page_info, zoom_text_only: port_mac_part0.inc (-p0RunAction:)
@@ -387,15 +387,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
         });
         return YES;
     }
-    if (action == "fill_address") {
-        // Only on request, only on a web page, only with address autofill on and a saved address.
-        if (!wv || !impl->config.autofill_enabled || impl->config.autofill_profile.empty() || !horeyeus::is_web_uri(curUrl)) return YES;
-        horeyeus::p2::eval_js_text(wv, horeyeus::autofill_fill_js(impl->config.autofill_profile), alive, [impl](bool has, std::string n) {
-            impl->show_toast(has && n != "0" ? "Filled " + n + (n == "1" ? " field" : " fields") + " from your address"
-                                              : std::string("No address fields found on this page."));
-        });
-        return YES;
-    }
+    if (action == "fill_address") { impl->fill_address(); return YES; }  // browser_ui_macos.mm
     if (action == "caret_browsing") {
         // No WKWebView equivalent: said plainly, never silent.
         impl->show_toast("Caret browsing is not available on macOS.");
@@ -614,7 +606,7 @@ static NSMapTable<WKWebView*, NSDate*>* gP2ThumbDates = nil;
     const bool remember = !impl->p2_tab_private(i);
     const std::string url = wv.URL.absoluteString ? std::string(wv.URL.absoluteString.UTF8String ?: "") : std::string();
     const std::string zhost = remember ? horeyeus::SitePrefs::host_of(url) : std::string();
-    if (!zhost.empty() && url.rfind("horeyeus://", 0) != 0) {
+    if (!zhost.empty() && url.rfind("perow://", 0) != 0) {
         if (reset) horeyeus::g_site_prefs.clear_zoom(zhost);
         else horeyeus::g_site_prefs.set_zoom(zhost, zoom);
         horeyeus::site_prefs_save();

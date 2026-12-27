@@ -1,14 +1,19 @@
 #pragma once
-// Builds the HTML of the built-in horeyeus:// pages: start page (classic and reskin layouts), bookmarks,
+// Builds the HTML of the built-in perow:// pages: start page (classic and reskin layouts), bookmarks,
 // settings, reskin chooser and first-run onboarding. Shared by all three ports (GTK, macOS, Windows).
 
+#include "bookmark_form.hpp"
 #include "bookmarks.hpp"
+#include "bookmarks_bulk.hpp"
 #include "builtin_extra_pages.hpp"
+#include "changed_settings.hpp"
 #include "config.hpp"
 #include "corner_style.hpp"
 #include "keybinds.hpp"
 #include "site_modes.hpp"
 #include "extensions_manager.hpp"
+#include "extensions_section.hpp"
+#include "external_links.hpp"
 #include "favicon_cache.hpp"
 #include "history_suggest.hpp"
 #include "home_layouts.hpp"
@@ -16,7 +21,14 @@
 #include "navigation.hpp"
 #include "page_style.hpp"
 #include "page_art.hpp"
+#include "privacy_checkup.hpp"
+#include "start_tiles.hpp"
+#include "startup_pages.hpp"
+#include "whats_new.hpp"
+#include "top_sites.hpp"
 #include "engagement.hpp"
+#include "search_presets.hpp"
+#include "shortcut_groups.hpp"
 #include "gtk_icons.hpp"
 
 #include <algorithm>
@@ -92,7 +104,7 @@ inline bool bookmark_has_icon(const std::set<std::string>* icon_hosts, const std
     return icon_hosts && icon_hosts->count(favicon_cache::host_of(url)) > 0;
 }
 inline std::string bookmark_icon_img(const std::string& url) {
-    return "<img class=\"tile-ico\" src=\"horeyeus://favicon/?host=" + html_escape(favicon_cache::host_of(url)) +
+    return "<img class=\"tile-ico\" src=\"perow://favicon/?host=" + html_escape(favicon_cache::host_of(url)) +
            "\" alt=\"\" loading=\"lazy\" width=\"20\" height=\"20\" onerror=\"this.parentNode.classList.remove('has-ico');this.remove()\">";
 }
 // Separate rules for the icons so they stay out of the page's own CSS: the letter hides while the icon shows.
@@ -194,7 +206,7 @@ inline std::string build_creator_arch_svg(const std::string& fg_color = "#FFFFFF
 }
 
 // ==================== RESKIN CHOOSER PREVIEWS ====================
-// Reskins: chooser page (horeyeus://reskins/) + mini wireframe previews
+// Reskins: chooser page (perow://reskins/) + mini wireframe previews
 inline std::string reskin_display_name(const std::string& id) {
     if (id == "classic") return "Original";
     if (const beta::Preset* p = beta::find_preset(id)) return p->name;
@@ -202,7 +214,7 @@ inline std::string reskin_display_name(const std::string& id) {
 }
 
 inline std::string reskin_display_blurb(const beta::Preset& p) {
-    if (std::string(p.id) == "classic") return "The original Prowseir look. Always installed.";
+    if (std::string(p.id) == "classic") return "The original PEROW look. Always installed.";
     return p.blurb;
 }
 
@@ -369,11 +381,12 @@ inline std::string reskin_last_favourite(const UserConfig& cfg) {
 }
 
 // ==================== ONBOARDING PAGE ====================
-// First-run onboarding: four skippable steps (welcome, look, search engine, privacy).
-// Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps).
+// Setup walkthrough, eight skippable steps: welcome, import, look, search engine, shortcuts, new tab page, privacy, done.
+// ?step=<name> opens a step (the import page links back to ?step=look). Back / Skip this step / Skip setup are on the middle steps.
+// Nothing is applied until "Start browsing" (a reskin switch reloads reskin pages, which would reset the steps); only changed choices are sent.
 // Same bridge calls and first-run flag (beta.prompted, set by reskins_install / reskins_done) as the old chooser.
 // import_browsers: names of other browsers whose bookmarks or history can be imported ("Google Chrome", "Firefox", ...), found by the
-// caller with data_import::detect_profiles(). nullptr or empty = no import step (the usual four steps).
+// caller with data_import::detect_profiles(). The import step is always shown; the names, when there are any, are listed on it.
 inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::vector<std::string>* import_browsers = nullptr) {
     const ThemePalette pal = cfg.palette();
     std::string use = cfg.beta.preset;
@@ -402,7 +415,7 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
     }
     std::ostringstream o;
     o << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-      << "<title>Welcome // Prowseir</title><style>" << page_base_css(pal) << reskin_preview_css()
+      << "<title>Welcome // PEROW</title><style>" << page_base_css(pal) << reskin_preview_css()
       << ".onb{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 16px;gap:24px}"
       << ".onb-card{width:min(640px,100%);background:var(--panel);border:1px solid var(--border);border-radius:var(--r-card);padding:40px 40px 28px}"
       << ".dots{display:flex;gap:8px;justify-content:center;list-style:none;margin:0;padding:0}"
@@ -433,36 +446,53 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
     if (import_browsers)
         for (const auto& b : *import_browsers)
             if (!b.empty() && std::find(found.begin(), found.end(), b) == found.end() && found.size() < 6) found.push_back(b);
-    for (size_t i = 0; i < 4 + (found.empty() ? 0 : 1); ++i) o << "<li></li>";
-    o << "</ol><div style=\"height:24px\"></div>";
+    const std::vector<std::string> step_names = {"welcome", "import", "look", "search", "shortcuts", "newtab", "privacy", "done"};
+    for (size_t i = 0; i < step_names.size(); ++i) o << "<li></li>";
+    o << "</ol><p class=\"hint\" id=\"step-count\" role=\"status\" aria-live=\"polite\" style=\"text-align:center\">Step 1 of " << step_names.size() << "</p>"
+      << "<div style=\"height:16px\"></div>";
+    // Buttons under every step. Back is left out on the first step; "Skip this step" leaves a middle step as it was; Skip setup leaves setup
+    // altogether. The welcome step has only Skip setup (there is nothing to skip) and the last step only Back and the finish button.
+    auto actions = [&](bool back, const char* next_attr, const char* next_label, bool with_skip_step, bool with_skip_setup = true) {
+        std::string a = "<div class=\"onb-actions\">";
+        if (back) a += "<button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>";
+        a += "<div class=\"right\">";
+        if (with_skip_setup) a += "<button type=\"button\" class=\"btn btn-ghost\" data-skip-setup title=\"Leave without applying your choices\">Skip setup</button>";
+        if (with_skip_step) a += "<button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip this step</button>";
+        a += std::string("<button type=\"button\" class=\"btn btn-primary\" ") + next_attr + ">" + next_label + "</button></div></div></section>";
+        return a;
+    };
 
-    // Step 1: welcome. No import button: Prowseir has no bookmark-import bridge action yet.
-    o << "<section class=\"step active\" data-step=\"1\" aria-labelledby=\"h1\"><div class=\"hero\">" << art::img("welcome/hello", pal.is_light, 270, 175) << "</div>"
-      << "<h1 id=\"h1\" tabindex=\"-1\" style=\"text-align:center\">Welcome to Prowseir</h1>"
-      << "<p class=\"lead\" style=\"text-align:center\">A fast browser that keeps you in control. Four quick steps, and you can skip any of them. Everything can be changed later in Settings.</p>"
-      << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-primary\" data-next>Get started</button></div></div></section>";
+    // Step: welcome.
+    o << "<section class=\"step active\" data-step=\"welcome\" aria-labelledby=\"h-welcome\"><div class=\"hero\">" << art::img("welcome/hello", pal.is_light, 270, 175) << "</div>"
+      << "<h1 id=\"h-welcome\" tabindex=\"-1\" style=\"text-align:center\">Welcome to PEROW</h1>"
+      << "<p class=\"lead\" style=\"text-align:center\">A fast browser that keeps you in control. This walkthrough brings over your data from another browser, picks a look, "
+         "sets your shortcuts and what new tabs show. Skip anything you like; everything can be changed later in Settings.</p>"
+      << actions(false, "data-next", "Get started", false);
 
-    // Optional step: only when another browser's data was found. The import itself runs on the import page (it needs the privileged bridge).
-    if (!found.empty()) {
-        std::string names;
-        for (size_t i = 0; i < found.size(); ++i) names += (i ? (i + 1 == found.size() ? " and " : ", ") : "") + html_escape(found[i]);
-        o << "<section class=\"step\" data-step=\"import\" aria-labelledby=\"hi\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
-          << "<div><h1 id=\"hi\" tabindex=\"-1\">Bring your bookmarks</h1>"
-          << "<p class=\"lead\">Prowseir found " << names << " on this computer. Nothing is copied unless you choose it.</p></div></div>"
-          << "<ul class=\"facts\">";
-        for (const auto& b : found)
-            o << "<li><div><b>" << html_escape(b) << "</b><a class=\"btn btn-sm\" href=\"horeyeus://import/\" target=\"_blank\" rel=\"noopener\" data-import-from=\"" << html_escape(b)
-              << "\">Bring your bookmarks and history from " << html_escape(b) << "</a></div></li>";
-        o << "</ul><p class=\"hint\">The import page lets you pick what to bring. You can also do it later in Settings.</p>"
-          << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-          << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button>"
-          << "<button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+    // Step: import (always shown). The import itself runs on the import page (it needs the privileged bridge); that page links back to ?step=look.
+    {
+        o << "<section class=\"step\" data-step=\"import\" aria-labelledby=\"h-import\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
+          << "<div><h1 id=\"h-import\" tabindex=\"-1\">Bring your data from another browser</h1>";
+        if (!found.empty()) {
+            std::string names;
+            for (size_t i = 0; i < found.size(); ++i) names += (i ? (i + 1 == found.size() ? " and " : ", ") : "") + html_escape(found[i]);
+            o << "<p class=\"lead\">PEROW found " << names << " on this computer. Nothing is copied unless you choose it.</p></div></div><ul class=\"facts\">";
+            for (const auto& b : found)
+                o << "<li><div><b>" << html_escape(b) << "</b><a class=\"btn btn-sm\" href=\"perow://import/?from=setup\" data-import-from=\"" << html_escape(b)
+                  << "\">Bring your bookmarks and history from " << html_escape(b) << "</a></div></li>";
+            o << "</ul>";
+        } else {
+            o << "<p class=\"lead\">PEROW did not find another browser's data on this computer. You can still open the import page, "
+                 "or do it later in Settings, General, Import from another browser.</p></div></div>";
+        }
+        o << "<p class=\"hint\"><a class=\"btn\" href=\"perow://import/?from=setup\" data-import>Open the import page</a></p>"
+          << "<p class=\"hint\">The import page lets you pick what to bring, then brings you back here. Come back to this step any time with Back.</p>"
+          << actions(true, "data-next", "Continue", true);
     }
 
-    // Step 2: look. Light/Dark/System plus the installed reskins (first run: just Original).
-    o << "<section class=\"step\" data-step=\"2\" aria-labelledby=\"h2\"><div class=\"step-head\">" << art::img("welcome/customise", pal.is_light, 148, 96)
-      << "<div><h1 id=\"h2\" tabindex=\"-1\">Choose your look</h1>"
+    // Step: look. Light/Dark/System plus the installed reskins (first run: just Original).
+    o << "<section class=\"step\" data-step=\"look\" aria-labelledby=\"h-look\"><div class=\"step-head\">" << art::img("welcome/customise", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-look\" tabindex=\"-1\">Choose your look</h1>"
       << "<p class=\"lead\">Pick a colour mode. You can fine-tune themes, corners and layouts in Settings.</p></div></div>"
       << "<div class=\"modes\"><div class=\"segmented\" role=\"radiogroup\" aria-label=\"Colour mode\">"
       << "<label><input type=\"radio\" name=\"mode\" value=\"light\"" << (is_light ? " checked" : "") << ">Light</label>"
@@ -475,26 +505,62 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
         o << "<label class=\"choice\"><span>" << reskin_preview_html(p) << "</span><span><input type=\"radio\" name=\"use\" value=\"" << id << "\" data-use=\"" << id << "\""
           << (id == use ? " checked" : "") << "> <b>" << html_escape(reskin_display_name(id)) << "</b><small>" << html_escape(reskin_display_blurb(p)) << "</small></span></label>";
     }
-    o << "</fieldset><p class=\"hint\">More reskins can be installed later in Settings, under Appearance.</p>"
-      << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+    o << "</fieldset><p class=\"hint\">More reskins can be installed later in Settings, under Appearance.</p>" << actions(true, "data-next", "Continue", true);
 
-    // Step 3: search engine.
-    o << "<section class=\"step\" data-step=\"3\" aria-labelledby=\"h3\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
-      << "<div><h1 id=\"h3\" tabindex=\"-1\">Pick a search engine</h1>"
+    // Step: search engine.
+    o << "<section class=\"step\" data-step=\"search\" aria-labelledby=\"h-search\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-search\" tabindex=\"-1\">Pick a search engine</h1>"
       << "<p class=\"lead\">Used by the address bar and the start page. Change it any time in Settings.</p></div></div>"
       << "<fieldset class=\"choices\"><legend class=\"sr-only\">Search engine</legend>";
     for (const auto& e : engines) {
         o << "<label class=\"choice\"><input type=\"radio\" name=\"engine\" value=\"" << e.key << "\"" << (engine == e.key ? " checked" : "") << "><span><b>"
           << e.label << "</b><small>" << e.note << "</small></span></label>";
     }
-    o << "</fieldset><div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-ghost\" data-skip>Skip</button><button type=\"button\" class=\"btn btn-primary\" data-next>Continue</button></div></div></section>";
+    o << "</fieldset>" << actions(true, "data-next", "Continue", true);
 
-    // Step 4: privacy and shortcuts. Truthful about defaults; the only thing it can change is the opt-in session restore.
-    o << "<section class=\"step\" data-step=\"4\" aria-labelledby=\"h4\"><div class=\"step-head\">" << art::img("welcome/protect", pal.is_light, 148, 96)
-      << "<div><h1 id=\"h4\" tabindex=\"-1\">Your privacy</h1>"
-      << "<p class=\"lead\">Here is what Prowseir does by default. Nothing here changes unless you choose it.</p></div></div>"
+    // Step: shortcuts. A preset (kb_preset), the Vim-style command bar, and the handful of shortcuts worth knowing.
+    o << "<section class=\"step\" data-step=\"shortcuts\" aria-labelledby=\"h-shortcuts\"><div class=\"step-head\">" << art::img("welcome/customise", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-shortcuts\" tabindex=\"-1\">Keyboard shortcuts</h1>"
+      << "<p class=\"lead\">Start from a set that feels familiar. Every shortcut can be changed in Settings.</p></div></div>"
+      << "<fieldset class=\"choices\"><legend class=\"sr-only\">Shortcut set</legend>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"preset\" value=\"keep\" checked><span><b>Keep my current shortcuts</b><small>Nothing changes.</small></span></label>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"preset\" value=\"default\"><span><b>PEROW default</b><small>The standard set; replaces any shortcut you changed.</small></span></label>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"preset\" value=\"firefox\"><span><b>Firefox</b><small>" << shortcut_kbd("Ctrl+K") << " address bar, "
+      << shortcut_kbd("Ctrl+Shift+P") << " isolated tab, " << shortcut_kbd("Ctrl+Shift+Y") << " downloads.</small></span></label></fieldset>"
+      << "<fieldset class=\"choices\"><legend class=\"sr-only\">Command bar</legend>"
+      << "<label class=\"choice\"><input type=\"checkbox\" name=\"vim\" value=\"1\"" << (cfg.vim_mode_enabled ? " checked" : "") << "><span><b>Vim-style command bar</b>"
+      << "<small>Off by default. Press : to open the command bar.</small></span></label></fieldset>"
+      << "<ul class=\"facts\" aria-label=\"Handy shortcuts\">"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+T") << "</b><span>New tab</span></div></li>"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+L") << "</b><span>Address bar</span></div></li>"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+K") << "</b><span>Quick find</span></div></li>"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+Shift+T") << "</b><span>Reopen closed tab</span></div></li>"
+      << "<li><div><b>" << shortcut_kbd("Ctrl+D") << "</b><span>Bookmark</span></div></li></ul>"
+      << "<p class=\"hint\"><a href=\"perow://settings/?tab=shortcuts\" target=\"_blank\" rel=\"noopener\">See all shortcuts</a> &middot; "
+         "<a href=\"perow://settings/#shortcuts\" target=\"_blank\" rel=\"noopener\">Change shortcuts in Settings</a></p>"
+      << actions(true, "data-next", "Continue", true);
+
+    // Step: new tab page.
+    const bool own_page = cfg.new_tab_page == "homepage";
+    o << "<section class=\"step\" data-step=\"newtab\" aria-labelledby=\"h-newtab\"><div class=\"step-head\">" << art::img("welcome/discover", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-newtab\" tabindex=\"-1\">What should a new tab show?</h1>"
+      << "<p class=\"lead\">Choose what you see when you open a tab. You can change it in Settings.</p></div></div>"
+      << "<fieldset class=\"choices\"><legend class=\"sr-only\">New tab page</legend>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"newtab\" value=\"home\"" << (cfg.new_tab_page == "home" || (cfg.new_tab_page != "blank" && !own_page) ? " checked" : "")
+      << "><span><b>The start page</b><small>Search box, top sites and cards.</small></span></label>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"newtab\" value=\"blank\"" << (cfg.new_tab_page == "blank" ? " checked" : "")
+      << "><span><b>A blank page</b><small>Nothing at all.</small></span></label>"
+      << "<label class=\"choice\"><input type=\"radio\" name=\"newtab\" value=\"homepage\"" << (own_page ? " checked" : "")
+      << "><span><b>My own page</b><small>Opens the address below, in new tabs and new windows.</small></span></label></fieldset>"
+      << "<input class=\"input\" id=\"hp\" type=\"url\" spellcheck=\"false\" autocomplete=\"off\" placeholder=\"https://example.com/\" aria-label=\"Address of your own page\" value=\""
+      << html_escape(cfg.homepage == "perow://home/" ? std::string() : cfg.homepage) << "\">"
+      << "<p class=\"hint\" id=\"hp-msg\" role=\"status\" aria-live=\"polite\"></p>"
+      << actions(true, "data-next", "Continue", true);
+
+    // Step: privacy. Truthful about defaults; the only thing it can change is the opt-in session restore.
+    o << "<section class=\"step\" data-step=\"privacy\" aria-labelledby=\"h-privacy\"><div class=\"step-head\">" << art::img("welcome/protect", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-privacy\" tabindex=\"-1\">Your privacy</h1>"
+      << "<p class=\"lead\">Here is what PEROW does by default. Nothing here changes unless you choose it.</p></div></div>"
       << "<ul class=\"facts\">"
       << "<li><div><b>The privacy shield shows what it sees</b><span>Trackers on the page you are viewing are counted and listed, so you can see who is watching.</span></div></li>"
       << "<li><div><b>The cache is cleared when you close the browser</b><span>Temporary files do not pile up between sessions.</span></div></li>"
@@ -502,59 +568,100 @@ inline std::string build_onboarding_page_html(const UserConfig& cfg, const std::
          "Find them in Settings, under Privacy and security.</span></div></li></ul>"
       // Session restore is a choice, off unless the user ticks it (it is sent only when ticked).
       << "<fieldset class=\"choices\"><legend class=\"sr-only\">Start up</legend>"
-      << "<label class=\"choice\"><input type=\"checkbox\" name=\"restore\" value=\"1\"" << (cfg.restore_tabs ? " checked" : "") << "><span><b>Reopen my tabs when Prowseir starts</b>"
+      << "<label class=\"choice\"><input type=\"checkbox\" name=\"restore\" value=\"1\"" << (cfg.restore_tabs ? " checked" : "") << "><span><b>Reopen my tabs when PEROW starts</b>"
       << "<small>Tor and isolated tabs never reopen. Change it any time in Settings.</small></span></label></fieldset>"
-      // The five shortcuts worth knowing on day one; the full list lives in Settings.
-      << "<ul class=\"facts\" aria-label=\"Handy shortcuts\">"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>T</kbd></b><span>New tab</span></div></li>"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>L</kbd></b><span>Address bar</span></div></li>"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>K</kbd></b><span>Quick find</span></div></li>"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></b><span>Reopen closed tab</span></div></li>"
-      << "<li><div><b><kbd>Ctrl</kbd>+<kbd>D</kbd></b><span>Bookmark</span></div></li></ul>"
-      << "<p class=\"hint\"><a href=\"horeyeus://settings/?tab=shortcuts\">See all shortcuts</a></p>"
-      << "<div class=\"onb-actions\"><button type=\"button\" class=\"btn btn-ghost\" data-back>Back</button>"
-      << "<div class=\"right\"><button type=\"button\" class=\"btn btn-ghost\" data-skip-setup>Skip setup</button><button type=\"button\" class=\"btn btn-primary\" data-finish>Start browsing</button></div></div></section>"
-      << "</div><div class=\"onb-foot\">Prowseir // by roman a. s. arco</div></main><script>"
+      << actions(true, "data-next", "Continue", true);
+
+    // Step: done. The summary is filled in by the script from what is chosen; "Start browsing" applies it.
+    o << "<section class=\"step\" data-step=\"done\" aria-labelledby=\"h-done\"><div class=\"step-head\">" << art::img("welcome/hello", pal.is_light, 148, 96)
+      << "<div><h1 id=\"h-done\" tabindex=\"-1\">You are all set</h1>"
+      << "<p class=\"lead\">Here is what PEROW will use. Nothing changes until you press Start browsing.</p></div></div>"
+      << "<ul class=\"facts\" id=\"summary\" aria-label=\"Your choices\"></ul>"
+      << "<p class=\"hint\"><button type=\"button\" class=\"btn\" data-default-browser>Make PEROW my default browser</button> "
+      << "<span class=\"muted\" id=\"defbrowser-msg\" role=\"status\" aria-live=\"polite\"></span></p>"
+      << "<p class=\"hint\">Coming from Chrome or Firefox? <a href=\"perow://help/\" target=\"_blank\" rel=\"noopener\">See where everything is</a></p>"
+      << actions(true, "data-finish", "Start browsing", false, false)
+      << "</div><div class=\"onb-foot\">PEROW // by roman a. s. arco</div></main><script>"
       << "const PAL_LIGHT=" << pal_json(light_cfg.palette()) << ",PAL_DARK=" << pal_json(dark_cfg.palette()) << ";"
       << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
       << "const START_MODE=" << (is_light ? "'light'" : "'dark'") << ",START_ENGINE=" << ExtensionsManager::js_string_literal(engine)
-      << ",START_RESTORE=" << (cfg.restore_tabs ? "true" : "false") << ",START_USE=" << ExtensionsManager::js_string_literal(use) << ",INSTALLED=" << ExtensionsManager::js_string_literal(installed_csv) << ";"
+      << ",START_RESTORE=" << (cfg.restore_tabs ? "true" : "false") << ",START_USE=" << ExtensionsManager::js_string_literal(use) << ",INSTALLED=" << ExtensionsManager::js_string_literal(installed_csv)
+      << ",START_VIM=" << (cfg.vim_mode_enabled ? "true" : "false") << ",START_NEWTAB=" << ExtensionsManager::js_string_literal(cfg.new_tab_page) << ";"
       << "function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
+      // The name has a dash, so it is built here (the page-message scan reads only [a-z_] names in post('...')).
+      << "const DEFAULT_BROWSER_MSG='set-default-browser';"
       << R"JS(
 const $=s=>document.querySelector(s),$$=s=>Array.from(document.querySelectorAll(s));
-const STEPS=$$('.step'),LAST=STEPS.length;let cur=1,modeTouched=false,engineTouched=false,useTouched=false;
+const STEPS=$$('.step'),LAST=STEPS.length,NAMES=STEPS.map(s=>s.dataset.step);
+let cur=1;const touched={};
 function stepName(){return STEPS[cur-1]?STEPS[cur-1].dataset.step:'';}
-function show(n){cur=Math.max(1,Math.min(LAST,n));
- STEPS.forEach((s,i)=>s.classList.toggle('active',i+1===cur));
- $$('.dots li').forEach((d,i)=>{d.classList.toggle('on',i+1===cur);d.classList.toggle('past',i+1<cur);});
- const h=$('.step.active h1');if(h)h.focus({preventScroll:true});}
+function stepOf(el){const s=el&&el.closest?el.closest('.step'):null;return s?s.dataset.step:'';}
+function chosen(name){const r=$('input[name='+name+']:checked');if(!r)return '';const l=r.closest('label'),b=l?l.querySelector('b'):null;return((b?b.textContent:(l?l.textContent:r.value))||'').trim();}
 function modeValue(){const r=$('input[name=mode]:checked');return r?r.value:START_MODE;}
 function resolvedMode(){const m=modeValue();if(m==='system'){return(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';}return m;}
 function preview(){const pal=resolvedMode()==='light'?PAL_LIGHT:PAL_DARK;for(const k in pal)document.documentElement.style.setProperty('--'+k,pal[k]);}
+// The own page address: https://, http:// or perow:// as typed; a bare name like example.com gets https://. '' = not usable.
+function cleanUrl(v){v=(v||'').trim();if(!v||v.length>2048||/[\s"'<>\\]/.test(v)||/[\u0000-\u001f]/.test(v))return '';
+ if(/^(https?|horeyeus):\/\/[^\/?#]+/i.test(v))return v;
+ if(/^[a-z][a-z0-9+.-]*:/i.test(v))return '';
+ return/^[^\/?#:]+\.[^\/?#:]+/.test(v)?'https://'+v:'';}
+function newtabOk(){const r=$('input[name=newtab]:checked'),m=$('#hp-msg'),i=$('#hp');
+ if(!r||r.value!=='homepage'){if(m)m.textContent='';if(i)i.removeAttribute('aria-invalid');return true;}
+ const u=cleanUrl(i?i.value:'');
+ if(!u){if(m)m.textContent='Type the address of your page, for example https://example.com/';if(i){i.setAttribute('aria-invalid','true');i.focus();}return false;}
+ if(i){i.value=u;i.removeAttribute('aria-invalid');}if(m)m.textContent='';return true;}
+function summary(){const ul=$('#summary');if(!ul)return;ul.textContent='';
+ const rows=[['Look',chosen('mode')+(chosen('use')?', '+chosen('use'):'')],['Search engine',chosen('engine')],
+  ['Shortcuts',chosen('preset')],['Vim-style command bar',($('input[name=vim]')||{}).checked?'On':'Off'],
+  ['New tabs',chosen('newtab')+(($('input[name=newtab]:checked')||{}).value==='homepage'?': '+(cleanUrl(($('#hp')||{}).value)||'(no address yet)'):'')],
+  ['Reopen my tabs when PEROW starts',($('input[name=restore]')||{}).checked?'Yes':'No']];
+ rows.forEach(r=>{const li=document.createElement('li'),d=document.createElement('div'),b=document.createElement('b'),s=document.createElement('span');
+  b.textContent=r[0];s.textContent=r[1];d.appendChild(b);d.appendChild(s);li.appendChild(d);ul.appendChild(li);});}
+function show(n){cur=Math.max(1,Math.min(LAST,n));
+ STEPS.forEach((s,i)=>s.classList.toggle('active',i+1===cur));
+ $$('.dots li').forEach((d,i)=>{d.classList.toggle('on',i+1===cur);d.classList.toggle('past',i+1<cur);});
+ const c=$('#step-count');if(c)c.textContent='Step '+cur+' of '+LAST;
+ if(stepName()==='done')summary();
+ const h=$('.step.active h1');if(h)h.focus({preventScroll:true});}
+function goHome(){setTimeout(()=>{location.href='perow://home/';},250);}
 function finish(){
+ if(!newtabOk()){show(NAMES.indexOf('newtab')+1);newtabOk();return;}
  // Only touched choices are sent. Order matters: the reskin switch first, so a colour mode chosen here is the last word.
  const use=(($('input[name=use]:checked')||{}).value)||START_USE;
  post('reskins_install:'+INSTALLED);
  post('reskin_switch:'+use);
- if(modeTouched)post('cfg_theme:'+(resolvedMode()==='light'?'light':'obsidian'));
- if(engineTouched){const e=$('input[name=engine]:checked');if(e)post('cfg_engine:'+e.value);}
+ if(touched.look)post('cfg_theme:'+(resolvedMode()==='light'?'light':'obsidian'));
+ if(touched.search){const e=$('input[name=engine]:checked');if(e)post('cfg_engine:'+e.value);}
+ if(touched.shortcuts){const p=$('input[name=preset]:checked');if(p&&p.value!=='keep')post('kb_preset:'+p.value);
+  const v=$('input[name=vim]');if(v&&v.checked!==START_VIM)post('cfg_vim_mode:'+(v.checked?'1':'0'));}
+ if(touched.newtab){const n=$('input[name=newtab]:checked');if(n){if(n.value==='homepage')post('cfg_homepage:'+cleanUrl($('#hp').value));post('cfg_newtab:'+n.value);}}
  const rs=$('input[name=restore]');if(rs&&rs.checked!==START_RESTORE)post('cfg_restore_tabs:'+(rs.checked?'1':'0'));
- post('reskins_done');}
-document.addEventListener('change',e=>{const t=e.target;if(!t||!t.name)return;
- if(t.name==='mode'){modeTouched=true;preview();}
- if(t.name==='engine')engineTouched=true;
- if(t.name==='use')useTouched=true;});
+ post('cfg_home_show:card-setup:0');// the walkthrough is done: its start page card goes away
+ post('reskins_done');goHome();}
+// A skipped step keeps what it had.
+function resetStep(name){const s=STEPS[NAMES.indexOf(name)];if(!s)return;
+ s.querySelectorAll('input').forEach(i=>{if(i.type==='radio'||i.type==='checkbox')i.checked=i.defaultChecked;else i.value=i.defaultValue;});
+ touched[name]=false;if(name==='look')preview();if(name==='newtab')newtabOk();}
+function next(){if(stepName()==='newtab'&&!newtabOk())return;if(cur>=LAST)finish();else show(cur+1);}
+document.addEventListener('change',e=>{const t=e.target;if(!t||!t.name)return;touched[stepOf(t)]=true;if(t.name==='mode')preview();});
+document.addEventListener('input',e=>{const t=e.target;if(!t||t.id!=='hp')return;touched.newtab=true;const r=$('input[name=newtab][value=homepage]');if(r)r.checked=true;});
 document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('button'):null;if(!b)return;
- if(b.hasAttribute('data-next')||b.hasAttribute('data-skip')){
-  if(b.hasAttribute('data-skip')){// a skipped step keeps what it had
-   if(stepName()==='2'){modeTouched=false;useTouched=false;const r=$('input[name=mode][value='+START_MODE+']');if(r)r.checked=true;const u=$('input[name=use][value='+START_USE+']');if(u)u.checked=true;preview();}
-   if(stepName()==='3'){engineTouched=false;}}
-  show(cur+1);}
- else if(b.hasAttribute('data-skip-setup'))post('reskins_done');// leaves every setting as it is
+ if(b.hasAttribute('data-next'))next();
+ else if(b.hasAttribute('data-skip')){resetStep(stepName());show(cur+1);}
+ else if(b.hasAttribute('data-skip-setup'))post('reskins_done'),goHome();// leaves every setting as it is
  else if(b.hasAttribute('data-back'))show(cur-1);
+ else if(b.hasAttribute('data-default-browser')){post(DEFAULT_BROWSER_MSG);const m=$('#defbrowser-msg');if(m)m.textContent=' Asked your system. PEROW will say whether it worked.';}
  else if(b.hasAttribute('data-finish'))finish();});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&cur>1)show(cur-1);});
-show(1);
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&cur>1){show(cur-1);return;}
+ if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey){const tag=e.target&&e.target.tagName;
+  if(tag==='BUTTON'||tag==='A'||tag==='TEXTAREA'||tag==='SELECT')return;// those use Enter themselves
+  e.preventDefault();next();}});
+// ?step=<name> opens that step (the import page links back to ?step=look).
+// location.search is empty where the page is loaded from a string (Windows): the browser then sets window.__pageQuery.
+function pageQuery(){return location.search||window.__pageQuery||'';}
+(function(){let n='welcome';try{n=new URLSearchParams(pageQuery()).get('step')||'welcome';}catch(_){}
+ const i=NAMES.indexOf(n);show(i<0?1:i+1);})();
 )JS"
       << "</script></body></html>";
     return o.str();
@@ -570,7 +677,7 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
     const std::string last_fav = reskin_last_favourite(cfg);
     std::ostringstream o;
     o << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-      << "<title>" << (first_run ? "Choose your look" : "Reskins") << " // Prowseir</title><style>"
+      << "<title>" << (first_run ? "Choose your look" : "Reskins") << " // PEROW</title><style>"
       << page_base_css(pal)
       // The colour preview (JS, set on <html>) drives --afg; the shared sheet reads --accent-fg, so link them.
       << ":root{--afg:" << pal.accent_fg << ";--accent-fg:var(--afg)}"
@@ -590,7 +697,7 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
       << "#status{color:var(--ok);font-size:13px}.note{color:var(--muted);font-size:12px;margin-top:16px}"
       << reskin_preview_css() << "</style></head><body><main class=\"wrap\">"
       << "<header class=\"page-head\"><div class=\"brand\">" << art::img("mascot/amazed", pal.is_light, 112, 91)
-      << "<div><span class=\"eyebrow\">Prowseir // by roman a. s. arco</span>"
+      << "<div><span class=\"eyebrow\">PEROW // by roman a. s. arco</span>"
       << "<h1>" << (first_run ? "Choose your look" : "Reskins") << "</h1>"
       << "<p>" << (first_run ? "Pick the reskins you want. You can switch any time in Settings &rarr; Reskins."
                              : "Install the reskins you like and switch between them. Original is always installed.") << "</p></div></div></header>"
@@ -642,7 +749,7 @@ inline std::string build_reskins_page_html(const UserConfig& cfg, bool first_run
       << "<a href=\"https://horeyeus.com/reskins\" target=\"_blank\" rel=\"noopener\">See the results on horeyeus.com/reskins</a>.</p></div></section>"
       << "<div class=\"actions sticky\"><button type=\"button\" class=\"btn btn-primary\" id=\"save\">" << (first_run ? "Save and start browsing" : "Save") << "</button>";
     if (first_run) o << "<button type=\"button\" class=\"btn\" id=\"keep\">Keep the original</button>";
-    else o << "<a class=\"btn\" href=\"horeyeus://settings/?tab=reskins\">Back to settings</a>";
+    else o << "<a class=\"btn\" href=\"perow://settings/?tab=reskins\">Back to settings</a>";
     o << "<span id=\"status\" role=\"status\" aria-live=\"polite\"></span></div></form>"
       << "</main><script>"
       << "const IDS=" << beta::preset_ids_js() << ";const FIRST=" << (first_run ? "true" : "false") << ";"
@@ -695,7 +802,7 @@ if(location.hash==='#vote')openVote();else{try{history.scrollRestoration='manual
 inline std::string build_tor_blocked_page_html(const UserConfig& cfg) {
     std::ostringstream o;
     o << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-      << "<title>Tor blocked // Prowseir</title><style>" << page_base_css(cfg.palette()) << "</style></head><body>"
+      << "<title>Tor blocked // PEROW</title><style>" << page_base_css(cfg.palette()) << "</style></head><body>"
       << "<main class=\"page\"><header class=\"page-head\"><div><h1>Tor blocked</h1><p>Fail-closed: nothing was sent.</p></div></header>"
       << "<div class=\"card art-split\">" << art::img("error/blocked", cfg.palette().is_light, 180, 108) << "<div><p>The requested address has not been opened because Tor is not available. "
       << "Restore Tor and retry, or choose to open it over a normal (clearnet) connection.</p>"
@@ -714,11 +821,11 @@ function searchTarget(raw){
  const q=raw.trim();if(!q)return '';
  const low=q.toLowerCase();
  const pages=['home','bookmarks','settings','extensions','notes','downloads','history','account','passwords'];
- for(const p of pages)if(low==='about:'+p||low==='horeyeus://'+p)return 'horeyeus://'+p+'/';
+ for(const p of pages)if(low==='about:'+p||low==='perow://'+p)return 'perow://'+p+'/';
  const map={ddg:'https://duckduckgo.com/?q=',wikipedia:'https://en.wikipedia.org/w/index.php?search=',scholar:'https://scholar.google.com/scholar?q=',brave:'https://search.brave.com/search?q=',startpage:'https://www.startpage.com/sp/search?query='};
  const bang=q.match(/^\?(w|s|b|ddg|sp)\s+([\s\S]*)$/i);
  if(bang){const keys={w:'wikipedia',s:'scholar',b:'brave',ddg:'ddg',sp:'startpage'};return map[keys[bang[1].toLowerCase()]]+encodeURIComponent(bang[2].trim()).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());}
- if(/^(https?:\/\/|file:\/\/|horeyeus:\/\/)/i.test(q)||low==='about:blank')return q;
+ if(/^(https?:\/\/|file:\/\/|(perow|horeyeus|prowseir):\/\/)/i.test(q)||low==='about:blank')return q;
  const authority=low.split(/[/?#]/)[0];
  const match=authority.match(/^(localhost|127\.0\.0\.1|\[[0-9a-f:.]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::([0-9]{1,5}))?$/i);
  if(match&&!/[\s<>"'\\]/.test(q)&&(!match[2]||(+match[2]>0&&+match[2]<=65535))&&validSearchHost(match[1])){const local=['localhost','127.0.0.1','[::1]'].includes(match[1]);return (local?'http://':'https://')+q;}
@@ -822,22 +929,25 @@ function suggest(typed,max){
  for(let i=0;i<all.length&&used<max;i++)if(!pick[i]){pick[i]=true;used++;}
  return all.filter((x,i)=>pick[i]).map(x=>x[3]);
 }
-const LABEL={past:'Past search',page:'Page',bookmark:'Bookmark',rec:'Suggested'};
+const LABEL={past:'Past search',page:'Page',bookmark:'Bookmark',rec:'Suggested',calc:'Answer'};
 const ICON={
  past:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
  page:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
  bookmark:'<path d="M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.3l1.1-6.2L3 9.7l6.2-.9z"/>',
- rec:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>'};
+ rec:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',
+ calc:'<path d="M5 9h14M5 15h14"/>'};
 function shown(e){const web=/^https?:\/\//i.test(e.v||'');if(e.t==='page'&&web)return e.v;if(e.t==='bookmark'&&web&&e.l!==e.v)return e.l+'  \u2014  '+e.v;return e.l;}
 let rows=[],active=-1;
 function close(){box.classList.remove('open');input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;}
 function mark(){box.querySelectorAll('.hy-sg').forEach((li,i)=>{const on=i===active;li.classList.toggle('active',on);li.setAttribute('aria-selected',String(on));if(on){input.setAttribute('aria-activedescendant',li.id);li.scrollIntoView({block:'nearest'});}});if(active<0)input.removeAttribute('aria-activedescendant');}
-function choose(i){const e=rows[i];if(!e)return;input.value=e.v;close();goSearch();}
+// A sum or a conversion (quickAnswer, quick_answers.hpp): choosing its row keeps the result in the box, selected.
+function answerFor(v){return typeof quickAnswer==='function'?quickAnswer(v):null;}
+function choose(i){const e=rows[i];if(!e)return;input.value=e.v;close();if(e.t==='calc'){input.focus();input.select();return;}goSearch();}
 // Live suggestions from the search provider (WEB_SUG: the setting is on and Tor mode is off). The page only
 // posts the typed text; the browser fetches and answers with hyWebSug(text,[...]). Same merge rule as
 // suggest_merge_web (web_suggest.hpp): local past/page/bookmark rows first (at most 4), then the web rows.
 function norm(s){return low(s).replace(WSE,'').replace(WS,' ');}
-function webWanted(v){const t=norm(v);if(t.length<2||t.length>256)return false;return !['horeyeus://','goudp://','go://','file:','about:','?w','?s','?b'].some(p=>t.startsWith(p));}
+function webWanted(v){const t=norm(v);if(t.length<2||t.length>256||answerFor(v))return false;return !['perow://','goudp://','go://','file:','about:','?w','?s','?b'].some(p=>t.startsWith(p));}
 function mergeWeb(local,web,typed,max){
  const out=[],seen=[norm(typed)];let added=0;
  local.forEach(e=>{if(e.t==='rec'||out.length>=4||out.length>=max)return;out.push(e);seen.push(norm(e.l),norm(e.v));});
@@ -850,7 +960,8 @@ window.hyWebSug=function(q,list){
  if(merged.length)draw(merged,true);
 };
 function render(){
- const local=suggest(input.value,8);
+ const local=suggest(input.value,8),ans=answerFor(input.value);
+ if(ans){local.unshift({t:'calc',l:ans.label,v:ans.value});if(local.length>8)local.length=8;}
  if(typeof WEB_SUG!=='undefined'&&WEB_SUG&&webWanted(input.value))post('websug:'+input.value);
  draw(local,false);
 }
@@ -879,6 +990,9 @@ input.addEventListener('keydown',e=>{
  }else if(e.key==='Enter'){if(open&&active>=0){e.preventDefault();choose(active);}}
  else if(e.key==='Escape'){if(open){e.preventDefault();e.stopPropagation();close();}}
 });
+// perow://home/?q=<text> fills the box and opens the list; it never searches by itself.
+let asked='';try{asked=new URLSearchParams(location.search||window.__pageQuery||'').get('q')||'';}catch(_){}
+if(asked){input.value=asked;input.focus();input.setSelectionRange(input.value.length,input.value.length);render();}
 });
 )SUGG";
 }
@@ -893,7 +1007,7 @@ inline std::string driftline_panel_html() {
 <p class="dlp-err" id="dlp-err" role="alert"></p>
 <div class="dlp-row"><button type="submit" class="dlp-go">Open chat</button><button type="button" onclick="hideDriftline()">Close</button></div>
 <h3 class="dlp-h">)DLP" + art::img("drift/account", false, 28, 28) + R"DLP(Find someone</h3>
-<div class="dlp-row"><label class="sr-only" for="dlp-find">Prowseir account name</label><input id="dlp-find" type="text" autocomplete="off" spellcheck="false" placeholder="Prowseir account name" maxlength="40"><button type="button" onclick="findDriftline()">Find</button></div>
+<div class="dlp-row"><label class="sr-only" for="dlp-find">PEROW account name</label><input id="dlp-find" type="text" autocomplete="off" spellcheck="false" placeholder="PEROW account name" maxlength="40"><button type="button" onclick="findDriftline()">Find</button></div>
 <div id="dlp-found" aria-live="polite"></div>
 <details><summary>More options</summary><h3 class="dlp-h">)DLP" + art::img("drift/share", false, 28, 28) + R"DLP(Your own server</h3>
 <div class="dlp-row"><button type="button" onclick="post('driftline_local_start')">Run a server on this PC</button><button type="button" onclick="post('driftline_local_stop')">Stop it</button></div>
@@ -986,7 +1100,7 @@ inline std::string home_progress_html(const EngagementStats& s, int today, size_
     const int w = engagement_week_count(s, today);
     const int p2 = w * 100 / 7;
     const std::string title2 = std::to_string(w) + " of 7 days";
-    const std::string sub2 = "Days you used Prowseir in the last 7";
+    const std::string sub2 = "Days you used PEROW in the last 7";
     const std::string label2 = std::to_string(w) + " of 7 days used this week";
 
     // Ring 3: badges earned.
@@ -1016,7 +1130,7 @@ inline std::string home_progress_html(const EngagementStats& s, int today, size_
 
     std::ostringstream out;
     out << "<section class=\"prog\" aria-labelledby=\"prog-h\"><div class=\"prog-head\"><h2 id=\"prog-h\">" << art::img("deco/sparkle", false, 24, 24) << "Your progress</h2>"
-        << "<span><a href=\"horeyeus://settings/?tab=privacy\">Progress settings</a>"
+        << "<span><a href=\"perow://settings/?tab=privacy\">Progress settings</a>"
         << "<a href=\"#\" role=\"button\" data-hide-card=\"progress\">Hide this card</a></span></div><div class=\"rings\">"
         << ring(p1, std::to_string(cur), title1, sub1, label1)
         << ring(p2, std::to_string(w), title2, sub2, label2)
@@ -1088,7 +1202,7 @@ inline std::string home_extensions_card_html(const std::vector<HoreyeusExtension
     o << "<details class=\"card home-ext\"" << (open ? " open" : "") << "><summary>Extensions</summary>";
     if (!exts || exts->empty()) {
         o << "<div class=\"row\"><div><span class=\"row-title\">No extensions yet</span><span class=\"row-desc\">Add tools that change how websites look and work.</span></div>"
-             "<a class=\"btn\" href=\"horeyeus://extensions/\">Add extensions</a></div>" << home_hide_card_row("extensions") << "</details>";
+             "<a class=\"btn\" href=\"perow://extensions/\">Add extensions</a></div>" << home_hide_card_row("extensions") << "</details>";
         return o.str();
     }
     for (const auto& e : *exts) {
@@ -1107,7 +1221,7 @@ inline std::string home_extensions_card_html(const std::vector<HoreyeusExtension
         o << "<label class=\"switch\"><span class=\"sr-only\">Enable " << name << "</span><input type=\"checkbox\" role=\"switch\" data-ext-toggle data-ext-id=\"" << id
           << "\"" << (e.enabled ? " checked" : "") << "><span class=\"track\"></span></label></div></div>";
     }
-    o << "<div class=\"row\"><span class=\"row-desc\">Actions run on your most recent website tab.</span><a class=\"btn btn-sm\" href=\"horeyeus://extensions/\">Manage extensions</a></div>" << home_hide_card_row("extensions") << "</details>";
+    o << "<div class=\"row\"><span class=\"row-desc\">Actions run on your most recent website tab.</span><a class=\"btn btn-sm\" href=\"perow://extensions/\">Manage extensions</a></div>" << home_hide_card_row("extensions") << "</details>";
     return o.str();
 }
 
@@ -1122,14 +1236,14 @@ const act=t.dataset.extAction||'';if(!/^[a-z0-9_-]{1,24}$/.test(act))return;post
 // ==================== START PAGE TIPS ====================
 // One short tip under the search box, a different one on each load, with a "Hide tips" link. Plain text and <kbd> only (trusted, built here).
 // The link posts the existing cfg_home_show message ("tips:0"); Settings -> Start page has the switch that brings the tips back (show_tips).
-inline const std::vector<std::string>& home_tips() {
-    static const std::vector<std::string> tips = {
-        "Tip: <kbd>Ctrl+K</kbd> opens Quick find for tabs, actions and bookmarks",
-        "Tip: <kbd>Ctrl+Shift+T</kbd> reopens the tab you closed last",
-        "Tip: <kbd>Ctrl+L</kbd> jumps to the address bar",
+inline std::vector<std::string> home_tips(bool apple = kShortcutsUseMacKeys) {
+    auto key = [&](const char* combo) { return "<kbd>" + html_escape(shortcut_text(combo, apple)) + "</kbd>"; };
+    return {
+        "Tip: " + key("Ctrl+K") + " opens Quick find for tabs, actions and bookmarks",
+        "Tip: " + key("Ctrl+Shift+T") + " reopens the tab you closed last",
+        "Tip: " + key("Ctrl+L") + " jumps to the address bar",
         "Tip: type a search keyword and your words in the address bar, for example <kbd>w cats</kbd>, to search one site",
-        "Tip: <kbd>Ctrl+Shift+Delete</kbd> clears your browsing data"};
-    return tips;
+        "Tip: " + key("Ctrl+Shift+Delete") + " clears your browsing data"};
 }
 
 // The next tip to show: every load takes the following one, starting at a different tip on each run of the browser.
@@ -1139,9 +1253,9 @@ inline size_t home_next_tip_index() {
 }
 
 // "" when the tips are off. Same look as the keyboard hint above it (class hint, kbd, a plain link).
-inline std::string home_tip_html(const UserConfig& cfg, size_t index) {
+inline std::string home_tip_html(const UserConfig& cfg, size_t index, bool apple = kShortcutsUseMacKeys) {
     if (!cfg.show_tips) return std::string();
-    const auto& tips = home_tips();
+    const auto tips = home_tips(apple);
     return "<p class=\"hint home-tip\" id=\"home-tip\">" + tips[index % tips.size()] +
            " &nbsp;&middot;&nbsp; <a href=\"#\" role=\"button\" onclick=\"return hideTips()\">Hide tips</a></p>";
 }
@@ -1159,7 +1273,8 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
                                         const AccountSession& acc = AccountSession(),
                                         const std::vector<HoreyeusExtension>* exts = nullptr,
                                         const EngagementStats* eng = nullptr,
-                                        const std::set<std::string>* icon_hosts = nullptr) {
+                                        const std::set<std::string>* icon_hosts = nullptr,
+                                        const std::vector<std::string>* import_browsers = nullptr) {
     // Start page layout of the reskin ("" for the classic page).
     const std::string layout_css = home_layout_css(cfg.beta.get(beta::kHome));
     const std::string layout = layout_css.empty() ? std::string() : cfg.beta.get(beta::kHome);
@@ -1169,7 +1284,7 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Start page // Prowseir</title><style>" << page_base_css(pal)
+        << "<title>Start page // PEROW</title><style>" << page_base_css(pal)
         << R"HOME(
 .home{min-height:100vh;display:flex;flex-direction:column}
 .home-top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:16px 32px}
@@ -1198,6 +1313,16 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
 .tile-x{position:absolute;top:-6px;right:6px;display:grid;place-items:center;width:20px;height:20px;border-radius:999px;background:var(--panel);border:1px solid var(--border);color:var(--muted);font-size:14px;line-height:1;cursor:pointer;opacity:0}
 .tile:hover .tile-x,.tile:focus-within .tile-x{opacity:1}.tile-x:hover,.tile-x:focus-visible{color:var(--fg);border-color:var(--accent)}
 .layout-board .tile-x{top:50%;right:12px;margin-top:-10px}
+.tile-btn{position:absolute;top:-8px;left:0;display:grid;place-items:center;width:24px;height:24px;border-radius:999px;background:var(--panel);border:1px solid var(--border);color:var(--muted);cursor:pointer;opacity:0}
+.tile-btn .ni{width:14px;height:14px}.tile-own .tile-btn{left:auto;right:0}
+.tile-x{top:-8px;right:0;width:24px;height:24px}
+.tile:hover .tile-btn,.tile:focus-within .tile-btn{opacity:1}.tile-btn:hover,.tile-btn:focus-visible{color:var(--fg);border-color:var(--accent)}
+@media(hover:none){.tile-x,.tile-btn{opacity:1}}
+.layout-board .tile-x{margin-top:-12px}.layout-board .tile-btn{top:50%;left:auto;right:40px;margin-top:-12px}.layout-board .tile-own .tile-btn{right:12px}
+.tile-add{padding:0;border:0;background:transparent;font:400 12px/1.5 var(--font);cursor:pointer}.tile-add .tile-icon{border-style:dashed;color:var(--muted)}
+.sites-none{margin-top:24px;text-align:center}.hl .sites-none{margin-top:0;text-align:left}.sites-none .btn{margin-top:12px}
+.site-form{flex:0 0 100%;grid-column:1/-1;width:100%;margin-top:8px;text-align:left}.site-form .card{max-width:480px;margin:0 auto}.hl .site-form .card{margin:0}
+.site-form label{display:block;margin:12px 0 4px}.site-form p{margin:4px 0 0}.site-form .actions{margin-top:16px}.site-err{color:var(--danger);font-size:13px}.site-err:empty{display:none}
 .toast a{color:var(--accent);font-weight:600;cursor:pointer}
 .home-cards{display:grid;grid-template-columns:1fr;gap:16px;margin-top:40px;align-items:start}
 @media(min-width:960px){.home-cards{grid-template-columns:1fr 1fr}}
@@ -1218,7 +1343,7 @@ inline std::string build_home_page_html(const BookmarkManager& bm,
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "const SUGGEST_DATA=" << home_suggest_data_json(bm, pm) << ";"
         << "const WEB_SUG=" << ((cfg.web_suggestions_enabled && !cfg.tor_whole_browser && cfg.search_engine != "custom") ? "true" : "false") << ";"
-        << home_page_script_body() << home_suggest_script() << (layout.empty() ? "" : home_extensions_script())
+        << home_page_script_body() << quick_answers::script() << home_suggest_script() << (layout.empty() ? "" : home_extensions_script())
         << R"HOME(
 function pickEngine(e,label){setEngine(e);const b=document.getElementById('eng-badge');if(b)b.textContent=label;const d=document.getElementById('eng');if(d)d.open=false;document.getElementById('q').focus();}
 document.addEventListener('click',e=>{const d=document.getElementById('eng');if(d&&d.open&&!d.contains(e.target))d.open=false;});
@@ -1239,6 +1364,9 @@ function tsHide(x){const tile=x.closest('.tile'),host=x.dataset.host||'';if(!til
  if(msg)msg.textContent=host;if(bar)bar.hidden=false;
  clearTimeout(tsTimer);tsTimer=setTimeout(()=>{if(bar)bar.hidden=true;if(tsLast){tsLast.tile.remove();tsLast=null;}},5000);}
 function tsUndo(){if(!tsLast)return;clearTimeout(tsTimer);tsLast.tile.hidden=false;tsPost(tsLast.host,true);tsLast=null;const bar=document.getElementById('tile-undo');if(bar)bar.hidden=true;}
+)HOME"
+        << start_tiles::script()
+        << R"HOME(
 document.addEventListener('click',e=>{const x=e.target&&e.target.closest?e.target.closest('.tile-x'):null;if(x){e.preventDefault();e.stopPropagation();tsHide(x);return;}
  const u=e.target&&e.target.closest?e.target.closest('#tile-undo-btn'):null;if(u){e.preventDefault();tsUndo();}},true);
 // Keyboard use of the start page: Tab reaches every top site and tool row, the arrow keys, Home and End move between them, Enter opens one.
@@ -1254,15 +1382,15 @@ document.addEventListener('keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.shi
 document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;const x=e.target&&e.target.classList&&e.target.classList.contains('tile-x')?e.target:null;if(x){e.preventDefault();e.stopPropagation();tsHide(x);}},true);
 </script></head>)HOME"
         << (layout.empty() ? std::string("<body>") : "<body class=\"hl layout-" + layout + "\">")
-        << R"HOME(<div class="home"><header class="home-top"><a class="home-brand" href="horeyeus://home/" aria-label="Prowseir home">)HOME"
+        << R"HOME(<div class="home"><header class="home-top"><a class="home-brand" href="perow://home/" aria-label="PEROW home">)HOME"
         << build_horeyeus_mark_svg(32, cfg.brand_logo)
-        << R"HOME(<span>Prowseir</span></a><nav class="home-nav" aria-label="Workspace"><a class="btn btn-ghost btn-sm" href="horeyeus://bookmarks/">)HOME"
+        << R"HOME(<span>PEROW</span></a><nav class="home-nav" aria-label="Workspace"><a class="btn btn-ghost btn-sm" href="perow://bookmarks/">)HOME"
         << page_icon("bookmark") << "Bookmarks"
-        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://history/">)HOME" << page_icon("clock") << "History"
-        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://downloads/">)HOME" << page_icon("download") << "Downloads"
-        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://account/">)HOME" << page_icon("user")
+        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="perow://history/">)HOME" << page_icon("clock") << "History"
+        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="perow://downloads/">)HOME" << page_icon("download") << "Downloads"
+        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="perow://account/">)HOME" << page_icon("user")
         << (acc.is_signed_in() ? ("@" + html_escape(acc.username)) : std::string("Sign in"))
-        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="horeyeus://settings/">)HOME" << page_icon("sliders") << "Settings"
+        << R"HOME(</a><a class="btn btn-ghost btn-sm" href="perow://settings/">)HOME" << page_icon("sliders") << "Settings"
         << R"HOME(</a></nav></header>
 <main class="home-main"><section class="hero" )HOME"
         << (cfg.home_show_greeting ? "aria-labelledby=\"greet\">" : "aria-label=\"Search\">");
@@ -1286,7 +1414,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
     const std::vector<std::pair<std::string, std::string>> engines = {
         {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"}};
     std::vector<std::pair<std::string, std::string>> engine_list = engines;
-    if (UserConfig::valid_custom_search_url(cfg.custom_search_url)) engine_list.push_back({"custom", "Custom"});
+    if (UserConfig::valid_custom_search_url(cfg.custom_search_url)) engine_list.push_back({"custom", search_presets::label_for(cfg.custom_search_url, "Custom")});
     for (const auto& [k, l] : engine_list) if (k == cur_engine) engine_label = l;
     out << "<form class=\"searchpill\" role=\"search\" onsubmit=\"return goSearch();\">"
         << "<details class=\"eng\" id=\"eng\"><summary class=\"eng-badge\" id=\"eng-badge\" aria-label=\"Search engine\">" << engine_label << "</summary><div class=\"eng-menu\" role=\"group\" aria-label=\"Search with\">";
@@ -1302,53 +1430,92 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
         << "<p class=\"hint\"><kbd>/</kbd> Focus search &nbsp;&middot;&nbsp; <kbd>?w</kbd> Wikipedia &nbsp; <kbd>?s</kbd> Scholar &nbsp; <kbd>?b</kbd> Brave &nbsp; <kbd>?sp</kbd> Startpage</p>"
         << home_tip_html(cfg, home_next_tip_index()) << "</section>";
 
-    // Top sites: saved bookmarks first, then the most recent distinct history sites (up to 8 tiles).
+    // Top sites: the user's own tiles, then bookmarks and visited sites as chosen in Settings (top_sites.hpp).
     if (cfg.home_show_sites) {
         std::ostringstream tiles;
         size_t n = 0;
-        std::vector<std::string> seen;
-        auto add_tile = [&](const std::string& url, const std::string& label, bool bookmarked = false) {
+        const std::vector<start_tiles::Tile> own = start_tiles::parse(cfg.home_pins);  // the user's own sites come first
+        std::set<std::string> own_hosts;  // no automatic tile for a site the user already keeps
+        for (const auto& t : own) own_hosts.insert(UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(t.url)));
+        own_hosts.erase(std::string());
+        auto is_own = [&](const std::string& url) {
+            return own_hosts.count(UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(url))) > 0;
+        };
+        // `pin` is the place of an own site in its list, -1 for an automatic tile.
+        auto add_tile = [&](const std::string& url, const std::string& label, bool bookmarked = false, int pin = -1) {
             const bool ico = bookmarked && bookmark_has_icon(icon_hosts, url);
             // Bookmarks and history are user data: never turn executable schemes into links.
             const std::string target = normalize_browser_input(url, cfg);
             const std::string host = UserConfig::normalize_top_site_host(PrivacyManager::extract_site_host(url));
-            tiles << "<a class=\"tile\" tabindex=\"0\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"><span class=\"tile-icon" << (ico ? " has-ico" : "") << "\" aria-hidden=\"true\">"
-                  << html_escape(favicon_letter(label)) << (ico ? bookmark_icon_img(url) : std::string()) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span>"
-                  << (host.empty() ? std::string() : "<span class=\"tile-x\" role=\"button\" tabindex=\"0\" data-host=\"" + html_escape(host) + "\" aria-label=\"Remove from top sites\" title=\"Remove from top sites\">&times;</span>")
-                  << "</a>";
+            tiles << "<a class=\"tile" << (pin >= 0 ? " tile-own" : "") << "\" tabindex=\"0\" href=\"" << html_escape(target) << "\" title=\"" << html_escape(label) << "\"";
+            if (pin >= 0)
+                tiles << " data-pin-url=\"" << html_escape(url) << "\" data-pin-name=\"" << html_escape(label) << "\" data-pin-i=\"" << pin << "\" data-pin-n=\"" << own.size() << "\"";
+            tiles << "><span class=\"tile-icon" << (ico ? " has-ico" : "") << "\" aria-hidden=\"true\">"
+                  << html_escape(favicon_letter(label)) << (ico ? bookmark_icon_img(url) : std::string()) << "</span><span class=\"tile-label\">" << html_escape(label) << "</span>";
+            if (pin >= 0) {
+                tiles << "<span class=\"tile-btn\" data-pin-act=\"edit\" role=\"button\" tabindex=\"0\" aria-label=\"Edit site: " << html_escape(label)
+                      << "\" title=\"Edit site\">" << page_icon("ellipsis-vertical") << "</span>";
+            } else {
+                const std::string keep = start_tiles::clean_url(url);  // "" for anything that is not a web address
+                if (!keep.empty())
+                    tiles << "<span class=\"tile-btn\" data-pin-act=\"keep\" data-pin-url=\"" << html_escape(keep) << "\" data-pin-name=\"" << html_escape(label)
+                          << "\" role=\"button\" tabindex=\"0\" aria-label=\"Always show this site: " << html_escape(label) << "\" title=\"Always show this site\">"
+                          << page_icon("pin") << "</span>";
+                if (!host.empty())
+                    tiles << "<span class=\"tile-x\" role=\"button\" tabindex=\"0\" data-host=\"" << html_escape(host) << "\" aria-label=\"Remove from top sites\" title=\"Remove from top sites\">&times;</span>";
+            }
+            tiles << "</a>";
             ++n;
         };
-        for (const auto& page : bm.page_bookmarks()) {
-            if (n >= 8) break;
-            if (cfg.is_top_site_hidden(page.url)) continue;  // removed with the x on its tile
-            const std::string label = page.title.empty() ? page.url : page.title;
-            seen.push_back(PrivacyManager::extract_site_host(page.url));
-            add_tile(page.url, label, true);
-        }
-        if (pm) {
-            const auto& hist = pm->history();
-            for (auto it = hist.rbegin(); it != hist.rend() && n < 8; ++it) {
-                const std::string host = PrivacyManager::extract_site_host(*it);
-                if (host.empty() || std::find(seen.begin(), seen.end(), host) != seen.end()) continue;
-                if (cfg.is_top_site_hidden(host)) continue;
-                seen.push_back(host);
-                add_tile(*it, host);
-            }
-        }
-        if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << "</nav>"
+        for (size_t i = 0; i < own.size(); ++i) add_tile(own[i].url, own[i].title, true, static_cast<int>(i));
+        std::vector<top_sites::Site> ranked;  // worked out from the history this window has; nothing is saved
+        if (pm && cfg.home_sites != "own")
+            ranked = top_sites::rank(pm->history(), pm->history_times(), static_cast<int64_t>(std::time(nullptr)), pm->history().size());
+        for (const auto& t : top_sites::choose(cfg.home_sites, static_cast<size_t>(cfg.home_sites_count), own.size(), bm.page_bookmarks(), ranked,
+                                               [&](const std::string& url) { return cfg.is_top_site_hidden(url) || is_own(url); }))
+            add_tile(t.url, t.label, t.bookmarked);
+        const std::string add_site = own.size() < start_tiles::kMaxTiles ? start_tiles::add_button_html(n > 0, page_icon("plus")) : std::string();
+        // The form is a child of the tile row: a sibling would take a grid cell of its own in the reskin layouts.
+        if (n > 0) out << "<nav class=\"tiles\" aria-label=\"Top sites\">" << tiles.str() << add_site << start_tiles::form_html() << "</nav>"
                        << "<div id=\"tile-undo\" class=\"toast\" role=\"status\" aria-live=\"polite\" hidden><span>Removed</span> <b id=\"tile-undo-msg\"></b> "
                           "<a href=\"#\" id=\"tile-undo-btn\">Undo</a></div>";
-        else out << "<p class=\"hint tiles-empty\">Sites you visit often will show up here.</p>";
+        else out << "<div class=\"sites-none\"><p class=\"hint tiles-empty\">"
+                 << (cfg.home_sites == "own" ? "Add the sites you want to see here." : "Sites you visit often will show up here.") << "</p>" << add_site << start_tiles::form_html() << "</div>";
     }
 
     const std::string progress = ((eng && cfg.engagement_badges_enabled && !cfg.is_home_card_hidden("progress")) ? home_progress_html(*eng, engagement_day_key(std::time(nullptr)), bm.page_bookmarks().size(), home_enabled_ext_count(exts), !cfg.theme_follows_reskin) : std::string());
     std::ostringstream cards;
+    cards << whats_new::home_card_html(cfg);  // after an update: "PEROW was updated", the first card
+    // Switching help: a card naming the other browsers found on this computer (import_browsers, from data_import::detect_profiles()
+    // in the port; nullptr or empty = no card) and a card for the setup walkthrough. Each hides with the usual "Hide this card" row.
+    {
+        std::vector<std::string> found;
+        if (import_browsers)
+            for (const auto& b : *import_browsers)
+                if (!b.empty() && std::find(found.begin(), found.end(), b) == found.end() && found.size() < 6) found.push_back(b);
+        if (!found.empty() && !cfg.is_home_card_hidden("import")) {
+            std::string names;
+            for (size_t i = 0; i < found.size(); ++i) names += (i ? ", " : "") + html_escape(found[i]);
+            cards << "<details class=\"card\" id=\"home-import\" open><summary>Switching from another browser?</summary>"
+                  << "<div class=\"row\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("sync") << "</span><div class=\"grow\"><span class=\"row-title\">Bring your bookmarks and history from "
+                  << names << "</span><span class=\"row-desc\">Nothing is copied until you choose what to bring.</span></div>"
+                  << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"perow://import/\">Import now</a></div></div>"
+                  << home_hide_card_row("import") << "</details>";
+        }
+        if (!cfg.is_home_card_hidden("setup")) {
+            cards << "<details class=\"card\" id=\"home-setup\" open><summary>Set up PEROW</summary>"
+                  << "<div class=\"row\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("launch") << "</span><div class=\"grow\"><span class=\"row-title\">Make PEROW yours in a few minutes</span>"
+                  << "<span class=\"row-desc\">Import your browser data, pick a look, choose shortcuts and what new tabs show.</span></div>"
+                  << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"perow://onboarding/\">Set up PEROW</a></div></div>"
+                  << home_hide_card_row("setup") << "</details>";
+        }
+    }
     if (cfg.home_show_tools && !cfg.is_home_card_hidden("tools")) cards
         << "<details class=\"card\"" << card_open << "><summary>Workspace tools</summary>"
-        << "<a class=\"row home-link\" href=\"horeyeus://notes/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("type") << "</span><div class=\"grow\"><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, checklists, images and mind maps on one board.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
-        << "<a class=\"row home-link\" href=\"horeyeus://bookmarks/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("archive") << "</span><div class=\"grow\"><span class=\"row-title\">Bookmarks</span><span class=\"row-desc\">" << bm.page_bookmarks().size() << " saved pages</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
-        << "<a class=\"row home-link\" href=\"horeyeus://history/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("history") << "</span><div class=\"grow\"><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << " pages saved on this device</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
-        << "<a class=\"row home-link\" href=\"horeyeus://downloads/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("storage") << "</span><div class=\"grow\"><span class=\"row-title\">Downloads</span><span class=\"row-desc\">Files saved from this session.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"perow://notes/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("type") << "</span><div class=\"grow\"><span class=\"row-title\">Notes and mindmap</span><span class=\"row-desc\">Notes, checklists, images and mind maps on one board.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"perow://bookmarks/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("archive") << "</span><div class=\"grow\"><span class=\"row-title\">Bookmarks</span><span class=\"row-desc\">" << bm.page_bookmarks().size() << " saved pages</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"perow://history/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("history") << "</span><div class=\"grow\"><span class=\"row-title\">History</span><span class=\"row-desc\">" << hist_cnt << (hist_cnt == 1 ? " page" : " pages") << "</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
+        << "<a class=\"row home-link\" href=\"perow://downloads/\"><span class=\"row-ico\" aria-hidden=\"true\">" << art::icon("storage") << "</span><div class=\"grow\"><span class=\"row-title\">Downloads</span><span class=\"row-desc\">Files saved from this session.</span></div><span class=\"go-arrow\" aria-hidden=\"true\">&rarr;</span></a>"
         << home_hide_card_row("tools") << "</details>";
     if (cfg.home_show_driftline && !cfg.is_home_card_hidden("driftline")) cards
         << "<details class=\"card\"" << card_open << "><summary>Driftline</summary>"
@@ -1362,7 +1529,7 @@ document.addEventListener('keydown',e=>{if(e.key!=='Enter'&&e.key!==' ')return;c
     if (!cards.str().empty()) out << "<div class=\"home-cards\">" << (layout.empty() ? std::string() : progress) << cards.str() << "</div>";
     if (layout.empty()) out << progress;
     out << "</main>"
-        << "<footer class=\"home-foot\"><span>Prowseir &middot; Free desktop browser &middot; no built-in AI</span>"
+        << "<footer class=\"home-foot\"><span>PEROW &middot; Free desktop browser &middot; no built-in AI</span>"
         << build_creator_arch_svg(pal.fg)
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></div>"
         << driftline_panel_html() << "</body></html>";
@@ -1384,15 +1551,17 @@ struct BookmarkPageRow {
 //   bookmark-edit:{"old_url":"...","title":"...","url":"..."}
 //   bookmark-keyword:{"url":"...","keyword":"wiki"}        sent after bookmark-edit when the keyword changed; url is the
 //                                                          bookmark's address after the edit; keyword "" clears it
+// The edit form (bookmark_form.hpp) sends edit, keyword, move in this order, each only for what changed.
 // duplicates: groups of two or more bookmark addresses that point at the same page (find_duplicate_bookmarks); nullptr = none to show.
 inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>& rows, const UserConfig& cfg,
                                              const std::set<std::string>* icon_hosts = nullptr,
-                                             const std::vector<std::vector<std::string>>* duplicates = nullptr) {
+                                             const std::vector<std::vector<std::string>>* duplicates = nullptr,
+                                             const std::string& backups_html = "") {
     const auto pal = cfg.palette();
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         << "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Bookmarks // Prowseir</title><style>" << page_base_css(pal)
+        << "<title>Bookmarks // PEROW</title><style>" << page_base_css(pal)
         << R"LIBRARY(
 .tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
 .tools input[type=search]{flex:1;min-width:200px}.tools select{width:auto}
@@ -1401,13 +1570,9 @@ inline std::string build_bookmarks_page_html(const std::vector<BookmarkPageRow>&
 .copy{min-width:0;flex:1}.link{display:block;font-weight:500;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);text-decoration:none}.link:hover{color:var(--accent)}
 .url{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}.meta{font-size:12px;color:var(--muted)}
 .folder{margin:0 0 16px}.folder[hidden]{display:none}.folder>summary{cursor:pointer;font-weight:600;padding:8px 0;color:var(--fg)}
-.acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:none}.acts select{width:auto;max-width:180px}
-.editor{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1;min-width:0}.editor input{flex:1 1 200px;min-width:0}
-.editor .help{flex:0 0 100%;margin:0}
-.item[data-editing] .copy,.item[data-editing] .acts,.item[data-editing] .newfolder{display:none}.item:not([data-editing]) .editor{display:none}
-.newfolder{display:flex;align-items:center;gap:8px}.newfolder[hidden]{display:none}
+.acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:none}
 )LIBRARY"
-        << bookmark_icon_css() << "</style><script>"
+        << bookmark_icon_css() << "</style>" << bookmarks_bulk::style_html() << bookmark_form::style_html() << "<script>"
         << "const BRIDGE_PREFIX=" << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << R"LIBRARY(
 function post(m){try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}
@@ -1418,7 +1583,7 @@ function updateLibrary(){const q=document.getElementById('library-search').value
  document.querySelectorAll('[data-group]').forEach(g=>{const rs=Array.from(g.querySelectorAll(':scope > [data-saved-page]'));rs.sort(cmp);let any=false;
   rs.forEach(row=>{g.appendChild(row);total++;const hit=row.querySelector('.copy').textContent.toLocaleLowerCase().includes(q);row.hidden=!hit;if(hit){shown++;any=true;}});
   const box=g.closest('details.folder');if(box){box.hidden=!any&&rs.length>0;if(q&&any)box.open=true;}});
- document.getElementById('library-status').textContent=shown+' of '+total+' bookmarks';document.getElementById('library-empty').hidden=shown!==0;}
+ document.getElementById('library-status').textContent=shown+' of '+total+(total===1?' bookmark':' bookmarks');document.getElementById('library-empty').hidden=shown!==0;}
 function bmOpenAll(btn,go){const box=btn.closest('.folder-tools'),g=btn.closest('details.folder'),rows=g?Array.from(g.querySelectorAll('[data-saved-page]')).filter(r=>!r.hidden):[];
  const ask=box.querySelector('.open-ask'),b=box.querySelector('[data-open-all]');
  if(!go&&rows.length>10){ask.hidden=false;b.hidden=true;ask.querySelector('b').textContent=rows.length;return;}
@@ -1427,26 +1592,9 @@ function bmOpenAll(btn,go){const box=btn.closest('.folder-tools'),g=btn.closest(
 function bmOpenCancel(btn){const box=btn.closest('.folder-tools');box.querySelector('.open-ask').hidden=true;box.querySelector('[data-open-all]').hidden=false;}
 function toggleDups(){const p=document.getElementById('dup-panel'),b=document.getElementById('dup-btn');if(!p)return;p.hidden=!p.hidden;if(b)b.setAttribute('aria-expanded',p.hidden?'false':'true');if(!p.hidden)p.scrollIntoView({block:'nearest'});}
 function bmRow(el){return el.closest('[data-saved-page]');}
-function bmMoveTo(row,folder){post(BM_MOVE_MSG+':'+JSON.stringify({url:row.dataset.url,folder:folder}));}
-function bmMove(sel){const row=bmRow(sel),v=sel.value;sel.selectedIndex=0;if(!row)return;
- if(v==='new'){const nf=row.querySelector('.newfolder');if(nf){nf.hidden=false;const i=nf.querySelector('input');if(i)i.focus();}return;}
- if(v==='top')bmMoveTo(row,'');else if(v.startsWith('f:'))bmMoveTo(row,v.slice(2));}
-function bmNewFolder(btn){const row=bmRow(btn),i=row.querySelector('.newfolder input'),name=(i.value||'').replace(/[\u0000-\u001f]/g,' ').trim().slice(0,60);if(!name){i.focus();return;}bmMoveTo(row,name);}
-function bmCancelFolder(btn){const nf=btn.closest('.newfolder');if(nf)nf.hidden=true;}
-function bmEdit(btn,on){const row=bmRow(btn);if(!row)return;if(on){row.setAttribute('data-editing','');const t=row.querySelector('.editor [data-f=title]');if(t){t.focus();t.select();}}else{row.removeAttribute('data-editing');
-  row.querySelector('.editor [data-f=title]').value=row.dataset.title;row.querySelector('.editor [data-f=url]').value=row.dataset.url;row.querySelector('.editor [data-f=keyword]').value=row.dataset.keyword||'';const er=row.querySelector('.editor [role=alert]');if(er)er.textContent='';}}
-function bmKeywordOk(k){return k===''||/^[a-z0-9-]{1,20}$/.test(k);}
-function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=title]'),u=row.querySelector('.editor [data-f=url]'),kw=row.querySelector('.editor [data-f=keyword]'),er=row.querySelector('.editor [role=alert]');
- const title=t.value.trim(),url=u.value.trim(),keyword=kw.value.trim().toLowerCase();
- if(!url||/\s/.test(url)||/^(javascript|data|vbscript):/i.test(url)){if(er)er.textContent='Enter a web address without spaces.';u.focus();return;}
- if(!bmKeywordOk(keyword)){if(er)er.textContent='A keyword is one word of letters, digits and hyphens, up to 20 characters.';kw.focus();return;}
- post(BM_EDIT_MSG+':'+JSON.stringify({old_url:row.dataset.url,title:title,url:url}));
- if(keyword!==(row.dataset.keyword||''))post(BM_KEYWORD_MSG+':'+JSON.stringify({url:url,keyword:keyword}));
- row.dataset.url=url;row.dataset.title=title;row.dataset.keyword=keyword;const a=row.querySelector('.link');a.textContent=title||url;a.href=url;row.querySelector('.url').textContent=url;
- const kl=row.querySelector('[data-kw]');if(kl){kl.textContent='';if(keyword){const a=document.createElement('span'),b=document.createElement('span');a.textContent='Keyword:';b.textContent=keyword;kl.append(a,' ',b);}kl.hidden=!keyword;}if(er)er.textContent='';bmEdit(btn,false);}
-</script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="horeyeus://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button><button class="btn" onclick="post('bm_export')">Export</button></div></header>
+</script></head><body><main class="page"><header class="page-head"><div class="brand">)LIBRARY" << art::img("mascot/saved", pal.is_light, 112, 91) << R"LIBRARY(<div><h1>Saved bookmarks</h1><p>The pages you want to come back to. Search by title or web address.</p></div></div><div class="actions"><a class="btn" href="perow://home/">Start page</a><button class="btn" id="dup-btn" aria-expanded="false" aria-controls="dup-panel" onclick="toggleDups()">Find duplicates</button>)LIBRARY" << bookmarks_bulk::head_button_html(!rows.empty()) << R"LIBRARY(<button class="btn" onclick="post('bm_export')">Export</button></div></header>
 <section aria-label="Find and sort bookmarks"><div class="tools"><label class="sr-only" for="library-search">Search saved bookmarks</label><input id="library-search" class="input" type="search" autocomplete="off" placeholder="Search titles and addresses" oninput="updateLibrary()" onkeydown="if(event.key==='Escape'){this.value='';updateLibrary();}"><label class="muted" for="library-sort">Sort by</label><select id="library-sort" onchange="updateLibrary()"><option value="saved">Saved order</option><option value="title">Title A&ndash;Z</option><option value="address">Web address</option></select></div><p class="muted" id="library-status" role="status" aria-live="polite">)LIBRARY"
-        << rows.size() << " bookmarks</p></section>";
+        << bookmarks_bulk::count_text(rows.size()) << "</p></section>";
     // Duplicate groups (hidden until Find duplicates is pressed). Each address has its own Remove, the same message the list uses.
     {
         out << "<section id=\"dup-panel\" aria-label=\"Duplicate bookmarks\" hidden>";
@@ -1483,31 +1631,26 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
     std::string move_options = "<option value=\"\" selected disabled>Move to folder</option><option value=\"top\">No folder (top level)</option>";
     for (const auto& f : folders) move_options += "<option value=\"f:" + html_escape(f) + "\">" + html_escape(f) + "</option>";
     move_options += "<option value=\"new\">New folder&hellip;</option>";
+    std::string form_folders;
+    for (const auto& f : folders) form_folders += "<option value=\"f:" + html_escape(f) + "\">" + html_escape(f) + "</option>";
+    out << bookmarks_bulk::bar_html(move_options) << bookmark_form::form_html(form_folders);
 
     size_t order = 0;
     auto row_html = [&](const BookmarkPageRow& page, size_t index) {
         const std::string shown = page.title.empty() ? page.url : page.title;
         std::ostringstream r;
         r << "<article class=\"card item\" data-saved-page data-order=\"" << index << "\" data-url=\"" << html_escape(page.url) << "\" data-title=\"" << html_escape(page.title)
-          << "\" data-folder=\"" << html_escape(page.folder) << "\" data-keyword=\"" << html_escape(page.keyword) << "\"><span class=\"tile-icon" << (bookmark_has_icon(icon_hosts, page.url) ? " has-ico" : "") << "\" aria-hidden=\"true\">" << html_escape(favicon_letter(shown))
+          << "\" data-folder=\"" << html_escape(page.folder) << "\" data-keyword=\"" << html_escape(page.keyword) << "\">" << bookmarks_bulk::row_tick_html(html_escape(shown)) << "<span class=\"tile-icon" << (bookmark_has_icon(icon_hosts, page.url) ? " has-ico" : "") << "\" aria-hidden=\"true\">" << html_escape(favicon_letter(shown))
           << (bookmark_has_icon(icon_hosts, page.url) ? bookmark_icon_img(page.url) : std::string()) << "</span><div class=\"copy\">"
           << "<a class=\"link\" href=\"" << html_escape(normalize_browser_input(page.url, cfg)) << "\">"
           << html_escape(shown) << "</a><p class=\"url\">" << html_escape(page.url)
           << "</p><span class=\"meta\">Saved " << html_escape(page.added_at) << "</span>"
           << " <span class=\"meta\" data-kw" << (page.keyword.empty() ? " hidden" : "") << ">" << (page.keyword.empty() ? std::string() : "<span>Keyword:</span> <span>" + html_escape(page.keyword) + "</span>") << "</span></div>"
-          << "<div class=\"acts\"><select class=\"ctl-mid\" aria-label=\"Move to folder\" onchange=\"bmMove(this)\">" << move_options << "</select>"
-          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Edit bookmark: " << html_escape(shown) << "\" onclick=\"bmEdit(this,true)\">Edit</button>"
-          << "<button class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark:" << html_escape(shown)
-          << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></div>"
-          << "<span class=\"newfolder\" hidden><input class=\"input\" type=\"text\" maxlength=\"60\" placeholder=\"Folder name\" aria-label=\"Folder name\" onkeydown=\"if(event.key==='Enter'){bmNewFolder(this);}else if(event.key==='Escape'){bmCancelFolder(this);}\">"
-          << "<button type=\"button\" class=\"btn btn-sm\" onclick=\"bmNewFolder(this)\">Move</button>"
-          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmCancelFolder(this)\">Cancel</button></span>"
-          << "<div class=\"editor\"><input class=\"input\" type=\"text\" data-f=\"title\" value=\"" << html_escape(page.title) << "\" placeholder=\"Title\" aria-label=\"Title\">"
-          << "<input class=\"input\" type=\"text\" data-f=\"url\" spellcheck=\"false\" value=\"" << html_escape(page.url) << "\" placeholder=\"Web address\" aria-label=\"Web address\">"
-          << "<input class=\"input\" type=\"text\" data-f=\"keyword\" maxlength=\"32\" spellcheck=\"false\" autocomplete=\"off\" value=\"" << html_escape(page.keyword) << "\" placeholder=\"Keyword\" aria-label=\"Keyword\">"
-          << "<button type=\"button\" class=\"btn btn-primary btn-sm\" onclick=\"bmSave(this)\">Save</button>"
-          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmEdit(this,false)\">Cancel</button><span class=\"muted\" role=\"alert\"></span>"
-          << "<p class=\"muted help\">Type this word in the address bar to open this bookmark; if the address contains %s, add a space and your search after it. Empty clears the keyword.</p></div></article>";
+          << "<div class=\"acts\">"
+          // Only where the browser handles the form's messages (page_messages.hpp: bookmark-edit is Linux only).
+          << (bookmarks_bulk::kDrawn ? "<button type=\"button\" class=\"btn btn-ghost btn-sm\" data-edit aria-label=\"Edit bookmark: " + html_escape(shown) + "\" onclick=\"bmEdit(this)\">Edit</button>" : std::string())
+          << "<button type=\"button\" class=\"btn btn-ghost btn-sm\" aria-label=\"Remove bookmark: " << html_escape(shown)
+          << "\" onclick=\"post('bm_del_page:' + decodeURIComponent('" << html_escape(url_encode(page.url)) << "'))\">Remove</button></div></article>";
         return r.str();
     };
     // Row order inside the page is the saved order, whatever the folder.
@@ -1522,14 +1665,15 @@ function bmSave(btn){const row=bmRow(btn),t=row.querySelector('.editor [data-f=t
         out << "<details class=\"folder\" open><summary>" << html_escape(f) << " (" << n << ")</summary>"
             << "<div class=\"folder-tools tools\"><button type=\"button\" class=\"btn btn-sm\" data-open-all onclick=\"bmOpenAll(this,false)\">Open all in tabs</button>"
             << "<span class=\"open-ask muted\" hidden role=\"alert\">Open <b></b> tabs at once? <button type=\"button\" class=\"btn btn-primary btn-sm\" onclick=\"bmOpenAll(this,true)\">Open them</button>"
-            << " <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmOpenCancel(this)\">Cancel</button></span></div><div data-group=\"" << html_escape(f) << "\">";
+            << " <button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"bmOpenCancel(this)\">Cancel</button></span>" << bookmarks_bulk::folder_menu_html(html_escape(f), page_icon("ellipsis-vertical"))
+            << "</div><div data-group=\"" << html_escape(f) << "\">";
         for (size_t i = 0; i < rows.size(); ++i) if (rows[i].folder == f) out << html_rows[i];
         out << "</div></details>";
     }
-    out << "</section><div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
+    out << "</section>" << bookmark_form::script_html() << bookmarks_bulk::script_html() << "<div class=\"empty\" id=\"library-empty\"" << (order ? " hidden" : "") << ">"
         << (order ? art::img("empty/search", pal.is_light, 220, 132) + "<p class=\"empty-title\">No matches</p><p class=\"muted\">Try a different title or address.</p>"
-                  : art::img("empty/bookmarks", pal.is_light, 220, 132) + "<p class=\"empty-title\">No bookmarks yet</p><p class=\"muted\">Press Ctrl+D or click the star to save a page.</p>")
-        << "</div><footer>" << build_creator_arch_svg(pal.fg)
+                  : art::img("empty/bookmarks", pal.is_light, 220, 132) + "<p class=\"empty-title\">No bookmarks yet</p><p class=\"muted\">Press " + shortcut_text("Ctrl+D") + " or click the star to save a page.</p>")
+        << "</div>" << backups_html << "<footer>" << build_creator_arch_svg(pal.fg)
         << "<span>Copyright &copy; 2026 Roman A. S. Arco &middot; by roman a. s. arco &middot; All rights reserved</span></footer></main></body></html>";
     return out.str();
 }
@@ -1540,7 +1684,10 @@ inline std::string build_bookmarks_page_html(const BookmarkManager& bm, const Us
     std::vector<BookmarkPageRow> rows;
     for (const auto& page : bm.page_bookmarks()) rows.push_back({page.url, page.title, page.folder, page.added_at, page.keyword});
     const auto dups = find_duplicate_bookmarks(bm);
-    return build_bookmarks_page_html(rows, cfg, icon_hosts, &dups);
+    const std::string backups = bookmark_backups::kAutomatic
+        ? bookmark_backups::section_html(bookmark_backups::folder(bm.storage_dir()), rows.size())
+        : std::string();
+    return build_bookmarks_page_html(rows, cfg, icon_hosts, &dups, backups);
 }
 
 // ==================== SETTINGS PANES FOR THEMES AND RESKINS ====================
@@ -1640,11 +1787,11 @@ inline std::string build_reskins_settings_pane_html(const UserConfig& cfg) {
     }
     o << "</div>"
       << "<div class=\"row\"><div><span class=\"row-title\">Installed reskins</span><span class=\"row-desc\">" << cfg.beta.installed.size() << " of " << beta::presets().size()
-      << " installed. Original is always included.</span></div><a class=\"btn\" href=\"horeyeus://reskins/\">Choose installed reskins</a></div>"
+      << " installed. Original is always included.</span></div><a class=\"btn\" href=\"perow://reskins/\">Choose installed reskins</a></div>"
       << "<div class=\"row\"><div><span class=\"row-title\">Anonymous vote</span><span class=\"row-desc\">";
     if (cfg.beta.voted.empty()) o << "You have not voted. Voting is optional and sends nothing unless you confirm it.";
     else o << "Your last vote: " << html_escape(reskin_display_name(reskin_last_favourite(cfg))) << ".";
-    o << "</span></div><a class=\"btn\" href=\"horeyeus://reskins/#vote\">Vote</a></div></div>";
+    o << "</span></div><a class=\"btn\" href=\"perow://reskins/#vote\">Vote</a></div></div>";
     return o.str();
 }
 
@@ -1791,11 +1938,6 @@ inline const char* settings_page_css() {
 .studio{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-end;margin-bottom:12px}.studio label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
 .field{display:flex;flex-direction:column;gap:4px;margin-bottom:12px}.field>span{font-size:12px;color:var(--muted)}
 .btn-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
-.ext-item{border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg);padding:12px;margin-bottom:12px}
-.ext-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.ext-head h2{font-size:16px;line-height:1.3}
-.ext-edit{margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
-.ext-edit .row-ctl{justify-content:flex-start;margin-bottom:8px}
 .kb-list{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
 .kb-chip{display:inline-flex;gap:4px;align-items:center}.kb-chip .btn{min-height:24px;padding:0 8px;font-size:12px}
 .file-btn input{display:none}
@@ -1854,6 +1996,54 @@ inline std::string logo_card_html(const UserConfig& cfg) {
            "<div class=\"art-grid logo-grid\">" + grid + "</div></div></div>";
 }
 
+// The two rows under "Top sites": what fills the start page tiles and how many there are. The messages do not load the
+// page again, so the script switches the number off and on itself.
+inline std::string home_sites_rows_html(const UserConfig& cfg) {
+    const bool on = cfg.home_show_sites;
+    const bool own = cfg.home_sites == "own";
+    const std::string first = "Turn on Top sites first.";
+    const std::string about_source = "Sites you added yourself always come first.";
+    const std::string about_count = "Sites you added are always all shown, even if there are more.";
+    const std::string unused_count = "Only used when PEROW fills up the tiles.";
+    std::string source = settings_choice("cfg_home_sites", cfg.home_sites,
+                                         {{"bookmarks", "My bookmarks, then sites I visit most"}, {"visited", "Sites I visit most"}, {"own", "Only sites I added"}},
+                                         "Sites to show");
+    std::string count = settings_choice("cfg_home_sites_count", std::to_string(cfg.home_sites_count),
+                                        {{"4", "4"}, {"8", "8"}, {"12", "12"}, {"16", "16"}}, "Number of sites");
+    const size_t change = source.find("choose(this)");
+    if (change != std::string::npos) source.insert(change + 12, ";homeSitesSource(this)");
+    const size_t width = count.find("ctl-mid");
+    if (width != std::string::npos) count.replace(width, 7, "ctl-short");
+    source.insert(7, std::string(" style=\"width:300px;max-width:100%\"") + (on ? "" : " disabled"));  // 7: after "<select"
+    if (!on || own) count.insert(7, " disabled");
+    return settings_row("Sites to show", on ? about_source : first, "top sites tiles start page bookmarks visited most used own", source) +
+           settings_row("Number of sites", !on ? first : own ? unused_count : about_count, "top sites tiles number how many count start page", count) +
+           "<style>#start-page select:disabled{opacity:.6;cursor:default}</style>"
+           "<script>function homeSitesSource(el){const n=document.querySelector('#start-page [data-post=cfg_home_sites_count]');if(!n)return;"
+           "const own=el.value==='own',d=n.closest('.row').querySelector('.row-desc');n.disabled=own;"
+           "if(d)d.textContent=own?'" + unused_count + "':'" + about_count + "';}</script>";
+}
+
+// Settings -> Tabs and browsing, "Tabs and windows": where a link's tab stands and which tab follows a closed one
+// (tab_order.hpp). Only the Linux window does both, so the other systems show no rows.
+inline std::string link_tab_rows_html(const UserConfig& cfg) {
+#if defined(__linux__)
+    std::string links = settings_choice("cfg_tab_links", cfg.tab_links_open, {{"beside", "Beside the page"}, {"end", "At the end"}}, "Links open");
+    std::string closing = settings_choice("cfg_tab_after_close", cfg.tab_after_close,
+                                          {{"opener", "The page it came from"}, {"recent", "The tab I used before"}, {"next", "The next tab"}},
+                                          "After closing a tab, show");
+    for (std::string* list : {&links, &closing}) list->insert(7, " style=\"width:240px;max-width:100%\"");  // 7: after "<select"
+    return settings_row("<span id=\"links-open\">Links open</span>",
+                        "Where the tab stands when you open a link in a new tab. Empty new tabs follow Appearance, Layout, New tabs open.",
+                        "links open new tab place position beside next end order opener middle click background", links) +
+           settings_row("After closing a tab, show", "Which tab comes up when you close the one you are looking at.",
+                        "close tab after show next previous last used opener parent page order", closing);
+#else
+    (void)cfg;
+    return std::string();
+#endif
+}
+
 inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     std::ostringstream o;
     o << "<div class=\"card\" id=\"layout\" data-keywords=\"layout tabs toolbar tab position density new tab button\">" << card_title("display", "Layout") << ""
@@ -1868,8 +2058,11 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
     o << "</div><div class=\"card\" id=\"start-page\" data-keywords=\"start page home greeting sites tools driftline background picture\">" << card_title("flag", "Start page") << ""
       << settings_row("Greeting", "", "greeting hello start page", settings_switch("cfg_home_show:greeting", cfg.home_show_greeting, "Show the greeting"))
       << settings_row("Tips", "One short tip under the search box", "tips hints start page", settings_switch("cfg_home_show:tips", cfg.show_tips, "Show tips on the start page"))
-      << settings_row("Top sites", "Your bookmarks and recent sites", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"))
-      << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
+      << settings_row("Top sites", "Tiles under the search box", "top sites tiles start page", settings_switch("cfg_home_show:sites", cfg.home_show_sites, "Show top sites"));
+#if defined(__linux__) && !defined(__APPLE__)
+    o << home_sites_rows_html(cfg);
+#endif
+    o << settings_row("Workspace tools", "", "tools notes bookmarks history start page", settings_switch("cfg_home_show:tools", cfg.home_show_tools, "Show workspace tools"))
       << settings_row("Driftline", "", "driftline chat start page", settings_switch("cfg_home_show:driftline", cfg.home_show_driftline, "Show Driftline"))
       << settings_row("Hidden cards", "Cards you hid with Hide this card on the start page", "hidden cards show restore start page",
                       std::string("<button type=\"button\" class=\"btn\" onclick=\"post('cfg_home_show:cards:1');this.disabled=true;flashSaved()\"") +
@@ -1887,7 +2080,7 @@ inline std::string build_layout_settings_cards_html(const UserConfig& cfg) {
       << "</div><div class=\"card\" id=\"text-motion\" data-keywords=\"font text size animations motion reduce\"><span id=\"accessibility\"></span>" << card_title("type", "Text and motion") << ""
       << settings_row("Page font", "Font of the built-in pages", "font typeface serif mono",
                       settings_choice("cfg_page_font", cfg.page_font,
-                                      {{"default", "Prowseir (Inter)"}, {"system", "System"}, {"serif", "Serif"}, {"mono", "Monospace"}, {"rounded", "Rounded"}},
+                                      {{"default", "PEROW (Inter)"}, {"system", "System"}, {"serif", "Serif"}, {"mono", "Monospace"}, {"rounded", "Rounded"}},
                                       "Page font", true))
       << settings_row("Text size", "Size of text on the built-in pages", "text size bigger smaller zoom",
                       settings_choice("cfg_text_size", std::to_string(cfg.page_text_size),
@@ -1909,7 +2102,7 @@ inline std::string settings_engine_name(const UserConfig& cfg) {
     if (e == "startpage") return "Startpage";
     if (e == "wikipedia") return "Wikipedia";
     if (e == "scholar") return "Google Scholar";
-    if (e == "custom" && UserConfig::valid_custom_search_url(cfg.custom_search_url)) return "your custom search engine";
+    if (e == "custom" && UserConfig::valid_custom_search_url(cfg.custom_search_url)) return search_presets::label_for(cfg.custom_search_url, "your custom search engine");
     return "DuckDuckGo";
 }
 
@@ -1937,6 +2130,19 @@ inline std::string settings_zoom_select(double default_zoom) {
         opts.insert(opts.begin() + static_cast<std::ptrdiff_t>(at), {std::to_string(cur), std::to_string(cur) + "%"});
     }
     return settings_choice("cfg_zoom", std::to_string(cur), opts, "Default page zoom");
+}
+
+// Settings -> General -> "Keep history". Each choice carries the text the row "History" then shows.
+inline std::string history_keep_select_html(const std::string& current, bool something_saved) {
+    static const std::pair<const char*, const char*> kChoices[] = {
+        {"session", "Until I close PEROW"}, {"7", "7 days"}, {"30", "30 days"}, {"90", "90 days"}, {"365", "1 year"},
+        {"max", "As long as there is room (5000 pages)"}};
+    std::string o = "<select id=\"hk-keep\" class=\"ctl-mid\" style=\"width:280px;max-width:100%\" aria-label=\"Keep history\" data-now=\"" +
+                    html_escape(current) + "\" data-saved=\"" + (something_saved ? "1" : "0") + "\" onchange=\"hkPick(this)\">";
+    for (const auto& [v, l] : kChoices)
+        o += std::string("<option value=\"") + v + "\" data-row=\"" + html_escape(history_keep::keep_text(v).row) + "\"" +
+             (current == v ? " selected" : "") + ">" + l + "</option>";
+    return o + "</select>";
 }
 
 inline std::string build_settings_page_html(const UserConfig& cfg,
@@ -1975,9 +2181,11 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
     }
 
     // ==================== SETTINGS PAGE HEAD AND SCRIPT ====================
+    // Extensions has its own head line and page title (setHead() in the script keeps them when the section changes).
+    const bool ext_head = active_sec == "extensions";
     std::ostringstream out;
     out << "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        << "<title>Settings // Prowseir</title><style>"
+        << "<title>" << (ext_head ? "Extensions" : "Settings") << " // PEROW</title><style>"
         << page_base_css(pal) << reskin_preview_css() << settings_page_css()
         << ".rp{height:150px}"
         << "</style><script>"
@@ -1986,7 +2194,7 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "const BRIDGE_PREFIX = " << ExtensionsManager::js_string_literal(cfg.bridge_token.empty() ? std::string() : ("@internal:" + cfg.bridge_token + ":")) << ";"
         << "let CUR_SEC=SETTINGS_INITIAL;"
         // Remember the section and the scroll position so a change that reloads this page (its own location.reload(), a handler
-        // that redraws it, or the horeyeus://act/ round trip, which calls window.__hyKeep first) returns to the same place.
+        // that redraws it, or the perow://act/ round trip, which calls window.__hyKeep first) returns to the same place.
         << "function keepPlace(){try{sessionStorage.setItem('hy_sec',JSON.stringify({s:CUR_SEC,y:Math.round(window.pageYOffset||0),t:Date.now()}));}catch(_){}}"
         << "window.__hyKeep=keepPlace;"
         << "function post(m){keepPlace();try{window.webkit.messageHandlers.horeyeus.postMessage(BRIDGE_PREFIX+m);}catch(_){}}"
@@ -2007,19 +2215,13 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
            "const r=new FileReader();r.onerror=bad;r.onload=()=>{const u=String(r.result||'');"
            "if(u.length<=PICTURE_MAX&&/^data:image\\/(png|jpeg|webp|gif);base64,./.test(u)){post('cfg_home_bg_image:'+u);return;}"
            "const img=new Image();img.onerror=bad;img.onload=()=>{const s=shrinkPicture(img);if(s)post('cfg_home_bg_image:'+s);else bad();};img.src=u;};r.readAsDataURL(f);}"
-        << "const EXT_LIST = " << exts.export_all_json() << ";"
         << "const ACTIVE_THEME_SHARE = " << ExtensionsManager::js_string_literal(cfg.export_theme_share_code()) << ";"
         << "const ACTIVE_PTHEME_TEXT = " << ExtensionsManager::js_string_literal(cfg.export_ptheme_text()) << ";"
         << "const STORE_URL = " << ExtensionsManager::js_string_literal(cfg.extensions_store_url) << ";"
         << "function copyThemeCode(code,btn){try{if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(code);}else{const t=document.createElement('textarea');t.value=code;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove();}if(btn){const o=btn.textContent;btn.textContent='Copied';setTimeout(()=>{btn.textContent=o;},1400);}}catch(_){}}"
-        << "function exportPthemeFile(){post('notes_save:utf8:horeyeus-theme.ptheme\\n'+ACTIVE_PTHEME_TEXT);const b=new Blob([ACTIVE_PTHEME_TEXT],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='horeyeus-theme.ptheme';a.click();}"
+        << "function exportPthemeFile(){post('notes_save:utf8:perow-theme.ptheme\\n'+ACTIVE_PTHEME_TEXT);const b=new Blob([ACTIVE_PTHEME_TEXT],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='perow-theme.ptheme';a.click();}"
         << "function exportThemeJsonFile(){const j=JSON.stringify({name:" << ExtensionsManager::js_string_literal(cfg.theme_display_label()) << ",share_code:ACTIVE_THEME_SHARE,bg:" << ExtensionsManager::js_string_literal(pal.bg) << ",bar:" << ExtensionsManager::js_string_literal(pal.bar) << ",fg:" << ExtensionsManager::js_string_literal(pal.fg) << ",accent:" << ExtensionsManager::js_string_literal(pal.accent) << ",ok:" << ExtensionsManager::js_string_literal(pal.ok) << ",danger:" << ExtensionsManager::js_string_literal(pal.danger) << ",border:" << ExtensionsManager::js_string_literal(pal.border) << "},null,2);post('notes_save:utf8:horeyeus-theme.json\\n'+j);const b=new Blob([j],{type:'application/json;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='horeyeus-theme.json';a.click();}"
         << "function loadConfigIniFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{document.getElementById('cfg-export-box').value=String(r.result||'');importConfigIni();};r.readAsText(f);}"
-        << "function buildPextContent(ext){return ['id='+(ext.id||'custom-ext'),'name='+(ext.name||'Custom Extension'),'version='+(ext.version||'1.0.0'),'author='+(ext.author||'local'),'description='+String(ext.description||'').replace(/\\r?\\n/g,' '),'site_pattern='+(ext.site_pattern||'*'),'global='+(ext.global?'1':'0'),'enabled='+(ext.enabled===false?'0':'1')].concat(ext.dock_icon?['dock_icon='+ext.dock_icon]:[],ext.dock_subtitle?['dock_subtitle='+String(ext.dock_subtitle).replace(/\\r?\\n/g,' ')]:[],ext.dock_actions?['dock_actions='+String(ext.dock_actions).replace(/\\r?\\n/g,' ')]:[],['---CODE---',ext.js_code||'','---CSS---',ext.css_code||'']).join('\\n');}"
-        << "function exportExtPext(id){const ext=EXT_LIST.find(e=>e.id===id);if(!ext)return;const txt=buildPextContent(ext);const fn=(ext.id||'extension')+'.pext';post('notes_save:utf8:'+fn+'\\n'+txt);const b=new Blob([txt],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=fn;a.click();}"
-        << "function exportAllExtJson(){const txt=JSON.stringify(EXT_LIST,null,2);post('notes_save:utf8:horeyeus-extensions.json\\n'+txt);const b=new Blob([txt],{type:'application/json;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='horeyeus-extensions.json';a.click();}"
-        << "function exportDraftPext(){const nm=document.getElementById('nx-name').value.trim()||'Draft Extension';const id=(document.getElementById('nx-id').value.trim()||nm).toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'')||'draft-ext';const site=document.getElementById('nx-site').value.trim()||'*';const txt=buildPextContent({id,name:nm,version:document.getElementById('nx-ver').value.trim()||'1.0.0',author:'local',description:document.getElementById('nx-desc').value.trim(),site_pattern:site,global:site==='*',enabled:true,js_code:document.getElementById('nx-js').value,css_code:document.getElementById('nx-css').value});post('notes_save:utf8:'+id+'.pext\\n'+txt);const b=new Blob([txt],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=id+'.pext';a.click();}"
-        << "function importExtPextFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{const raw=String(r.result||'');if(raw.trim().startsWith('{')||raw.trim().startsWith('[')){try{const p=JSON.parse(raw);const arr=Array.isArray(p)?p:[p];arr.forEach(x=>post('ext_install:'+JSON.stringify(x)));return;}catch(_){}}const cm='\\n---CODE---\\n',sm='\\n---CSS---\\n',ci=raw.indexOf(cm);const hdr=ci<0?raw:raw.slice(0,ci),rest=ci<0?'':raw.slice(ci+cm.length),si=rest.indexOf(sm);const kv={};hdr.split(/\\r?\\n/).forEach(l=>{const eq=l.indexOf('=');if(eq>0)kv[l.slice(0,eq).trim()]=l.slice(eq+1).trim();});document.getElementById('nx-id').value=kv.id||'';document.getElementById('nx-name').value=kv.name||f.name.replace(/\\.pext$/i,'');document.getElementById('nx-ver').value=kv.version||'1.0.0';document.getElementById('nx-site').value=kv.site_pattern||'*';document.getElementById('nx-desc').value=kv.description||'';document.getElementById('nx-js').value=si<0?rest:rest.slice(0,si);document.getElementById('nx-css').value=si<0?'':rest.slice(si+sm.length);installLocalExt();};r.readAsText(f);}"
         << "function applySharedThemeInput(){const v=document.getElementById('theme-share-in').value.trim();if(v)post('theme_import:'+v);}"
         << "function loadPthemeFile(inp){const f=inp&&inp.files&&inp.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{document.getElementById('theme-share-in').value=String(r.result||'');applySharedThemeInput();};r.readAsText(f);}"
         << "function saveCustomTheme(){const nm=(document.getElementById('ct-name').value.trim()||'Custom Shared').replace(/[|]/g,' ');const code=['PTHEME1:'+encodeURIComponent(nm),document.getElementById('ct-bg').value.slice(1),document.getElementById('ct-bar').value.slice(1),document.getElementById('ct-fg').value.slice(1),document.getElementById('ct-acc').value.slice(1),document.getElementById('ct-ok').value.slice(1),document.getElementById('ct-danger').value.slice(1),document.getElementById('ct-border').value.slice(1)].join('|');post('theme_import:'+code);}"
@@ -2030,50 +2232,28 @@ inline std::string build_settings_page_html(const UserConfig& cfg,
         << "  post('cfg_export');"
         << "  const txt=document.getElementById('cfg-export-box').value;"
         << "  const blob=new Blob([txt],{type:'text/plain;charset=utf-8'});"
-        << "  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='horeyeus-config.ini';a.click();"
+        << "  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='perow-config.ini';a.click();"
         << "}"
         << "function importConfigIni(){"
         << "  const txt=document.getElementById('cfg-export-box').value;"
         << "  post('cfg_import:'+txt);"
         << "}"
-        << "function installLocalExt(){"
-        << "  const obj={"
-        << "    id:document.getElementById('nx-id').value.trim(),"
-        << "    name:document.getElementById('nx-name').value.trim(),"
-        << "    version:document.getElementById('nx-ver').value.trim()||'1.0.0',"
-        << "    author:'local',"
-        << "    description:document.getElementById('nx-desc').value.trim(),"
-        << "    site_pattern:document.getElementById('nx-site').value.trim()||'*',"
-        << "    js_code:document.getElementById('nx-js').value,"
-        << "    css_code:document.getElementById('nx-css').value"
-        << "  };"
-        << "  if(!obj.name){alert('Enter an extension name.');return;}"
-        << "  post('ext_install:'+JSON.stringify(obj));"
-        << "}"
-        << "function saveEditedExt(id){"
-        << "  const ext=EXT_LIST.find(e=>e.id===id); if(!ext) return;"
-        << "  const updated={...ext,"
-        << "    site_pattern:document.getElementById('ed-site-'+id).value.trim()||'*',"
-        << "    global:document.getElementById('ed-global-'+id).checked,"
-        << "    js_code:document.getElementById('ed-js-'+id).value,"
-        << "    css_code:document.getElementById('ed-css-'+id).value"
-        << "  };"
-        << "  post('ext_save:'+JSON.stringify(updated));"
-        << "}"
         << R"JS(
+function setHead(id){const e=id==='extensions',p=document.getElementById('head-line');if(p)p.textContent=e?'Add-ons that change how PEROW works.':'Make PEROW feel right for you.';document.title=(e?'Extensions':'Settings')+' // PEROW';}
 function setSection(id){
  CUR_SEC=id;
  document.querySelectorAll('#sec-art>[data-art]').forEach(a=>{a.hidden=a.dataset.art!==id;});
  document.querySelectorAll('.sec').forEach(s=>{s.classList.toggle('active',s.id==='sec-'+id);s.hidden=false;});
  document.querySelectorAll('.navlink').forEach(b=>{if(b.dataset.sec===id)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
  const t=document.getElementById('sec-title'),s=document.getElementById('sec-'+id);if(t&&s)t.textContent=s.dataset.title;
+ setHead(id);
  const q=document.getElementById('s-q');if(q&&q.value){q.value='';filterSettings('');}
  window.scrollTo(0,0);
 }
 function filterSettings(raw){
  const q=raw.trim().toLowerCase();const secs=Array.from(document.querySelectorAll('.sec'));const nr=document.getElementById('no-results');
  if(!q){secs.forEach(s=>{s.hidden=false;s.classList.toggle('active',s.id==='sec-'+CUR_SEC);s.querySelectorAll('.row,.card').forEach(x=>x.hidden=false);});nr.hidden=true;
-  const t=document.getElementById('sec-title'),c=document.getElementById('sec-'+CUR_SEC);if(t&&c)t.textContent=c.dataset.title;return;}
+  const t=document.getElementById('sec-title'),c=document.getElementById('sec-'+CUR_SEC);if(t&&c)t.textContent=c.dataset.title;setHead(CUR_SEC);return;}
  let total=0;
  secs.forEach(s=>{
   let any=0;
@@ -2086,12 +2266,13 @@ function filterSettings(raw){
   s.hidden=!any;s.classList.toggle('active',any>0);total+=any;});
  nr.hidden=total>0;
  const t=document.getElementById('sec-title');if(t)t.textContent='Search results';
+ setHead('');
 }
 function csProblem(u){if(!u)return'';if(u.indexOf('https://')!==0)return'Must start with https://';const i=u.indexOf('%s');if(i<0)return'Must contain %s';if(u.indexOf('%s',i+2)>=0)return'Use %s only once';
  const h=u.slice(8).search(/[\/?#]/);if(h===0||(h>0&&h+8>i)||i<9)return'%s cannot be in the website name';if(u.length>300)return'Address is too long';if(u.length<12||/[^\x21-\x7e]/.test(u)||/["'<>\\]/.test(u))return'Remove spaces and special characters';return'';}
 function csCheck(){const i=document.getElementById('cfg-search'),m=document.getElementById('cs-msg'),b=document.getElementById('cs-save');if(!i||!m)return;const v=i.value.trim(),p=csProblem(v);
  m.textContent=p||(v?'Example search for "test": '+v.replace('%s','test'):'');if(b)b.disabled=!!p;}
-// Deep links: horeyeus://settings#privacy opens that section; #search, #downloads and #accessibility open the card (and its section) and flash its heading.
+// Deep links: perow://settings#privacy opens that section; #search, #downloads and #accessibility open the card (and its section) and flash its heading.
 function gotoHash(){let h='';try{h=decodeURIComponent((location.hash||'').slice(1));}catch(_){return;}if(!h)return;
  const sec=document.getElementById('sec-'+h),el=sec?null:document.getElementById(h);if(!sec&&!el)return;
  const owner=sec||el.closest('.sec');if(!owner)return;setSection(owner.id.slice(4));
@@ -2104,9 +2285,18 @@ function reloadHint(on){const h=document.getElementById('reload-hint');if(h)h.hi
 function reloadTabs(){post('reload_tabs');reloadHint(false);flashSaved();}
 // The name has a dash, so it is built here (the page-message scan reads only [a-z_] names in post('...')).
 const DEFAULT_BROWSER_MSG='set-default-browser';
-function setDefaultBrowser(){post(DEFAULT_BROWSER_MSG);const m=document.getElementById('defbrowser-msg');if(m)m.textContent=' Asked your system. Prowseir will say whether it worked.';}
+function setDefaultBrowser(){post(DEFAULT_BROWSER_MSG);const m=document.getElementById('defbrowser-msg');if(m)m.textContent=' Asked your system. PEROW will say whether it worked.';}
 function rsAsk(on){const c=document.getElementById('rs-confirm'),b=document.getElementById('rs-ask');if(c)c.hidden=!on;if(b)b.hidden=on;}
 function rsDo(){post('cfg_reset_defaults');setTimeout(()=>location.reload(),500);}
+// Keep history. Going back to "until close" while something is saved asks first; nothing is posted before the answer.
+function hkPost(s){post('cfg_history_keep:'+s.value);s.dataset.now=s.value;if(s.value!=='session')s.dataset.saved='1';
+ const d=document.getElementById('hk-row');if(d)d.textContent=s.options[s.selectedIndex].dataset.row;flashSaved();}
+function hkPick(s){const a=document.getElementById('hk-ask');
+ if(s.value==='session'&&s.dataset.saved==='1'){a.hidden=false;a.querySelector('.btn:not(.btn-del)').focus();return;}
+ a.hidden=true;hkPost(s);}
+function hkAnswer(yes){const s=document.getElementById('hk-keep');document.getElementById('hk-ask').hidden=true;
+ if(yes){s.value='session';hkPost(s);s.dataset.saved='0';}else s.value=s.dataset.now;s.focus();}
+document.addEventListener('keydown',e=>{const a=document.getElementById('hk-ask');if(e.key==='Escape'&&a&&!a.hidden){e.preventDefault();hkAnswer(false);}});
 function kwRows(){return Array.from(document.querySelectorAll('#kw-rows [data-kw-row]'));}
 function kwField(r,k){const i=r.querySelector('[data-kw='+k+']');return i?i.value.trim():'';}
 function kwSay(m){const e=document.getElementById('kw-msg');if(e)e.textContent=m;}
@@ -2153,11 +2343,13 @@ document.addEventListener('DOMContentLoaded',()=>{
         if (std::string(n.id) == "account" && acc.is_signed_in()) out << " (@" << html_escape(acc.username) << ")";
         out << "</button>";
     }
-    out << "</nav><div class=\"side-links\"><a class=\"btn btn-ghost btn-sm\" href=\"horeyeus://home/\">Home</a>"
-        << "<a class=\"btn btn-ghost btn-sm\" href=\"horeyeus://downloads/\">Downloads</a><a class=\"btn btn-ghost btn-sm\" href=\"horeyeus://history/\">History</a>"
+    out << "</nav><div class=\"side-links\"><a class=\"btn btn-ghost btn-sm\" href=\"perow://home/\">Home</a>"
+        << "<a class=\"btn btn-ghost btn-sm\" href=\"perow://downloads/\">Downloads</a><a class=\"btn btn-ghost btn-sm\" href=\"perow://history/\">History</a>"
+        << "<a class=\"btn btn-ghost btn-sm\" href=\"perow://help/\">Where is it?</a>"
         << "<a class=\"btn btn-ghost btn-sm\" href=\"https://horeyeus.com/#docs\">Docs</a></div>"
         << build_creator_arch_svg(pal.fg) << "</aside><main class=\"main\">"
-        << "<header class=\"page-head\"><div class=\"brand\"><span id=\"sec-art\">" << sec_art << "</span><div><h1 id=\"sec-title\">" << active_title << "</h1><p>Make Prowseir feel right for you.</p></div></div></header>"
+        << "<header class=\"page-head\"><div class=\"brand\"><span id=\"sec-art\">" << sec_art << "</span><div><h1 id=\"sec-title\">" << active_title << "</h1><p id=\"head-line\">"
+        << (ext_head ? "Add-ons that change how PEROW works." : "Make PEROW feel right for you.") << "</p></div></div></header>"
         << "<p class=\"nores\" id=\"no-results\" hidden>No settings match your search.</p>"
         << "<div id=\"hy-saved\" class=\"toast\" role=\"status\" aria-live=\"polite\" hidden><span class=\"tick\" aria-hidden=\"true\">&#10003;</span><span>Saved</span></div>";
 
@@ -2168,7 +2360,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         std::string seg = "<div class=\"segmented\" role=\"group\" aria-label=\"Search engine\">";
         for (const auto& [ek, el] : std::vector<std::pair<std::string, std::string>>{
                  {"ddg", "DuckDuckGo"}, {"brave", "Brave"}, {"startpage", "Startpage"}, {"wikipedia", "Wikipedia"}, {"scholar", "Scholar"},
-                 {"custom", "Custom"}}) {
+                 {"custom", search_presets::label_for(cfg.custom_search_url, "Custom")}}) {
             if (ek == "custom" && !UserConfig::valid_custom_search_url(cfg.custom_search_url)) continue;
             const bool on = cfg.search_engine == ek || (ek == "wikipedia" && cfg.search_engine == "wiki");
             seg += "<button type=\"button\"" + std::string(on ? " class=\"on\"" : "") + " aria-pressed=\"" + (on ? "true" : "false") +
@@ -2176,6 +2368,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         }
         seg += "</div>";
         out << settings_row("Search engine", "Used by the address bar and the start page search box", "search engine duckduckgo brave startpage wikipedia scholar default", seg)
+            << search_presets::settings_row_html(cfg)
             << settings_row("Home page", "The page new windows open on",
                             "homepage startup start page url",
                             "<input id=\"cfg-home\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.homepage) + "\" aria-label=\"Home page address\">"
@@ -2190,36 +2383,51 @@ document.addEventListener('DOMContentLoaded',()=>{
                                                 : UserConfig::custom_search_problem(cfg.custom_search_url)) + "</p>")
             << settings_row("New tabs open", "What a new tab shows", "new tab page blank start homepage",
                             settings_choice("cfg_newtab", cfg.new_tab_page, {{"home", "Start page"}, {"homepage", "Home page"}, {"blank", "Blank page"}}, "New tabs open"))
-            << settings_row("Reopen tabs from last time", "Opens the tabs you had when you closed Prowseir. Isolated and Tor tabs are never reopened.",
-                            "restore reopen session tabs startup continue last time", settings_switch("cfg_restore_tabs", cfg.restore_tabs, "Reopen tabs from last time"))
-            << settings_row("Open a specific page at start-up", "Leave empty for the usual start. Only http, https and horeyeus:// addresses work.",
-                            "startup start up launch open page specific address url",
-                            "<input id=\"cfg-startup\" class=\"ctl-wide\" type=\"url\" spellcheck=\"false\" placeholder=\"https://example.com/\" value=\"" +
-                                html_escape(UserConfig::valid_startup_url(cfg.startup_url) ? cfg.startup_url : std::string()) + "\" aria-label=\"Start-up page address\">"
-                                "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_startup_url:'+document.getElementById('cfg-startup').value.trim());flashSaved()\">Save</button>")
             << settings_row("Language", "Language of the built-in pages", "language translate english french german spanish russian chinese",
                             "<div data-lang-picker></div>")
-#if defined(__linux__)
-            << settings_row("Make Prowseir the default browser", "Links from other programs open in Prowseir. Prowseir asks your system, which may ask you to confirm.",
+            << settings_row("Make PEROW the default browser", "Links from other programs open in PEROW. PEROW asks your system, which may ask you to confirm.",
                             "default browser xdg-settings make default links open",
                             "<button type=\"button\" class=\"btn\" onclick=\"setDefaultBrowser()\">Make default</button>"
                             "<span class=\"muted\" id=\"defbrowser-msg\" role=\"status\" aria-live=\"polite\"></span>")
-#endif
-            << settings_row("Run setup again", "Go through the welcome steps once more: look, search engine and privacy.", "setup welcome onboarding first run again wizard tour",
-                            "<a class=\"btn\" href=\"horeyeus://onboarding/\">Run setup again</a>");
+            << settings_row("Import from another browser", "Bring your bookmarks and history from Chrome, Firefox, Edge and other browsers.",
+                            "import chrome firefox edge brave opera vivaldi safari switch switching move bookmarks history other browser",
+                            "<a class=\"btn\" href=\"perow://import/\">Import</a>")
+            << settings_row("Set up PEROW", "A short walkthrough: import your data, pick a look, shortcuts, new tab page and default browser.",
+                            "setup set up welcome onboarding first run again wizard tour walkthrough guide",
+                            "<a class=\"btn\" href=\"perow://onboarding/\">Set up PEROW</a>");
     }
-    out << "</div>" << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
-        << settings_row("Downloads", "See saved files and progress (Ctrl+J)", "downloads files folder", "<a class=\"btn\" href=\"horeyeus://downloads/\">Open downloads</a>")
+    const std::filesystem::path saved_data = pm && !pm->saved_dir().empty()
+        ? std::filesystem::path(pm->saved_dir()) : std::filesystem::path(UserConfig::data_root_dir()) / "saved_data";
+    const std::string keep = history_keep::shown(cfg.history_keep, cfg.synced_history_keep(), cfg.config_path());
+    out << "</div>" << startup_pages::card_html(cfg, card_title("power", "When PEROW starts"), settings_row, settings_switch)
+        << settings_keywords_card_html(keyword_rows) << "<div class=\"card\" id=\"downloads\">" << card_title("history", "Downloads and history") << ""
+        << settings_row("Downloads", "See saved files and progress (" + shortcut_text("Ctrl+J") + ")", "downloads files folder", "<a class=\"btn\" href=\"perow://downloads/\">Open downloads</a>")
         << settings_row("Download folder", "Full path of the folder new downloads go to. Empty: your Downloads folder.", "download folder directory save location path",
                         "<input id=\"cfg-dl-dir\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" value=\"" + html_escape(cfg.download_dir) +
                             "\" aria-label=\"Download folder\"><button type=\"button\" class=\"btn\" onclick=\"post('cfg_download_dir:'+document.getElementById('cfg-dl-dir').value)\">Save</button>")
         << settings_row("Ask where to save each file", "A save window opens for every download, starting in the download folder above.",
                         "ask where save download location folder prompt each file dialog",
                         settings_switch("cfg_ask_download", cfg.ask_download_location, "Ask where to save each file"))
-        << settings_row("History", "Browsing history is saved on this device (up to 5000 pages). Clear it any time from History.", "history clear saved browsing device", "<a class=\"btn\" href=\"horeyeus://history/\">Open history</a>")
+#if defined(__linux__) && !defined(__APPLE__)
+        << settings_row("Remember downloads after closing",
+                        "The list is still there after a restart. Turning this off deletes the saved list, never your files. Downloads from isolated and Tor tabs are not saved.",
+                        "remember keep downloads list history after closing restart save",
+                        settings_switch("cfg_remember_downloads", cfg.remember_downloads, "Remember downloads after closing"))
+#endif
+#if defined(__linux__) && !defined(__APPLE__)
+        << settings_row("Keep history",
+                        "Pages older than this are deleted by themselves. Pages without a known date, such as an imported history, stay until you delete them.",
+                        "history keep days save remember forget delete old automatically",
+                        history_keep_select_html(keep, keep != "session" || history_keep::saved(saved_data)))
+        << "<div id=\"hk-ask\" role=\"group\" aria-labelledby=\"hk-q\" hidden><p id=\"hk-q\"><strong>Delete the history saved on this computer?</strong></p>"
+           "<p class=\"muted\">Pages in open windows stay in their lists until you close them.</p>"
+           "<div class=\"btn-row\"><button type=\"button\" class=\"btn btn-del\" onclick=\"hkAnswer(true)\">Delete it</button>"
+           "<button type=\"button\" class=\"btn\" onclick=\"hkAnswer(false)\">Cancel</button></div></div>"
+#endif
+        << settings_row("History", "<span id=\"hk-row\">" + history_keep::keep_text(keep).row + "</span>", "history clear saved browsing device", "<a class=\"btn\" href=\"perow://history/\">Open history</a>")
         << settings_row("Share the current page", "Copy the address of the page you are viewing", "share url link copy", "<button type=\"button\" class=\"btn\" onclick=\"post('share_url')\">Share current URL</button>")
         << "</div><div class=\"card\">" << card_title("sync", "Updates") << ""
-        << settings_row("Update automatically", "Verify the SHA-256 checksum and update Prowseir when started from the desktop launcher",
+        << settings_row("Update automatically", "Verify the SHA-256 checksum and update PEROW when started from the desktop launcher",
                         "auto update launcher check updates version",
                         settings_switch("cfg_auto_update", cfg.auto_update_enabled, "Update automatically") +
                             "<button type=\"button\" class=\"btn\" onclick=\"post('check_updates')\">Check for updates now</button>")
@@ -2263,7 +2471,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<div class=\"segmented\" role=\"group\" aria-label=\"Corner style\">";
     for (const auto& [ck, cl] : corners::styles()) {
         const bool on = (cfg.corner_style == ck);
-        out << "<a" << (on ? " class=\"on\" aria-current=\"true\"" : "") << " href=\"horeyeus://settings/?tab=themes&amp;corners=" << ck << "#corners\">" << html_escape(cl) << "</a>";
+        out << "<a" << (on ? " class=\"on\" aria-current=\"true\"" : "") << " href=\"perow://settings/?tab=themes&amp;corners=" << ck << "#corners\">" << html_escape(cl) << "</a>";
     }
     out << "</div></div>" << build_layout_settings_cards_html(cfg) << "<div class=\"card\">" << card_title("eye", "Display") << ""
         << "<div class=\"row\" data-keywords=\"window scale size ui zoom interface\"><div><span class=\"row-title\">Window scale (" << static_cast<int>(std::round(cfg.ui_scale * 100.0)) << "%)</span>"
@@ -2277,12 +2485,13 @@ document.addEventListener('DOMContentLoaded',()=>{
                         "suggestions animation motion",
                         settings_switch("cfg_suganim", cfg.suggestion_animation_enabled, "Animate suggestions"));
     out << settings_row("Live search suggestions",
-                        "What you type in the address bar is sent to " + settings_engine_name(cfg) + " to get suggestions. Off while Tor mode is on.",
+                        cfg.search_engine == "custom" ? std::string("Not used with this search engine. What you type is sent only when you press Enter.")
+                            : "What you type in the address bar is sent to " + settings_engine_name(cfg) + " to get suggestions. Off while Tor mode is on.",
                         "suggestions live search web provider autocomplete privacy",
                         settings_switch("cfg_websug", cfg.web_suggestions_enabled, "Live search suggestions"));
 #if defined(__linux__) && !defined(__APPLE__)
     out << settings_row("Window buttons above the tabs",
-                        "Shows macOS-style close, minimize and maximize buttons in the thin row above the tabs. Takes effect the next time Prowseir starts.",
+                        "Shows macOS-style close, minimize and maximize buttons in the thin row above the tabs. Takes effect the next time PEROW starts.",
                         "window buttons title bar decorations close minimize maximize macos",
                         settings_switch("cfg_winbtn", cfg.linux_window_buttons, "Window buttons above the tabs"));
 #endif
@@ -2316,14 +2525,15 @@ document.addEventListener('DOMContentLoaded',()=>{
         << "<p class=\"muted\" id=\"reload-hint\" role=\"status\" aria-live=\"polite\" hidden>Applies to pages you load from now on. "
            "<button type=\"button\" class=\"btn btn-sm\" onclick=\"reloadTabs()\">Reload open tabs</button> "
            "<button type=\"button\" class=\"btn btn-ghost btn-sm\" onclick=\"reloadHint(false)\">Dismiss</button></p>"
+        << privacy_checkup::card_html(cfg)
         << "<div class=\"card\">" << card_title("blocked", "Tracking protection") << ""
-        << settings_row("Strict third-party tracker blocking", "Blocks cookies that other sites set while you browse, every time Prowseir starts. Some embedded logins, comments and payment boxes may stop working (off by default).",
+        << settings_row("Strict third-party tracker blocking", "Blocks cookies that other sites set while you browse, every time PEROW starts. Some embedded logins, comments and payment boxes may stop working (off by default).",
                         "tracker blocking strict itp cookies shield third party",
                         settings_switch("cfg_strict_trk", cfg.strict_tracker_block_on_start, "Strict third-party tracker blocking"))
         << settings_row("Strip tracking parameters from links", "Removes tracking tags such as utm_*, fbclid and gclid from addresses you open. A few links that need such a tag may land on a different page (off by default).",
                         "strip tracking parameters utm fbclid gclid clean urls",
                         settings_switch("cfg_cleantrack", cfg.strip_tracking_params, "Strip tracking parameters from links"))
-        << settings_row("Block ads and trackers with a filter list", "Prowseir never downloads a list by itself. Download one in EasyList format yourself and give its file below.",
+        << settings_row("Block ads and trackers with a filter list", "PEROW never downloads a list by itself. Download one in EasyList format yourself and give its file below.",
                         "ads trackers filter list easylist adblock block ublock",
                         settings_switch("cfg_adblock", cfg.adblock_enabled, "Block ads and trackers with a filter list"))
         << settings_row("Filter list file", cfg.filter_list_path.empty() || cfg.filter_list_file_exists()
@@ -2340,9 +2550,9 @@ document.addEventListener('DOMContentLoaded',()=>{
 settings_row("Send debug logs and install debug triggers", "Off by default. When on, a short redacted log (error codes, app version, system; never page addresses, content, chats or keys) is sent to horeyeus.com after a crash or an AI error. Turning it off clears the log",
                         "debug logs triggers crash report diagnostics send",
                         settings_switch("cfg_debuglogs", cfg.debug_logs_enabled, "Send debug logs and install debug triggers"))
- + settings_row("Prowseir AI", "Choose the AI mode (free local, subscription or your own key), the model and the AI sandbox folder",
+ + settings_row("PEROW AI", "Choose the AI mode (free local, subscription or your own key), the model and the AI sandbox folder",
                         "ai assistant claude ollama local model subscription key sandbox",
-                        "<a class=\"btn btn-sm\" href=\"horeyeus://ai/\">Open AI settings</a>")
+                        "<a class=\"btn btn-sm\" href=\"perow://ai/\">Open AI settings</a>")
 ) : std::string())
         << "</div><div class=\"card\">" << card_title("filter", "Privacy suite (all off by default)") << ""
         << settings_row("Isolate tabs", "Gives each tab its own cookies and storage, so sites cannot connect your tabs. You will have to sign in again in every tab.", "isolation isolate tabs iso sessions",
@@ -2357,21 +2567,31 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "<button type=\"button\" class=\"btn" + std::string(cfg.tor_socks_port == 9150 ? " btn-primary" : "") + "\" onclick=\"post('cfg_tor_port:9150')\">9150</button>"
                         "<button type=\"button\" class=\"btn\" onclick=\"post('cfg_tor_port:'+document.getElementById('cfg-tor-port').value);flashSaved()\">Save port</button>")
         << "</div>";
+#if defined(__linux__) && !defined(__APPLE__)
+    out << permission_defaults::card_html(cfg, card_title("camera", "What sites may ask for"), settings_row, [](const std::string& msg, const std::string& current, const std::vector<std::pair<std::string, std::string>>& options, const std::string& label) { return settings_choice(msg, current, options, label); });
+#endif
     out << "<div class=\"card\">" << card_title("archive", "Your data and tools") << ""
         << settings_row("Site settings", "Permissions and saved data for each website", "site settings permissions per site camera microphone location cookies",
-                        "<a class=\"btn\" href=\"horeyeus://site-settings\">Site settings&hellip;</a>")
-        << settings_row("Clear browsing data", "Delete history, cookies and the cache for a time range", "clear browsing data history cookies cache delete erase",
-                        "<a class=\"btn\" href=\"horeyeus://clear-data\">Clear browsing data&hellip;</a>")
-        << settings_row("Delete cookies when I close Prowseir", "Sites listed below keep their cookies that have an expiry date after a normal close; cookies that end when the browser closes are always removed.",
+                        "<a class=\"btn\" href=\"perow://site-settings\">Site settings&hellip;</a>")
+        << settings_row("Delete browsing data", "Remove history, cookies and the cache for a time range", "clear browsing data history cookies cache delete erase",
+                        "<a class=\"btn\" href=\"perow://clear-data\">Delete browsing data&hellip;</a>")
+#if defined(__linux__)
+        << settings_row("Delete the cookies of a saved session when I close PEROW",
+                        "PEROW always forgets cookies when it closes, except on the websites under Stay signed in. Only Save all session data keeps the others too. Switched on, those are deleted as well.",
                         "cookies delete exit close clear sign out session",
-                        settings_switch("cfg_clear_cookies_exit", cfg.clear_cookies_on_exit, "Delete cookies when I close Prowseir"))
+                        settings_switch("cfg_clear_cookies_exit", cfg.clear_cookies_on_exit, "Delete the cookies of a saved session when I close PEROW"))
+#else
+        << settings_row("Delete cookies when I close PEROW", "Sites listed below keep their cookies that have an expiry date after a normal close; cookies that end when the browser closes are always removed.",
+                        "cookies delete exit close clear sign out session",
+                        settings_switch("cfg_clear_cookies_exit", cfg.clear_cookies_on_exit, "Delete cookies when I close PEROW"))
         << settings_row("Sites that keep their cookies", "Website addresses separated by commas, for example example.com, mail.example.org. Their subdomains keep cookies too.",
                         "cookies keep sites exceptions allow list exit",
                         "<input id=\"cfg-cookie-keep\" class=\"ctl-wide\" type=\"text\" spellcheck=\"false\" placeholder=\"example.com, mail.example.org\" value=\"" +
                             html_escape(cfg.cookie_keep_sites.empty() ? std::string() : [&] { std::string s; for (char c : UserConfig::sanitize_cookie_keep_sites(cfg.cookie_keep_sites)) { s += c; if (c == ',') s += ' '; } return s; }()) +
                             "\" aria-label=\"Sites that keep their cookies\"><button type=\"button\" class=\"btn\" onclick=\"post('cfg_cookie_keep:'+document.getElementById('cfg-cookie-keep').value.trim());flashSaved()\">Save</button>")
+#endif
         << settings_row("Recently closed tabs", "Open a tab you closed by mistake", "recently closed tabs reopen undo restore",
-                        "<a class=\"btn\" href=\"horeyeus://recently-closed\">Recently closed tabs</a>")
+                        "<a class=\"btn\" href=\"perow://recently-closed\">Recently closed tabs</a>")
         << "</div>";
     {
         // Site modes: how typed links to each site open (isolated / Tor / standard).
@@ -2398,7 +2618,7 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                             "if(h)post('site_mode_set:'+h+'='+document.getElementById('sm-mode').value)\">Add</button>")
             << "</div>";
     }
-    out << build_saved_sites_settings_section(pm) << "</section>";
+    out << build_saved_sites_settings_section(pm, &cfg) << "</section>";
 
     // ==================== TABS AND BROWSING ====================
     out << sec_open("browsing", "Tabs and browsing")
@@ -2409,37 +2629,43 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "<label class=\"switch\"><span class=\"sr-only\">Block pop-up windows</span><input type=\"checkbox\" role=\"switch\" id=\"cfg-block-popups\"" +
                             std::string(cfg.allow_popups ? "" : " checked") +
                             " onchange=\"post('cfg_popups:'+(this.checked?'0':'1'));flashSaved()\"><span class=\"track\"></span></label>"
-                            "<a class=\"btn btn-sm\" href=\"horeyeus://site-settings\">Site settings&hellip;</a>")
+                            "<a class=\"btn btn-sm\" href=\"perow://site-settings\">Site settings&hellip;</a>")
         << settings_row("Free memory from tabs you haven't used", "A background tab you have not looked at for this long is unloaded to free memory. It reloads when you open it.",
                         "memory saver unload sleep discard idle tabs ram",
                         settings_choice("cfg_unload_minutes", std::to_string(UserConfig::valid_unload_idle_minutes(cfg.unload_idle_tabs_minutes) ? cfg.unload_idle_tabs_minutes : 0),
                                         {{"0", "Off"}, {"15", "After 15 minutes"}, {"30", "After 30 minutes"}, {"60", "After 1 hour"}}, "Free memory from tabs you haven't used"))
-        << settings_row("Ask before closing a window with several tabs", "A message asks you first, so a stray click does not close your tabs.",
+        << settings_row("Ask before closing a window with several tabs", "A message asks you first, so a stray click does not close your tabs. PEROW always asks while files are downloading.",
                         "confirm close window tabs ask warn several many",
                         settings_switch("cfg_confirm_close", cfg.confirm_close_tabs, "Ask before closing a window with several tabs"))
+        << link_tab_rows_html(cfg)
         << settings_row("Make websites dark (experimental)", "Darkens pages that only come in a light theme. Some sites may look odd; turn it off if one does.",
                         "dark mode websites force dark night theme invert experimental",
                         settings_switch("cfg_force_dark", cfg.force_dark_web, "Make websites dark (experimental)"))
-        << settings_row("Split-screen tabs", "View two tabs side by side (Ctrl+\\)", "split screen tabs side by side",
+        << settings_row("Split-screen tabs", "View two tabs side by side (" + shortcut_text("Ctrl+\\") + ")", "split screen tabs side by side",
                         "<button type=\"button\" class=\"btn\" onclick=\"post('split_toggle')\">Toggle split screen</button>")
         << settings_row("Default page zoom (" + std::to_string(zoom_pct) + "%)", "Applied to new tabs", "zoom page size default percent",
                         settings_zoom_select(cfg.default_zoom))
         << settings_row("Sites with their own zoom", "A site you zoomed on its own keeps that zoom instead of the default.", "zoom sites own per site manage remembered",
-                        "<a class=\"btn\" href=\"horeyeus://site-settings\">Manage&hellip;</a>");
+                        "<a class=\"btn\" href=\"perow://site-settings\">Manage&hellip;</a>");
 #if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     out << settings_row("Smallest tab size", "Tabs get smaller as the window narrows or more tabs open. At this size they stop and the tab strip scrolls.",
                         "tab size width shrink small narrow scroll",
                         settings_choice("cfg_tab_min", cfg.tab_min_size, {{"tiny", "Tiny"}, {"small", "A few letters"}, {"readable", "Readable title"}}, "Smallest tab size"))
         << settings_row("Close button on tabs", "Small tabs show it only on the active tab. A middle click closes any tab.",
                         "tab close button x hover middle click",
-                        settings_choice("cfg_tab_close", cfg.tab_close_button, {{"hover", "When pointing at a tab"}, {"always", "On every tab"}, {"active", "Only on the active tab"}}, "Close button on tabs"))
+                        settings_choice("cfg_tab_close", cfg.tab_close_button, {{"hover", "When pointing at a tab"}, {"always", "On every tab"}, {"active", "Only on the active tab"}}, "Close button on tabs")
+                            .insert(7, " style=\"width:240px;max-width:100%\""))  // 7: after "<select"
         << settings_row("Rearrange tabs by dragging", "Drag a tab left or right and the other tabs make room as you go. Off keeps every tab in its place; you can still pull a tab out into its own window.",
                         "tab drag move reorder rearrange order animation slide",
                         settings_choice("cfg_tab_drag", cfg.tab_drag_mode, {{"animated", "Animated"}, {"instant", "No animation"}, {"off", "Off"}}, "Rearrange tabs by dragging"));
-    out << settings_row("Bookmarks bar", "Show your bookmarks in a row under the toolbar. Ctrl+Shift+B turns it on or off.",
+    out << settings_row("Bookmarks bar", "Show your bookmarks in a row under the toolbar. " + shortcut_text("Ctrl+Shift+B") + " turns it on or off.",
                         "bookmarks bar toolbar favorites row shortcut",
                         settings_choice("cfg_bmbar_mode", cfg.bookmarks_bar_mode_effective(),
                                         {{"always", "Always"}, {"new_tab_only", "Only on the new tab page"}, {"never", "Never"}}, "Bookmarks bar"));
+#endif
+#if defined(__linux__) && !defined(__APPLE__)
+    // The card comes without its closing tag: the next "</div>" closes it, the one here closes "Tabs and windows".
+    out << "</div>" << external_links::card_html(cfg, card_title("mail", "Email links"));
 #endif
     out << "</div><div class=\"card\">" << card_title("type", "Writing") << ""
         << settings_row("Check spelling while I type", "Uses dictionaries installed on this computer. Nothing is sent anywhere.",
@@ -2454,10 +2680,10 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         "autofill address forms fill name street phone email",
                         cfg.password_manager_enabled
                             ? settings_switch("cfg_autofill", cfg.autofill_enabled, "Offer to fill address forms") +
-                                  "<a class=\"btn btn-sm\" href=\"horeyeus://passwords/\">Edit address&hellip;</a>"
+                                  "<a class=\"btn btn-sm\" href=\"perow://passwords/\">Edit address&hellip;</a>"
                             : "<label class=\"switch\"><span class=\"sr-only\">Offer to fill address forms</span>"
                               "<input type=\"checkbox\" role=\"switch\" disabled aria-disabled=\"true\"><span class=\"track\"></span></label>")
-        << settings_row("Spelling languages", "Language codes separated by commas, like en_US, de_DE. Empty uses the language of Prowseir.",
+        << settings_row("Spelling languages", "Language codes separated by commas, like en_US, de_DE. Empty uses the language of PEROW.",
                         "spell check spelling languages dictionary codes en_US de_DE",
                         "<input id=\"cfg-spell-langs\" class=\"ctl-mid\" type=\"text\" spellcheck=\"false\" placeholder=\"en_US\" value=\"" +
                             html_escape(UserConfig::sanitize_spell_languages(cfg.spell_check_languages)) + "\" aria-label=\"Spelling languages\">"
@@ -2472,124 +2698,47 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
                         settings_switch("cfg_smooth_scroll", cfg.smooth_scrolling, "Smooth scrolling"))
         << settings_row("Full-screen videos automatically", "Off by default so videos play inline. Turn on to expand playing videos automatically", "auto fullscreen full-screen video",
                         settings_switch("cfg_autofs", cfg.auto_fullscreen_videos, "Full-screen videos automatically"))
+#if defined(__linux__) && !defined(__APPLE__)
+        // The reader card comes without its closing tag, like the one for email links.
+        << "</div>" << reader_look::card_html(cfg, card_title("eye", "Reader mode"), settings_row, [](const std::string& msg, const std::string& current, const std::vector<std::pair<std::string, std::string>>& options, const std::string& label) { return settings_choice(msg, current, options, label); })
+#endif
         << "</div><div class=\"card\">" << card_title("code", "Power users") << ""
         << settings_row("Vim-style command prompt", "Press : to open a command bar. Off by default; every action is also in the menu and Settings",
                         "vim command prompt keyboard power user",
                         settings_switch("cfg_vim_mode", cfg.vim_mode_enabled, "Vim-style command prompt"))
-        << settings_row("Web inspector", "Inspect DOM, network and console on the active tab (F12 or Ctrl+Shift+I)", "devtools developer inspector f12",
+        << settings_row("Web inspector", "Inspect DOM, network and console on the active tab (F12 or " + shortcut_text("Ctrl+Shift+I") + ")", "devtools developer inspector f12",
                         "<button type=\"button\" class=\"btn btn-primary\" onclick=\"post('devtools')\">Open developer tools</button>")
         << "</div></section>";
 
     // ==================== ACCOUNT AND SYNC ====================
-    out << sec_open("account", "Account and sync") << "<div class=\"card\" data-keywords=\"account sign in sync forum karma\">" << card_title("account", "Prowseir account") << "";
+    out << sec_open("account", "Account and sync") << "<div class=\"card\" data-keywords=\"account sign in sync forum karma\">" << card_title("account", "PEROW account") << "";
     if (acc.is_signed_in()) {
         out << "<div class=\"row\"><div><span class=\"row-title\">Signed in as @" << html_escape(acc.username) << "</span>"
             << "<span class=\"row-desc\"><span class=\"pill ok\">Active session</span> <span class=\"pill accent\">Karma: " << acc.karma << "</span></span>"
             << "<span class=\"row-desc\">Your account stays signed in across this browser, the website, the extensions market and the community forum.</span></div>"
-            << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"horeyeus://account/\">Manage account</a><a class=\"btn\" href=\"horeyeus://forum/\">Open forum</a>"
+            << "<div class=\"row-ctl\"><a class=\"btn btn-primary\" href=\"perow://account/\">Manage account</a><a class=\"btn\" href=\"perow://forum/\">Open forum</a>"
             << "<button type=\"button\" class=\"btn btn-del\" onclick=\"post('account_signout:')\">Sign out</button></div></div>";
     } else {
         out << "<div class=\"row\"><div><span class=\"row-title\">Not signed in yet</span>"
-            << "<span class=\"row-desc\">Use your forum username and password (no email or phone) across the whole project and inside Prowseir.</span></div>"
-            << "<a class=\"btn btn-primary\" href=\"horeyeus://account/\">Sign in or create an account</a></div>";
+            << "<span class=\"row-desc\">Use your forum username and password (no email or phone) across the whole project and inside PEROW.</span></div>"
+            << "<a class=\"btn btn-primary\" href=\"perow://account/\">Sign in or create an account</a></div>";
     }
     out << "</div></section>";
 
     // ==================== EXTENSIONS ====================
-    out << sec_open("extensions", "Extensions")
-        << "<div class=\"card\" data-keywords=\"extensions themes market store forum docs\">" << card_title("cloud", "Extensions and themes") << ""
-        << "<p class=\"muted\">Add useful tools and choose where they can run. You can change your choices whenever you like.</p>"
-        << "<div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"horeyeus://market/\">Open extensions and themes market</a>"
-        << "<a class=\"btn\" href=\"https://horeyeus.com/#docs\">Docs</a>"
-        << "<a class=\"btn btn-ghost\" href=\"" << html_escape(cfg.forum_url) << "\">Open Prowseir forum</a></div></div>"
-        << "<details class=\"card\" data-keywords=\"docs extension reference pext api\"><summary>Docs: extension reference</summary>"
-        << "<div class=\"muted\">Every <code>.pext</code> file in <code>" << html_escape(exts.storage_dir()) << "</code> auto-loads on startup and receives <code>horeyeusExt</code>: "
-        << "<code>horeyeusExt.appendCSS(css)</code>, <code>horeyeusExt.appendHTML(selector, html)</code>, <code>horeyeusExt.onCleanup(fn)</code>, "
-        << "plus <code>window.horeyeusBridge.installExtension(obj)</code> and <code>window.horeyeusBridge.installTheme(code)</code>. "
-        << "Download the free <strong>Extension Scaffold (.zip)</strong> on the Extensions Store to start building your own extensions.</div></details>"
-        << "<div class=\"card\" data-keywords=\"installed extensions import export\"><div class=\"ext-head\">" << card_title("power", "Installed extensions (" + std::to_string(exts.all().size() + (builtin_passwords ? 1 : 0)) + ")") << ""
-        << "<div class=\"btn-row\" style=\"margin:0\"><label class=\"btn file-btn\">Import .pext / .json<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"exportAllExtJson()\">Export all (.json)</button></div></div>";
-
-    if (builtin_passwords) {
-        const bool on = cfg.password_manager_enabled;
-        out << "<div class=\"ext-item\" id=\"builtin-passwords\"><div class=\"ext-head\">"
-            << "<div><strong>Password manager</strong> <span class=\"pill accent\">Built in</span> "
-            << "<span class=\"pill" << (on ? " ok" : "") << "\">" << (on ? "Live" : "Disabled") << "</span></div>"
-            << "<div class=\"btn-row\" style=\"margin:0\"><button class=\"btn\" onclick=\"post('pwm_toggle')\">"
-            << (on ? "Disable" : "Enable") << "</button>";
-        if (on) out << "<a class=\"btn\" href=\"horeyeus://passwords/\">Open passwords</a>";
-        out << "</div></div><div class=\"muted\">Saved passwords, encrypted on this computer and filled only when you ask, on https pages of the same site.</div></div>";
-    }
-
-    if (exts.all().empty()) {
-        out << "<div class=\"empty\">" << art::img("empty/extensions", pal.is_light, 220, 132) << "<p class=\"empty-title\">No extensions installed yet</p><p class=\"muted\">Visit the <strong>Extensions Store</strong> or create a live extension below.</p></div>";
-    } else {
-        for (const auto& e : exts.all()) {
-            out << "<div class=\"ext-item\"><div class=\"ext-head\">"
-                << "<div><strong>" << html_escape(e.name) << "</strong> <span class=\"muted\">v" << html_escape(e.version) << " by " << html_escape(e.author) << "</span> "
-                << "<span class=\"pill" << (e.enabled ? " ok" : "") << "\">" << (e.enabled ? "Live" : "Disabled") << "</span> "
-                << "<span class=\"pill accent\">" << (e.global ? "Global (all sites)" : ("Site: " + html_escape(e.site_pattern))) << "</span></div>"
-                << "<div class=\"btn-row\" style=\"margin:0\">"
-                << "<button class=\"btn\" onclick=\"post('ext_toggle:" << html_escape(e.id) << "')\">" << (e.enabled ? "Disable" : "Enable") << "</button>"
-                << "<button class=\"btn\" onclick=\"const box=document.getElementById('ed-box-" << html_escape(e.id)
-                << "');box.style.display=box.style.display==='none'?'block':'none';\">Edit live code</button>"
-                << "<button type=\"button\" class=\"btn\" onclick=\"exportExtPext('" << html_escape(e.id) << "')\">Export .pext</button>"
-                << "<button class=\"btn btn-del\" onclick=\"post('ext_delete:" << html_escape(e.id) << "')\">Remove</button>"
-                << "</div></div>"
-                << "<div class=\"muted\">" << html_escape(e.description) << "</div>"
-                << "<div id=\"ed-box-" << html_escape(e.id) << "\" class=\"ext-edit\" style=\"display:none\">"
-                << "<div class=\"row-ctl\"><label><input id=\"ed-global-" << html_escape(e.id) << "\" type=\"checkbox\"" << (e.global ? " checked" : "") << "> Use globally (all websites)</label>"
-                << "<input id=\"ed-site-" << html_escape(e.id) << "\" class=\"ctl-wide\" type=\"text\" value=\"" << html_escape(e.site_pattern)
-                << "\" placeholder=\"Specific domain(s), e.g. wikipedia.org\" aria-label=\"Site pattern\"></div>"
-                << "<div class=\"field\"><span>JavaScript (updates live on save)</span><textarea id=\"ed-js-" << html_escape(e.id) << "\">" << html_escape(e.js_code) << "</textarea></div>"
-                << "<div class=\"field\"><span>CSS (updates live on save)</span><textarea id=\"ed-css-" << html_escape(e.id) << "\">" << html_escape(e.css_code) << "</textarea></div>"
-                << "<button class=\"btn btn-primary\" onclick=\"saveEditedExt('" << html_escape(e.id) << "')\">Save and update live</button>"
-                << "</div></div>";
-        }
-    }
-
-    out << "</div>"
-        << "<details class=\"card\" data-keywords=\"create extension new pext code\"><summary>Create an extension</summary>"
-        << "<div class=\"grid-2\"><div class=\"field\"><span>Name</span><input id=\"nx-name\" type=\"text\" placeholder=\"My Live Tweaker\"></div>"
-        << "<div class=\"field\"><span>Version</span><input id=\"nx-ver\" type=\"text\" value=\"1.0.0\"></div>"
-        << "<div class=\"field\"><span>Extension ID (optional)</span><input id=\"nx-id\" type=\"text\" placeholder=\"auto-generated\"></div>"
-        << "<div class=\"field\"><span>Site pattern (* or domain.com)</span><input id=\"nx-site\" type=\"text\" value=\"*\"></div></div>"
-        << "<div class=\"field\"><span>Description</span><input id=\"nx-desc\" type=\"text\" placeholder=\"What does this extension change?\"></div>"
-        << "<div class=\"field\"><span>JavaScript code (added to the site through the live bridge)</span>"
-        << "<textarea id=\"nx-js\" placeholder=\"// Example: horeyeusExt.appendCSS('body { outline: 2px solid #FFD400; }');\"></textarea></div>"
-        << "<div class=\"field\"><span>CSS code (optional)</span><textarea id=\"nx-css\" placeholder=\"/* Optional live CSS */\"></textarea></div>"
-        << "<div class=\"btn-row\"><button class=\"btn btn-primary\" onclick=\"installLocalExt()\">Install extension</button>"
-        << "<button type=\"button\" class=\"btn\" onclick=\"exportDraftPext()\">Export draft .pext</button>"
-        << "<label class=\"btn file-btn\">Import .pext file<input type=\"file\" accept=\".pext,.json,.txt\" onchange=\"importExtPextFile(this)\"></label></div>"
-        << "</details></section>";
+    out << extensions_section::section_html(cfg, exts, builtin_passwords, sec_open("extensions", "Extensions"));
 
     // ==================== SHORTCUTS ====================
     {
         keybinds::Keymap km;
         km.load(UserConfig::data_root_dir());
-        out << sec_open("shortcuts", "Shortcuts")
-            << "<div class=\"card\" data-keywords=\"keyboard shortcuts keybinds reset\">" << card_title("keyboard", "Keyboard shortcuts") << ""
-            << settings_row("Keyboard shortcuts", "See every shortcut on one page, or change them below.", "keyboard shortcuts show all list edit change keys",
-                            "<a class=\"btn\" href=\"horeyeus://shortcuts\">Show all</a><a class=\"btn\" href=\"#kb-edit\">Edit</a>")
-            << "<p class=\"muted\">Every action can have several shortcuts. Press <strong>+ Add</strong>, then press the keys (Esc cancels). A quick tap on a single modifier, such as Right Shift, also works. "
-            << "A shortcut already used elsewhere moves to the new action. Ctrl+1&hellip;9 always jump to a tab.</p>"
-            << "<button class=\"btn btn-del\" onclick=\"post('kb_reset_all')\">Reset all to defaults</button></div>"
-            << "<div class=\"card\" id=\"kb-edit\">";
-        for (const auto& a : keybinds::actions()) {
-            const auto list = km.combos(a.id);
-            std::string ctl = "<div class=\"kb-list\">";
-            if (list.empty()) ctl += "<span class=\"muted\">No shortcut</span>";
-            for (const auto& c : list) {
-                ctl += "<span class=\"pill kb-chip\" translate=\"no\"><kbd>" + html_escape(keybinds::display(c)) + "</kbd>"
-                       "<button type=\"button\" class=\"btn btn-ghost\" title=\"Remove shortcut\" aria-label=\"Remove shortcut " + html_escape(c) + "\" onclick=\"post('kb_del:" + std::string(a.id) + "|" + html_escape(c) + "')\">&times;</button></span>";
-            }
-            ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_record:" + std::string(a.id) + "')\">+ Add</button>";
-            if (km.overrides.count(a.id)) ctl += "<button class=\"btn btn-sm\" onclick=\"post('kb_reset:" + std::string(a.id) + "')\">Reset</button>";
-            ctl += "</div>";
-            out << settings_row(html_escape(a.label), km.overrides.count(a.id) ? "Changed" : "", std::string("shortcut keyboard ") + a.label, ctl);
-        }
-        out << "</div></section>";
+        out << sec_open("shortcuts", "Shortcuts") << shortcut_groups::card_style()
+            << "<div class=\"card\" id=\"kb-sets\" data-keywords=\"keyboard shortcuts keybinds reset\">" << card_title("keyboard", "Ready-made shortcuts")
+            << settings_row("Shortcut set", shortcut_groups::set_description(km),
+                            "preset firefox chrome keyboard shortcuts keybinds switch layout reset all defaults", shortcut_groups::set_control_html(km))
+            << shortcut_groups::set_question_html(km)
+            << "</div><div class=\"card\" id=\"kb-edit\" data-keywords=\"keyboard shortcuts keybinds\">" << shortcut_groups::card_body_html(km)
+            << "</div>" << shortcut_groups::card_script() << "</section>";
     }
 
     // ==================== ADVANCED ====================
@@ -2605,8 +2754,9 @@ settings_row("Send debug logs and install debug triggers", "Off by default. When
         << settings_row("Community forum URL", "", "forum community url",
                         "<input id=\"cfg-forum-url\" class=\"ctl-wide\" type=\"text\" value=\"" + html_escape(cfg.forum_url) + "\" aria-label=\"Community forum URL\">"
                         "<button class=\"btn\" onclick=\"post('cfg_forum_url:'+document.getElementById('cfg-forum-url').value);flashSaved()\">Save forum URL</button>")
+        ; out << changed_settings::card_in_place(cfg, card_title("history", "Settings you changed"), out.str()); out  // the page so far gives two titles
         << "</div><div class=\"card\" data-keywords=\"reset settings defaults restore factory start over\">" << card_title("sync", "Reset settings") << ""
-        << settings_row("Reset settings to defaults", "Puts every Prowseir setting back to how it was when you installed it. Your bookmarks, history, saved passwords, extensions and downloads are kept.",
+        << settings_row("Reset settings to defaults", "Puts every PEROW setting back to how it was when you installed it. Your bookmarks, history, saved passwords, extensions and downloads are kept.",
                         "reset settings defaults restore factory start over",
                         "<button type=\"button\" class=\"btn btn-del\" id=\"rs-ask\" onclick=\"rsAsk(true)\">Reset settings to defaults</button>")
         << "<div id=\"rs-confirm\" hidden><p><strong>Reset all settings?</strong></p>"

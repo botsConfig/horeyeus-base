@@ -35,6 +35,8 @@
 #include <wincodec.h>
 #include <wrl.h>
 #include <shellapi.h>
+#include <shobjidl.h>
+#include <sddl.h>
 #include <commdlg.h>
 #include "WebView2.h"
 
@@ -64,6 +66,8 @@
 #include "favicon_cache.hpp"
 #include "favicon_fetch.hpp"
 #include "updater.hpp"
+#include "password_gen.hpp"
+#include "vault.hpp"
 #include "content_scripts.hpp"
 #include "ui_life.hpp"
 #include "ui_gaps.hpp"  // [gaps] pure helpers of the gaps wiring (A77, B51, ...)
@@ -84,7 +88,6 @@
 #include "tab_groups.hpp"
 #include <ole2.h>
 #include "reading_list.hpp"
-#include <commdlg.h>
 #include "port_win_part3.hpp"  // 2.7.0 port, part 3 (includes + pure helpers)
 
 #include <algorithm>
@@ -150,7 +153,7 @@ constexpr int kIdBookmark = 1019;
 constexpr int kIdPrivacy = 1020;
 constexpr int kIdCmdBtn = 1021;
 constexpr int kIdTabBar = 1022;
-constexpr int kIdAiBtn = 1090;         // Prowseir AI button on the homebar
+constexpr int kIdAiBtn = 1090;         // PEROW AI button on the homebar
 constexpr int kIdExt = 1023;            // puzzle-piece button: installed extensions with on/off rows
 constexpr int kIdBmBar = 1025;         // bookmarks bar row under the toolbar (Settings -> Browsing, Ctrl+Shift+B)
 constexpr int kIdNewTabBtn = 1024;     // + in the toolbar (reskins that put the new-tab button there)
@@ -160,6 +163,12 @@ constexpr int kIdMenuHistory = 2003;
 constexpr int kIdMenuBm = 2004;
 constexpr int kIdMenuNotes = 2005;
 constexpr int kIdMenuImport = 2047;
+constexpr int kIdMenuSetup = 2048;       // Set up PEROW (the setup tour, perow://onboarding/)
+constexpr int kIdMenuPasswords = 2049;   // Passwords (the vault page)
+constexpr int kIdMenuLockVault = 2050;   // Lock passwords
+constexpr int kIdMenuFill = 2051;        // Fill password on this page (the one saved login, or the first)
+constexpr int kIdMenuFillBase = 2520;    // + n: Fill password with the n-th saved login of this site (see Impl::fill_menu_ids)
+constexpr int kIdMenuFillMax = 2527;    // 2500..2519 belong to kIdMenuP0First..Last
 constexpr int kIdMenuAccount = 2006;
 constexpr int kIdMenuSaveSite = 2007;
 constexpr int kIdMenuPrint = 2008;
@@ -195,7 +204,7 @@ constexpr int kIdMenuFind = 2037;
 constexpr int kIdMenuMarket = 2038;
 constexpr int kIdMenuForum = 2039;
 constexpr int kIdMenuUpdates = 2040;
-constexpr int kIdMenuAi = 2041;           // Prowseir AI
+constexpr int kIdMenuAi = 2041;           // PEROW AI
 constexpr int kIdMenuSaveReading = 2042;  // Save to reading list
 constexpr int kIdMenuReading = 2043;      // Reading list (Library)
 constexpr int kIdMenuQuickFind = 2044;    // Quick find (command palette)
@@ -434,7 +443,7 @@ struct WinTab {
     int id = 0;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
-    std::string url = "horeyeus://home/";
+    std::string url = "perow://home/";
     std::string title;
     bool internal_doc = false;
     bool pending_internal_doc = false;
@@ -640,6 +649,20 @@ std::string origin_of_win(const std::string& raw) {
     return host.empty() ? std::string{} : (sch + "://" + host);
 }
 
+// The query of an internal page URL ("?from=setup"), cut at '#', keeping only [A-Za-z0-9=&_.-]: it is put into a
+// script and into a URL, so a crafted address can neither leave the string nor the <script> element. "" when none.
+std::string safe_page_query(const std::string& url) {
+    const size_t q = url.find('?');
+    if (q == std::string::npos) return {};
+    const size_t end = std::min(url.find('#', q), url.size());
+    std::string out = "?";
+    for (size_t i = q + 1; i < end && out.size() < 129; ++i) {
+        const char c = url[i];
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '=' || c == '&' || c == '_' || c == '.' || c == '-') out.push_back(c);
+    }
+    return out.size() > 1 ? out : std::string();
+}
+
 std::string extract_json_str_win(const std::string& json, const std::string& key) {
     std::string pat = "\"" + key + "\"";
     size_t k = json.find(pat);
@@ -660,6 +683,188 @@ std::string extract_json_str_win(const std::string& json, const std::string& key
     return {};
 }
 
+// ==================== DPI ====================
+// The process is made per-monitor DPI aware (manifest first, this call as a fallback) so Windows no longer
+// bitmap-stretches the window on scaled monitors. All DPI APIs newer than Windows 7 are looked up at run time.
+namespace dpi {
+constexpr UINT kBase = 96;
+
+inline HMODULE user32() { return GetModuleHandleW(L"user32.dll"); }
+
+// Called before any window exists. Per-Monitor V2 (Windows 10 1703), else system-aware. The manifest wins when
+// present: the call then fails with access denied, which is ignored.
+inline void make_process_aware() {
+    using SetCtxFn = BOOL(WINAPI*)(void*);
+    if (HMODULE u = user32()) {
+        auto set_ctx = reinterpret_cast<SetCtxFn>(reinterpret_cast<void*>(GetProcAddress(u, "SetProcessDpiAwarenessContext")));
+        if (set_ctx) {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is the pseudo handle -4.
+            if (set_ctx(reinterpret_cast<void*>(static_cast<INT_PTR>(-4)))) return;
+            if (GetLastError() == ERROR_ACCESS_DENIED) return;  // already set (manifest)
+        }
+        using SetAwareFn = BOOL(WINAPI*)();
+        auto set_aware = reinterpret_cast<SetAwareFn>(reinterpret_cast<void*>(GetProcAddress(u, "SetProcessDPIAware")));
+        if (set_aware) set_aware();
+    }
+}
+
+inline UINT of_system() {
+    using Fn = UINT(WINAPI*)();
+    if (HMODULE u = user32()) {
+        auto f = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(u, "GetDpiForSystem")));
+        if (f) if (UINT d = f()) return d;
+    }
+    UINT d = kBase;
+    if (HDC dc = GetDC(nullptr)) {
+        const int v = GetDeviceCaps(dc, LOGPIXELSY);
+        if (v > 0) d = static_cast<UINT>(v);
+        ReleaseDC(nullptr, dc);
+    }
+    return d;
+}
+
+inline UINT of_window(HWND h) {
+    using Fn = UINT(WINAPI*)(HWND);
+    if (h) if (HMODULE u = user32()) {
+        auto f = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(u, "GetDpiForWindow")));
+        if (f) if (UINT d = f(h)) return d;
+    }
+    return of_system();
+}
+
+// Effective DPI of a monitor (shcore, Windows 8.1); the system DPI when unavailable.
+inline UINT of_monitor(HMONITOR mon) {
+    using Fn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    if (mon) if (HMODULE sh = LoadLibraryW(L"shcore.dll")) {
+        auto f = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(sh, "GetDpiForMonitor")));
+        UINT dx = 0, dy = 0;
+        const bool ok = f && SUCCEEDED(f(mon, 0 /* MDT_EFFECTIVE_DPI */, &dx, &dy)) && dx > 0;
+        FreeLibrary(sh);
+        if (ok) return dx;
+    }
+    return of_system();
+}
+
+inline int scale(int v, UINT d) { return static_cast<int>(std::lround(static_cast<double>(v) * d / kBase)); }
+} // namespace dpi
+
+// ==================== PASSWORDS: EXPORT FILE AND SMALL HELPERS ====================
+// Native "save file" dialog for the passwords export (*.csv). Empty path when cancelled or unavailable. The file name the user
+// picks stays a UTF-16 path (fs::path) until it is written.
+fs::path pick_passwords_export_file(HWND owner) {
+    ComPtr<IFileSaveDialog> dlg;
+    if (FAILED(CoCreateInstance(__uuidof(FileSaveDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return {};
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
+    const COMDLG_FILTERSPEC types[] = {{L"CSV files (*.csv)", L"*.csv"}, {L"All files", L"*.*"}};
+    dlg->SetFileTypes(2, types);
+    dlg->SetFileTypeIndex(1);
+    dlg->SetDefaultExtension(L"csv");
+    dlg->SetFileName(L"perow-passwords.csv");
+    dlg->SetTitle(L"Export passwords");
+    if (FAILED(dlg->Show(owner))) return {};  // cancelled
+    ComPtr<IShellItem> item;
+    if (FAILED(dlg->GetResult(&item)) || !item) return {};
+    PWSTR raw = nullptr;
+    fs::path out;
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) && raw) out = fs::path(std::wstring(raw));
+    if (raw) CoTaskMemFree(raw);
+    return out;
+}
+
+// Writes `data` to `target` so that only the current user can open it: a sibling file is created with a protected ACL that
+// holds one entry (the owner) and moved over the target, so the file is owner-only from its first byte, also when `target`
+// was there before with a wider ACL. If Windows cannot build that ACL the file gets the default one of its folder.
+bool write_private_file_win(const fs::path& target, const std::string& data) {
+    const fs::path tmp = target.wstring() + L".tmp";
+    DeleteFileW(tmp.c_str());
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, FALSE};
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &sd, nullptr)) sa.lpSecurityDescriptor = sd;
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, sd ? &sa : nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (sd) LocalFree(sd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool ok = true;
+    size_t off = 0;
+    while (ok && off < data.size()) {
+        DWORD wrote = 0;
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(data.size() - off, 1u << 20));
+        if (!WriteFile(h, data.data() + off, chunk, &wrote, nullptr) || wrote == 0) ok = false;
+        else off += wrote;
+    }
+    if (ok && !FlushFileBuffers(h)) ok = false;
+    if (!CloseHandle(h)) ok = false;
+    if (ok) ok = MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    if (!ok) DeleteFileW(tmp.c_str());
+    return ok;
+}
+
+// Wipes every string of a parsed message (a 2FA secret travels in one).
+void wipe_json_secrets_win(passkeys::Json& j) {
+    Vault::wipe(j.string);
+    for (auto& i : j.items) wipe_json_secrets_win(i);
+    for (auto& m : j.members) wipe_json_secrets_win(m.second);
+}
+
+// ==================== WINDOW PLACEMENT FILE ====================
+// window-placement.ini in the data root: where the main window was when it closed (normal rectangle in workspace
+// coordinates, maximized or not, and the DPI it was measured at). Written atomically, read once at start.
+struct SavedPlacement {
+    RECT rc{0, 0, 0, 0};
+    bool maximized = false;
+    UINT dpi = dpi::kBase;
+    bool valid = false;
+};
+
+fs::path placement_file() { return fs::path(UserConfig::data_root_dir()) / "window-placement.ini"; }
+
+void save_window_placement(const WINDOWPLACEMENT& wp, UINT win_dpi) {
+    const RECT& r = wp.rcNormalPosition;
+    if (r.right - r.left < 200 || r.bottom - r.top < 150) return;
+    const bool maximized = wp.showCmd == SW_SHOWMAXIMIZED || (wp.flags & WPF_RESTORETOMAXIMIZED) != 0;  // never "minimized"
+    std::ostringstream out;
+    out << "left=" << r.left << "\ntop=" << r.top << "\nright=" << r.right << "\nbottom=" << r.bottom
+        << "\nmaximized=" << (maximized ? 1 : 0) << "\ndpi=" << win_dpi << "\n";
+    const fs::path target = placement_file();
+    std::error_code ec;
+    const fs::path tmp = target.wstring() + L".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return;
+        f << out.str();
+        if (!f) { f.close(); fs::remove(tmp, ec); return; }
+    }
+    platform::atomic_replace_file(tmp, target, ec);
+    if (ec) fs::remove(tmp, ec);
+}
+
+// The saved placement when it exists and still lies on a monitor; otherwise !valid (the default size is used).
+SavedPlacement load_window_placement() {
+    SavedPlacement sp;
+    std::ifstream f(placement_file(), std::ios::binary);
+    if (!f) return sp;
+    std::string line;
+    int got = 0;
+    while (std::getline(f, line)) {
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos || line.size() > 64) continue;
+        const std::string k = line.substr(0, eq);
+        long v = 0;
+        try { v = std::stol(line.substr(eq + 1)); } catch (...) { continue; }
+        if (k == "left") { sp.rc.left = v; got |= 1; }
+        else if (k == "top") { sp.rc.top = v; got |= 2; }
+        else if (k == "right") { sp.rc.right = v; got |= 4; }
+        else if (k == "bottom") { sp.rc.bottom = v; got |= 8; }
+        else if (k == "maximized") sp.maximized = v != 0;
+        else if (k == "dpi" && v >= 48 && v <= 1000) sp.dpi = static_cast<UINT>(v);
+    }
+    if (got != 15) return sp;
+    const long w = sp.rc.right - sp.rc.left, h = sp.rc.bottom - sp.rc.top;
+    if (w < 200 || h < 150 || w > 20000 || h > 20000) return sp;
+    if (!MonitorFromRect(&sp.rc, MONITOR_DEFAULTTONULL)) return sp;  // that monitor is gone
+    sp.valid = true;
+    return sp;
+}
 #include "port_win_part1_ns.inc"  // [2.7.0 port, part 1] helpers of the Linux 2.7.0 features (anonymous namespace)
 
 } // namespace
@@ -674,7 +879,7 @@ struct BrowserApp::Impl {
     ExtensionsManager extensions;
     AccountSession account;
     std::vector<DownloadItemInfo> downloads;
-    ReadingList reading;  // "read later" list (horeyeus://reading/), stored next to bookmarks.tsv
+    ReadingList reading;  // "read later" list (perow://reading/), stored next to bookmarks.tsv
 
     HWND hwnd = nullptr;
     HWND tabbar = nullptr;
@@ -752,9 +957,14 @@ struct BrowserApp::Impl {
     std::shared_ptr<GoUdpProcess> local_chatd;
     std::string local_chatd_addr;  // its goudp:// address once it is up
     uint64_t local_chatd_serial = 0;
-    std::string fallback_url = "horeyeus://home/";
+    std::string fallback_url = "perow://home/";
     // AI companion (ai_bridge.hpp). Secrets: Windows crypto + DPAPI; declared early, destroyed explicitly in ~BrowserApp.
     passkeys::WinCryptoBackend ai_crypto;
+    // Password vault (vault.hpp): the same vault.bin in the data root as the other ports, so a profile is portable. Windows
+    // crypto (BCrypt). Locked on start (nothing is ever unlocked by itself) and locked again on quit. Declared before the
+    // vault so the vault goes first.
+    passkeys::WinCryptoBackend vault_crypto;
+    std::unique_ptr<Vault> vault;
     std::unique_ptr<passkeys::DpapiOsSecretStore> ai_os_secret;
     std::unique_ptr<ai::SecretStore> ai_secrets;
     std::unique_ptr<ai::AiService> ai_service;
@@ -807,6 +1017,8 @@ struct BrowserApp::Impl {
         keymap.load(UserConfig::data_root_dir());
         site_rules.load(UserConfig::data_root_dir());
         reading.init(bookmarks.storage_dir());
+        vault = std::make_unique<Vault>(vault_crypto);  // default path: <data root>/vault.bin, locked
+        vault->set_enabled(config.password_manager_enabled);
         init_ai();
     }
 
@@ -842,7 +1054,9 @@ struct BrowserApp::Impl {
         job->cv.notify_all();
     }
     void hidden_open(const std::shared_ptr<HiddenJob>& job, const std::string& url, const std::shared_ptr<bool>& ia) {  // UI thread
-        job->host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1280, 800, nullptr, nullptr,
+        // 1280 x 800 CSS pixels: the host window is sized in device pixels, so scale by the DPI the process runs at.
+        const UINT host_dpi = dpi::of_system();  // the host sits at 0,0 on the primary monitor
+        job->host = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, dpi::scale(1280, host_dpi), dpi::scale(800, host_dpi), nullptr, nullptr,
                                     GetModuleHandleW(nullptr), nullptr);
         hidden_env->CreateCoreWebView2Controller(
             job->host,
@@ -936,7 +1150,11 @@ struct BrowserApp::Impl {
                                 int h = 800;
                                 if (hjson) { try { h = std::stoi(to_utf8(hjson)); } catch (...) {} }
                                 h = std::min(std::max(h, 800), 12000);
-                                if (job->ctrl) { RECT rc{0, 0, 1280, h}; job->ctrl->put_Bounds(rc); }
+                                if (job->ctrl) {
+                                    const UINT hd = job->host ? dpi::of_window(job->host) : win_dpi;
+                                    RECT rc{0, 0, dpi::scale(1280, hd), dpi::scale(h, hd)};
+                                    job->ctrl->put_Bounds(rc);
+                                }
                                 std::thread([this, job, out]() mutable {
                                     Sleep(600);  // let the page draw at the new size
                                     post_ui([this, job, out]() mutable {
@@ -994,8 +1212,8 @@ struct BrowserApp::Impl {
     }
 
     std::string build_user_agent() const {
-        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Horeyeus/" +
-               std::string(updater::kHorEyeUsVersion) + " (Theme/" + config.theme_name() + ")";
+        return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+               user_agent_product(updater::kHorEyeUsVersion) + " (Theme/" + config.theme_name() + ")";
     }
 
     std::string build_boot_flags_js() const {
@@ -1008,9 +1226,13 @@ struct BrowserApp::Impl {
                reskin::build_skin_broadcast_js(config);
     }
 
+    // Design pixels -> device pixels: the interface-size setting times the DPI of the window's monitor (96 = 100%).
+    // The page content is not scaled here: WebView2 follows the monitor DPI itself (see apply_scale).
+    UINT win_dpi = dpi::kBase;
+    void update_dpi() { win_dpi = hwnd ? dpi::of_window(hwnd) : dpi::of_system(); if (win_dpi < 48) win_dpi = dpi::kBase; }
     int px(int v) const {
         const double sc = std::clamp(config.ui_scale, 0.75, 2.0);
-        return std::max(1, static_cast<int>(std::lround(v * sc)));
+        return std::max(1, static_cast<int>(std::lround(v * sc * win_dpi / static_cast<double>(dpi::kBase))));
     }
 
     // ==================== CHROME COLOURS AND FONTS ====================
@@ -1029,22 +1251,19 @@ struct BrowserApp::Impl {
         HBRUSH old_bg = br_bg, old_bar = br_bar;
         br_bg = CreateSolidBrush(col.bg);
         br_bar = CreateSolidBrush(col.bar);
-        HDC sdc = GetDC(nullptr);
-        int dpi = sdc ? GetDeviceCaps(sdc, LOGPIXELSY) : 96;
-        if (sdc) ReleaseDC(nullptr, sdc);
-        if (dpi <= 0) dpi = 96;
+        const UINT font_dpi = win_dpi;  // the window's monitor, not the screen DC
         const double sc = std::clamp(config.ui_scale, 0.75, 2.0);
-        const int h = -static_cast<int>(std::lround(13.0 * sc * dpi / 96.0));
+        const int h = -static_cast<int>(std::lround(13.0 * sc * font_dpi / 96.0));
         HFONT old_mono = mono_font, old_bold = bold_font, old_icon = icon_font, old_url = url_font, old_tab = tab_font, old_tab_a = tab_font_active;
         HFONT old_menu = menu_font, old_menu_key = menu_key_font, old_menu_head = menu_head_font;
         mono_font = make_ui_font(h, FW_NORMAL);
         bold_font = make_ui_font(h, FW_BOLD);
-        const int big_h = -static_cast<int>(std::lround(15.0 * sc * dpi / 96.0));
-        const int icon_h = -static_cast<int>(std::lround(18.0 * sc * dpi / 96.0));
+        const int big_h = -static_cast<int>(std::lround(15.0 * sc * font_dpi / 96.0));
+        const int icon_h = -static_cast<int>(std::lround(18.0 * sc * font_dpi / 96.0));
         url_font = make_face_font(big_h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         tab_font = make_face_font(h, FW_MEDIUM, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         tab_font_active = make_face_font(h, FW_SEMIBOLD, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
-        const int sm_h = -static_cast<int>(std::lround(12.0 * sc * dpi / 96.0));
+        const int sm_h = -static_cast<int>(std::lround(12.0 * sc * font_dpi / 96.0));
         menu_font = make_face_font(h, FW_NORMAL, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         menu_key_font = make_face_font(sm_h, FW_NORMAL, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
         menu_head_font = make_face_font(sm_h, FW_SEMIBOLD, {L"Inter", L"Segoe UI Variable Text", L"Segoe UI"});
@@ -1233,7 +1452,7 @@ struct BrowserApp::Impl {
         POINT at{url_outer.left, url_outer.bottom + px(2)};
         ClientToScreen(hwnd, &at);
         const int w = std::max<int>(px(240), url_outer.right - url_outer.left);
-        const int h = static_cast<int>(suggest_items.size()) * suggest_row_h() + 2;
+        const int h = static_cast<int>(suggest_items.size()) * suggest_row_h() + px(2);
         SetWindowPos(suggest_wnd, HWND_TOP, at.x, at.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         const int sr = menu_radius(px(36));
         SetWindowRgn(suggest_wnd, sr > 0 ? CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * sr, 2 * sr) : nullptr, TRUE);
@@ -1310,6 +1529,7 @@ struct BrowserApp::Impl {
     int menu_hover = -1;
     bool menu_is_ext = false;               // the popup shows the Extensions list (one column, under the puzzle button)
     std::vector<std::string> ext_menu_ids;  // extension id per kIdExtToggleBase + n row
+    std::vector<std::string> fill_menu_ids;  // saved-login entry id per kIdMenuFillBase + n row (three-dots menu)
     int menu_cols() const { return menu_is_ext ? 1 : 2; }
 
     // ==================== EXTENSIONS POPUP ====================
@@ -1359,7 +1579,7 @@ struct BrowserApp::Impl {
             for (auto& t : tabs)
                 if (t->webview && !t->goudp_view && !t->internal_doc) t->webview->ExecuteScript(js.c_str(), nullptr);
         }
-        if (cur_url().rfind("horeyeus://settings", 0) == 0 || cur_url().rfind("horeyeus://extensions", 0) == 0) navigate(cur_url());
+        if (cur_url().rfind("perow://settings", 0) == 0 || cur_url().rfind("perow://extensions", 0) == 0) navigate(cur_url());
         show_menu(true);
     }
     int menu_item_h() const { return px(36); }
@@ -1397,7 +1617,7 @@ struct BrowserApp::Impl {
             menu_rows.push_back(m);
         };
         // Same groups, order and sentence-case labels as the Linux menu. Left out because this port has no action for
-        // them: Duplicate tab, Passkeys, Passwords, Open PDF, Isolate every new tab, Privacy panel. The two columns
+        // them: Duplicate tab, Passkeys, Open PDF, Isolate every new tab, Privacy panel. The two columns
         // replace Linux's scrolling list so the popup fits a laptop screen. Shortcuts show the user's current keys.
         auto keys = [&](const char* action) -> std::wstring {
             const auto list = keymap.combos(action);
@@ -1448,16 +1668,35 @@ struct BrowserApp::Impl {
             add(autoplay_blocked_here() ? L"Allow autoplay on this site" : L"Block autoplay on this site", false, kIdMenuP0Autoplay);
         add(L"Screenshot\x2026", false, kIdMenuScreenshot, L"\xE722", keys("screenshot_full"));
         add(L"Share page\x2026", false, kIdShare, L"\xE72D");
+        fill_menu_ids.clear();
+        if (config.password_manager_enabled) {
+            // Fill is user-initiated only; several saved logins for this site get one row each (as on Linux).
+            const auto choices = fill_choices(cur);
+            if (choices.size() < 2) {
+                add(L"Fill password on this page", false, kIdMenuFill, L"\xE192");
+            } else {
+                for (const auto& c : choices) {
+                    if (fill_menu_ids.size() > static_cast<size_t>(kIdMenuFillMax - kIdMenuFillBase)) break;
+                    add(L"Fill password: " + to_wide(c.second), false, kIdMenuFillBase + static_cast<int>(fill_menu_ids.size()), L"\xE192");
+                    fill_menu_ids.push_back(c.first);
+                }
+            }
+        }
         p1_menu_page_rows(column);
 
         group(L"Library", 0);
         add(L"Bookmarks", false, kIdMenuBm, L"\xE734");
         add(L"Reading list", false, kIdMenuReading, L"\xE8F1");
         add(L"History", false, kIdMenuHistory, L"\xE81C");
+        add(L"Set up PEROW", false, kIdMenuSetup, L"\xE713");
         add(L"Import data", false, kIdMenuImport, L"\xE896");
+        if (config.password_manager_enabled) {
+            add(L"Passwords", false, kIdMenuPasswords, L"\xE72E");
+            if (vault && vault->unlocked()) add(L"Lock passwords", false, kIdMenuLockVault, L"\xE72E");
+        }
         add(L"Downloads", false, kIdMenuDl, L"\xE896");
         add(L"Notes", false, kIdMenuNotes, L"\xE8A5");
-        add(L"Prowseir AI", false, kIdMenuAi, L"\xE8BD", keys("ai_panel"));
+        add(L"PEROW AI", false, kIdMenuAi, L"\xE8BD", keys("ai_panel"));
         add(L"Extensions", false, kIdMenuExts, L"\xE80A");
         add(L"Market", false, kIdMenuMarket, L"\xE719");
         add(L"Forum", false, kIdMenuForum, L"\xE8F2");
@@ -1498,7 +1737,7 @@ struct BrowserApp::Impl {
         add(L"Contact and support", false, kIdMenuContact);
         add(L"Check for updates", false, kIdMenuUpdates, L"\xE895");
         add(L"Developer tools", false, kIdMenuDevtools, L"\xE756", keys("devtools"));
-        add(L"About Prowseir " + to_wide(updater::kHorEyeUsVersion), false, kIdMenuAbout);
+        add(L"About PEROW " + to_wide(updater::kHorEyeUsVersion), false, kIdMenuAbout);
     }
 
     // ==================== MENU LAYOUT AND PAINTING ====================
@@ -1675,9 +1914,22 @@ struct BrowserApp::Impl {
         if (!t || !t->webview) return;
         ComPtr<ICoreWebView2Settings> st;
         if (SUCCEEDED(t->webview->get_Settings(&st)) && st) {
-            BOOL allow = (t->url.rfind("horeyeus://", 0) == 0) || !config.js_blocker_enabled;
+            BOOL allow = (t->url.rfind("perow://", 0) == 0) || !config.js_blocker_enabled;
             st->put_IsScriptEnabled(allow);
         }
+    }
+
+    // The window moved to a monitor with another DPI (or the user changed the scale): fonts and layout follow the new
+    // DPI. The page content is rescaled by WebView2 itself, so the zoom factor is left alone.
+    void on_dpi_changed(UINT new_dpi) {
+        win_dpi = new_dpi >= 48 ? new_dpi : dpi::kBase;
+        hide_menu();
+        hide_suggestions();
+        rebuild_chrome();
+        layout();
+        if (hwnd) InvalidateRect(hwnd, nullptr, TRUE);
+        invalidate_tabbar();
+        if (bmbar) InvalidateRect(bmbar, nullptr, TRUE);
     }
 
     void apply_scale() {
@@ -1724,12 +1976,12 @@ struct BrowserApp::Impl {
         const chrome::ToolbarPlan plan = chrome::toolbar_plan(config.beta.get(beta::kToolbar), config.beta.get(beta::kTabPosition),
                                                               config.beta.get(beta::kNewTabButton));
         const int strip_h = m.strip_h, home_h = m.toolbar_h, btn_h = m.button, url_h = m.address_h, gap = px(4);
-        const int bot_h = config.vim_mode_enabled ? 52 : 24;
+        const int bot_h = config.vim_mode_enabled ? px(52) : px(24);
         const int cap_h = cap_row_h();  // caption row with the window buttons: everything starts below it
         tool_y = cap_h + (place == chrome::Place::Top ? strip_h : 0);
         const int bm_h = bmbar_height();  // the bookmarks bar sits right under the toolbar row
         const int pages_top = tool_y + home_h + bm_h;
-        const int pages_bottom = std::max(pages_top + 100, h - bot_h - (place == chrome::Place::Bottom ? strip_h : 0));
+        const int pages_bottom = std::max(pages_top + px(100), h - bot_h - (place == chrome::Place::Bottom ? strip_h : 0));
         const int pages_left = place == chrome::Place::Left ? m.side_w : 0;
         const int by = tool_y + (home_h - btn_h) / 2;
         const int uby = tool_y + (home_h - url_h) / 2;
@@ -1838,7 +2090,7 @@ struct BrowserApp::Impl {
             MoveWindow(GetDlgItem(hwnd, id), x, by, width_of(id), btn_h, TRUE);
             x += width_of(id) + gap;
         }
-        const int eh = std::min(url_text_h, url_h - 4);
+        const int eh = std::min(url_text_h, url_h - px(4));
         MoveWindow(url_edit, url_outer.left + px(12), uby + (url_h - eh) / 2, (url_outer.right - url_outer.left) - px(24) - p1_zoom_reserved(), eh, TRUE);  // [keys] B60: room for the zoom chip
         if (bmbar) {
             if (bm_h > 0) { MoveWindow(bmbar, 0, tool_y + home_h, w, bm_h, TRUE); ShowWindow(bmbar, SW_SHOW); InvalidateRect(bmbar, nullptr, FALSE); }
@@ -1848,11 +2100,11 @@ struct BrowserApp::Impl {
         const int web_h = pages_bottom - pages_top;
         RECT wrc{pages_left, pages_top, w, pages_bottom};
         place_pages(wrc);
-        if (engine_lbl) MoveWindow(engine_lbl, pages_left + px(24), pages_top + px(24), std::max(100, w - pages_left - 2 * px(24)), std::max(40, web_h - 2 * px(24)), TRUE);
-        MoveWindow(toast_lbl, 6, h - bot_h + 2, w - 12, 18, TRUE);
+        if (engine_lbl) MoveWindow(engine_lbl, pages_left + px(24), pages_top + px(24), std::max(px(100), w - pages_left - 2 * px(24)), std::max(px(40), web_h - 2 * px(24)), TRUE);
+        MoveWindow(toast_lbl, px(6), h - bot_h + px(2), w - px(12), px(18), TRUE);
         p1_layout_chrome(pages_left, pages_bottom, w);  // [2.7.0 port, part 1] zoom chip and link bar
-        MoveWindow(cmd_edit, 4, h - 28, w - 66, 24, TRUE);
-        MoveWindow(GetDlgItem(hwnd, kIdRunCmd), w - 58, h - 28, 54, 24, TRUE);
+        MoveWindow(cmd_edit, px(4), h - px(28), w - px(66), px(24), TRUE);
+        MoveWindow(GetDlgItem(hwnd, kIdRunCmd), w - px(58), h - px(28), px(54), px(24), TRUE);
         RECT row{0, 0, w, tool_y + home_h};  // caption row too: its buttons move with the width
         InvalidateRect(hwnd, &row, FALSE);
         invalidate_tabbar();
@@ -1883,7 +2135,7 @@ struct BrowserApp::Impl {
 
     void toggle_bookmark() {
         const std::string u = cur_url();
-        if (!cur || u.empty() || u.rfind("horeyeus://bookmarks", 0) == 0) return;
+        if (!cur || u.empty() || u.rfind("perow://bookmarks", 0) == 0) return;
         if (const PageBookmark* equiv = bookmarks.find_equivalent(u)) {  // [data] B94: removal can be undone
             const std::string gone = equiv->url;  // a copy: the removal changes the list `equiv` points into
             bookmarks.remove_page(gone);
@@ -1905,16 +2157,16 @@ struct BrowserApp::Impl {
     void navigate_tab(WinTab* t, std::string raw) {
         if (!t) return;
         if (t == cur && is_auto_media_fs) set_fullscreen(false, false);
-        std::string u = raw=="horeyeus://tor-blocked/"?raw:normalize_url(raw, config);
+        std::string u = raw=="perow://tor-blocked/"?raw:normalize_url(raw, config);
         p3_note_typed(t, raw, u, p3_from_bar);  // 2.7.0: what the user typed (error page search link, https offer)
         p3_from_bar = false;
-        t->pending_internal_doc = u.rfind("horeyeus://",0)==0;
+        t->pending_internal_doc = u.rfind("perow://",0)==0;
         t->internal_doc = t->internal_doc && t->pending_internal_doc;
         if((config.tor_whole_browser || t->tor) && !t->pending_internal_doc) {
             t->pending_tor_url=u;
             set_toast("Tor blocked (fail-closed): this WebView2 build has no verified per-view SOCKS routing.");
             if (t->webview) t->webview->Stop();
-            u="horeyeus://tor-blocked/";t->pending_internal_doc=true;
+            u="perow://tor-blocked/";t->pending_internal_doc=true;
         }
         t->url = u;
         t->reader = false;
@@ -1934,10 +2186,10 @@ struct BrowserApp::Impl {
             return;
         }
         if (t->goudp_view) { recreate_view(t, false); return; }  // leave the app's WebView2 behind
-        if (u.rfind("horeyeus://", 0) == 0) {
+        if (u.rfind("perow://", 0) == 0) {
             std::string html;
-            const bool lang_page = u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0;
-            if (u.find("horeyeus://settings") == 0) {
+            const bool lang_page = u.find("perow://settings") == 0 || u.find("perow://extensions") == 0;
+            if (u.find("perow://settings") == 0) {
                 const std::string pick = ui_i18n::lang_from_uri(u);
                 if (!pick.empty() && pick != config.ui_language) { config.ui_language = pick; config.save(); }
                 const std::string corner = corners::style_from_uri(u);
@@ -1946,26 +2198,45 @@ struct BrowserApp::Impl {
                     if (hwnd) RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);  // new corners
                 }
             }
-            if(u=="horeyeus://tor-blocked/") html=build_tor_blocked_page_html(config);
+            if(u=="perow://tor-blocked/") html=build_tor_blocked_page_html(config);
             else if (p3_serves_page(u) && p3_page(t, u, html)) {}  // 2.7.0 pages: cookies, sessions, page info, site settings, history (dated), ...
-            else if (u.find("horeyeus://bookmarks") == 0) { const std::set<std::string> icon_hosts = bookmark_icon_hosts(); html = build_bookmarks_page_html(bookmarks, config, &icon_hosts); }
-            else if (u.find("horeyeus://reading") == 0) html = build_reading_page_html(reading, config);
-            else if (u.find("horeyeus://market") == 0) html = build_market_page_html(config);
-            else if (u.find("horeyeus://forum") == 0) html = build_forum_page_html(config, account);
-            else if (u.find("horeyeus://downloads") == 0) html = build_downloads_page_html(downloads, config, UserConfig::path_to_utf8(config.download_folder(platform::downloads_dir())), &p2_dl_live);
-            else if (u.find("horeyeus://account") == 0) html = build_account_page_html(account, config);
-            else if (u.find("horeyeus://import") == 0) html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/false, /*vault_unlocked=*/false);
-            else if (u.find("horeyeus://notes") == 0) { ai::notes_page_opened(); html = build_notes_page_html(config); }  // the page now holds what the companion wrote
-            else if (u.find("horeyeus://passwords") == 0) html = build_unavailable_page_html(config, "Passwords", "Saved passwords are kept by the Linux version for now. This system needs its own secure key storage first, so nothing is stored here.");
-            else if (u.find("horeyeus://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
-            else if (u.find("horeyeus://ai") == 0) html = build_ai_page_html(config, ai_panel::wants_panel_layout(u));
-            else if (u.find("horeyeus://reskins") == 0) {
+            else if (u.find("perow://bookmarks") == 0) { const std::set<std::string> icon_hosts = bookmark_icon_hosts(); html = build_bookmarks_page_html(bookmarks, config, &icon_hosts); }
+            else if (u.find("perow://reading") == 0) html = build_reading_page_html(reading, config);
+            else if (u.find("perow://market") == 0) html = build_market_page_html(config);
+            else if (u.find("perow://forum") == 0) html = build_forum_page_html(config, account);
+            else if (u.find("perow://downloads") == 0) html = build_downloads_page_html(downloads, config, UserConfig::path_to_utf8(config.download_folder(platform::downloads_dir())), &p2_dl_live);
+            else if (u.find("perow://account") == 0) html = build_account_page_html(account, config);
+            else if (u.find("perow://import") == 0) {
+                html = build_import_page_html(data_import::detect_profiles(), config, /*vault_available=*/true,
+                                              /*vault_unlocked=*/vault && vault->unlocked(), import_status);
+                import_status.clear();  // shown once
+            }
+            else if (u.find("perow://notes") == 0) { ai::notes_page_opened(); html = build_notes_page_html(config); }  // the page now holds what the companion wrote
+            else if (u.find("perow://passwords") == 0) {
+                // Same page as on Linux. Saved passwords are never written into it (they only leave the vault through "Fill password").
+                std::vector<VaultEntry> entries;
+                std::string err;
+                const bool unlocked = vault && vault->unlocked();
+                if (unlocked && !vault->load(entries)) err = "Could not read the vault file.";
+                PasswordHealth health;  // reused / weak flags by entry id only, computed here, nothing leaves the process
+                if (unlocked && err.empty()) {
+                    const VaultHealth vh = vault_health(entries);
+                    health.reused = vh.reused_ids;
+                    health.weak = vh.weak_ids;
+                }
+                html = build_passwords_page_html(vault && vault->exists(), unlocked, entries, config, err,
+                                                 (unlocked && err.empty()) ? &health : nullptr, config.autofill_profile);
+                Vault::wipe(entries);
+            }
+            else if (u.find("perow://passkeys") == 0) html = build_unavailable_page_html(config, "Passkeys", "Built-in passkeys are not ready on this system yet. Websites can still use the passkeys of your system or a security key.");
+            else if (u.find("perow://ai") == 0) html = build_ai_page_html(config, ai_panel::wants_panel_layout(u));
+            else if (u.find("perow://reskins") == 0) {
                 const std::vector<std::string> import_names = p3_import_names(!config.beta.prompted);  // first-run: offer to bring bookmarks
                 html = build_reskins_page_html(config, !config.beta.prompted, import_names.empty() ? nullptr : &import_names);
             }
-            else if (u.find("horeyeus://settings") == 0 || u.find("horeyeus://extensions") == 0) {
+            else if (u.find("perow://settings") == 0 || u.find("perow://extensions") == 0) {
                 std::string tab = "general";
-                if (u.find("horeyeus://extensions") == 0) tab = "extensions";
+                if (u.find("perow://extensions") == 0) tab = "extensions";
                 // ?tab=<id>: any settings section or old tab id (build_settings_page_html maps it to its section).
                 static const char* const kTabs[] = {"general", "appearance", "privacy", "browsing", "account", "extensions", "shortcuts",
                                                     "advanced", "themes", "reskins", "corners", "site-modes", "security", "tabs", "beta"};
@@ -1979,20 +2250,27 @@ struct BrowserApp::Impl {
                 const std::vector<SettingsKeywordRow> keyword_rows = p3_keyword_rows();  // empty = the page lists the built-in keywords
                 html = build_settings_page_html(config, extensions, tab, &privacy, account, false, keyword_rows.empty() ? nullptr : &keyword_rows);
             } else {
-                // Home for horeyeus://home/ and a bare horeyeus://; any other name is a page that does not exist.
-                std::string page_host = u.substr(std::string("horeyeus://").size());
+                // Home for perow://home/ and a bare perow://; any other name is a page that does not exist.
+                std::string page_host = u.substr(std::string("perow://").size());
                 page_host = page_host.substr(0, page_host.find_first_of("/?#"));
                 if (page_host == "home" || page_host.empty()) {
                     const EngagementStats eng_stats = engagement_open_home(config);
                     const std::set<std::string> icon_hosts = bookmark_icon_hosts();
-                    html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats, &icon_hosts);
+                    // The "bring your data" card lists the browsers found on this PC, unless the user hid the card.
+                    const std::vector<std::string> import_names = config.is_home_card_hidden("import")
+                        ? std::vector<std::string>() : ui_data::import_browser_names(data_import::detect_profiles());
+                    html = build_home_page_html(bookmarks, config, &privacy, account, &extensions.all(), &eng_stats, &icon_hosts,
+                                                import_names.empty() ? nullptr : &import_names);
                 } else {
-                    html = build_load_error_page_html(config, u, "not known: there is no such Prowseir page");
+                    html = build_load_error_page_html(config, u, "not known: there is no such PEROW page");
                 }
             }
             html = finish_builtin_page(html, config, lang_page);
-            inline_bookmark_icons(html);  // horeyeus://favicon/?host= has no scheme handler here: inline the cached PNGs
+            inline_bookmark_icons(html);  // perow://favicon/?host= has no scheme handler here: inline the cached PNGs
             html.insert(0,"<script>window.webkit={messageHandlers:{horeyeus:{postMessage:function(m){window.chrome.webview.postMessage(String(m))}}}};</script>");
+            // NavigateToString pages have no location.search: hand the (sanitized) query over for the pages that read it.
+            if (const std::string pq = safe_page_query(u); !pq.empty())
+                html.insert(0, "<script>window.__pageQuery=\"" + pq + "\";</script>");
             t->string_nav = true;
             t->webview->NavigateToString(to_wide(html).c_str());
         } else {
@@ -2034,7 +2312,7 @@ struct BrowserApp::Impl {
                 SUCCEEDED(e10->CreateCoreWebView2ControllerWithOptions(hwnd, opt.Get(), done)))
                 return;
             t->isolated = false;
-            t->url = "horeyeus://home/";
+            t->url = "perow://home/";
             t->finish_opener(nullptr);
             set_toast("Isolated tabs need a newer WebView2 Runtime. Update Microsoft Edge WebView2 and try again.");
         }
@@ -2214,7 +2492,7 @@ struct BrowserApp::Impl {
             config.js_blocker_enabled = !config.js_blocker_enabled;
             config.save();  // [2.7.0 port, part 1] kept for the next start
             apply_js_policy();
-            if (wv() && cur_url().rfind("horeyeus://", 0) != 0) wv()->Reload();
+            if (wv() && cur_url().rfind("perow://", 0) != 0) wv()->Reload();
             set_toast(config.js_blocker_enabled ? "JS BLOCKER ON" : "JS BLOCKER OFF");
         } else if (cmd.rfind("scale ", 0) == 0) {
             try {
@@ -2227,7 +2505,7 @@ struct BrowserApp::Impl {
             config.cycle_theme(); config.save();
             sync_theme_to_webview();
             set_toast("Theme: " + config.theme_name());
-            if (cur_url().rfind("horeyeus://", 0) == 0) navigate(cur_url());
+            if (cur_url().rfind("perow://", 0) == 0) navigate(cur_url());
         } else if (cmd == "fs" || cmd == "fullscreen") {
             set_fullscreen(!is_fullscreen, false);
         } else if (cmd == "autofs") {
@@ -2253,9 +2531,9 @@ struct BrowserApp::Impl {
                 set_toast("SEARCH ENGINE -> " + eng);
             }
         } else if (cmd == "b") { toggle_bookmark(); }
-        else if (cmd == "bms") navigate("horeyeus://bookmarks/");
+        else if (cmd == "bms") navigate("perow://bookmarks/");
         else if (cmd == "home") navigate(config.homepage);
-        else if (cmd == "settings") navigate("horeyeus://settings/");
+        else if (cmd == "settings") navigate("perow://settings/");
         else if (cmd == "c") {
             ComPtr<ICoreWebView2_13> w13;
             ComPtr<ICoreWebView2Profile> profile;
@@ -2269,8 +2547,8 @@ struct BrowserApp::Impl {
         }
         else if (cmd == "devtools") {if(wv())wv()->OpenDevToolsWindow();}
         else if (cmd == "cleantrack") {config.strip_tracking_params=!config.strip_tracking_params;config.save();}
-        else if (cmd == "tortab" || cmd.rfind("tortab ",0)==0) open_tab(cmd.size()>7?normalize_url(cmd.substr(7),config):"horeyeus://home/",true,true,true);
-        else if (cmd == "tiso" || cmd.rfind("tiso ",0)==0) open_tab(cmd.size()>5?normalize_url(cmd.substr(5),config):"horeyeus://home/",true,true);
+        else if (cmd == "tortab" || cmd.rfind("tortab ",0)==0) open_tab(cmd.size()>7?normalize_url(cmd.substr(7),config):"perow://home/",true,true,true);
+        else if (cmd == "tiso" || cmd.rfind("tiso ",0)==0) open_tab(cmd.size()>5?normalize_url(cmd.substr(5),config):"perow://home/",true,true);
         else if (cmd == "popups") {config.allow_popups=!config.allow_popups;config.save();set_toast(config.allow_popups?"Pop-up windows allowed":"Pop-up windows blocked");}
         else if (cmd == "split") toggle_split();
         else if (cmd == "reader") toggle_reader_mode();
@@ -2280,11 +2558,12 @@ struct BrowserApp::Impl {
     }
 
     bool vote_in_flight = false;  // one anonymous reskin vote request at a time
+    std::string import_status;    // result text of the last import, shown once by the next perow://import/ page
 
     // Re-renders the visible internal page so it picks up the new look.
     void reload_reskin_pages() {
-        for (const char* p : {"horeyeus://home", "horeyeus://settings", "horeyeus://reskins", "horeyeus://extensions",
-                              "horeyeus://bookmarks", "horeyeus://reading", "horeyeus://downloads", "horeyeus://history", "horeyeus://account"}) {
+        for (const char* p : {"perow://home", "perow://settings", "perow://reskins", "perow://extensions",
+                              "perow://bookmarks", "perow://reading", "perow://downloads", "perow://history", "perow://account"}) {
             if (cur_url().rfind(p, 0) == 0) { navigate(cur_url()); return; }
         }
     }
@@ -2340,7 +2619,7 @@ struct BrowserApp::Impl {
             config.save();
             set_toast("Vote not sent: " + done->err);
         }
-        if (cur_url().rfind("horeyeus://reskins", 0) == 0 || cur_url().rfind("horeyeus://settings", 0) == 0) navigate(cur_url());
+        if (cur_url().rfind("perow://reskins", 0) == 0 || cur_url().rfind("perow://settings", 0) == 0) navigate(cur_url());
     }
 
     // ==================== TAB TOOLS: READER, MUTE, SPLIT, BACK / FORWARD ====================
@@ -2397,7 +2676,7 @@ struct BrowserApp::Impl {
         const int i = tab_index(cur);
         WinTab* second = nullptr;
         if (tabs.size() > 1) second = tabs[static_cast<size_t>(i + 1 < static_cast<int>(tabs.size()) ? i + 1 : i - 1)].get();
-        else second = open_tab("horeyeus://home/", false);
+        else second = open_tab("perow://home/", false);
         p1_split_prepare(second);  // [2.7.0 port, part 1] an unloaded tab loads before it is shown
         split = second;
         layout();
@@ -2445,14 +2724,14 @@ struct BrowserApp::Impl {
     }
 
     void check_for_updates() {
-        set_toast("Checking for Prowseir updates...");
+        set_toast("Checking for PEROW updates...");
         std::thread([target = hwnd, manifest = config.update_manifest_url]() {
             auto* text = new std::string(port::run_update_check(manifest));
             if (!PostMessageW(target, kMsgToast, 0, reinterpret_cast<LPARAM>(text))) delete text;  // window gone
         }).detach();
     }
 
-    // "<request id>:<horeyeus://api/__api/...>" from the market or forum page.
+    // "<request id>:<perow://api/__api/...>" from the market or forum page.
     void answer_api_call(WinTab* t, const std::string& payload) {
         const size_t colon = payload.find(':');
         if (colon == std::string::npos || colon > 9 || payload.find_first_not_of("0123456789") != colon) return;
@@ -2481,7 +2760,7 @@ struct BrowserApp::Impl {
 
     void downloads_changed() {
         layout();  // the toolbar button shows once a download exists
-        for (auto& t : tabs) if (t->internal_doc && t->url.rfind("horeyeus://downloads", 0) == 0) navigate_tab(t.get(), t->url);
+        for (auto& t : tabs) if (t->internal_doc && t->url.rfind("perow://downloads", 0) == 0) navigate_tab(t.get(), t->url);
     }
 
     void start_download(ICoreWebView2DownloadStartingEventArgs* args) {
@@ -2659,8 +2938,8 @@ struct BrowserApp::Impl {
             id == "add_search_keyword" || id == "fill_address") p2_run_action(id);
         else if (id == "tab_switcher") show_tab_switcher();
         else if (id == "new_tab") open_tab(config.new_tab_url(), true);
-        else if (id == "new_iso_tab") open_tab("horeyeus://home/", true, true);
-        else if (id == "new_tor_tab") open_tab("horeyeus://home/", true, true, true);
+        else if (id == "new_iso_tab") open_tab("perow://home/", true, true);
+        else if (id == "new_tor_tab") open_tab("perow://home/", true, true, true);
         else if (id == "reopen_tab") reopen_closed_tab();
         else if (id == "close_tab") close_tab_guarded(cur);
         else if (id == "pin_tab") toggle_pin_tab(cur);
@@ -2683,11 +2962,11 @@ struct BrowserApp::Impl {
         else if (id == "forward") go_step(cur, 1);
         else if (id == "find") open_find();
         else if (id == "bookmark") toggle_bookmark();
-        else if (id == "downloads") open_page("horeyeus://downloads/");
-        else if (id == "history") open_page("horeyeus://history/");
+        else if (id == "downloads") open_page("perow://downloads/");
+        else if (id == "history") open_page("perow://history/");
         else if (id == "mute") toggle_mute();
         else if (id == "print") { if (wv()) wv()->ExecuteScript(L"window.print()", nullptr); }
-        else if (id == "settings") open_page("horeyeus://settings/");
+        else if (id == "settings") open_page("perow://settings/");
         else if (id == "menu") show_menu();
         else if (id == "split") toggle_split();
         else if (id == "zoom_in") set_zoom(0.1);
@@ -2711,7 +2990,7 @@ struct BrowserApp::Impl {
         kb_recording.clear();
         const std::string note = port::save_recorded_shortcut(action, combo, keymap, UserConfig::data_root_dir());
         if (!note.empty()) set_toast(note);
-        if (cur_url().rfind("horeyeus://settings", 0) == 0) navigate(cur_url());
+        if (cur_url().rfind("perow://settings", 0) == 0) navigate(cur_url());
     }
 
     // Every key press in the window or in a page. True = used up. The action itself runs from the message queue, never
@@ -2754,6 +3033,254 @@ struct BrowserApp::Impl {
         return true;
     }
 
+    // ==================== PASSWORDS ====================
+    // The address a website tab really shows (the engine's own value, not the tab's label); "" for built-in pages.
+    std::string tab_web_uri(WinTab* t) const {
+        if (!t || !t->webview) return {};
+        LPWSTR src = nullptr;
+        std::string u;
+        if (SUCCEEDED(t->webview->get_Source(&src)) && src) u = to_utf8(src);
+        if (src) CoTaskMemFree(src);
+        return u;
+    }
+
+    // The saved logins of the site this tab shows, as {entry id, label}: only with the manager on, the vault unlocked and an
+    // https website in a normal tab (never a perow:// page or a goudp app). Usernames are shortened for the label; no password.
+    std::vector<std::pair<std::string, std::string>> fill_choices(WinTab* t) {
+        std::vector<std::pair<std::string, std::string>> out;
+        if (!config.password_manager_enabled || !vault || !vault->unlocked() || !t || !t->webview || t->internal_doc || t->goudp_view) return out;
+        const std::string uri = tab_web_uri(t);
+        if (uri.rfind("https://", 0) != 0) return out;
+        std::vector<VaultEntry> fills = vault->for_host(Vault::normalize_host(uri));
+        for (const auto& e : fills)
+            out.emplace_back(e.id, e.username.empty() ? std::string("(no username)") : passkeys::sanitize_display_text(e.username, 40));
+        Vault::wipe(fills);
+        return out;
+    }
+
+    // "Fill password": https only, vault unlocked, exact host, the entry the user picked (or the first one for this host). Runs
+    // only on a user action (menu or page context menu); the script checks the host again inside the page.
+    void fill_password(WinTab* t, const std::string& entry_id) {
+        if (!config.password_manager_enabled) { set_toast("Password Manager is turned off."); return; }
+        if (!t || !t->webview || t->internal_doc || t->pending_internal_doc || t->goudp_view || t->udp) return;  // never a built-in page or an app
+        const std::string uri = tab_web_uri(t);
+        if (uri.rfind("https://", 0) != 0) { set_toast("Passwords are only filled on https pages."); return; }
+        if (!vault || !vault->unlocked()) {
+            set_toast("Unlock your passwords first.");
+            open_tab("perow://passwords/", true);
+            return;
+        }
+        const std::string host = Vault::normalize_host(uri);
+        std::vector<VaultEntry> matches = vault->for_host(host);
+        std::string script;
+        for (const auto& e : matches) {
+            if (entry_id.empty() || e.id == entry_id) {
+                script = build_vault_fill_script(host, e.username, e.password);
+                break;
+            }
+        }
+        Vault::wipe(matches);
+        if (script.empty()) { set_toast("No saved password for " + (host.empty() ? std::string("this site") : host)); return; }
+        std::wstring wide = to_wide(script);
+        Vault::wipe(script);
+        std::shared_ptr<bool> ta = t->alive;
+        t->webview->ExecuteScript(wide.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [this, ta](HRESULT, LPCWSTR result) -> HRESULT {
+                if (!*ta) return S_OK;
+                const std::string r = result ? to_utf8(result) : std::string();
+                set_toast(r == "\"ok\"" ? "PASSWORD FILLED"
+                          : r == "\"nofield\"" ? "No password field found on this page."
+                                               : "Password not filled.");
+                return S_OK;
+            }).Get());
+        SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
+    }
+
+    // True for an http(s) website in a normal tab, with address autofill on and an address saved (never a built-in page or a goudp app).
+    bool address_fill_available(WinTab* t) {
+        if (!config.autofill_enabled || config.autofill_profile.empty() || !t || !t->webview || t->internal_doc || t->goudp_view || t->udp) return false;
+        const std::string uri = tab_web_uri(t);
+        return uri.rfind("https://", 0) == 0 || uri.rfind("http://", 0) == 0;
+    }
+
+    // "Fill address form": only on request, only on a web page, only with address autofill on and a saved address.
+    void fill_address(WinTab* t) {
+        if (!address_fill_available(t)) return;
+        std::wstring wide = to_wide(autofill_fill_js(config.autofill_profile));
+        std::shared_ptr<bool> ta = t->alive;
+        t->webview->ExecuteScript(wide.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [this, ta](HRESULT, LPCWSTR result) -> HRESULT {
+                if (!*ta) return S_OK;
+                const std::string n = result ? to_utf8(result) : std::string();
+                const bool has = !n.empty() && n != "null" && n != "0";
+                set_toast(has ? "Filled " + n + (n == "1" ? " field" : " fields") + " from your address" : std::string("No address fields found on this page."));
+                return S_OK;
+            }).Get());
+        SecureZeroMemory(&wide[0], wide.size() * sizeof(wchar_t));
+    }
+
+    // Adds "Fill password ..." to the page's own context menu (WebView2 ContextMenuRequested), after a separator. Only for
+    // https websites in a normal tab and with the manager on; a built-in page or a goudp app never gets it.
+    void add_fill_context_items(WinTab* t, ICoreWebView2ContextMenuRequestedEventArgs* args) {
+        if (!t || !args || !t->webview || t->internal_doc || t->goudp_view || t->udp) return;
+        const bool want_pw = config.password_manager_enabled && tab_web_uri(t).rfind("https://", 0) == 0;
+        const bool want_addr = address_fill_available(t);
+        if (!want_pw && !want_addr) return;
+        ComPtr<ICoreWebView2_2> w2;
+        ComPtr<ICoreWebView2Environment> wenv;
+        ComPtr<ICoreWebView2Environment9> env9;
+        if (FAILED(t->webview.As(&w2)) || !w2 || FAILED(w2->get_Environment(&wenv)) || !wenv || FAILED(wenv.As(&env9)) || !env9) return;
+        ComPtr<ICoreWebView2ContextMenuItemCollection> items;
+        if (FAILED(args->get_MenuItems(&items)) || !items) return;
+        UINT32 count = 0;
+        items->get_Count(&count);
+        std::vector<std::pair<std::string, std::string>> choices;
+        if (want_pw) {
+            choices = fill_choices(t);
+            if (choices.size() < 2) choices = {{std::string(), std::string()}};  // one entry: locked, no login yet, or a single login
+        }
+        {
+            ComPtr<ICoreWebView2ContextMenuItem> sep;
+            if (SUCCEEDED(env9->CreateContextMenuItem(L"", nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR, &sep)) && sep)
+                items->InsertValueAtIndex(count++, sep.Get());
+        }
+        std::shared_ptr<bool> ta = t->alive;
+        for (const auto& c : choices) {
+            ComPtr<ICoreWebView2ContextMenuItem> item;
+            const std::wstring label = c.first.empty() ? std::wstring(L"Fill password on this page") : L"Fill password: " + to_wide(c.second);
+            if (FAILED(env9->CreateContextMenuItem(label.c_str(), nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, &item)) || !item) continue;
+            EventRegistrationToken tok{};
+            item->add_CustomItemSelected(Callback<ICoreWebView2CustomItemSelectedEventHandler>(
+                [this, t, ta, id = c.first](ICoreWebView2ContextMenuItem*, IUnknown*) -> HRESULT {
+                    if (*ta) fill_password(t, id);
+                    return S_OK;
+                }).Get(), &tok);
+            items->InsertValueAtIndex(count++, item.Get());
+        }
+        if (want_addr) {
+            ComPtr<ICoreWebView2ContextMenuItem> item;
+            if (SUCCEEDED(env9->CreateContextMenuItem(L"Fill address form", nullptr, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, &item)) && item) {
+                EventRegistrationToken tok{};
+                item->add_CustomItemSelected(Callback<ICoreWebView2CustomItemSelectedEventHandler>(
+                    [this, t, ta](ICoreWebView2ContextMenuItem*, IUnknown*) -> HRESULT {
+                        if (*ta) fill_address(t);
+                        return S_OK;
+                    }).Get(), &tok);
+                items->InsertValueAtIndex(count++, item.Get());
+            }
+        }
+    }
+
+    // After a change to the vault the open passwords pages show it.
+    void reload_password_tabs() {
+        for (const auto& t : tabs)
+            if (t->url.rfind("perow://passwords", 0) == 0) navigate_tab(t.get(), "perow://passwords/");
+    }
+
+    // The "Password Manager" extension switch (Settings / Extensions). Off also locks the vault; the vault file is not touched.
+    void toggle_password_manager() {
+        config.password_manager_enabled = !config.password_manager_enabled;
+        config.save();
+        if (vault) vault->set_enabled(config.password_manager_enabled);
+        set_toast(config.password_manager_enabled ? "PASSWORD MANAGER ON" : "PASSWORD MANAGER OFF");
+        for (const auto& t : tabs) {
+            if (t->url.rfind("perow://passwords", 0) == 0) navigate_tab(t.get(), "perow://passwords/");
+            else if (t->url.rfind("perow://extensions", 0) == 0 || t->url.rfind("perow://settings", 0) == 0)
+                navigate_tab(t.get(), "perow://extensions/");
+        }
+    }
+
+    // Actions of perow://passwords (vault_create/unlock/lock/add/update/delete). The caller has checked the bridge token and
+    // the source page. Master passwords and passwords are wiped after use; toasts carry no secret.
+    void handle_vault_message(const std::string& msg) {
+        if (!vault || msg.size() > 16 * 1024) return;
+        if (!config.password_manager_enabled) { set_toast("Password Manager is turned off."); return; }
+        const size_t colon = msg.find(':');
+        if (colon == std::string::npos) return;
+        const std::string action = msg.substr(0, colon);
+        std::vector<std::string> args;
+        for (size_t start = colon + 1; args.size() < 4;) {
+            const size_t amp = msg.find('&', start);
+            args.push_back(page_actions::url_decode(msg.substr(start, amp == std::string::npos ? amp : amp - start)));
+            if (amp == std::string::npos) break;
+            start = amp + 1;
+        }
+        args.resize(4);
+        std::string err, done;
+        if (action == "vault_create") { err = vault->create(args[0]); done = "PASSWORD VAULT CREATED"; }
+        else if (action == "vault_unlock") { err = vault->unlock(args[0]); done = "PASSWORDS UNLOCKED"; }
+        else if (action == "vault_lock") { vault->lock(); done = "PASSWORDS LOCKED"; }
+        else if (action == "vault_add") { err = vault->add(args[0], args[1], args[2]); done = "PASSWORD SAVED"; }
+        else if (action == "vault_update") { err = vault->update(args[0], args[1], args[2], args[3]); done = "PASSWORD UPDATED"; }
+        else if (action == "vault_delete") { err = vault->remove(args[0]); done = "PASSWORD DELETED"; }
+        else { for (auto& a : args) Vault::wipe(a); return; }
+        for (auto& a : args) Vault::wipe(a);
+        set_toast(err.empty() ? done : err);
+        reload_password_tabs();
+    }
+
+    // totp-refresh: / totp-set: / vault-export of perow://passwords. Two-factor secrets stay out of logs, page HTML and toasts;
+    // every copy is wiped. `msg` is wiped here.
+    void handle_vault_secret_message(WinTab* tab, std::string& msg) {
+        if (!vault || !config.password_manager_enabled || !vault->unlocked()) {
+            if (msg != "vault-export" && msg.rfind("totp-refresh:", 0) == 0) return;  // a code request simply gets no answer
+            set_toast("Unlock the vault first.");
+            Vault::wipe(msg);
+            return;
+        }
+        if (msg == "vault-export") {
+            std::vector<VaultEntry> all;
+            if (!vault->load(all)) { set_toast("The vault could not be read."); return; }
+            std::string csv = export_vault_csv(all);
+            Vault::wipe(all);
+            const fs::path picked = pick_passwords_export_file(hwnd);
+            if (!picked.empty())
+                set_toast(write_private_file_win(picked, csv) ? "Passwords exported (plain text, keep the file safe)." : "The passwords could not be exported.");
+            Vault::wipe(csv);
+            return;
+        }
+        const bool setting = msg.rfind("totp-set:", 0) == 0;
+        if (msg.size() > 2048) { Vault::wipe(msg); return; }
+        passkeys::Json j;
+        std::string id, secret;
+        const bool parsed = passkeys::json_parse(msg.substr(setting ? 9 : 13), j, 4) && j.is_object();
+        if (parsed) {
+            const passkeys::Json* ji = j.find("id");
+            if (ji && ji->is_string()) id = ji->string;
+            if (setting) if (const passkeys::Json* js = j.find("secret")) if (js->is_string()) secret = js->string;
+        }
+        wipe_json_secrets_win(j);
+        Vault::wipe(msg);
+        if (id.empty() || id.size() > 128) { Vault::wipe(secret); return; }
+        if (!setting) {
+            std::string code = vault->totp_now(id, static_cast<int64_t>(std::time(nullptr)));
+            std::string js = code.empty() ? std::string() : build_totp_code_js(id, code, totp_seconds_left(std::time(nullptr)));
+            Vault::wipe(code);
+            if (!js.empty() && tab && tab->webview) tab->webview->ExecuteScript(to_wide(js).c_str(), nullptr);
+            Vault::wipe(js);
+            return;
+        }
+        if (secret.size() > 1024) { Vault::wipe(secret); return; }
+        const bool ok = vault->set_totp(id, secret);
+        const bool removing = secret.empty();
+        Vault::wipe(secret);
+        set_toast(ok ? (removing ? "2FA SECRET REMOVED" : "2FA SECRET SAVED")
+                     : "NOT A VALID 2FA SECRET (only 6-digit, 30 s codes are supported)");
+        reload_password_tabs();
+    }
+
+    // import_csv: of perow://import: the page read the file itself and posts its text (url-encoded). Needs the vault unlocked.
+    void handle_import_csv(WinTab* tab, std::string& msg) {
+        std::string csv = page_actions::url_decode(msg.substr(11));
+        Vault::wipe(msg);
+        const data_import::ImportResult res = data_import::apply_passwords_csv(csv, vault.get());
+        Vault::wipe(csv);
+        const std::string summary = data_import::summarize(res);
+        set_toast(summary);
+        import_status = summary;  // shown once by the import page loaded next
+        navigate_tab(tab, "perow://import/" + safe_page_query(tab->url));  // keeps ?from=setup
+    }
+
     // ==================== PAGE MESSAGE BRIDGE ====================
     // Split screen: `tab` is the half that sent the message, not always the active tab. Replies load there.
     void handle_message(WinTab* tab, std::string msg, const std::string& source) {
@@ -2765,7 +3292,7 @@ struct BrowserApp::Impl {
         if(trusted)msg.erase(0,prefix.size());
         else if(msg=="open_cmd") {if(config.vim_mode_enabled)SetFocus(cmd_edit);return;}
         else if(msg=="media_fs:enter") {
-            if(tab==cur && config.auto_fullscreen_videos && !tab->internal_doc && cur_url().rfind("horeyeus://",0)!=0) set_fullscreen(true,true);
+            if(tab==cur && config.auto_fullscreen_videos && !tab->internal_doc && cur_url().rfind("perow://",0)!=0) set_fullscreen(true,true);
             return;
         } else if(msg=="media_fs:exit") {
             if(tab==cur && is_auto_media_fs) set_fullscreen(false,false);
@@ -2780,7 +3307,7 @@ struct BrowserApp::Impl {
         else if((msg.rfind("account_sync:",0)==0 || msg=="account_signout:") && msg.size()<=8192 && !allowedProj.empty() && origin_of_win(source)==allowedProj) {}
         else if(p3_web_message(tab,msg,source))return;  // 2.7.0: scroll-pos:, hide-element:, password-generate: from a web page
         else return;
-        if(trusted && msg=="ai_open_tab" && tab->url.rfind("horeyeus://ai",0)==0) {close_ai_panel();open_page("horeyeus://ai/");return;}
+        if(trusted && msg=="ai_open_tab" && tab->url.rfind("perow://ai",0)==0) {close_ai_panel();open_page("perow://ai/");return;}
         if(trusted && msg.rfind("cfg_bmbar:",0)==0) {
             config.bookmarks_bar_enabled=msg.substr(10)=="1";
             config.save();
@@ -2830,11 +3357,29 @@ struct BrowserApp::Impl {
         }
         if(msg=="share_url") {copy_text_win32(hwnd,cur_url());set_toast("SHARE LINK COPIED -> "+cur_url());return;}
         if(msg=="dl_clear_done:") {port::drop_finished_downloads(downloads);downloads_changed();return;}
-        if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
-        if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
-        if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate_tab(tab,"horeyeus://settings/?tab=privacy");return;}
-        if(msg=="history_clear:") {privacy.clear_history();p3win::g_history_titles.keep_only(privacy.history());navigate_tab(tab,"horeyeus://history/");return;}
-        if(msg.rfind("import_run:",0)==0 && tab->url.rfind("horeyeus://import",0)==0) {
+        if(msg.rfind("site_save:",0)==0) {privacy.save_site_data(msg.substr(10),"{}");navigate_tab(tab,"perow://settings/?tab=privacy");return;}
+        if(msg.rfind("site_remove:",0)==0) {privacy.remove_saved_site(msg.substr(12));navigate_tab(tab,"perow://settings/?tab=privacy");return;}
+        if(msg=="site_clear_all:") {privacy.clear_all_saved_sites();navigate_tab(tab,"perow://settings/?tab=privacy");return;}
+        if(msg=="history_clear:") {privacy.clear_history();p3win::g_history_titles.keep_only(privacy.history());navigate_tab(tab,"perow://history/");return;}
+        // Password vault: the privileged bridge and the passwords page only (the same rules as the Linux port).
+        if(trusted && msg.rfind("vault_",0)==0 && tab->url.rfind("perow://passwords",0)==0) {
+            handle_vault_message(msg);
+            Vault::wipe(msg);
+            return;
+        }
+        if(trusted && (msg.rfind("totp-refresh:",0)==0 || msg.rfind("totp-set:",0)==0 || msg=="vault-export") && tab->url.rfind("perow://passwords",0)==0) {
+            handle_vault_secret_message(tab,msg);
+            return;
+        }
+        if(trusted && msg=="pwm_toggle" && (tab->url.rfind("perow://extensions",0)==0 || tab->url.rfind("perow://settings",0)==0)) {
+            toggle_password_manager();
+            return;
+        }
+        if(trusted && msg.rfind("import_csv:",0)==0 && tab->url.rfind("perow://import",0)==0) {
+            handle_import_csv(tab,msg);
+            return;
+        }
+        if(msg.rfind("import_run:",0)==0 && tab->url.rfind("perow://import",0)==0) {
             const std::string payload=msg.substr(11);
             const size_t amp=payload.find('&');
             if(amp!=std::string::npos){
@@ -2843,27 +3388,34 @@ struct BrowserApp::Impl {
                 auto profiles=data_import::detect_profiles();
                 if(index>=0 && index<(int)profiles.size()){
                     auto res=data_import::apply_import(profiles[index], flags.find('b')!=std::string::npos,
-                        flags.find('h')!=std::string::npos, false, bookmarks, privacy, nullptr);
+                        flags.find('h')!=std::string::npos, flags.find('p')!=std::string::npos, bookmarks, privacy, vault.get());
                     if(res.bookmarks>0)bookmarks_changed();
-                    set_toast(res.error.empty()
-                        ? ("Imported "+std::to_string(res.bookmarks)+" bookmarks, "+std::to_string(res.history)+" history entries")
-                        : res.error);
+                    // The page reloads below: keep what the import said (the note, e.g. what could not be read) for it.
+                    import_status=data_import::summarize(res);
+                    set_toast(import_status);
                 }
             }
-            navigate_tab(tab,"horeyeus://import/");return;
+            navigate_tab(tab,"perow://import/"+safe_page_query(tab->url));return;  // keeps ?from=setup, so "Continue setup" stays
         }
-        if(msg=="driftline_local_start" && tab->url.rfind("horeyeus://home",0)==0) {local_chatd_start();return;}
-        if(msg=="driftline_local_stop" && tab->url.rfind("horeyeus://home",0)==0) {
+        if(trusted && msg=="set-default-browser") {
+            // Windows only lets the user pick the default browser: open Settings -> Default apps.
+            const HINSTANCE r=ShellExecuteW(nullptr,L"open",L"ms-settings:defaultapps",nullptr,nullptr,SW_SHOWNORMAL);
+            if(reinterpret_cast<INT_PTR>(r)<=32)set_toast("Open Windows Settings -> Apps -> Default apps and choose PEROW.");
+            else set_toast("Choose PEROW in Windows Settings -> Default apps");
+            return;
+        }
+        if(msg=="driftline_local_start" && tab->url.rfind("perow://home",0)==0) {local_chatd_start();return;}
+        if(msg=="driftline_local_stop" && tab->url.rfind("perow://home",0)==0) {
             if(local_chatd)local_chatd->stop(false);
             local_chatd.reset();local_chatd_addr.clear();++local_chatd_serial;
             set_toast("Your Driftline server is stopped.");return;
         }
         if(msg.rfind("account_sync:",0)==0) {
             std::string p=msg.substr(13),u=extract_json_str_win(p,"username"),t=extract_json_str_win(p,"token");
-            if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(ai_bridge)ai_bridge->apply();if(tab->internal_doc)navigate_tab(tab,"horeyeus://account/");set_toast("Signed in -> @"+u);}
+            if(!u.empty()&&!t.empty()) {account.username=u;account.token=t;save_account_session(account,UserConfig::data_root_dir());if(ai_bridge)ai_bridge->apply();if(tab->internal_doc)navigate_tab(tab,"perow://account/");set_toast("Signed in -> @"+u);}
             return;
         }
-        if(msg=="account_signout:") {account=AccountSession{};if(ai_bridge)ai_bridge->apply();clear_account_session(UserConfig::data_root_dir());if(tab->internal_doc)navigate_tab(tab,"horeyeus://account/");set_toast("Signed out");return;}
+        if(msg=="account_signout:") {account=AccountSession{};if(ai_bridge)ai_bridge->apply();clear_account_session(UserConfig::data_root_dir());if(tab->internal_doc)navigate_tab(tab,"perow://account/");set_toast("Signed out");return;}
         if(trusted && msg.rfind("reskins_install:",0)==0) {
             std::vector<std::string> ids;
             if(!reskin::parse_ids_csv(msg.substr(16),ids)) {set_toast("Unknown reskin selection.");return;}
@@ -2877,7 +3429,7 @@ struct BrowserApp::Impl {
         if(trusted && msg.rfind("reskin_vote:",0)==0) {send_reskin_vote(msg.substr(12));return;}
         if(trusted && msg=="reskins_done") {
             config.beta.prompted=true;config.save();
-            if(tab->url.rfind("horeyeus://reskins",0)==0)navigate_tab(tab,config.homepage);
+            if(tab->url.rfind("perow://reskins",0)==0)navigate_tab(tab,config.homepage);
             return;
         }
         if(msg.rfind("cfg_auto_update:",0)==0) {config.auto_update_enabled=msg.substr(16)=="1";config.save();return;}
@@ -2918,13 +3470,13 @@ struct BrowserApp::Impl {
             }
             sync_theme_to_webview();
             // The reskins chooser also sends this; only Settings should jump to its Themes tab.
-            if(tab->url.rfind("horeyeus://settings",0)==0)navigate_tab(tab,"horeyeus://settings/?tab=themes");
+            if(tab->url.rfind("perow://settings",0)==0)navigate_tab(tab,"perow://settings/?tab=themes");
         }
         else if(msg.rfind("theme_import:",0)==0 || msg.rfind("theme_install:",0)==0) {
             size_t off=(msg.rfind("theme_install:",0)==0)?14:13;
             if(config.import_shared_theme(msg.substr(off),true)) {
                 sync_theme_to_webview();
-                if(off==13)navigate_tab(tab,"horeyeus://settings/?tab=themes");
+                if(off==13)navigate_tab(tab,"perow://settings/?tab=themes");
                 set_toast("Shared theme applied -> "+config.custom_theme_label);
             }
         }
@@ -2937,7 +3489,7 @@ struct BrowserApp::Impl {
         else if(msg.rfind("cfg_import:",0)==0) {config.import_config_text(msg.substr(11));layout();apply_scale();}
         else if(msg.rfind("notes_sync:",0)==0) {if(!ai::save_notes_store_keep_ai(msg.substr(11)))set_toast("Notes save failed");else p3_notes_adopt(tab);}
         else if(msg.rfind("notes_save:",0)==0) {if(handle_notes_save_file_message(msg.substr(11)).empty())set_toast("Note export failed");}
-        else if(msg.rfind("bm_del_page:",0)==0) {const std::string du=msg.substr(12);bookmarks.remove_page(du);forget_bookmark_icon(du);bookmarks_changed();navigate_tab(tab,"horeyeus://bookmarks/");show_status_toast_action("DELETED BOOKMARK: "+du,"Undo",[this](){undo_bookmark_removal();});}  // [data] B94
+        else if(msg.rfind("bm_del_page:",0)==0) {const std::string du=msg.substr(12);bookmarks.remove_page(du);forget_bookmark_icon(du);bookmarks_changed();navigate_tab(tab,"perow://bookmarks/");show_status_toast_action("DELETED BOOKMARK: "+du,"Undo",[this](){undo_bookmark_removal();});}  // [data] B94
         else if(msg.rfind("ext_install:",0)==0 || msg.rfind("ext_save:",0)==0) {
             bool install=msg.rfind("ext_install:",0)==0;
             auto ext=ExtensionsManager::parse_json_payload(msg.substr(install?12:9));
@@ -2947,7 +3499,7 @@ struct BrowserApp::Impl {
                 // Yes = apply to all sites, No = only this site, Cancel = do not install (a MessageBox cannot relabel its
                 // buttons, so the choice is spelled out in the text).
                 const int answer=MessageBoxW(hwnd,to_wide("Install extension: "+ext.name+"?\n\nYes: apply to all sites\nNo: only this site\nCancel: do not install").c_str(),
-                                             L"Prowseir extension",MB_YESNOCANCEL|MB_ICONQUESTION);
+                                             L"PEROW extension",MB_YESNOCANCEL|MB_ICONQUESTION);
                 if(answer!=IDYES && answer!=IDNO)return;
                 ext.global=(answer==IDYES);
                 if(ext.global)ext.site_pattern="*";
@@ -2975,7 +3527,7 @@ struct BrowserApp::Impl {
     void engine_failed(HRESULT hr) {
         std::ostringstream m;
         m << "The page engine could not start (error 0x" << std::hex << std::uppercase << static_cast<unsigned long>(hr) << ").\n\n"
-             "Prowseir needs the Microsoft Edge WebView2 Runtime. Install it from\n"
+             "PEROW needs the Microsoft Edge WebView2 Runtime. Install it from\n"
              "https://developer.microsoft.com/microsoft-edge/webview2/\n"
              "and start the browser again.";
         if (engine_lbl) { SetWindowTextW(engine_lbl, to_wide(m.str()).c_str()); ShowWindow(engine_lbl, SW_SHOW); }
@@ -3020,7 +3572,7 @@ struct BrowserApp::Impl {
         if (!env || !hwnd) return nullptr;
         auto owned = std::make_unique<WinTab>();
         owned->id = next_tab_id++;
-        owned->url = url;
+        owned->url = migrate_legacy_scheme(url);
         isolated = port::opens_isolated(isolated || tor, config.isolate_tabs, opener && opener_args, opener && opener->isolated);
         owned->isolated = isolated;
         owned->tor = tor;
@@ -3077,7 +3629,7 @@ struct BrowserApp::Impl {
         hover_card_hide();  // [tabs] A75
         if (tabs.empty()) {
             cur = nullptr;
-            open_tab("horeyeus://home/", true);
+            open_tab("perow://home/", true);
         } else if (was_cur) {
             cur = nullptr;
             select_tab(tabs[static_cast<size_t>(std::min<int>(idx, static_cast<int>(tabs.size()) - 1))].get());
@@ -3088,9 +3640,10 @@ struct BrowserApp::Impl {
     // Opens a page in a new tab; settings / extensions / reskins reuse a tab that already shows one (same as Linux).
     void open_page(const std::string& url) {
         std::vector<std::string> reuse;
-        if (url.rfind("horeyeus://settings", 0) == 0 || url.rfind("horeyeus://extensions", 0) == 0) reuse = {"horeyeus://settings", "horeyeus://extensions"};
-        else if (url.rfind("horeyeus://reskins", 0) == 0) reuse = {"horeyeus://reskins"};
-        else if (url.rfind("horeyeus://ai", 0) == 0) reuse = {"horeyeus://ai"};
+        if (url.rfind("perow://settings", 0) == 0 || url.rfind("perow://extensions", 0) == 0) reuse = {"perow://settings", "perow://extensions"};
+        else if (url.rfind("perow://reskins", 0) == 0) reuse = {"perow://reskins"};
+        else if (url.rfind("perow://onboarding", 0) == 0) reuse = {"perow://onboarding"};
+        else if (url.rfind("perow://ai", 0) == 0) reuse = {"perow://ai"};
         for (auto& t : tabs)
             for (const std::string& pre : reuse)
                 if (t->url.rfind(pre, 0) == 0) { select_tab(t.get()); navigate_tab(t.get(), url); return; }
@@ -3217,7 +3770,7 @@ struct BrowserApp::Impl {
             case ReadingList::AddResult::Rejected: set_toast("Only web pages (http or https) can go on the reading list."); break;
         }
     }
-    void open_reading_list() { open_tab("horeyeus://reading/", true); }
+    void open_reading_list() { open_tab("perow://reading/", true); }
 
     // ==================== PAGE SCREENSHOT ====================
     // CapturePreview renders the page itself. The PNG goes to the downloads folder and, when it is not huge, onto the
@@ -3279,7 +3832,8 @@ struct BrowserApp::Impl {
                 [this, ia, ta, t, dest, before](HRESULT res, LPCWSTR json) -> HRESULT {
                     if (!*ia) return S_OK;
                     if (!*ta) { screenshot_busy = false; return S_OK; }
-                    const long page_h = (SUCCEEDED(res) && json) ? std::wcstol(json, nullptr, 10) : 0;
+                    const long page_h_css = (SUCCEEDED(res) && json) ? std::wcstol(json, nullptr, 10) : 0;
+                    const long page_h = dpi::scale(static_cast<int>(std::min<long>(page_h_css, 100000)), win_dpi);  // CSS px -> device px
                     const long view_h = before.bottom - before.top;
                     const long want = std::min<long>(page_h, 16000);  // beyond this the picture would be cut by the GPU texture limit
                     if (want <= view_h + 8) { screenshot_capture(t, dest, before, false); return S_OK; }
@@ -3329,11 +3883,11 @@ struct BrowserApp::Impl {
         }
         return out;
     }
-    // Built-in pages are loaded with NavigateToString, so horeyeus://favicon/?host=<h> has no scheme handler here: the
+    // Built-in pages are loaded with NavigateToString, so perow://favicon/?host=<h> has no scheme handler here: the
     // address is swapped for the cached PNG as a data: address. Only plain host names, within a size budget (the page
     // string may not pass 2 MB); an address left as it was fails to load and the page shows its letter instead.
     void inline_bookmark_icons(std::string& html) const {
-        static const std::string kMark = "horeyeus://favicon/?host=";
+        static const std::string kMark = "perow://favicon/?host=";
         const fs::path root = icon_root();
         size_t at = 0, used = 0;
         constexpr size_t kBudget = 400 * 1024;
@@ -3503,10 +4057,10 @@ struct BrowserApp::Impl {
         msg.erase(0, prefix.size());
         if (msg == "ai_open_tab") {  // "Open in a tab": the drop-down closes and the full page shows
             close_ai_panel();
-            open_page("horeyeus://ai/");
+            open_page("perow://ai/");
             return;
         }
-        if (!ai_bridge || !ai_panel_view || !ai::AiBridge::wants(msg, "horeyeus://ai/")) return;
+        if (!ai_bridge || !ai_panel_view || !ai::AiBridge::wants(msg, "perow://ai/")) return;
         const std::string js = ai_bridge->handle(std::move(msg));
         if (!js.empty()) ai_panel_view->ExecuteScript(to_wide(js).c_str(), nullptr);
     }
@@ -3543,12 +4097,12 @@ struct BrowserApp::Impl {
                 if (!*ia) return S_OK;
                 LPWSTR raw = nullptr;
                 args->get_Uri(&raw);
-                const std::string u = raw ? to_utf8(raw) : std::string();
+                const std::string u = migrate_legacy_scheme(raw ? to_utf8(raw) : std::string());
                 CoTaskMemFree(raw);
                 if (ai_panel_load_pending && (u == "about:blank" || u.rfind("data:text/html", 0) == 0)) { ai_panel_load_pending = false; return S_OK; }
                 args->put_Cancel(TRUE);
                 if (ai_panel::stays_in_panel(u) || u.rfind("data:text/html", 0) == 0) { load_ai_panel_page(); return S_OK; }  // the page reloading itself
-                if (parse_web_address(u).valid || u.rfind("horeyeus://", 0) == 0) { close_ai_panel(); open_tab(u, true); }  // links go to real tabs
+                if (parse_web_address(u).valid || u.rfind("perow://", 0) == 0) { close_ai_panel(); open_tab(u, true); }  // links go to real tabs
                 return S_OK;
             }).Get(), &token);
         wv->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
@@ -3557,9 +4111,9 @@ struct BrowserApp::Impl {
                 if (!*ia) return S_OK;
                 LPWSTR raw = nullptr;
                 args->get_Uri(&raw);
-                const std::string u = raw ? to_utf8(raw) : std::string();
+                const std::string u = migrate_legacy_scheme(raw ? to_utf8(raw) : std::string());
                 CoTaskMemFree(raw);
-                if (parse_web_address(u).valid || u.rfind("horeyeus://", 0) == 0) { close_ai_panel(); open_tab(u, true); }
+                if (parse_web_address(u).valid || u.rfind("perow://", 0) == 0) { close_ai_panel(); open_tab(u, true); }
                 return S_OK;
             }).Get(), &token);
         wv->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
@@ -3602,7 +4156,7 @@ struct BrowserApp::Impl {
                     if (FAILED(hr) || !ctrl) {
                         ai_panel_show_when_ready = false;
                         set_toast("The AI panel could not start: opening the AI page instead.");
-                        open_page("horeyeus://ai/");
+                        open_page("perow://ai/");
                         return S_OK;
                     }
                     setup_ai_panel(ctrl);
@@ -3622,7 +4176,12 @@ struct BrowserApp::Impl {
         GetClientRect(hwnd, &cr);
         POINT below{ar.left, ar.bottom};
         ScreenToClient(hwnd, &below);
-        const ai_panel::Size sz = ai_panel::clamp_size(config.ui_scale, cr.right, cr.bottom, below.y);
+        // ai_panel::clamp_size sizes for the interface scale only; scale its result by the monitor DPI and clamp again.
+        ai_panel::Size sz = ai_panel::clamp_size(config.ui_scale, cr.right, cr.bottom, below.y);
+        if (win_dpi != dpi::kBase) {
+            sz.w = std::max(px(220), std::min(dpi::scale(sz.w, win_dpi), static_cast<int>(cr.right) - px(24)));
+            sz.h = std::max(px(220), std::min(dpi::scale(sz.h, win_dpi), static_cast<int>(cr.bottom) - std::max(0, static_cast<int>(below.y)) - px(24)));
+        }
         int x = ar.right - sz.w, y = ar.bottom + px(4);
         x = std::clamp<int>(x, wr.left + px(8), std::max<int>(wr.left + px(8), wr.right - sz.w - px(8)));
         refresh_ai_panel_if_stale();
@@ -3636,7 +4195,7 @@ struct BrowserApp::Impl {
         ai_panel_closed_at = 0;
     }
     void open_ai_panel() {
-        if (!hwnd || !ai_panel_wnd || !env) { open_page("horeyeus://ai/"); return; }
+        if (!hwnd || !ai_panel_wnd || !env) { open_page("perow://ai/"); return; }
         if (!ai_panel_view) {  // first use: the view is created, then shown
             ai_panel_show_when_ready = true;
             ensure_ai_panel_view();
@@ -3671,7 +4230,7 @@ struct BrowserApp::Impl {
         config.save();
         apply_bookmarks_bar();
         set_toast(std::string("BOOKMARKS BAR -> ") + (config.bookmarks_bar_enabled ? "ON" : "OFF"));
-        if (cur && cur->url.rfind("horeyeus://settings", 0) == 0) navigate_tab(cur, "horeyeus://settings/?tab=browsing");  // the switch follows the shortcut
+        if (cur && cur->url.rfind("perow://settings", 0) == 0) navigate_tab(cur, "perow://settings/?tab=browsing");  // the switch follows the shortcut
     }
     void open_bookmark(const std::string& url, bool new_tab) {
         const std::string target = normalize_url(url, config);
@@ -3896,12 +4455,12 @@ struct BrowserApp::Impl {
             static const char* kFirst[] = {"new_tab", "new_iso_tab", "reopen_tab", "bookmark", "history", "downloads", "settings",
                                            "find", "focus_url", "tab_switcher"};
             for (const char* id : kFirst) bound(id);
-            extra("Bookmarks page", [this]() { open_tab("horeyeus://bookmarks/", true); });
+            extra("Bookmarks page", [this]() { open_tab("perow://bookmarks/", true); });
             extra("Reading list", [this]() { open_reading_list(); });
-            extra("Notes", [this]() { open_tab("horeyeus://notes/", true); });
+            extra("Notes", [this]() { open_tab("perow://notes/", true); });
             extra("Reader mode", [this]() { toggle_reader_mode(); });
-            extra("Extensions", [this]() { open_tab("horeyeus://extensions/", true); });
-            extra("Clear browsing data", [this]() { open_page("horeyeus://settings/?tab=privacy"); });
+            extra("Extensions", [this]() { open_tab("perow://extensions/", true); });
+            extra("Clear browsing data", [this]() { open_page("perow://settings/?tab=privacy"); });
             for (const auto& a : keybinds::actions()) {
                 const std::string id = a.id;
                 if (id == "palette") continue;  // this very window
@@ -3910,7 +4469,7 @@ struct BrowserApp::Impl {
             }
             extra("Duplicate tab", [this]() { if (cur) open_tab(cur->url, true, cur->isolated, cur->tor); });
             extra("Share page", [this]() { copy_text_win32(hwnd, cur_url()); set_toast("Link copied: " + cur_url()); });
-            extra("Prowseir AI", [this]() { open_page("horeyeus://ai/"); });
+            extra("PEROW AI", [this]() { open_page("perow://ai/"); });
             extra("Check for updates", [this]() { check_for_updates(); });
         }
         // 3. Bookmarks and visited pages: the same sources and ranking as the address bar (suggest_combined), so the
@@ -3995,7 +4554,7 @@ struct BrowserApp::Impl {
         const int mr = menu_radius(px(36));
         SetWindowRgn(palette_wnd, mr > 0 ? CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * mr, 2 * mr) : nullptr, TRUE);
         if (palette_edit) {
-            const int eh = std::min(url_text_h, palette_edit_h() - 4);
+            const int eh = std::min(url_text_h, palette_edit_h() - px(4));
             MoveWindow(palette_edit, palette_pad() + px(12), palette_pad() + (palette_edit_h() - eh) / 2, w - 2 * palette_pad() - px(24), eh, TRUE);
         }
     }
@@ -4212,19 +4771,22 @@ struct BrowserApp::Impl {
                     if(user)navigate_tab(t,u);
                     return S_OK;
                 }
+                if(has_legacy_scheme(u)) {  // an old link: loaded again as perow://
+                    args->put_Cancel(TRUE);navigate_tab(t,migrate_legacy_scheme(u));return S_OK;
+                }
                 t->internal_doc=false;
                 if(u=="about:blank" || u.rfind("data:text/html",0)==0) {
                     if(t->string_nav && t->pending_internal_doc) {t->string_nav=false;return S_OK;}
                     // Not started by the browser: the page reloads itself, or a back / forward gesture reached the empty
                     // entry a built-in page leaves in WebView2's history. Both show the page again, newly built.
                     if(t->pending_internal_doc) {args->put_Cancel(TRUE);navigate_tab(t,t->url);return S_OK;}
-                    for(int step : {-1,1}) if(t->trail.peek(step).rfind("horeyeus://",0)==0) {
+                    for(int step : {-1,1}) if(t->trail.peek(step).rfind("perow://",0)==0) {
                         args->put_Cancel(TRUE);const std::string to=t->trail.move(step);navigate_tab(t,to);return S_OK;
                     }
                     if(u=="about:blank")return S_OK;  // an empty pop-up its opener fills
                 }
                 t->pending_internal_doc=false;
-                if(u.rfind("horeyeus://",0)==0) {args->put_Cancel(TRUE);navigate_tab(t,u);return S_OK;}
+                if(u.rfind("perow://",0)==0) {args->put_Cancel(TRUE);navigate_tab(t,u);return S_OK;}
                 if(!parse_web_address(u).valid || config.tor_whole_browser || t->tor) {args->put_Cancel(TRUE);return S_OK;}
                 t->url=u;apply_js_policy(t);tab_navigation_starting_part0(t,u);
                 p3_on_nav_start(t,u);  // 2.7.0: back/forward flag, error-page mark, reader off
@@ -4236,11 +4798,11 @@ struct BrowserApp::Impl {
             [this, t, ta](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
                 args->put_Handled(TRUE);
                 if(!*ta || t->goudp_view)return S_OK;
-                LPWSTR raw=nullptr;args->get_Uri(&raw);const std::string u=raw?to_utf8(raw):"";CoTaskMemFree(raw);
+                LPWSTR raw=nullptr;args->get_Uri(&raw);const std::string u=migrate_legacy_scheme(raw?to_utf8(raw):"");CoTaskMemFree(raw);
                 BOOL user=FALSE;args->get_IsUserInitiated(&user);
                 if(p2_open_all_popup(t, u)) return S_OK;  // [data] B50: "Open all in tabs" on the bookmarks page
                 if(!site_allows_popups(t) && !user) {set_toast("POP-UP BLOCKED (change it for this site in Site settings, or in Settings)");return S_OK;}  // [untagged] per-site pop-up choice
-                if(is_goudp_url(u) || u.rfind("horeyeus://",0)==0) {  // apps only on a click, built-in pages only from built-in pages
+                if(is_goudp_url(u) || u.rfind("perow://",0)==0) {  // apps only on a click, built-in pages only from built-in pages
                     if(user && (is_goudp_url(u) || t->internal_doc))open_tab(u,true,t->isolated,t->tor);
                     return S_OK;
                 }
@@ -4274,6 +4836,15 @@ struct BrowserApp::Impl {
                 }).Get(),&token);
             w8->add_IsMutedChanged(Callback<ICoreWebView2IsMutedChangedEventHandler>(
                 [this, ta](ICoreWebView2*, IUnknown*) -> HRESULT { if (*ta) invalidate_tabbar(); return S_OK; }).Get(),&token);
+        }
+        ComPtr<ICoreWebView2_11> w11;
+        if (!t->goudp_view && SUCCEEDED(t->webview.As(&w11)) && w11) {
+            // The page's own context menu gets "Fill password on this page" (https websites only; see add_fill_context_items).
+            w11->add_ContextMenuRequested(Callback<ICoreWebView2ContextMenuRequestedEventHandler>(
+                [this, t, ta](ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) -> HRESULT {
+                    if (*ta) add_fill_context_items(t, args);
+                    return S_OK;
+                }).Get(),&token);
         }
         ComPtr<ICoreWebView2_15> w15;
         if (SUCCEEDED(t->webview.As(&w15)) && w15) {
@@ -4330,7 +4901,7 @@ struct BrowserApp::Impl {
                 if(is_web(t))last_web_tab=t->id;
                 if(ok && !t->internal_doc && !t->goudp_view)t->webview->ExecuteScript(to_wide(extensions.build_all_active_script()).c_str(),nullptr);
                 if(ok && !t->goudp_view)t->webview->ExecuteScript(to_wide(reskin::build_skin_broadcast_js(config)).c_str(),nullptr);
-                // History (address-bar recommendations, horeyeus://history): visited web pages, never with Tor.
+                // History (address-bar recommendations, perow://history): visited web pages, never with Tor.
                 const bool private_tab=t->isolated || t->tor || config.tor_whole_browser;
                 if(ok && !t->goudp_view && !t->internal_doc && !private_tab && is_history_web_url(t->url) && !p3_is_offline_copy(t->url))
                     privacy.record_history(t->url);
@@ -4398,12 +4969,12 @@ struct BrowserApp::Impl {
     // can be found here. Linux names are kept (handle_page_message in browser_ui.cpp).
     // The built-in 2.7.0 pages built by p3_page (port_win_part3.inc); the address test is here, next to the other routes.
     static bool p3_serves_page(const std::string& u) {
-        return u.rfind("horeyeus://cookies", 0) == 0 || u.rfind("horeyeus://privacy-report", 0) == 0 ||
-               u.rfind("horeyeus://sessions", 0) == 0 || u.rfind("horeyeus://shortcuts", 0) == 0 ||
-               u.rfind("horeyeus://source", 0) == 0 || u.rfind("horeyeus://qr", 0) == 0 ||
-               u.rfind("horeyeus://page-info", 0) == 0 || u.rfind("horeyeus://site-settings", 0) == 0 ||
-               u.rfind("horeyeus://clear-data", 0) == 0 || u.rfind("horeyeus://recently-closed", 0) == 0 ||
-               u.rfind("horeyeus://onboarding", 0) == 0 || u.rfind("horeyeus://history", 0) == 0;
+        return u.rfind("perow://cookies", 0) == 0 || u.rfind("perow://privacy-report", 0) == 0 ||
+               u.rfind("perow://sessions", 0) == 0 || u.rfind("perow://shortcuts", 0) == 0 ||
+               u.rfind("perow://source", 0) == 0 || u.rfind("perow://qr", 0) == 0 ||
+               u.rfind("perow://page-info", 0) == 0 || u.rfind("perow://site-settings", 0) == 0 ||
+               u.rfind("perow://clear-data", 0) == 0 || u.rfind("perow://recently-closed", 0) == 0 ||
+               u.rfind("perow://onboarding", 0) == 0 || u.rfind("perow://history", 0) == 0;
     }
 
     // From an ordinary web page's own script (never trusted): scroll position, element picker, strong password.
@@ -4428,24 +4999,24 @@ struct BrowserApp::Impl {
             return true;
         }
         if (starts("download-retry:")) { p3_download_retry(arg("download-retry:")); return true; }
-        if (starts("site-pref-set:") && on("horeyeus://site-settings")) { p3_site_pref(tab, false, arg("site-pref-set:")); return true; }
-        if (starts("site-pref-clear:") && on("horeyeus://site-settings")) { p3_site_pref(tab, true, arg("site-pref-clear:")); return true; }
-        if (on("horeyeus://sessions") && (starts("session-save:") || starts("session-open:") || starts("session-delete:"))) {
+        if (starts("site-pref-set:") && (on("perow://site-settings") || on("perow://page-info"))) { p3_site_pref(tab, false, arg("site-pref-set:")); return true; }
+        if (starts("site-pref-clear:") && on("perow://site-settings")) { p3_site_pref(tab, true, arg("site-pref-clear:")); return true; }
+        if (on("perow://sessions") && (starts("session-save:") || starts("session-open:") || starts("session-delete:"))) {
             const std::string verb = msg.substr(0, msg.find(':') + 1);
             p3_session(tab, verb, msg.substr(verb.size()));
             return true;
         }
-        if (starts("cookie-delete:") && on("horeyeus://cookies")) { p3_cookie_delete(tab, arg("cookie-delete:")); return true; }
-        if (starts("clear-site-data:") && on("horeyeus://page-info")) { p3_clear_site_data(arg("clear-site-data:")); return true; }
-        if (starts("clear-data:") && on("horeyeus://clear-data")) { p3_clear_data(tab, arg("clear-data:")); return true; }
+        if (starts("cookie-delete:") && on("perow://cookies")) { p3_cookie_delete(tab, arg("cookie-delete:")); return true; }
+        if (starts("clear-site-data:") && on("perow://page-info")) { p3_clear_site_data(arg("clear-site-data:")); return true; }
+        if (starts("clear-data:") && on("perow://clear-data")) { p3_clear_data(tab, arg("clear-data:")); return true; }
         if (starts("history-remove:")) {
             const std::string url = p3win::json_str_field(arg("history-remove:"), "url");
             if (!url.empty()) { privacy.remove_history_entry(url); p3win::g_history_titles.keep_only(privacy.history()); }
             return true;
         }
-        if (starts("history-export:") && on("horeyeus://history")) { p3_history_export(arg("history-export:")); return true; }
-        if (starts("import-bookmarks-html") && on("horeyeus://import")) { p3_import_bookmarks_html(tab); return true; }
-        if (starts("password-generate:") && on("horeyeus://passwords")) { p3_password_page(tab, arg("password-generate:")); return true; }
+        if (starts("history-export:") && on("perow://history")) { p3_history_export(arg("history-export:")); return true; }
+        if (starts("import-bookmarks-html") && on("perow://import")) { p3_import_bookmarks_html(tab); return true; }
+        if (starts("password-generate:") && on("perow://passwords")) { p3_password_page(tab, arg("password-generate:")); return true; }
         if (starts("cfg_gestures:")) {
             if (!p3_flag(arg("cfg_gestures:"), flag)) return true;
             config.mouse_gestures = flag;
@@ -4460,8 +5031,8 @@ struct BrowserApp::Impl {
             set_toast(std::string("ADDRESS AUTOFILL -> ") + (flag ? "ON (fill from the menu: Fill address form)" : "OFF"));
             return true;
         }
-        if (starts("autofill-save:") && on("horeyeus://passwords")) { p3_autofill_save(arg("autofill-save:")); return true; }
-        if ((msg == "autofill-delete" || msg == "autofill-delete:") && on("horeyeus://passwords")) {
+        if (starts("autofill-save:") && on("perow://passwords")) { p3_autofill_save(arg("autofill-save:")); return true; }
+        if ((msg == "autofill-delete" || msg == "autofill-delete:") && on("perow://passwords")) {
             config.autofill_profile.clear();
             config.save();
             set_toast("ADDRESS DELETED");
@@ -4511,7 +5082,7 @@ struct BrowserApp::Impl {
             if (msg.size() > 16 + 8192) return true;
             config.cookie_keep_sites = UserConfig::sanitize_cookie_keep_sites(arg("cfg_cookie_keep:"));
             config.save();
-            if (on("horeyeus://settings")) navigate_tab(tab, "horeyeus://settings/?tab=privacy");  // the field shows the cleaned list
+            if (on("perow://settings")) navigate_tab(tab, "perow://settings/?tab=privacy");  // the field shows the cleaned list
             set_toast(config.cookie_keep_sites.empty() ? "KEPT COOKIE SITES -> NONE" : "KEPT COOKIE SITES SAVED");
             return true;
         }
@@ -4522,7 +5093,7 @@ struct BrowserApp::Impl {
             set_toast(std::string("CONFIRM CLOSING MANY TABS -> ") + (config.confirm_close_tabs ? "ON" : "OFF"));
             return true;
         }
-        if (msg == "cfg_reset_defaults" && on("horeyeus://settings")) { p3_reset_defaults(); return true; }
+        if (msg == "cfg_reset_defaults" && on("perow://settings")) { p3_reset_defaults(); return true; }
         if (starts("cfg_ask_download:")) {
             if (!p3_flag(arg("cfg_ask_download:"), flag)) return true;
             config.ask_download_location = flag;
@@ -4532,7 +5103,7 @@ struct BrowserApp::Impl {
         }
         if (starts("cfg_startup_url:")) {
             const std::string v = arg("cfg_startup_url:");
-            if (!v.empty() && !UserConfig::valid_startup_url(v)) { set_toast("That start-up address is not accepted: use http://, https:// or horeyeus://"); return true; }
+            if (!v.empty() && !UserConfig::valid_startup_url(v)) { set_toast("That start-up address is not accepted: use http://, https:// or perow://"); return true; }
             config.startup_url = v;
             config.save();
             set_toast(v.empty() ? "START-UP PAGE: the usual start" : "START-UP PAGE SAVED");
@@ -4583,12 +5154,12 @@ struct BrowserApp::Impl {
             }
             return true;
         }
-        if (starts("bookmark-keyword:") && on("horeyeus://bookmarks")) { p3_bookmark_keyword(arg("bookmark-keyword:")); return true; }
-        if (starts("bookmark-edit:") && on("horeyeus://bookmarks")) { p3_bookmark_edit_move(false, arg("bookmark-edit:")); return true; }
-        if (starts("bookmark-move:") && on("horeyeus://bookmarks")) { p3_bookmark_edit_move(true, arg("bookmark-move:")); return true; }
-        if (starts("reading-open-offline:") && on("horeyeus://reading")) { p3_reading_open_offline(tab, arg("reading-open-offline:")); return true; }
+        if (starts("bookmark-keyword:") && on("perow://bookmarks")) { p3_bookmark_keyword(arg("bookmark-keyword:")); return true; }
+        if (starts("bookmark-edit:") && on("perow://bookmarks")) { p3_bookmark_edit_move(false, arg("bookmark-edit:")); return true; }
+        if (starts("bookmark-move:") && on("perow://bookmarks")) { p3_bookmark_edit_move(true, arg("bookmark-move:")); return true; }
+        if (starts("reading-open-offline:") && on("perow://reading")) { p3_reading_open_offline(tab, arg("reading-open-offline:")); return true; }
         // Reading list buttons (with the colon, as on the page_messages list).
-        if ((starts("reading_toggle:") || starts("reading_remove:") || starts("reading_open:")) && on("horeyeus://reading")) {
+        if ((starts("reading_toggle:") || starts("reading_remove:") || starts("reading_open:")) && on("perow://reading")) {
             const size_t colon = msg.find(':');
             const std::string verb = msg.substr(0, colon + 1);
             const std::string rurl = msg.substr(colon + 1);
@@ -4601,7 +5172,7 @@ struct BrowserApp::Impl {
                 p3_delete_offline_copy(offline);  // the offline copy goes with the item
             }
             else if (verb == "reading_open:") reading.set_read(rurl, true);  // the link itself navigates; no reload
-            if (changed) navigate_tab(tab, "horeyeus://reading/");
+            if (changed) navigate_tab(tab, "perow://reading/");
             return true;
         }
         return false;
@@ -4632,7 +5203,7 @@ struct BrowserApp::Impl {
     // ==================== TAB DRAG AND DROP ====================
     // tab drag (tab_drag.hpp): press + move past 8px. The pill follows the pointer along the strip and the
     // other tabs take their new slots as it passes them. Letting go well outside the strip or the window opens the
-    // tab in a new window; letting go over another Prowseir window's tab strip moves it there.
+    // tab in a new window; letting go over another PEROW window's tab strip moves it there.
     struct TabDragState {
         int tab_id = 0;
         bool pressed = false;   // button 1 is down on the tab
@@ -4845,7 +5416,7 @@ struct BrowserApp::Impl {
         HWND under = WindowFromPoint(at);
         HWND top = under ? GetAncestor(under, GA_ROOT) : nullptr;
         wchar_t cls[64] = {};
-        if (under && top && top != hwnd && GetClassNameW(under, cls, 63) && std::wstring(cls) == L"HoreyeusTabBar") {
+        if (under && top && top != hwnd && GetClassNameW(under, cls, 63) && std::wstring(cls) == L"PerowTabBar") {
             COPYDATASTRUCT cds{};
             cds.dwData = kTabCopyData;
             cds.cbData = static_cast<DWORD>(payload.size());
@@ -5910,6 +6481,16 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             impl->pressed_caption = 0;
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_SIZE: impl->hide_suggestions(); impl->layout(); return 0;
+        case WM_DPICHANGED: {
+            // lParam: the size and position Windows suggests for the new DPI (same physical size on the new monitor).
+            const auto* sug = reinterpret_cast<const RECT*>(lp);
+            impl->win_dpi = HIWORD(wp) ? HIWORD(wp) : dpi::kBase;
+            if (sug && !impl->is_fullscreen && !IsIconic(hwnd))
+                SetWindowPos(hwnd, nullptr, sug->left, sug->top, sug->right - sug->left, sug->bottom - sug->top,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            impl->on_dpi_changed(HIWORD(wp));
+            return 0;
+        }
         case WM_CLOSE:  // [2.7.0 port, part 1] several tabs and no "reopen my tabs": ask first
             if (!impl->p1_close_ok()) return 0;
             impl->clear_cookies_at_exit();  // [2.7.0 port, part 0] Settings -> Privacy, while the tabs are still alive
@@ -5932,7 +6513,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         case WM_GETMINMAXINFO: {
             auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
-            mm->ptMinTrackSize = {560, 320};
+            mm->ptMinTrackSize = {impl->px(560), impl->px(320)};
             return 0;
         }
         case WM_ERASEBKGND: {
@@ -5975,7 +6556,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             SetBkColor(dc, impl->col.bar);
             return reinterpret_cast<LRESULT>(impl->br_bar);
         }
-        case WM_COPYDATA: {  // a tab dragged here from another Prowseir window; everything in it is untrusted
+        case WM_COPYDATA: {  // a tab dragged here from another PEROW window; everything in it is untrusted
             const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
             if (!cds || cds->dwData != kTabCopyData || !cds->lpData || !*impl->alive) return 0;
             return impl->accept_tab_payload(static_cast<const char*>(cds->lpData), cds->cbData) ? 1 : 0;
@@ -5984,19 +6565,19 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             int id = LOWORD(wp);
             if (id == kIdUrl && HIWORD(wp) == EN_CHANGE) { impl->update_suggestions(); return 0; }
             if (impl->cur && impl->cur->goudp_view && id == kIdBack && impl->cur->trail.peek(-1).empty())
-                impl->navigate_tab(impl->cur, "horeyeus://home/");  // leaves the app
+                impl->navigate_tab(impl->cur, "perow://home/");  // leaves the app
             else if (id == kIdBack) impl->go_step(impl->cur, -1);
             else if (id == kIdFwd) impl->go_step(impl->cur, 1);
             else if (id == kIdReload) impl->p2_reload_clicked();  // [keys] B82: Shift+click reloads without the cache
             else if (id == kIdHome) impl->navigate(impl->config.homepage);
             else if (id == kIdBookmark) impl->toggle_bookmark();
             else if (id == kIdAiBtn) impl->toggle_ai_panel();
-            else if (id == kIdPrivacy) impl->navigate("horeyeus://settings/?tab=privacy");
+            else if (id == kIdPrivacy) impl->navigate("perow://settings/?tab=privacy");
             else if (id == kIdCmdBtn) { if (impl->config.vim_mode_enabled) SetFocus(impl->cmd_edit); }
-            else if (id == kIdDl) impl->navigate("horeyeus://downloads/");
+            else if (id == kIdDl) impl->navigate("perow://downloads/");
             else if (id == kIdShare) impl->share_current_url();  // [keys] A95: Copy link / Markdown link / QR code
             else if (id >= kIdMenuP0First && id <= kIdMenuP0Last) impl->menu_command_part0(id);
-            else if (id == kIdTheme) impl->navigate("horeyeus://settings/");
+            else if (id == kIdTheme) impl->navigate("perow://settings/");
             else if (id == kIdNewTabBtn) impl->open_tab(impl->config.new_tab_url(), true);
             else if (id == kIdMenu) {
                 if (impl->menu_wnd && IsWindowVisible(impl->menu_wnd)) impl->hide_menu();
@@ -6015,8 +6596,8 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuMute) impl->toggle_mute();
             else if (id == kIdMenuReader) impl->toggle_reader_mode();
             else if (id == kIdMenuFind) impl->open_find();
-            else if (id == kIdMenuMarket) impl->open_page("horeyeus://market/");
-            else if (id == kIdMenuForum) impl->open_page("horeyeus://forum/");
+            else if (id == kIdMenuMarket) impl->open_page("perow://market/");
+            else if (id == kIdMenuForum) impl->open_page("perow://forum/");
             else if (id == kIdMenuUpdates) impl->check_for_updates();
             else if (id == kIdMenuReopenTab) impl->reopen_closed_tab();
             else if (id == kIdMenuCloseTab) impl->close_tab_guarded(impl->cur);
@@ -6026,13 +6607,21 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuQuickFind) impl->toggle_palette();
             else if (id == kIdMenuScreenshot) impl->take_screenshot(true);
             else if (id >= kIdCtxBase && id <= kIdCtxMax) impl->run_ctx_action(id);
-            else if (id == kIdMenuDl) impl->open_page("horeyeus://downloads/");
-            else if (id == kIdMenuHistory) impl->open_page("horeyeus://history/");
-            else if (id == kIdMenuBm) impl->open_page("horeyeus://bookmarks/");
-            else if (id == kIdMenuNotes) impl->open_page("horeyeus://notes/");
-            else if (id == kIdMenuImport) impl->open_page("horeyeus://import/");
+            else if (id == kIdMenuDl) impl->open_page("perow://downloads/");
+            else if (id == kIdMenuHistory) impl->open_page("perow://history/");
+            else if (id == kIdMenuBm) impl->open_page("perow://bookmarks/");
+            else if (id == kIdMenuNotes) impl->open_page("perow://notes/");
+            else if (id == kIdMenuImport) impl->open_page("perow://import/");
+            else if (id == kIdMenuPasswords) impl->open_page("perow://passwords/");
+            else if (id == kIdMenuLockVault) impl->handle_vault_message("vault_lock:");
+            else if (id == kIdMenuFill) impl->fill_password(impl->cur, "");
+            else if (id >= kIdMenuFillBase && id <= kIdMenuFillMax) {
+                const size_t n = static_cast<size_t>(id - kIdMenuFillBase);
+                if (n < impl->fill_menu_ids.size()) impl->fill_password(impl->cur, impl->fill_menu_ids[n]);
+            }
+            else if (id == kIdMenuSetup) impl->open_page("perow://onboarding/");
             else if (id == kIdMenuAi) impl->open_ai_panel();
-            else if (id == kIdMenuAccount) impl->open_page("horeyeus://settings/?tab=account");
+            else if (id == kIdMenuAccount) impl->open_page("perow://settings/?tab=account");
             else if (id == kIdMenuSaveSite) {
                 std::string host = PrivacyManager::extract_site_host(impl->cur_url());
                 if (host.empty()) impl->set_toast("Open a website first to save site data.");
@@ -6044,26 +6633,26 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             else if (id == kIdMenuPrint && impl->wv()) impl->wv()->ExecuteScript(L"window.print()", nullptr);
                         else if (id == kIdMenuTor) impl->execute_command("tor");
             else if (id == kIdMenuJs) impl->execute_command("js");
-            else if (id == kIdMenuThemes) impl->open_page("horeyeus://settings/?tab=appearance");
-            else if (id == kIdMenuExts) impl->open_page("horeyeus://extensions/");
-            else if (id == kIdMenuSettings) impl->open_page("horeyeus://settings/");
-            else if (id == kIdMenuConfig) impl->open_page("horeyeus://settings/?tab=advanced");
-            else if (id == kIdMenuExtSettings) impl->open_page("horeyeus://settings/?tab=extensions");
-            else if (id == kIdMenuShortcuts) impl->open_page("horeyeus://settings/?tab=shortcuts");
-            else if (id == kIdMenuLanguage) impl->open_page("horeyeus://settings/?tab=general");
-            else if (id == kIdMenuSiteModes) impl->open_page("horeyeus://settings/?tab=privacy");
-            else if (id == kIdMenuBeta) impl->open_page("horeyeus://settings/?tab=beta");
+            else if (id == kIdMenuThemes) impl->open_page("perow://settings/?tab=appearance");
+            else if (id == kIdMenuExts) impl->open_page("perow://extensions/");
+            else if (id == kIdMenuSettings) impl->open_page("perow://settings/");
+            else if (id == kIdMenuConfig) impl->open_page("perow://settings/?tab=advanced");
+            else if (id == kIdMenuExtSettings) impl->open_page("perow://settings/?tab=extensions");
+            else if (id == kIdMenuShortcuts) impl->open_page("perow://settings/?tab=shortcuts");
+            else if (id == kIdMenuLanguage) impl->open_page("perow://settings/?tab=general");
+            else if (id == kIdMenuSiteModes) impl->open_page("perow://settings/?tab=privacy");
+            else if (id == kIdMenuBeta) impl->open_page("perow://settings/?tab=beta");
             else if (id == kIdMenuDocs) impl->open_page("https://horeyeus.com/#docs");
             else if (id == kIdMenuContact) impl->open_page("https://horeyeus.com/contact.html");
             else if (id == kIdMenuAbout)
-                impl->set_toast(std::string("Prowseir ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com");
+                impl->set_toast(std::string("PEROW ") + updater::kHorEyeUsVersion + " - free native browser by roman a. s. arco - horeyeus.com");
             else if (id == kIdMenuScale) {  // same 85 / 100 / 125 / 150 cycle as Linux
                 const int pct = static_cast<int>(std::lround(impl->config.ui_scale * 100.0));
                 const double next = (pct < 100) ? 1.00 : (pct < 120) ? 1.25 : (pct < 145) ? 1.50 : 0.85;
                 impl->execute_command("scale " + std::to_string(next));
             }
             else if (id == kIdMenuDevtools && impl->wv()) impl->wv()->OpenDevToolsWindow();
-            else if (id == kIdMenuChooseReskins) impl->open_page("horeyeus://reskins/");
+            else if (id == kIdMenuChooseReskins) impl->open_page("perow://reskins/");
             else if (id >= kIdMenuReskinBase && id < kIdMenuReskinBase + static_cast<int>(beta::presets().size()))
                 impl->switch_reskin(beta::presets()[static_cast<size_t>(id - kIdMenuReskinBase)].id);
             else if (id == kIdRunCmd) { wchar_t b[512]={}; GetWindowTextW(impl->cmd_edit, b, 511); SetWindowTextW(impl->cmd_edit, L""); impl->execute_command(to_utf8(b)); }
@@ -6111,6 +6700,12 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
             return 0;
         }
         case WM_DESTROY: {
+            {
+                WINDOWPLACEMENT wpl{sizeof(WINDOWPLACEMENT)};
+                if (impl->is_fullscreen) wpl = impl->saved_placement;  // the window before full screen, not the monitor-sized one
+                else GetWindowPlacement(hwnd, &wpl);
+                if (wpl.length == sizeof(WINDOWPLACEMENT)) save_window_placement(wpl, impl->win_dpi);
+            }
             impl->notice_icon_remove();
             std::vector<port::SavedTab> saved;  // never Tor, isolated or goudp:// app tabs; pinned ones are marked
             for (const auto& tb : impl->tabs) if (!tb->isolated && !tb->tor && !tb->goudp_view) saved.push_back({tb->url, tb->pinned});
@@ -6137,6 +6732,7 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
                 tb->webview.Reset(); tb->controller.Reset();
             }
             impl->tabs.clear(); impl->cur = nullptr;
+            if (impl->vault) impl->vault->lock();  // the key is wiped when the window closes
             impl->privacy.shutdown_and_delete_cache();
             PostQuitMessage(0);
             return 0;
@@ -6146,8 +6742,9 @@ static LRESULT CALLBACK horeyeus_priv_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, L
 
 // ==================== BROWSERAPP PUBLIC API ====================
 BrowserApp::BrowserApp(PrivacyManager& privacy, BookmarkManager& bookmarks, UserConfig& config)
-    : impl_(std::make_unique<Impl>(privacy, bookmarks, config)) {}
+    : impl_((dpi::make_process_aware(), std::make_unique<Impl>(privacy, bookmarks, config))) {}
 BrowserApp::~BrowserApp() {
+    impl_->vault.reset();  // locks (wipes the key) before anything else goes
     impl_->hidden_env.Reset();
     impl_->ai_bridge.reset();  // then the AI service (joins its threads) and its secret store
     impl_->ai_service.reset();
@@ -6167,17 +6764,18 @@ BrowserApp::~BrowserApp() {
     impl_->privacy.shutdown_and_delete_cache();
 }
 void BrowserApp::init_ui(const std::string& initial_url) {
+    dpi::make_process_aware();  // no-op when the manifest or the constructor already did it; must precede every window
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     impl_->initial_url = initial_url;
     WNDCLASSW wc{};
     wc.lpfnWndProc = horeyeus_priv_wnd_proc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"HoreyeusBaseWindowClass";
+    wc.lpszClassName = L"PerowWindowClass";
     wc.hbrBackground = nullptr;  // painted in WM_ERASEBKGND with the theme colour
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wchar_t exe[MAX_PATH] = {};
     if (GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
-        const fs::path ico = fs::path(exe).parent_path() / L"assets" / L"horeyeus.ico";
+        const fs::path ico = fs::path(exe).parent_path() / L"assets" / L"perow.ico";
         wc.hIcon = static_cast<HICON>(LoadImageW(nullptr, ico.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE));
     }
     RegisterClassW(&wc);
@@ -6185,41 +6783,74 @@ void BrowserApp::init_ui(const std::string& initial_url) {
     tc.lpfnWndProc = horeyeus_tabbar_proc;
     tc.hInstance = wc.hInstance;
     tc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    tc.lpszClassName = L"HoreyeusTabBar";
+    tc.lpszClassName = L"PerowTabBar";
     RegisterClassW(&tc);
     WNDCLASSW sc{};
     sc.lpfnWndProc = horeyeus_suggest_proc;
     sc.hInstance = wc.hInstance;
     sc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));  // hand
-    sc.lpszClassName = L"HoreyeusSuggest";
+    sc.lpszClassName = L"PerowSuggest";
     RegisterClassW(&sc);
     WNDCLASSW mc{};
     mc.lpfnWndProc = horeyeus_menu_proc;
     mc.hInstance = wc.hInstance;
     mc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32649));  // hand
-    mc.lpszClassName = L"HoreyeusMenu";
+    mc.lpszClassName = L"PerowMenu";
     RegisterClassW(&mc);
     WNDCLASSW bc{};
     bc.lpfnWndProc = horeyeus_bmbar_proc;
     bc.hInstance = wc.hInstance;
     bc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    bc.lpszClassName = L"HoreyeusBmBar";
+    bc.lpszClassName = L"PerowBmBar";
     RegisterClassW(&bc);
     WNDCLASSW ac{};
     ac.lpfnWndProc = horeyeus_aipanel_proc;
     ac.hInstance = wc.hInstance;
     ac.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    ac.lpszClassName = L"HoreyeusAiPanel";
+    ac.lpszClassName = L"PerowAiPanel";
     RegisterClassW(&ac);
     WNDCLASSW pc{};
     pc.lpfnWndProc = horeyeus_palette_proc;
     pc.hInstance = wc.hInstance;
     pc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    pc.lpszClassName = L"HoreyeusPalette";
+    pc.lpszClassName = L"PerowPalette";
     RegisterClassW(&pc);
-    impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"Prowseir // by roman a. s. arco",
-                                  WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1340, 860,
+    // 1340 x 860 design pixels, scaled by the DPI of the monitor the window opens on (the primary one) and kept
+    // inside its work area, so a small or highly scaled screen still shows the whole window.
+    int start_w = 1340, start_h = 860;
+    int start_x = CW_USEDEFAULT, start_y = CW_USEDEFAULT;
+    SavedPlacement last = load_window_placement();  // where the window was when it was closed
+    if (last.valid) {
+        // Create the window on that monitor from the start, so it opens with that monitor's DPI and is not rescaled.
+        const HMONITOR mon = MonitorFromRect(&last.rc, MONITOR_DEFAULTTONEAREST);
+        const UINT mon_dpi = dpi::of_monitor(mon);
+        impl_->win_dpi = mon_dpi >= 48 ? mon_dpi : dpi::kBase;
+        // The monitor's scale may have changed since: keep the size in design pixels.
+        if (last.dpi != impl_->win_dpi) {
+            const double f = static_cast<double>(impl_->win_dpi) / last.dpi;
+            last.rc.right = last.rc.left + static_cast<LONG>(std::lround((last.rc.right - last.rc.left) * f));
+            last.rc.bottom = last.rc.top + static_cast<LONG>(std::lround((last.rc.bottom - last.rc.top) * f));
+        }
+        start_x = last.rc.left;
+        start_y = last.rc.top;
+        start_w = last.rc.right - last.rc.left;
+        start_h = last.rc.bottom - last.rc.top;
+    } else {
+        const HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        const UINT mon_dpi = dpi::of_monitor(mon);
+        impl_->win_dpi = mon_dpi >= 48 ? mon_dpi : dpi::kBase;  // px() is right from the first call
+        start_w = dpi::scale(start_w, impl_->win_dpi);
+        start_h = dpi::scale(start_h, impl_->win_dpi);
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(mon, &mi)) {
+            start_w = std::min<int>(start_w, std::max<int>(dpi::scale(560, impl_->win_dpi), mi.rcWork.right - mi.rcWork.left));
+            start_h = std::min<int>(start_h, std::max<int>(dpi::scale(320, impl_->win_dpi), mi.rcWork.bottom - mi.rcWork.top));
+        }
+    }
+    impl_->hwnd = CreateWindowExW(0, wc.lpszClassName, L"PEROW // by roman a. s. arco",
+                                  WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, start_x, start_y, start_w, start_h,
                                   nullptr, nullptr, wc.hInstance, impl_.get());
+    impl_->update_dpi();  // the DPI of the monitor the window really landed on
     SetWindowPos(impl_->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     impl_->tabbar = CreateWindowExW(0, tc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 30,
                                     impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdTabBar)), wc.hInstance, impl_.get());
@@ -6258,15 +6889,22 @@ void BrowserApp::init_ui(const std::string& initial_url) {
         HWND pb = GetDlgItem(impl_->hwnd, kIdPrivacy);
         SetWindowLongPtrW(pb, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(horeyeus_btn_proc));
     }
-    impl_->url_edit = CreateWindowExW(0, L"EDIT", L"horeyeus://home/", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+    impl_->url_edit = CreateWindowExW(0, L"EDIT", L"perow://home/", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                       0, 0, 400, 20, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdUrl)), wc.hInstance, nullptr);
     g_old_edit_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(impl_->url_edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(horeyeus_edit_proc)));
     impl_->cmd_edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
                                       0, 0, 400, 24, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdCmd)), wc.hInstance, nullptr);
-    impl_->toast_lbl = CreateWindowW(L"STATIC", L"Prowseir // 100% Free Native Browser (Privacy Controls Opt-In)",
+    impl_->toast_lbl = CreateWindowW(L"STATIC", L"PEROW // 100% Free Native Browser (Privacy Controls Opt-In)",
                                      WS_CHILD | WS_VISIBLE, 0, 0, 600, 18, impl_->hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdToast)), wc.hInstance, nullptr);
     impl_->engine_lbl = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_CENTER, 0, 0, 100, 100,
                                       impl_->hwnd, nullptr, wc.hInstance, nullptr);
+    if (last.valid) {  // back to where the window was (maximized or its normal rectangle); never starts minimized
+        WINDOWPLACEMENT wpl{sizeof(WINDOWPLACEMENT)};
+        wpl.rcNormalPosition = last.rc;
+        wpl.showCmd = last.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        SetWindowPlacement(impl_->hwnd, &wpl);
+        impl_->update_dpi();
+    }
     impl_->p1_create_chrome(wc.hInstance);  // [2.7.0 port, part 1] link bar, zoom chip
     impl_->p1_register_drop_target();       // links and text dropped on the tab strip
     impl_->rebuild_chrome();

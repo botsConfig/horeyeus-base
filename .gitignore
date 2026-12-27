@@ -6,6 +6,10 @@ horeyeus-base
 horeyeus-base.exe
 horeyeus-launcher
 horeyeus-launcher.exe
+/perow
+/perow.exe
+/perow-launcher
+/perow-launcher.exe
 *.o
 *.tar.gz
 *.zip

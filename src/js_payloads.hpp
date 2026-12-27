@@ -14,7 +14,7 @@ inline constexpr const char* kBootUserScript = R"JS(
   window.__horeyeusBooted = true;
 
   window.__HOREYEUS_BROWSER__ = window.__HOREYEUS_BROWSER__ || { product: 'HOR EYE US', bridge: true };
-  window.horeyeusBridge = window.horeyeusBridge || {
+  window.perowBridge = window.perowBridge || window.horeyeusBridge || {
     post: function(msg) {
       try {
         if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.horeyeus) {
@@ -45,7 +45,8 @@ inline constexpr const char* kBootUserScript = R"JS(
       return window.__HOREYEUS_ACCOUNT_INFO__ || { signedIn: false, username: '', karma: 0 };
     }
   };
-  // Legacy alias: pre-rename extensions and cached old store pages call window.prowseirBridge.
+  // Older names: extensions and cached old store pages written for earlier releases call these.
+  window.horeyeusBridge = window.horeyeusBridge || window.perowBridge;
   window.prowseirBridge = window.prowseirBridge || window.horeyeusBridge;
 
   function isEditable(el) {
@@ -210,7 +211,7 @@ inline constexpr const char* kBootUserScript = R"JS(
       if (document.documentElement) document.documentElement.classList.add('horeyeus-auto-fs-active');
       if (document.body) document.body.classList.add('horeyeus-auto-fs-active');
       showFsHud();
-      window.horeyeusBridge.post('media_fs:enter');
+      window.perowBridge.post('media_fs:enter');
     }
 
     function exitMediaFullscreen(markDismissed) {
@@ -237,7 +238,7 @@ inline constexpr const char* kBootUserScript = R"JS(
         autoFsState.video = null;
         autoFsState.target = null;
         autoFsState.ancestors = [];
-        window.horeyeusBridge.post('media_fs:exit');
+        window.perowBridge.post('media_fs:exit');
       }
       const fsEl = getFsEl();
       if (fsEl) {

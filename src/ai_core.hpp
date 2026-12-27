@@ -199,13 +199,13 @@ inline ToolResult tool_err(std::string e) { return {false, "", std::move(e)}; }
 
 inline const char* default_claude_md(bool short_version) {
     if (short_version) {
-        return "# Prowseir AI house rules (short)\n"
+        return "# PEROW AI house rules (short)\n"
                "- Work only inside this folder: notes/, research/, docs/.\n"
                "- Answer briefly. Cite source URLs for facts.\n"
                "- Save research as Markdown in research/. Never write secrets or keys.\n";
     }
-    return "# Prowseir AI house rules\n\n"
-           "You are the assistant built into the Prowseir browser. You work only inside this sandbox folder.\n\n"
+    return "# PEROW AI house rules\n\n"
+           "You are the assistant built into the PEROW browser. You work only inside this sandbox folder.\n\n"
            "## Folders\n- notes/ one Markdown file per day or topic, each entry with source URL and date\n"
            "- research/ sourced answers with numbered links\n- docs/ documents the user asks for\n\n"
            "## Rules\n- Never read or write outside this folder. Never run programs.\n"

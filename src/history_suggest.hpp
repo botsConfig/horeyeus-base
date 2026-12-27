@@ -3,6 +3,8 @@
 // Address-bar recommendations from the browsing history (every platform). Pure and unit-tested:
 // the UI of each port only shows what this returns.
 
+#include "quick_answers.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -519,7 +521,13 @@ inline std::vector<Suggestion> suggest_rank_entries(const std::vector<SuggestEnt
 inline std::vector<Suggestion> suggest_combined(const std::vector<std::string>& history,
                                                 const std::vector<SuggestBookmark>& bookmarks, const std::string& typed,
                                                 size_t max = 8) {
-    return suggest_rank_entries(suggest_entries(history, bookmarks), typed, max);
+    std::vector<Suggestion> rows = suggest_rank_entries(suggest_entries(history, bookmarks), typed, max);
+    // A sum or a conversion has its answer as the first row; choosing it does what Enter does.
+    if (const auto a = quick_answers::answer(typed); a && max > 0) {
+        rows.insert(rows.begin(), Suggestion{SuggestKind::Recommended, a->label, typed});
+        if (rows.size() > max) rows.resize(max);
+    }
+    return rows;
 }
 
 // ==================== FUZZY MATCH (tab search) ====================

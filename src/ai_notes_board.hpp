@@ -1,5 +1,5 @@
 #pragma once
-// Adds AI research notes to the built-in Notes board (horeyeus://notes, notes_boards.json) so the companion's
+// Adds AI research notes to the built-in Notes board (perow://notes, notes_boards.json) so the companion's
 // findings show up as note cards next to the user's own. Native side only; the page re-reads the file when opened.
 // Besides the single research card (add_note_to_board) the companion can build whole boards: mind-map topics,
 // checklists, notes, clips and the lines between them (apply_board_plan). It gives no coordinates; notes_layout places
@@ -24,7 +24,7 @@
 
 namespace horeyeus::ai {
 
-inline constexpr const char* kAiBoardId = "brd-prowseir-ai";
+inline constexpr const char* kAiBoardId = "brd-perow-ai";  // older files: migrate_legacy_board_ids
 inline constexpr std::size_t kAiBoardMaxCards = 200;
 
 inline std::mutex& notes_board_mutex() { static std::mutex m; return m; }
@@ -213,7 +213,7 @@ inline void notes_stamp_companion_write(passkeys::Json& store, const std::set<st
     store.set("rev", store.get_number("rev") + 1);
 }
 
-// Appends one card (a clip card when source_url is an http(s) link) to the board "Prowseir AI research".
+// Appends one card (a clip card when source_url is an http(s) link) to the board "PEROW AI research".
 // Returns "" on success or a short error.
 inline std::string add_note_to_board(const std::filesystem::path& store_file, std::string title, std::string text,
                                      const std::string& source_url) {
@@ -237,7 +237,7 @@ inline std::string add_note_to_board(const std::filesystem::path& store_file, st
         if (b.is_object() && b.get_string("id") == kAiBoardId) { board = &b; break; }
     if (!board) {
         Json nb = Json::object();
-        nb.set("id", kAiBoardId).set("name", "Prowseir AI research");
+        nb.set("id", kAiBoardId).set("name", "PEROW AI research");
         nb.set("elements", Json::array()).set("links", Json::array());
         boards.push(std::move(nb));
         board = &boards.items.back();
@@ -368,7 +368,7 @@ inline bool merge_unseen_ai(const passkeys::Json& disk_boards, passkeys::Json& b
 }
 
 // The Notes page saves its whole in-memory store, which would drop cards the companion wrote while the page was open
-// (the page never saw them). Every UI therefore saves through this. The research board "Prowseir AI research": the
+// (the page never saw them). Every UI therefore saves through this. The research board "PEROW AI research": the
 // companion's own cards (ids starting "ai") always stay as they are on disk, the user's cards there come from the page.
 // Everything else comes from the page, except the items the companion wrote that the page has not saved yet
 // (merge_unseen_ai above), so the user's edits to their own notes are untouched.
@@ -1041,7 +1041,7 @@ inline std::string apply_board_plan(const std::filesystem::path& store_file, Boa
     std::string msg = std::string(created ? "Created board '" : "Added to board '") + plan.board + "': ";
     for (std::size_t i = 0; i < parts.size(); ++i) msg += (i ? ", " : "") + parts[i];
     if (!existing.empty()) msg += " (placed below the cards already there)";
-    msg += ". The user finds it in Notes (horeyeus://notes/); tell them the board name.";
+    msg += ". The user finds it in Notes (perow://notes/); tell them the board name.";
     if (!warn.empty()) {
         msg += " Skipped: ";
         for (std::size_t i = 0; i < warn.size() && i < 5; ++i) msg += (i ? "; " : "") + warn[i];

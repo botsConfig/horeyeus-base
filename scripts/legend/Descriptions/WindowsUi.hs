@@ -5,7 +5,7 @@ files =
   [ ("src/browser_ui_windows.cpp", "Windows browser window: Win32 chrome, owner-drawn tab bar and menus, one WebView2 per tab.")
   , ("src/browser_ui.hpp", "Declares BrowserTab and BrowserApp: full GTK class on Linux, small pimpl class on macOS and Windows.")
   , ("src/main.cpp", "Program entry: parses arguments, loads config and privacy, hands over to the launcher, runs the app.")
-  , ("src/launcher.cpp", "horeyeus-launcher: checks the update manifest, applies a verified update, starts the newest browser.")
+  , ("src/launcher.cpp", "perow-launcher: checks the update manifest, applies a verified update, starts the newest browser.")
   ]
 
 symbols :: [(FilePath, [(String, String)])]

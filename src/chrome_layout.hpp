@@ -1,5 +1,5 @@
 #pragma once
-// Prowseir window layout rules shared by all three ports (by roman a. s. arco): toolbar order, tab placement,
+// PEROW window layout rules shared by all three ports (by roman a. s. arco): toolbar order, tab placement,
 // tab look, sizes per density, and where every tab and the new-tab button sit in the tab strip.
 // No GUI types: each port maps the items to its own widgets, so the rules are unit-tested without a display.
 

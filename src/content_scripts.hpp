@@ -6,6 +6,8 @@
 // message (window.webkit.messageHandlers.horeyeus.postMessage(String), the same channel as
 // kBootUserScript in js_payloads.hpp). Messages follow the "name:payload" convention.
 
+#include "reader_look.hpp"
+
 #include <string>
 #include <vector>
 
@@ -449,7 +451,7 @@ try{
 }
 
 // ==================== A27: READER VIEW ====================
-// Evaluates to true when the reader view was opened (or already is open) and to false when the page
+// Evaluates to true when the reader view was opened and to false when the page
 // has no article (fewer than 500 characters of paragraph text) so the caller can fall back to the CSS
 // reader (port::reader_mode_script). The article is found as the container with the densest
 // paragraph text; navigation, aside, footer, header, form, comment, share, advert and hidden
@@ -459,8 +461,11 @@ try{
 // links. No script, style, event-handler attribute or other attribute of the page is copied; link
 // targets are limited to http, https and mailto and image sources to http, https and data:image.
 // The back button (label from `back_label`, default "Back to page") or Escape removes the layer and the original
-// page is exactly as it was. The bar also has A- / A+ (5 text sizes) and Narrow / Wide (5 line lengths), kept in
-// sessionStorage for the session (access is guarded, a page may deny storage).
+// page is exactly as it was. The bar also has A- / A+ (5 text sizes), Narrow / Wide (5 line lengths), Font and Colours.
+// They start with the look handed in (reader_look.hpp); a change is kept in sessionStorage for the site and the tab
+// (access is guarded, a page may deny storage). When the reader is already open the script closes it and evaluates to
+// "closed" (with may_close false it stays open and the value is true): the open layer listens for one event of its own
+// name, so a page that sends that event can only close the reader.
 namespace content_scripts_detail {
 
 // The article finder shared by the reader view and page_to_markdown_js: a JS function declaration
@@ -747,7 +752,13 @@ inline std::string article_js_part2() {
 )JS";
 }
 
-inline std::string reader_js_part3(const std::string& back_label) {
+inline std::string reader_js_part3(const std::string& back_label, const reader_look::Look& chosen) {
+    const reader_look::Look look = reader_look::normalized(chosen);
+    std::string sizes, widths;
+    for (int i = 0; i < reader_look::kSteps; ++i) {
+        sizes += (i ? "," : "") + std::to_string(reader_look::kSizes[i]);
+        widths += (i ? "," : "") + std::to_string(reader_look::kWidths[i]);
+    }
     return std::string(R"JS(
   // ---- 4. show it in a separate layer ----
   var body=D.body,html=D.documentElement,title=A.title,byline=A.byline,content=A.content;
@@ -759,38 +770,38 @@ inline std::string reader_js_part3(const std::string& back_label) {
     'right:0!important;bottom:0!important;z-index:2147483647!important;direction:'+(rtl?'rtl':'ltr')+'!important;');
   host.setAttribute('lang',html.getAttribute('lang')||'');
   var root=host.attachShadow({mode:'closed'});
-  var SANS='system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif';
+  var SANS=)JS" + js_literal(reader_look::kSans) + R"JS(;
   var st=D.createElement('style');
   st.textContent=
-    ':host{color-scheme:light dark}'+
+    )JS" + js_literal(reader_look::reader_rules()) + R"JS(+
     '*{box-sizing:border-box}'+
-    '.scroller{position:absolute;top:0;left:0;right:0;bottom:0;overflow:auto;background:#fff;color:#1d1d1f;-webkit-text-size-adjust:100%}'+
-    '.bar{position:sticky;top:0;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 16px;background:#fff;'+
+    '.scroller{position:absolute;top:0;left:0;right:0;bottom:0;overflow:auto;background:var(--paper);color:var(--text);-webkit-text-size-adjust:100%}'+
+    '.bar{position:sticky;top:0;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 16px;background:var(--paper);'+
       'border-bottom:1px solid rgba(128,128,128,.3);font:14px/1.3 '+SANS+';z-index:1}'+
     '.ctl{display:flex;flex-wrap:wrap;gap:6px;margin-inline-start:auto}'+
     '.back,.opt{font:inherit;color:inherit;background:transparent;border:1px solid rgba(128,128,128,.55);border-radius:6px;padding:6px 12px;cursor:pointer}'+
     '.opt{min-width:2.6em;padding:6px 10px}'+
     '.back:hover,.back:focus-visible,.opt:hover,.opt:focus-visible{background:rgba(128,128,128,.18)}'+
+    '.back:focus-visible,.opt:focus-visible{outline:2px solid currentColor;outline-offset:2px}'+
     '.opt:disabled{opacity:.4;cursor:default;background:transparent}'+
-    'article{max-width:var(--mw,68ch);margin:0 auto;padding:32px 20px 96px;font-family:Charter,"Iowan Old Style",Georgia,"Times New Roman",serif;'+
+    'article{max-width:var(--mw,68ch);margin:0 auto;padding:32px 20px 96px;font-family:var(--ff);'+
       'font-size:var(--fs,19px);line-height:1.7;overflow-wrap:break-word}'+
-    'h1.title{font:700 1.7em/1.25 '+SANS+';margin:0 0 .4em}'+
-    '.byline{font:.75em/1.4 '+SANS+';opacity:.7;margin:0 0 2em}'+
-    'h2,h3,h4,h5,h6{font-family:'+SANS+';line-height:1.3;margin:1.8em 0 .6em}'+
+    'h1.title{font:700 1.7em/1.25 var(--hf);margin:0 0 .4em}'+
+    '.byline{font:.75em/1.4 var(--hf);color:var(--quiet);margin:0 0 2em}'+
+    'h2,h3,h4,h5,h6{font-family:var(--hf);line-height:1.3;margin:1.8em 0 .6em}'+
     'h2{font-size:1.3em}h3{font-size:1.15em}h4,h5,h6{font-size:1em}'+
     'p{margin:0 0 1.1em}'+
-    'a{color:#0b57d0;text-decoration:underline}'+
+    'a{color:var(--link);text-decoration:underline}'+
     'img{max-width:100%;height:auto;display:block;margin:1.2em auto}'+
     'p img{display:inline;margin:0}'+
     'figure{margin:1.5em 0}'+
-    'figcaption{font:.75em/1.4 '+SANS+';opacity:.7;text-align:center}'+
-    'blockquote{margin:1.2em 0;padding:.1em 1.2em;border-inline-start:3px solid rgba(128,128,128,.5);opacity:.9}'+
+    'figcaption{font:.75em/1.4 var(--hf);color:var(--quiet);text-align:center}'+
+    'blockquote{margin:1.2em 0;padding:.1em 1.2em;border-inline-start:3px solid rgba(128,128,128,.5)}'+
     'pre{overflow:auto;padding:14px 16px;background:rgba(128,128,128,.14);border-radius:6px;font:.75em/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:1.2em 0}'+
     'code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9em;background:rgba(128,128,128,.14);padding:.1em .3em;border-radius:3px}'+
     'pre code{background:none;padding:0;font-size:inherit}'+
     'ul,ol{margin:0 0 1.1em;padding-inline-start:1.6em}li{margin:.3em 0}'+
-    'hr{border:0;border-top:1px solid rgba(128,128,128,.4);margin:2em 0}'+
-    '@media (prefers-color-scheme:dark){.scroller,.bar{background:#1b1b1d}.scroller{color:#e4e4e6}a{color:#8ab4f8}}';
+    'hr{border:0;border-top:1px solid rgba(128,128,128,.4);margin:2em 0}';
   var scroller=D.createElement('div');
   scroller.className='scroller';
   var bar=D.createElement('div');
@@ -812,23 +823,46 @@ inline std::string reader_js_part3(const std::string& back_label) {
   var bLarger=button('opt','A+','Larger text');
   var bNarrow=button('opt','Narrow','Narrower lines');
   var bWide=button('opt','Wide','Wider lines');
+  var bFont=button('opt','');
+  var bColors=button('opt','');
+  bFont.style.minWidth='11em';
+  bColors.style.minWidth='11em';
   ctl.appendChild(bSmaller); ctl.appendChild(bLarger); ctl.appendChild(bNarrow); ctl.appendChild(bWide);
+  ctl.appendChild(bFont); ctl.appendChild(bColors);
   bar.appendChild(btn);
   bar.appendChild(ctl);
-  // Text size and line length: 5 steps each, remembered for the session (storage may be denied).
-  var SIZES=[16,18,19,21,24],WIDTHS=[48,58,68,80,96],KEY_S='__horeyeus_reader_size',KEY_W='__horeyeus_reader_width';
-  function load(k){
+  // Text size and line length (5 steps each), font and colours: the look from Settings, changed here for this website in
+  // this tab (storage may be denied).
+  var SIZES=[)JS" + sizes + R"JS(],WIDTHS=[)JS" + widths + R"JS(],KEY_S='__horeyeus_reader_size',KEY_W='__horeyeus_reader_width';
+  var FONTS=['serif','sans','mono'],FONT_NAMES=['Serif','Sans serif','Monospace'],KEY_F='__horeyeus_reader_font';
+  var COLORS=['auto','light','sepia','dark'],COLOR_NAMES=['System','Light','Sepia','Dark'],KEY_C='__horeyeus_reader_colors';
+  function load(k,d){
     try{
       var v=parseInt(W.sessionStorage.getItem(k),10);
       if(v>=0&&v<=4) return v;
     }catch(_){}
-    return 2;
+    return d;
+  }
+  function loadWord(k,words,d){
+    try{
+      var v=words.indexOf(W.sessionStorage.getItem(k));
+      if(v>=0) return v;
+    }catch(_){}
+    return d;
   }
   function save(k,v){ try{ W.sessionStorage.setItem(k,String(v)); }catch(_){} }
-  var si=load(KEY_S),wi=load(KEY_W);
+  var si=load(KEY_S,)JS" + std::to_string(look.size) + R"JS(),wi=load(KEY_W,)JS" + std::to_string(look.width) + R"JS();
+  var fi=loadWord(KEY_F,FONTS,)JS" + std::to_string(reader_look::font_index(look.font)) + R"JS();
+  var ci=loadWord(KEY_C,COLORS,)JS" + std::to_string(reader_look::colors_index(look.colors)) + R"JS();
   function applyView(){
     scroller.style.setProperty('--fs',SIZES[si]+'px');
     scroller.style.setProperty('--mw',WIDTHS[wi]+'ch');
+    scroller.setAttribute('data-font',FONTS[fi]);
+    scroller.setAttribute('data-colors',COLORS[ci]);
+    bFont.textContent='Font: '+FONT_NAMES[fi];
+    bFont.setAttribute('aria-label','Font: '+FONT_NAMES[fi]+'. Press for the next font.');
+    bColors.textContent='Colours: '+COLOR_NAMES[ci];
+    bColors.setAttribute('aria-label','Colours: '+COLOR_NAMES[ci]+'. Press for the next colours.');
     bSmaller.disabled=si<=0; bLarger.disabled=si>=4;
     bNarrow.disabled=wi<=0; bWide.disabled=wi>=4;
   }
@@ -837,6 +871,8 @@ inline std::string reader_js_part3(const std::string& back_label) {
     save(which==='s'?KEY_S:KEY_W,which==='s'?si:wi);
     applyView();
   }
+  bFont.addEventListener('click',function(){ fi=(fi+1)%FONTS.length; save(KEY_F,FONTS[fi]); applyView(); },false);
+  bColors.addEventListener('click',function(){ ci=(ci+1)%COLORS.length; save(KEY_C,COLORS[ci]); applyView(); },false);
   bSmaller.addEventListener('click',function(){ step('s',-1); },false);
   bLarger.addEventListener('click',function(){ step('s',1); },false);
   bNarrow.addEventListener('click',function(){ step('w',-1); },false);
@@ -874,6 +910,7 @@ inline std::string reader_js_part3(const std::string& back_label) {
     try{ body.inert=prevInert; }catch(_){}
   }
   btn.addEventListener('click',function(e){ e.preventDefault(); close(); },false);
+  host.addEventListener('__horeyeus_reader_close',close,false);
   W.addEventListener('keydown',onKey,true);
   html.appendChild(host);
   try{ html.style.setProperty('overflow','hidden','important'); }catch(_){}
@@ -886,16 +923,22 @@ inline std::string reader_js_part3(const std::string& back_label) {
 
 }  // namespace content_scripts_detail
 
-inline std::string reader_extract_js(const std::string& back_label = "Back to page") {
+inline std::string reader_extract_js(const std::string& back_label = "Back to page", const reader_look::Look& look = {},
+                                     bool may_close = true) {
     return std::string("(function(){\nvar W=window,D=document;") + content_scripts_detail::article_js_part1() +
            content_scripts_detail::article_js_part2() +
            R"JS(
 try{
   if(W.top!==W) return false;
-  if(D.getElementById('__horeyeus_reader_root')) return true;
+  var old=D.getElementById('__horeyeus_reader_root');
+  if(old){
+    if(!)JS" + (may_close ? "true" : "false") + R"JS() return true;
+    old.dispatchEvent(new Event('__horeyeus_reader_close'));
+    return old.parentNode?false:'closed';
+  }
   var A=extractArticle();
   if(!A) return false;
-)JS" + content_scripts_detail::reader_js_part3(back_label);
+)JS" + content_scripts_detail::reader_js_part3(back_label, look);
 }
 
 // ==================== A62: VIDEO SPEED KEYS ====================

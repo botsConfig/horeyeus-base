@@ -1,5 +1,5 @@
 #pragma once
-// Prowseir built-in Extensions & Themes market (horeyeus://market/) and Forum (horeyeus://forum/)
+// PEROW built-in Extensions & Themes market (perow://market/) and Forum (perow://forum/)
 // (by roman a. s. arco). Rendered locally in the browser's own theme; all data goes through the
 // browser's native connection (community_api.hpp) via same-origin /__api/ requests. Server data is
 // only ever inserted as text (textContent), never as HTML.
@@ -55,7 +55,7 @@ inline std::string community_api_js(const UserConfig& cfg) {
            "if(body)u+='&post=1&body='+encodeURIComponent(JSON.stringify(body));"
            "const read=t=>{let j={};try{j=JSON.parse(t);}catch(_){j={error:'Unexpected reply from horeyeus.com'};}return {status:j&&j.error?400:200,data:j};};"  // the native side always answers; failures carry `error`
            // Windows shows built-in pages as about:blank, which cannot fetch: there the request goes over the bridge.
-           "if(location.protocol==='about:')return new Promise(ok=>{const id=++HX_N;HX_Q[id]=ok;post('api_call:'+id+':horeyeus://api'+u);}).then(read);"
+           "if(location.protocol==='about:')return new Promise(ok=>{const id=++HX_N;HX_Q[id]=ok;post('api_call:'+id+':perow://api'+u);}).then(read);"
            "return fetch(u).then(r=>r.text()).then(read)"
            ".catch(()=>({status:0,data:{error:'Could not reach horeyeus.com'}}));}"
            "let HX_N=0;const HX_Q={};window.__hyApiReply=function(id,t){const f=HX_Q[id];delete HX_Q[id];if(f)f(t);};"
@@ -70,12 +70,12 @@ inline std::string community_api_js(const UserConfig& cfg) {
 inline std::string build_market_page_html(const UserConfig& cfg) {
     const bool light = cfg.palette().is_light;
     std::ostringstream o;
-    o << community_page_head(cfg, "Extensions &amp; Themes // Prowseir")
+    o << community_page_head(cfg, "Extensions &amp; Themes // PEROW")
       << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/exploring", light, 112, 91)
-      << "<div><div class=\"eyebrow\">Prowseir // by roman a. s. arco</div><h1>Extensions &amp; Themes</h1>"
+      << "<div><div class=\"eyebrow\">PEROW // by roman a. s. arco</div><h1>Extensions &amp; Themes</h1>"
       << "<div class=\"muted\">Built into the browser. Every extension's full source is shown before you install it.</div></div></div>"
-      << "<div class=\"acts\"><a class=\"btn\" href=\"horeyeus://settings/?tab=extensions\">Installed extensions</a>"
-      << "<a class=\"btn\" href=\"horeyeus://settings/?tab=themes\">Themes &amp; corners</a><a class=\"btn\" href=\"horeyeus://forum/\">Forum</a></div></header>"
+      << "<div class=\"acts\"><a class=\"btn\" href=\"perow://settings/?tab=extensions\">Installed extensions</a>"
+      << "<a class=\"btn\" href=\"perow://settings/?tab=themes\">Themes &amp; corners</a><a class=\"btn\" href=\"perow://forum/\">Forum</a></div></header>"
       << "<div class=\"bar\"><div class=\"segmented\" role=\"group\" aria-label=\"Category\"><button type=\"button\" class=\"on\" aria-pressed=\"true\" data-cat=\"extension\">Extensions</button><button type=\"button\" aria-pressed=\"false\" data-cat=\"theme\">Themes</button></div>"
       << "<input id=\"q\" type=\"search\" placeholder=\"Search name, author or site\" style=\"flex:1;min-width:200px\">"
       << "<select id=\"sort\"><option value=\"downloads\">Most downloaded</option><option value=\"rating\">Top rated</option><option value=\"newest\">Newest</option></select></div>"
@@ -137,17 +137,17 @@ load();
 inline std::string build_forum_page_html(const UserConfig& cfg, const AccountSession& acc) {
     const bool light = cfg.palette().is_light;
     std::ostringstream o;
-    o << community_page_head(cfg, "Forum // Prowseir")
+    o << community_page_head(cfg, "Forum // PEROW")
       << "<header class=\"top\"><div class=\"brand\">" << art::img("mascot/chatting", light, 112, 91)
-      << "<div><div class=\"eyebrow\">Prowseir // by roman a. s. arco</div><h1>Forum</h1>"
+      << "<div><div class=\"eyebrow\">PEROW // by roman a. s. arco</div><h1>Forum</h1>"
       << "<div class=\"muted\">Built into the browser. Replies from members with more karma are shown higher.</div></div></div>"
-      << "<div class=\"acts\"><a class=\"btn\" href=\"horeyeus://market/\">Extensions &amp; Themes</a>"
-      << "<a class=\"btn\" href=\"horeyeus://settings/?tab=account\">" << (acc.is_signed_in() ? ("@" + community_escape(acc.username)) : std::string("Sign in")) << "</a></div></header>";
+      << "<div class=\"acts\"><a class=\"btn\" href=\"perow://market/\">Extensions &amp; Themes</a>"
+      << "<a class=\"btn\" href=\"perow://settings/?tab=account\">" << (acc.is_signed_in() ? ("@" + community_escape(acc.username)) : std::string("Sign in")) << "</a></div></header>";
     if (!acc.is_signed_in()) {
         o << "<div class=\"empty\">" << art::img("empty/messages", light, 220, 132)
           << "<p class=\"empty-title\">Sign in to join the forum</p>"
           << "<p class=\"muted\">Sign in to read and post in the forum (username and password only, no email).</p>"
-          << "<a class=\"btn btn-primary\" href=\"horeyeus://account/\">Sign in</a></div></main></body></html>";
+          << "<a class=\"btn btn-primary\" href=\"perow://account/\">Sign in</a></div></main></body></html>";
         return o.str();
     }
     o << "<section id=\"listview\"><div class=\"bar\"><select id=\"cat\"><option value=\"all\">All categories</option>"

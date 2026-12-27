@@ -1,4 +1,4 @@
-// horeyeus-launcher: checks the update manifest, downloads and verifies a newer package, then starts the newest browser.
+// perow-launcher: checks the update manifest, downloads and verifies a newer package, then starts the newest browser.
 // Windows shortcuts start this instead of the browser; on other systems the browser hands over to it.
 #include "config.hpp"
 #include "platform.hpp"
@@ -29,8 +29,8 @@ namespace {
 
 // ==================== HELP TEXT ====================
 void print_help() {
-    std::cout << "Prowseir Auto-Updating Launcher v" << horeyeus::updater::kHorEyeUsVersion << " (by roman a. s. arco)\n"
-              << "Usage: horeyeus-launcher [options] [--] [url_or_browser_args...]\n\n"
+    std::cout << "PEROW Auto-Updating Launcher v" << horeyeus::updater::kHorEyeUsVersion << " (by roman a. s. arco)\n"
+              << "Usage: perow-launcher [options] [--] [url_or_browser_args...]\n\n"
               << "Options:\n"
               << "  --check-only         Check remote manifest and report whether an update exists\n"
               << "  --update-only        Download, SHA-256 verify, and stage any newer update without launching\n"
@@ -113,6 +113,7 @@ int launch_binary(const fs::path& bin_path, const std::vector<std::string>& pass
 
 // ==================== LAUNCHER ENTRY ====================
 int main(int argc, char* argv[]) {
+    horeyeus::apply_env_aliases();  // PEROW_* variables
     horeyeus::migrate_legacy_data_dir();  // carry pre-rename user data forward before anything reads it
     bool check_only = false;
     bool update_only = false;
@@ -132,7 +133,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (!pass_all && (a == "--version" || a == "-v")) {
-            std::cout << "Prowseir " << horeyeus::updater::read_installed_version(horeyeus::UserConfig::data_root_dir()) << "\n";
+            std::cout << "PEROW " << horeyeus::updater::read_installed_version(horeyeus::UserConfig::data_root_dir()) << "\n";
             return 0;
         }
         if (!pass_all && a == "--check-only") {
@@ -176,7 +177,7 @@ int main(int argc, char* argv[]) {
             auto man = horeyeus::updater::parse_release_manifest(body, horeyeus::updater::current_platform_key());
             if (!man.valid()) {
                 if (check_only || update_only) {
-                    std::cout << "Prowseir v" << installed_ver << " (no remote package in manifest)\n";
+                    std::cout << "PEROW v" << installed_ver << " (no remote package in manifest)\n";
                     return update_only ? 1 : 0;
                 }
             } else if (horeyeus::updater::should_apply_update(man, installed_ver, installed_sha)) {
@@ -188,8 +189,8 @@ int main(int argc, char* argv[]) {
                     }
                     return 0;
                 }
-                std::string pkg_name = man.file.empty() ? "horeyeus-update.pkg" : horeyeus::platform::sanitize_filename(man.file, "horeyeus-update.pkg");
-                fs::path tmp_pkg = horeyeus::platform::temp_root_dir() / ("horeyeus-upd-" + pkg_name);
+                std::string pkg_name = man.file.empty() ? "perow-update.pkg" : horeyeus::platform::sanitize_filename(man.file, "perow-update.pkg");
+                fs::path tmp_pkg = horeyeus::platform::temp_root_dir() / ("perow-upd-" + pkg_name);
                 bool have_package = false;
 #if defined(_WIN32)
                 have_package = horeyeus::updater::download_url_to_file(man.url, tmp_pkg, err);
@@ -216,10 +217,10 @@ int main(int argc, char* argv[]) {
                     std::error_code ec;
                     fs::remove(tmp_pkg, ec);
                     if (update_only) {
-                        std::cout << "Updated Prowseir to v" << man.version << " — restart browser to apply\n";
+                        std::cout << "Updated PEROW to v" << man.version << " — restart browser to apply\n";
                         return 0;
                     }
-                    std::cout << "Updated Prowseir to v" << man.version << "\n";
+                    std::cout << "Updated PEROW to v" << man.version << "\n";
                 } else {
                     std::error_code ec;
                     fs::remove(tmp_pkg, ec);
@@ -230,7 +231,7 @@ int main(int argc, char* argv[]) {
                     std::cerr << "[launcher] Update skipped (" << err << ")\n";
                 }
             } else if (check_only || update_only) {
-                std::cout << "Prowseir is up to date (v" << installed_ver << ")\n";
+                std::cout << "PEROW is up to date (v" << installed_ver << ")\n";
                 return 0;
             }
         }
@@ -238,16 +239,5 @@ int main(int argc, char* argv[]) {
 
     if (check_only || update_only) return 0;
 
-    fs::path bin = horeyeus::updater::resolve_browser_binary(exe_dir, data_dir);
-    std::error_code ec;
-    if (!fs::is_regular_file(bin, ec)) {
-        const std::string fallback_name =
-#if defined(_WIN32)
-            "horeyeus-base.exe";
-#else
-            "horeyeus-base";
-#endif
-        if (fs::is_regular_file(exe_dir / fallback_name, ec)) bin = exe_dir / fallback_name;
-    }
-    return launch_binary(bin, pass_args);
+    return launch_binary(horeyeus::updater::resolve_browser_binary(exe_dir, data_dir), pass_args);
 }

@@ -1,6 +1,7 @@
 #pragma once
 // Auto-updater: release manifest parsing, SHA-256 and version checks, download and apply of update packages.
 
+#include "legacy_names.hpp"
 #include "platform.hpp"
 
 #include <algorithm>
@@ -29,7 +30,7 @@
 namespace horeyeus::updater {
 
 // ==================== VERSION AND LAUNCH MARKER ====================
-constexpr const char* kHorEyeUsVersion = "2.7.0";
+constexpr const char* kHorEyeUsVersion = "2.8.0";
 // Set for the browser the launcher starts, so that the browser does not hand back to the launcher.
 constexpr const char* kLaunchedMarker = "HOREYEUS_LAUNCHED";
 
@@ -648,24 +649,19 @@ inline bool apply_update_package(const std::filesystem::path& package_path,
     }
 
     // Locate extracted payload root (either stage directly or single inner directory)
+    // The programs inside may carry the new names or the ones the public channel still ships.
     std::filesystem::path payload_root = stage;
-    const std::string bin_name =
-#if defined(_WIN32)
-        "horeyeus-base.exe";
-#else
-        "horeyeus-base";
-#endif
-    if (!std::filesystem::is_regular_file(payload_root / bin_name, ec)) {
+    if (find_program(payload_root, kBrowserNames).empty()) {
         for (const auto& entry : std::filesystem::directory_iterator(stage, ec)) {
-            if (entry.is_directory(ec) && std::filesystem::is_regular_file(entry.path() / bin_name, ec)) {
+            if (entry.is_directory(ec) && !find_program(entry.path(), kBrowserNames).empty()) {
                 payload_root = entry.path();
                 break;
             }
         }
     }
-    if (!std::filesystem::is_regular_file(payload_root / bin_name, ec)) {
+    if (find_program(payload_root, kBrowserNames).empty()) {
         std::filesystem::remove_all(stage, ec);
-        err_out = "Extracted package missing " + bin_name;
+        err_out = std::string("Extracted package missing ") + kBrowserNames[0];
         return false;
     }
 
@@ -677,10 +673,9 @@ inline bool apply_update_package(const std::filesystem::path& package_path,
                                      std::filesystem::perms::others_read | std::filesystem::perms::others_exec,
                                      std::filesystem::perm_options::replace, ec);
     };
-    set_exec_perms(payload_root / bin_name);
-    if (std::filesystem::is_regular_file(payload_root / "horeyeus-launcher", ec)) {
-        set_exec_perms(payload_root / "horeyeus-launcher");
-    }
+    for (const auto& names : {kBrowserNames, kLauncherNames})
+        for (int i = 0; i < 2; ++i)
+            if (std::filesystem::is_regular_file(payload_root / names[i], ec)) set_exec_perms(payload_root / names[i]);
 #endif
 
     if (std::filesystem::exists(app_dir, ec)) {
@@ -702,23 +697,18 @@ inline bool apply_update_package(const std::filesystem::path& package_path,
 inline std::filesystem::path resolve_browser_binary(const std::filesystem::path& launcher_dir,
                                                     const std::string& data_dir) {
     std::error_code ec;
-    const std::string bin_name =
-#if defined(_WIN32)
-        "horeyeus-base.exe";
-#else
-        "horeyeus-base";
-#endif
-    const std::filesystem::path updated = std::filesystem::path(data_dir) / "app" / bin_name;
+    const std::filesystem::path updated = find_program(std::filesystem::path(data_dir) / "app", kBrowserNames);
     // The version on record, not read_installed_version(): that one never goes below this binary's own,
     // which would start a stale download in app/ instead of a newer installed browser.
     std::ifstream in(installed_version_path(data_dir));
     std::string line, recorded;
     while (std::getline(in, line))
         if (line.rfind("version=", 0) == 0) recorded = trim_copy(line.substr(8));
-    if (!recorded.empty() && compare_semver(recorded, kHorEyeUsVersion) >= 0 && std::filesystem::is_regular_file(updated, ec)) {
+    if (!recorded.empty() && compare_semver(recorded, kHorEyeUsVersion) >= 0 && !updated.empty()) {
         return updated;
     }
-    return launcher_dir / bin_name;
+    const std::filesystem::path beside = find_program(launcher_dir, kBrowserNames);
+    return beside.empty() ? launcher_dir / kBrowserNames[0] : beside;
 }
 
 } // namespace horeyeus::updater

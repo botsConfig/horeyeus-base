@@ -2,6 +2,7 @@
 // Include the headers under test here, the same way test_suite.cpp does.
 #include "../src/tools_pages.hpp"
 #include "../src/ui_sugg.hpp"
+#include "../src/ui_data.hpp"
 
 static size_t tools_count(const std::string& hay, const std::string& needle) {
     size_t n = 0;
@@ -53,45 +54,46 @@ static int tools_test_page_info() {
     PageInfoData d;
     d.url = "https://evil.example/\"><script>alert(1)</script>";
     d.host = "evil.example\"'><b>";
-    d.tls_summary = "TLS 1.3 <b>AES</b>";
+    d.kind = page_facts::PageKind::Https;
+    d.certificate.subject = "CN=<b>AES</b>";
     d.cookie_count = 3;
     d.tracker_count = 7;
-    d.perms_json = "{\"camera\":\"allow\",\"user_agent\":\"<i>x</i>\"}";
-    d.secure = true;
+    d.perms_json = "{\"camera\":\"allow\",\"microphone\":\"<i>x</i>\"}";
     std::string html = page_info_html(d);
     CHECK(html.find("evil.example/\"><script>") == std::string::npos, "page info: url is escaped");
     CHECK(html.find("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;") != std::string::npos, "page info: escaped url shown");
     CHECK(html.find("data-host=\"evil.example&quot;&#39;&gt;&lt;b&gt;\"") != std::string::npos, "page info: host attribute escaped");
-    CHECK(html.find("TLS 1.3 <b>AES</b>") == std::string::npos && html.find("TLS 1.3 &lt;b&gt;AES&lt;/b&gt;") != std::string::npos, "page info: tls summary escaped");
-    CHECK(html.find(">Secure</span>") != std::string::npos, "page info: secure label");
+    CHECK(html.find("<b>AES</b>") == std::string::npos && html.find("Certificate for &lt;b&gt;AES&lt;/b&gt;.") != std::string::npos, "page info: certificate name escaped");
+    CHECK(html.find("<span class=\"pill ok\">Encrypted</span>") != std::string::npos, "page info: encrypted label");
     CHECK(html.find("Not secure") == std::string::npos, "page info: secure page has no insecure warning");
     CHECK(html.find("3 cookies") != std::string::npos, "page info: cookie count");
-    CHECK(html.find("<dt>Trackers blocked</dt><dd>7</dd>") != std::string::npos, "page info: tracker count");
-    CHECK(html.find("Camera: <strong>Allowed</strong>") != std::string::npos, "page info: permission shown");
-    CHECK(html.find("User agent: <strong>&lt;i&gt;x&lt;/i&gt;</strong>") != std::string::npos, "page info: permission value escaped");
-    CHECK(html.find("href=\"horeyeus://site-settings\"") != std::string::npos && html.find("Site settings") != std::string::npos, "page info: site settings link");
-    CHECK(html.find("Clear data for this site") != std::string::npos && html.find("post('clear-site-data:'+JSON.stringify({host:") != std::string::npos, "page info: clear data button posts the host");
-    d.secure = false;
+    CHECK(html.find("7 tracker addresses seen in this window since it was opened, on all pages together") != std::string::npos, "page info: tracker count");
+    CHECK(html.find("Trackers blocked") == std::string::npos, "page info: trackers are not called blocked");
+    CHECK(html.find("<i>x</i>") == std::string::npos, "page info: an unknown permission value is not written into the page");
+    CHECK(html.find("href=\"perow://site-settings/?site=evil.example&quot;") != std::string::npos && html.find("Site settings</a>") != std::string::npos, "page info: site settings link");
+    CHECK(html.find(">Delete data of this site</button>") != std::string::npos && html.find("post('clear-site-data:'+JSON.stringify({host:") != std::string::npos, "page info: delete data button posts the host");
+    d.kind = page_facts::PageKind::Http;
+    d.certificate = page_facts::Certificate();
     d.perms_json = "";
     d.cookie_count = 1;
     html = page_info_html(d);
-    CHECK(html.find("Not secure - information you send can be read by others") != std::string::npos, "page info: insecure wording");
-    CHECK(html.find(">Secure</span>") == std::string::npos, "page info: insecure page is not labelled Secure");
+    CHECK(html.find("<span class=\"pill danger\">Not secure</span>") != std::string::npos, "page info: insecure label");
+    CHECK(html.find("Others on the network can read and change what you send and receive here.") != std::string::npos, "page info: insecure wording");
+    CHECK(html.find(">Encrypted</span>") == std::string::npos, "page info: insecure page is not labelled encrypted");
     CHECK(html.find("1 cookie<") != std::string::npos, "page info: singular cookie");
-    CHECK(html.find("No special permissions") != std::string::npos, "page info: no permissions text");
     return 0;
 }
 
 static int tools_test_site_settings() {
     using namespace horeyeus;
     const std::string empty = site_settings_html("{}");
-    CHECK(empty.find("No site-specific settings yet") != std::string::npos, "site settings: empty state text");
+    CHECK(empty.find("No site has its own settings yet") != std::string::npos, "site settings: empty state text");
     CHECK(empty.find("id=\"no-sites\" hidden") == std::string::npos, "site settings: empty state visible when no sites");
-    CHECK(tools_count(empty, "<tr data-host=") == 0, "site settings: no rows when empty");
+    CHECK(tools_count(empty, "<details class=\"card site\" data-host=") == 0, "site settings: no cards when empty");
     const std::string json = "{\"a.example\":{\"zoom\":125,\"camera\":\"block\",\"location\":\"allow\",\"user_agent\":\"mobile\"},"
                              "\"<b>x.example\":{\"zoom\":1.5,\"popups\":\"bogus\"}}";
     const std::string html = site_settings_html(json);
-    CHECK(tools_count(html, "<tr data-host=") == 2, "site settings: one row per host");
+    CHECK(tools_count(html, "<details class=\"card site\" data-host=") == 2, "site settings: one card per host");
     CHECK(html.find("<b>x.example") == std::string::npos && html.find("&lt;b&gt;x.example") != std::string::npos, "site settings: host escaped");
     CHECK(html.find("<option value=\"125\" selected>125%</option>") != std::string::npos, "site settings: zoom 125 selected");
     CHECK(html.find("<option value=\"150\" selected>150%</option>") != std::string::npos, "site settings: factor 1.5 read as 150%");
@@ -103,8 +105,9 @@ static int tools_test_site_settings() {
     CHECK(html.find("post('site-pref-set:'+JSON.stringify({host:s.dataset.host,kind:s.dataset.kind,value:s.value}))") != std::string::npos, "site settings: posts site-pref-set");
     CHECK(html.find("post('site-pref-clear:'+JSON.stringify({host:") != std::string::npos && html.find(">Reset</button>") != std::string::npos, "site settings: reset posts site-pref-clear");
     const std::string arr = site_settings_html("[{\"host\":\"z.example\",\"autoplay\":\"block\"},{\"nohost\":1}]");
-    CHECK(tools_count(arr, "<tr data-host=") == 1 && arr.find("id=\"no-sites\" hidden") != std::string::npos, "site settings: array form");
-    CHECK(html.find("Reader view") == std::string::npos && html.find("Hidden elements") == std::string::npos, "site settings: no reader/hidden columns without the keys");
+    CHECK(tools_count(arr, "<details class=\"card site\" data-host=") == 1 && arr.find("id=\"no-sites\" hidden") != std::string::npos, "site settings: array form");
+    CHECK(html.find("Open in reader view") == std::string::npos && html.find("role=\"switch\" data-host=") == std::string::npos &&
+          html.find("Show them again") == std::string::npos, "site settings: no reader switch or hidden line without the keys");
 
     // SitePrefs::to_json shape, with user-agent presets, reader view and hidden elements
     const std::vector<std::array<std::string, 3>> presets = {{"default", "Default", ""}, {"mobile", "Mobile <phone>", "Mozilla/5.0 (Android)"}};
@@ -113,16 +116,16 @@ static int tools_test_site_settings() {
         "{\"host\":\"b.example\",\"zoom\":110,\"user_agent\":\"\",\"reader\":false,\"hidden\":0},"
         "{\"host\":\"c.example\",\"user_agent\":\"Weird/1.0 <x>\",\"reader\":false,\"hidden\":0}]";
     const std::string pr = site_settings_html(store, presets);
-    CHECK(tools_count(pr, "<tr data-host=") == 3, "site settings: three rows from the store shape");
+    CHECK(tools_count(pr, "<details class=\"card site\" data-host=") == 3, "site settings: three cards from the store shape");
     CHECK(pr.find("<option value=\"mobile\" selected>Mobile &lt;phone&gt;</option>") != std::string::npos, "site settings: preset with the stored ua is selected");
     CHECK(tools_count(pr, "<option value=\"default\" selected>Default</option>") == 1, "site settings: empty ua selects the default preset");
     CHECK(pr.find("<option value=\"\" selected disabled>Custom</option>") != std::string::npos, "site settings: unknown ua shows a Custom entry");
-    CHECK(tools_count(pr, "<option value=\"\" selected disabled>Custom</option>") == 1, "site settings: Custom only for the unmatched row");
+    CHECK(tools_count(pr, "<option value=\"\" selected disabled>Custom</option>") == 1, "site settings: Custom only for the unmatched site");
     CHECK(pr.find("Weird/1.0") == std::string::npos, "site settings: the custom ua string is not echoed into the page");
-    CHECK(pr.find("<th>Reader view</th>") != std::string::npos && pr.find("<th>Hidden elements</th>") != std::string::npos, "site settings: reader and hidden columns");
+    CHECK(tools_count(pr, "Open in reader view") == 3 && pr.find("<span>3 hidden elements") != std::string::npos, "site settings: reader and hidden controls");
     CHECK(tools_count(pr, "onchange=\"setReader(this)\" checked>") == 1 && tools_count(pr, "onchange=\"setReader(this)\">") == 2, "site settings: reader checkbox state");
     CHECK(pr.find("kind:'reader',value:c.checked?'1':'0'") != std::string::npos, "site settings: reader posts 1 or 0");
-    CHECK(pr.find("<span class=\"h-n\">3</span> <button") != std::string::npos && tools_count(pr, "Show all again</button>") == 1, "site settings: hidden count and button only when above 0");
+    CHECK(pr.find("3 hidden elements") != std::string::npos && tools_count(pr, "Show them again</button>") == 1, "site settings: hidden count and button only when above 0");
     CHECK(pr.find("kind:'hidden',value:'clear'") != std::string::npos, "site settings: hidden posts clear");
     // presets without a default entry get one
     const std::string nodef = site_settings_html("[{\"host\":\"d.example\",\"user_agent\":\"\"}]", std::vector<std::array<std::string, 3>>{{"m", "M", "UA-M"}});
@@ -142,8 +145,8 @@ static int tools_test_clear_data() {
     CHECK(html.find("Last hour") != std::string::npos && html.find("Last 24 hours") != std::string::npos &&
           html.find("Last 7 days") != std::string::npos && html.find("All time") != std::string::npos, "clear data: range labels");
     CHECK(html.find("Cookies and site data") != std::string::npos && html.find("Download list") != std::string::npos, "clear data: item labels");
-    CHECK(html.find("id=\"clear-btn\" onclick=\"doClear()\" disabled>Clear</button>") != std::string::npos, "clear data: Clear starts disabled");
-    CHECK(html.find("disabled=picked().length===0") != std::string::npos, "clear data: button enabled only with a ticked box");
+    CHECK(html.find("id=\"clear-btn\">Delete data from the last hour</button>") != std::string::npos, "clear data: the button says what it does and is ready");
+    CHECK(html.find("b.disabled=items.length===0") != std::string::npos, "clear data: button enabled only with a ticked box");
     CHECK(html.find("post('clear-data:'+JSON.stringify({items:items,range:") != std::string::npos, "clear data: posts clear_data");
     CHECK(valid_clear_data_payload("{\"items\":[\"history\",\"cache\"],\"range\":\"day\"}"), "clear data: good payload accepted");
     CHECK(valid_clear_data_payload("{\"range\":\"all\",\"items\":[\"closed_tabs\",\"cookies\",\"downloads\"]}"), "clear data: key order does not matter");
@@ -168,11 +171,12 @@ static int tools_test_shortcuts_help() {
     const std::string html = shortcuts_help_html(json);
     CHECK(tools_count(html, "<tr data-shortcut>") == 3, "shortcuts: one row per valid action");
     CHECK(html.find("New <tab>") == std::string::npos && html.find("New &lt;tab&gt;") != std::string::npos, "shortcuts: action escaped");
-    CHECK(html.find("<kbd>Ctrl+T</kbd> <kbd>Ctrl+Shift+&lt;</kbd>") != std::string::npos, "shortcuts: keys escaped and listed");
-    CHECK(html.find("<kbd>Ctrl+F</kbd>") != std::string::npos, "shortcuts: single string keys");
+    CHECK(html.find(shortcut_kbd("Ctrl+T") + " " + shortcut_kbd("Ctrl+Shift+<")) != std::string::npos && html.find("<kbd><</kbd>") == std::string::npos,
+          "shortcuts: keys escaped and listed");
+    CHECK(html.find(shortcut_kbd("Ctrl+F")) != std::string::npos, "shortcuts: single string keys");
     CHECK(html.find("No shortcut</span>") != std::string::npos, "shortcuts: unbound action says so");
     CHECK(html.find("id=\"sc-q\"") != std::string::npos && html.find("filterShortcuts") != std::string::npos, "shortcuts: search box");
-    CHECK(html.find("href=\"horeyeus://settings/?tab=shortcuts\">Edit shortcuts</a>") != std::string::npos, "shortcuts: edit link");
+    CHECK(html.find("href=\"perow://settings/?tab=shortcuts\">Edit shortcuts</a>") != std::string::npos, "shortcuts: edit link");
     CHECK(html.find("3 shortcuts") != std::string::npos, "shortcuts: count");
     CHECK(shortcuts_help_html("[]").find("No shortcuts to show") != std::string::npos, "shortcuts: empty state");
     return 0;
@@ -180,15 +184,18 @@ static int tools_test_shortcuts_help() {
 
 static int tools_test_sessions() {
     using namespace horeyeus;
-    const std::string empty = sessions_html({});
+    const std::string dir = test_tmp_path("horeyeus_test_tools_sessions").string();
+    const std::string empty = sessions_html({}, nullptr, dir);
     CHECK(empty.find("No saved sessions yet") != std::string::npos && empty.find("id=\"s-empty\" hidden") == std::string::npos, "sessions: empty state shown");
-    CHECK(tools_count(empty, "<div class=\"row\" data-session data-name=\"\">") == 1, "sessions: only the template row when empty");
-    const std::string html = sessions_html({"Work", "<img src=x onerror=1>", "Q\"uote"});
+    CHECK(tools_count(empty, "data-session data-name=") == 0, "sessions: no rows when empty");
+    CHECK(save_named_session(dir, "Work", {{"https://a.example/", "A", false}}) &&
+          save_named_session(dir, "Trip", {{"https://b.example/", "B", false}}), "sessions: files written");
+    const std::string html = sessions_html({"Work", "Trip", "<img src=x onerror=1>", "Q\"uote"}, nullptr, dir);
     CHECK(html.find("id=\"s-empty\" hidden") != std::string::npos, "sessions: empty state hidden with entries");
-    CHECK(html.find("<div class=\"row\" data-session data-name=\"Work\">") != std::string::npos, "sessions: row for Work");
+    CHECK(html.find("<div class=\"s-one\" data-session data-name=\"Work\"") != std::string::npos, "sessions: row for Work");
     CHECK(html.find("<img src=x") == std::string::npos && html.find("&lt;img src=x onerror=1&gt;") != std::string::npos, "sessions: name escaped");
     CHECK(html.find("data-name=\"Q&quot;uote\"") != std::string::npos, "sessions: attribute escaped");
-    CHECK(tools_count(html, ">Open</button>") == 4, "sessions: Open per row (three rows plus the template)");
+    CHECK(tools_count(html, ">Open</button>") == 2, "sessions: Open per readable row (two of the four)");
     CHECK(html.find("Save current tabs as&hellip;") != std::string::npos && html.find(">Save</button>") != std::string::npos, "sessions: save field and button");
     CHECK(html.find("post('session-save:'+JSON.stringify({name:name}))") != std::string::npos, "sessions: posts session-save");
     CHECK(html.find("post('session-open:'+JSON.stringify({name:") != std::string::npos, "sessions: posts session-open");
@@ -200,36 +207,38 @@ static int tools_test_sessions() {
 static int tools_test_cookies() {
     using namespace horeyeus;
     const std::string empty = cookies_html("[]");
-    CHECK(empty.find("No cookies stored") != std::string::npos, "cookies: empty state");
+    CHECK(empty.find("No cookies right now") != std::string::npos, "cookies: empty state");
     const std::string json =
         "[{\"domain\":\"a.example\",\"name\":\"sid\",\"expires\":1767225600,\"secure\":true,\"http_only\":true,\"same_site\":\"Lax\"},"
         "{\"domain\":\"a.example\",\"name\":\"<b>x\"},"
         "{\"domain\":\".b.example\\\"\",\"name\":\"t\",\"expires\":0},{\"name\":\"nodomain\"}]";
-    const std::string html = cookies_html(json);
-    CHECK(tools_count(html, "<details class=\"ck\"") == 2, "cookies: sites grouped");
+    const std::string html = cookies_html(json, nullptr, 1700000000);
+    CHECK(tools_count(html, "<div class=\"ck\" data-site") == 2, "cookies: sites grouped");
     CHECK(tools_count(html, "<div class=\"row\" data-cookie") == 3, "cookies: one row per cookie");
-    CHECK(html.find("a.example</strong> <span class=\"muted ck-n\">2 cookies") != std::string::npos, "cookies: per-site count");
-    CHECK(html.find("Expires: 2026-01-01 00:00 UTC") != std::string::npos, "cookies: expiry date");
-    CHECK(html.find("Flags: Secure, HttpOnly, SameSite=Lax") != std::string::npos, "cookies: flags");
-    CHECK(html.find("Expires: Session") != std::string::npos, "cookies: session cookie");
+    CHECK(html.find("a.example</span><span class=\"row-desc ck-n\">2 cookies<") != std::string::npos, "cookies: per-site count");
+    CHECK(html.find("Valid until 1 January 2026") != std::string::npos && html.find("2026-01-01 00:00 UTC") != std::string::npos,
+          "cookies: expiry date");
+    CHECK(html.find("<td>Secure, HttpOnly, SameSite=Lax</td>") != std::string::npos, "cookies: flags");
+    CHECK(html.find("Until you close this window") != std::string::npos, "cookies: session cookie");
     CHECK(html.find("<b>x") == std::string::npos && html.find("&lt;b&gt;x") != std::string::npos, "cookies: name escaped");
     CHECK(html.find("data-domain=\".b.example&quot;\"") != std::string::npos, "cookies: domain attribute escaped");
     CHECK(html.find("id=\"ck-q\"") != std::string::npos, "cookies: search box");
     CHECK(html.find("post('cookie-delete:'+JSON.stringify({domain:r.dataset.domain||s.dataset.domain,name:r.dataset.name}))") != std::string::npos, "cookies: posts per-cookie delete");
     CHECK(html.find("post('cookie-delete:'+JSON.stringify({domain:s.dataset.domain}))") != std::string::npos, "cookies: posts per-site delete");
-    CHECK(html.find("Delete all") != std::string::npos && html.find("Yes, delete all") != std::string::npos, "cookies: delete all with confirmation");
+    CHECK(html.find("Delete all cookies</button>") != std::string::npos && html.find(">Delete all</button>") != std::string::npos,
+          "cookies: delete all with confirmation");
     // groups as cookies_to_json gives them, kept as given (also a site that appears twice and a group without cookies)
     const std::string grouped =
         "[{\"site\":\"z.example\",\"cookies\":[{\"domain\":\".z.example\",\"name\":\"a\",\"path\":\"/\",\"expires\":1767225600,\"secure\":true,\"httpOnly\":true}]},"
         "{\"site\":\"<m>.example\",\"cookies\":[{\"domain\":\"sub.<m>.example\",\"name\":\"b\",\"expires\":0,\"secure\":false,\"httpOnly\":false},"
         "{\"domain\":\"<m>.example\",\"name\":\"c\"}]},{\"site\":\"empty.example\",\"cookies\":[]}]";
-    const std::string g = cookies_html(grouped);
-    CHECK(tools_count(g, "<details class=\"ck\"") == 3, "cookies: grouped input keeps its groups");
+    const std::string g = cookies_html(grouped, nullptr, 1700000000);
+    CHECK(tools_count(g, "<div class=\"ck\" data-site") == 3, "cookies: grouped input keeps its groups");
     CHECK(g.find("data-domain=\"z.example\"") != std::string::npos && g.find("data-domain=\".z.example\"") != std::string::npos, "cookies: site and cookie domains");
-    CHECK(g.find("z.example</strong>") < g.find("&lt;m&gt;.example</strong>"), "cookies: group order is kept");
+    CHECK(g.find("z.example</span>") < g.find("&lt;m&gt;.example</span>"), "cookies: group order is kept");
     CHECK(g.find("<m>") == std::string::npos && g.find("data-domain=\"sub.&lt;m&gt;.example\"") != std::string::npos, "cookies: grouped values escaped, own domain on the row");
-    CHECK(g.find("Flags: Secure, HttpOnly") != std::string::npos && g.find("Flags: none") != std::string::npos, "cookies: httpOnly flag read");
-    CHECK(g.find("3 sites &middot; 3 cookies") != std::string::npos, "cookies: grouped totals");
+    CHECK(g.find("<td>Secure, HttpOnly</td>") != std::string::npos && g.find("<td>None</td>") != std::string::npos, "cookies: httpOnly flag read");
+    CHECK(g.find(">3 websites</span>") != std::string::npos, "cookies: grouped totals");
     return 0;
 }
 
@@ -549,8 +558,28 @@ static int tools_test_privacy_report() {
     CHECK(html.find("obj.example</td><td>2</td>") != std::string::npos, "privacy report: object entries accepted");
     CHECK(tools_count(html, "<tr><td") == 3, "privacy report: invalid entries skipped");
     CHECK(html.find("17 cookies from 4 sites") != std::string::npos, "privacy report: cookie summary");
-    CHECK(html.find("href=\"horeyeus://site-settings\"") != std::string::npos && html.find("href=\"horeyeus://cookies\"") != std::string::npos &&
-          html.find("href=\"horeyeus://clear-data\"") != std::string::npos, "privacy report: links");
+    CHECK(html.find("href=\"perow://site-settings\"") != std::string::npos && html.find("href=\"perow://cookies\"") != std::string::npos &&
+          html.find("href=\"perow://clear-data\"") != std::string::npos, "privacy report: links");
+
+    const std::vector<std::pair<std::string, int>> top = {{"track.example", 3}};
+    const std::string full = ui_data::privacy_report_json(top, 1, 2, 3);
+    const std::string cookies = ui_data::privacy_report_json(top, 1, 2, 3, true);
+    CHECK(full == ui_data::privacy_report_json(top, 1, 2, 3, false) && full.find("cookies_only") == std::string::npos &&
+          cookies.find(",\"cookies_only\":true}") != std::string::npos, "privacy report: cookies_only only when set");
+    const std::string blocked_page = privacy_report_html(full);
+    CHECK(blocked_page.find("<h2>Trackers blocked this session</h2>") != std::string::npos &&
+          blocked_page.find("<span class=\"muted\">blocked</span></p>") != std::string::npos &&
+          blocked_page.find("<th>Domain</th><th>Blocked</th>") != std::string::npos &&
+          blocked_page.find("were not blocked") == std::string::npos, "privacy report: the words with a filter list");
+    const std::string cookie_page = privacy_report_html(cookies);
+    CHECK(cookie_page.find("<h2>Trackers kept from storing cookies this session</h2>") != std::string::npos &&
+          cookie_page.find("<span class=\"muted\">kept from storing cookies</span></p>") != std::string::npos &&
+          cookie_page.find("<th>Domain</th><th>Times seen</th>") != std::string::npos &&
+          cookie_page.find("<p>Their requests were not blocked. A filter list in Settings, Privacy and security, blocks those too.</p>") !=
+              std::string::npos, "privacy report: the words for cookie blocking only");
+    const std::string cookie_empty = privacy_report_html(ui_data::privacy_report_json({}, 0, 0, 0, true));
+    CHECK(cookie_empty.find("Nothing has been kept from storing cookies yet this session.") != std::string::npos &&
+          cookie_empty.find("were not blocked") == std::string::npos, "privacy report: empty with cookie blocking only");
     return 0;
 }
 
@@ -630,14 +659,14 @@ static int tools_test_sugg_download_name() {
     const std::filesystem::path dir = test_tmp_path("sugg-dl-test");
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
-    const auto name_of = [&](const std::string& s) { return sugg_safe_download_path(dir, s).filename().string(); };
+    const auto name_of = [&](const std::string& s) { return UserConfig::path_to_utf8(sugg_safe_download_path(dir, s).filename()); };
     CHECK(name_of("\xD0\x9E\xD1\x82\xD1\x87\xD1\x91\xD1\x82 2026.pdf") == "\xD0\x9E\xD1\x82\xD1\x87\xD1\x91\xD1\x82 2026.pdf", "a Cyrillic name with a space survives");
     CHECK(name_of("../../x") == "x", "path parts are dropped");
     CHECK(name_of("..\\..\\evil.exe") == "evil.exe", "backslash path parts are dropped");
     CHECK(name_of("CON.txt") == "_CON.txt" && name_of("nul") == "_nul" && name_of("com1.log") == "_com1.log", "device names are made safe");
     CHECK(name_of(std::string("a\x01" "b\x7f" "c.txt")) == "abc.txt", "control characters are removed");
     CHECK(name_of("a<b>:c|d.txt") == "a_b__c_d.txt", "characters Windows forbids become underscores");
-    CHECK(name_of("") == "horeyeus-download.bin" && name_of("...") == "download", "empty and dot-only names get a fallback");
+    CHECK(name_of("") == "perow-download.bin" && name_of("...") == "download", "empty and dot-only names get a fallback");
     CHECK(name_of(std::string(300, 'z') + ".pdf").size() <= 200 && name_of(std::string(300, 'z') + ".pdf").find(".pdf") != std::string::npos, "long names are cut but keep the extension");
     std::filesystem::create_directories(dir, ec);
     { std::ofstream(dir / "a.txt") << "x"; }

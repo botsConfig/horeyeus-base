@@ -117,7 +117,7 @@ try{
  }
  const runtime=async()=>{
   let w;
-  try{w=await fetch('horeyeus-go://runtime/goruntime.wasm')}catch(e){throw 'the Go runtime is not installed (make go-runtime)'}
+  try{w=await fetch('perow-go://runtime/goruntime.wasm')}catch(e){throw 'the Go runtime is not installed (make go-runtime)'}
   const go=new Go(), m=await WebAssembly.instantiate(await w.arrayBuffer(),go.importObject);
   return ()=>go.run(m.instance);
  };

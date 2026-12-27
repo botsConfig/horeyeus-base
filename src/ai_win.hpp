@@ -154,7 +154,7 @@ public:
     bool store(const std::string& id, const Bytes& secret) override {
         if (!valid_id(id) || secret.empty()) return false;
         DATA_BLOB in{static_cast<DWORD>(secret.size()), const_cast<BYTE*>(secret.data())}, out{};
-        if (!CryptProtectData(&in, L"Prowseir AI", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
+        if (!CryptProtectData(&in, L"PEROW AI", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
         std::error_code ec;
         std::filesystem::create_directories(dir_, ec);
         std::ofstream f(path_for(id), std::ios::binary | std::ios::trunc);

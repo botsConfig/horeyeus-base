@@ -29,15 +29,15 @@ inline std::string unload_ask_text(bool pinned, bool playing_audio) {
 constexpr size_t kTabAddressChars = 48;
 
 // The address of a tab as one plain line for the hover card: no user name or password, control and direction characters
-// dropped, cut in the middle when longer than max_chars. A built-in horeyeus:// page shows only its name (never the rest of
+// dropped, cut in the middle when longer than max_chars. A built-in perow:// page shows only its name (never the rest of
 // the address: it can carry a token or a query), data: and javascript: addresses only their scheme. "" for an empty address.
 inline std::string tab_address_line(const std::string& url, size_t max_chars = kTabAddressChars) {
     if (url.empty()) return std::string();
     auto starts = [&](const char* p) { return uitabs::ascii_ieq_prefix(url, p); };
-    if (starts("horeyeus://")) {
-        const size_t b = std::string("horeyeus://").size();
+    if (starts("perow://")) {
+        const size_t b = std::string("perow://").size();
         const size_t e = url.find_first_of("/?#", b);
-        return link_hover_text("horeyeus://" + url.substr(b, e == std::string::npos ? std::string::npos : e - b), max_chars);
+        return link_hover_text("perow://" + url.substr(b, e == std::string::npos ? std::string::npos : e - b), max_chars);
     }
     if (starts("data:")) return "data:";
     if (starts("javascript:")) return "javascript:";

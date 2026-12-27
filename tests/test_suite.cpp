@@ -125,6 +125,53 @@ static fs::path test_tmp_path(const std::string& name) {
 #include "test_logic_c.inc"
 #include "test_logic_d.inc"
 #include "test_logic_e.inc"
+#include "test_r2_pages.inc"
+#include "test_r2_import.inc"
+#include "test_r2_vault.inc"
+#include "test_b1_01.inc"
+#include "test_b1_02.inc"
+#include "test_b1_03.inc"
+#include "test_b1_04.inc"
+#include "test_b1_05.inc"
+#include "test_b1_06.inc"
+#include "test_b1_07.inc"
+#include "test_b1_08.inc"
+#include "test_b1_09.inc"
+#include "test_b1_10.inc"
+#include "test_b1_11.inc"
+#include "test_b1_12.inc"
+#include "test_b1_13.inc"
+#include "test_b2_01.inc"
+#include "test_b2_02.inc"
+#include "test_b2_03.inc"
+#include "test_b2_04.inc"
+#include "test_b2_05.inc"
+#include "test_b2_06.inc"
+#include "test_b2_07.inc"
+#include "test_b2_08.inc"
+#include "test_b2_09.inc"
+#include "test_b2_10.inc"
+#include "test_b2_11.inc"
+#include "test_b2_12.inc"
+#include "test_b2_13.inc"
+#include "test_b3_01.inc"
+#include "test_b3_02.inc"
+#include "test_b3_03.inc"
+#include "test_b3_04.inc"
+#include "test_b3_05.inc"
+#include "test_b3_06.inc"
+#include "test_b3_07.inc"
+#include "test_b3_08.inc"
+#include "test_b3_09.inc"
+#include "test_b3_10.inc"
+#include "test_b3_11.inc"
+#include "test_b3_12.inc"
+#include "test_b3_13.inc"
+#include "test_f01.inc"
+#include "test_f02.inc"
+#include "test_f03.inc"
+#include "test_f04.inc"
+#include "test_f05.inc"
 
 // ==================== TEST MAIN ====================
 // Code under test saves to the default profile path, so point that at a throwaway folder: a test run must never
@@ -203,10 +250,10 @@ int main(int argc, char** argv) {
           "url_encode should percent-encode spaces and reserved characters");
 
     // One private scratch folder per test process; the fixed file names below live inside it.
-    const fs::path tmp_root = test_tmp_path("horeyeus-base-test-root");
+    const fs::path tmp_root = test_tmp_path("perow-test-root");
     fs::create_directories(tmp_root, ec);
 
-    std::string tmp_cfg = (tmp_root / "horeyeus-base-test-cfg.ini").string();
+    std::string tmp_cfg = (tmp_root / "perow-test-cfg.ini").string();
     fs::remove(tmp_cfg, ec);
     {
         horeyeus::UserConfig cfg;
@@ -305,7 +352,7 @@ int main(int argc, char** argv) {
 
         // ==================== CONFIG.INI ROUND TRIP ====================
         // config.ini round-trip through UserConfig (file + text), invalid values ignored.
-        const std::string beta_cfg = (tmp_root / "horeyeus-base-test-beta.ini").string();
+        const std::string beta_cfg = (tmp_root / "perow-test-beta.ini").string();
         fs::remove(beta_cfg, ec);
         horeyeus::UserConfig bc;
         bc.beta.set_installed({"classic", "walnut"});
@@ -334,7 +381,7 @@ int main(int argc, char** argv) {
             horeyeus::UserConfig eng_cfg;
             CHECK(eng_cfg.engagement_badges_enabled, "engagement_badges_enabled should default to on");
 
-            const std::string eng_cfg_file = (tmp_root / "horeyeus-base-test-engage.ini").string();
+            const std::string eng_cfg_file = (tmp_root / "perow-test-engage.ini").string();
             fs::remove(eng_cfg_file, ec);
             eng_cfg.engagement_badges_enabled = false;
             eng_cfg.save(eng_cfg_file);
@@ -360,7 +407,7 @@ int main(int argc, char** argv) {
 
             CHECK(horeyeus::engagement_days_between(20261231, 20270101) == 1, "Engagement day gap crosses year end");
 
-            const std::string eng_file = (tmp_root / "horeyeus-base-test-engagement.ini").string();
+            const std::string eng_file = (tmp_root / "perow-test-engagement.ini").string();
             fs::remove(eng_file, ec);
             horeyeus::save_engagement(eng_stats, eng_file);
             const horeyeus::EngagementStats eng_back = horeyeus::load_engagement(eng_file);
@@ -383,11 +430,11 @@ int main(int argc, char** argv) {
                       hidden_null.find("Your progress") == std::string::npos,
                   "Home progress card follows engagement_badges_enabled");
 
-            CHECK(horeyeus::engagement_counts_url("https://example.org/") && !horeyeus::engagement_counts_url("horeyeus://home/") &&
+            CHECK(horeyeus::engagement_counts_url("https://example.org/") && !horeyeus::engagement_counts_url("perow://home/") &&
                       !horeyeus::engagement_counts_url("goudp://x") && !horeyeus::engagement_counts_url("about:blank"),
                   "Only web pages count toward engagement stats");
 
-            const std::string ep = (tmp_root / "horeyeus-base-test-engage-hook.ini").string();
+            const std::string ep = (tmp_root / "perow-test-engage-hook.ini").string();
             fs::remove(ep, ec);
             horeyeus::UserConfig hook_cfg;
             hook_cfg.engagement_badges_enabled = false;
@@ -504,7 +551,7 @@ int main(int argc, char** argv) {
             horeyeus::UserConfig d;
             CHECK(!d.restore_tabs && d.new_tab_page == "home" && d.page_animations && d.page_text_size == 100 && d.page_font == "default" &&
                       d.home_show_greeting && d.home_show_sites && d.home_background.empty() && d.download_dir.empty() &&
-                      d.new_tab_url() == "horeyeus://home/",
+                      d.new_tab_url() == "perow://home/",
                   "New settings keep today's behaviour by default");
             CHECK(!d.hardware_acceleration && !d.vim_mode_enabled && !d.strip_tracking_params && !d.auto_fullscreen_videos,
                   "Protected defaults stay off");
@@ -647,7 +694,7 @@ int main(int argc, char** argv) {
                           "The pirate logos are a plain transparent picture without a backing square");
                 CHECK(pirate != deluxe && pirate != eye && eye != classic, "Each logo draws something different");
                 for (const std::string* m : {&classic, &eye, &pirate, &deluxe})
-                    CHECK(m->find("aria-label=\"Prowseir eye mark\"") != std::string::npos && m->find("width=\"64\" height=\"64\"") != std::string::npos &&
+                    CHECK(m->find("aria-label=\"PEROW eye mark\"") != std::string::npos && m->find("width=\"64\" height=\"64\"") != std::string::npos &&
                               m->find("viewBox=\"0 0 128 128\"") != std::string::npos && m->find("class=\"hyu-mark\"") != std::string::npos,
                           "Every logo keeps the label, size and class that pages and tests rely on");
                 run("cfg_brand_logo:eye");
@@ -664,16 +711,16 @@ int main(int argc, char** argv) {
                       "The Settings header shows the chosen logo");
                 const std::string home = horeyeus::build_home_page_html(horeyeus::BookmarkManager(), c);
                 CHECK(home.find(horeyeus::build_horeyeus_mark_svg(32, "eye")) != std::string::npos &&
-                          home.find("aria-label=\"Prowseir home\">" + horeyeus::build_horeyeus_mark_svg(32, "eye")) != std::string::npos,
+                          home.find("aria-label=\"PEROW home\">" + horeyeus::build_horeyeus_mark_svg(32, "eye")) != std::string::npos,
                       "The start page header shows the chosen logo");
             }
             // Reopen last tabs: off by default, never Tor-wide, only safe addresses.
             port::save_open_tabs(c, {"https://example.org/"}, root);
             CHECK(!fs::exists(port::open_tabs_path(root)) && port::load_open_tabs(c, root).empty(), "Nothing is kept while the setting is off");
             run("cfg_restore_tabs:1");
-            port::save_open_tabs(c, {"https://example.org/a", "javascript:alert(1)", "file:///etc/passwd", "horeyeus://act/?t=x", "horeyeus://notes/"}, root);
+            port::save_open_tabs(c, {"https://example.org/a", "javascript:alert(1)", "file:///etc/passwd", "perow://act/?t=x", "perow://notes/"}, root);
             const auto back = port::load_open_tabs(c, root);
-            CHECK(back.size() == 2 && back[0] == "https://example.org/a" && back[1] == "horeyeus://notes/", "Only websites and built-in pages reopen");
+            CHECK(back.size() == 2 && back[0] == "https://example.org/a" && back[1] == "perow://notes/", "Only websites and built-in pages reopen");
             // Pinned tabs: written as "pin <address>", loaded first; a file without any pin line (older builds) loads unchanged.
             const std::vector<port::SavedTab> to_save = {{"https://a.example/", false}, {"https://b.example/", true},
                                                          {"https://c.example/", false}, {"https://d.example/", true}};
@@ -692,8 +739,8 @@ int main(int argc, char** argv) {
                   "A session file from before pinned tabs loads with no pinned tab");
             c.tor_whole_browser = true;
             CHECK(port::load_open_tabs(c, root).empty(), "Nothing reopens while Tor covers the whole browser");
-            CHECK(port::opens_page({"https://a.example/", "horeyeus://ai/"}, "horeyeus://ai") &&
-                      !port::opens_page({"https://a.example/ai"}, "horeyeus://ai"),
+            CHECK(port::opens_page({"https://a.example/", "perow://ai/"}, "perow://ai") &&
+                      !port::opens_page({"https://a.example/ai"}, "perow://ai"),
                   "A restored AI tab is found, so start-up does not open a second one");
             c.tor_whole_browser = false;
             run("cfg_restore_tabs:0");
@@ -720,9 +767,9 @@ int main(int argc, char** argv) {
                   "Load error page picks the not-found artwork and escapes the URL");
             const std::string le_js = horeyeus::build_load_error_page_html(uc, "javascript:alert(1)", "Error resolving host");
             CHECK(le_js.find("Try again") == std::string::npos, "Load error page has no retry link for javascript: URLs");
-            const std::string le_missing = horeyeus::build_load_error_page_html(uc, "https://a.example/missing", "no such prowseir page");
+            const std::string le_missing = horeyeus::build_load_error_page_html(uc, "https://a.example/missing", "no such perow page");
             CHECK(le_missing.find("There is no such page") != std::string::npos && le_missing.find("Try again") == std::string::npos,
-                  "Missing Prowseir page shows its heading and no retry link");
+                  "Missing PEROW page shows its heading and no retry link");
             const std::string le_refused = horeyeus::build_load_error_page_html(uc, "https://a.example/", "Connection refused");
             CHECK(le_refused.find("The site refused the connection") != std::string::npos,
                   "Connection refused reason gives the refused-connection heading");
@@ -831,16 +878,16 @@ int main(int argc, char** argv) {
         {
             namespace pa = horeyeus::page_actions;
             const std::string tok = "abc123";
-            auto a = pa::parse_act("horeyeus://act/?t=abc123&m=reskins_install%3Aclassic%2Clagoon&m=reskin_switch%3Alagoon&n=x1&back=horeyeus%3A%2F%2Freskins%2F", tok);
+            auto a = pa::parse_act("perow://act/?t=abc123&m=reskins_install%3Aclassic%2Clagoon&m=reskin_switch%3Alagoon&n=x1&back=perow%3A%2F%2Freskins%2F", tok);
             CHECK(a.ok && a.messages.size() == 2 && a.messages[0] == "reskins_install:classic,lagoon" &&
-                      a.messages[1] == "reskin_switch:lagoon" && a.back == "horeyeus://reskins/" && a.nonce == "x1",
+                      a.messages[1] == "reskin_switch:lagoon" && a.back == "perow://reskins/" && a.nonce == "x1",
                   "parse_act decodes batched messages, nonce and back page");
-            CHECK(!pa::parse_act("horeyeus://act/?t=wrong&m=priv_js_toggle", tok).ok, "Wrong token must be rejected");
-            CHECK(!pa::parse_act("horeyeus://act/?m=priv_js_toggle", tok).ok, "Missing token must be rejected");
-            CHECK(!pa::parse_act("horeyeus://act/?t=abc123&m=x", "").ok, "Empty bridge token never authorizes");
-            CHECK(pa::parse_act("horeyeus://act/?t=abc123&m=x&back=https%3A%2F%2Fevil.example%2F", tok).back == "horeyeus://home/",
-                  "back must stay on a horeyeus:// page");
-            CHECK(pa::return_page("horeyeus://settings/?tab=themes').alert(1)//").find("').alert") == std::string::npos,
+            CHECK(!pa::parse_act("perow://act/?t=wrong&m=priv_js_toggle", tok).ok, "Wrong token must be rejected");
+            CHECK(!pa::parse_act("perow://act/?m=priv_js_toggle", tok).ok, "Missing token must be rejected");
+            CHECK(!pa::parse_act("perow://act/?t=abc123&m=x", "").ok, "Empty bridge token never authorizes");
+            CHECK(pa::parse_act("perow://act/?t=abc123&m=x&back=https%3A%2F%2Fevil.example%2F", tok).back == "perow://home/",
+                  "back must stay on a perow:// page");
+            CHECK(pa::return_page("perow://settings/?tab=themes').alert(1)//").find("').alert") == std::string::npos,
                   "return_page strips quote characters from back");
             CHECK(pa::route_script("tok<>\"1").find("<>") == std::string::npos, "route_script keeps only token characters");
             // Settings do not reload on every change: cfg_* keep the real bridge there, and any act round trip keeps the place.
@@ -860,8 +907,8 @@ int main(int argc, char** argv) {
                 CHECK(settings.find("m.length>" + std::to_string(pa::kMaxMessageChars) + ")return") != std::string::npos,
                       "The message length cap stays on the routed post");
                 namespace pm2 = horeyeus::page_actions;
-                CHECK(!pm2::parse_act("horeyeus://act/?t=abc123&m=cfg_x%3A1&back=horeyeus%3A%2F%2Fact%2F", "abc123").back.empty() &&
-                          pm2::parse_act("horeyeus://act/?t=abc123&m=cfg_x%3A1&back=horeyeus%3A%2F%2Fact%2F", "abc123").back == "horeyeus://home/",
+                CHECK(!pm2::parse_act("perow://act/?t=abc123&m=cfg_x%3A1&back=perow%3A%2F%2Fact%2F", "abc123").back.empty() &&
+                          pm2::parse_act("perow://act/?t=abc123&m=cfg_x%3A1&back=perow%3A%2F%2Fact%2F", "abc123").back == "perow://home/",
                       "back can never be the act page itself");
                 horeyeus::UserConfig sc;
                 const std::string page = horeyeus::build_settings_page_html(sc, horeyeus::ExtensionsManager(), "privacy");
@@ -924,7 +971,7 @@ int main(int argc, char** argv) {
         for (const auto& pg : pages)
             for (const auto& name : pmsg::posted_by(pg)) {
                 ++seen;
-                CHECK(pmsg::find(name) || horeyeus::ai::AiBridge::wants(name, "horeyeus://ai/"),
+                CHECK(pmsg::find(name) || horeyeus::ai::AiBridge::wants(name, "perow://ai/"),
                       "A built-in page posts '" + name + "', which no port handles");
             }
         CHECK(seen > 60, "The page message scan finds the buttons (" + std::to_string(seen) + ")");
@@ -955,7 +1002,7 @@ int main(int argc, char** argv) {
         for (const auto& pg : more_pages)
             for (const auto& name : pmsg::posted_by(pg)) {
                 ++seen_more;
-                if (!horeyeus_test_known_gap(name) && !pmsg::find(name) && !horeyeus::ai::AiBridge::wants(name, "horeyeus://ai/"))
+                if (!horeyeus_test_known_gap(name) && !pmsg::find(name) && !horeyeus::ai::AiBridge::wants(name, "perow://ai/"))
                     unlisted.insert("rendered page posts '" + name + "'");
             }
         CHECK(seen_more > 25, "The extra page scan finds the buttons (" + std::to_string(seen_more) + ")");
@@ -1013,7 +1060,7 @@ int main(int argc, char** argv) {
             }
             for (const auto& [name, how] : found) {
                 ++src_seen;
-                if (!horeyeus_test_known_gap(name) && !pmsg::find(name) && !horeyeus::ai::AiBridge::wants(name, "horeyeus://ai/"))
+                if (!horeyeus_test_known_gap(name) && !pmsg::find(name) && !horeyeus::ai::AiBridge::wants(name, "perow://ai/"))
                     unlisted.insert(std::string(file) + " posts '" + name + "' (found by " + how + ")");
             }
         }
@@ -1062,7 +1109,7 @@ int main(int argc, char** argv) {
         fs::create_directories(fc::dir_of(dir), ec);
         CHECK(fc::host_of("https://www.Example.com/a?b#c") == "example.com", "host_of lower-cases and strips www.");
         CHECK(fc::host_of("http://user:pw@Sub.Example.org:8080/x") == "sub.example.org", "host_of drops credentials and port");
-        CHECK(fc::host_of("ftp://example.com/").empty() && fc::host_of("horeyeus://home/").empty() && fc::host_of("https://[::1]/").empty(),
+        CHECK(fc::host_of("ftp://example.com/").empty() && fc::host_of("perow://home/").empty() && fc::host_of("https://[::1]/").empty(),
               "host_of only accepts http(s) host names");
         CHECK(fc::valid_host("a-b.c9") && !fc::valid_host("") && !fc::valid_host("A.com") && !fc::valid_host("a/b") && !fc::valid_host("..%2f") &&
                   !fc::valid_host(std::string(254, 'a')) && fc::valid_host(std::string(253, 'a')),
@@ -1104,11 +1151,11 @@ int main(int argc, char** argv) {
         bm.add_or_update_page("https://plain.example/", "Plain");
         const std::set<std::string> icons = {"keep.example"};
         const std::string bpage = horeyeus::build_bookmarks_page_html(bm, cfg, &icons);
-        CHECK(bpage.find("horeyeus://favicon/?host=keep.example") != std::string::npos, "bookmarks page shows the cached icon");
+        CHECK(bpage.find("perow://favicon/?host=keep.example") != std::string::npos, "bookmarks page shows the cached icon");
         CHECK(bpage.find("host=plain.example") == std::string::npos, "bookmarks page does not ask for an icon that is not cached");
-        CHECK(horeyeus::build_bookmarks_page_html(bm, cfg).find("horeyeus://favicon/") == std::string::npos, "no icon host set, no icon requests");
+        CHECK(horeyeus::build_bookmarks_page_html(bm, cfg).find("perow://favicon/") == std::string::npos, "no icon host set, no icon requests");
         const std::string hpage = horeyeus::build_home_page_html(bm, cfg, nullptr, horeyeus::AccountSession(), nullptr, nullptr, &icons);
-        CHECK(hpage.find("horeyeus://favicon/?host=keep.example") != std::string::npos && hpage.find("host=plain.example") == std::string::npos,
+        CHECK(hpage.find("perow://favicon/?host=keep.example") != std::string::npos && hpage.find("host=plain.example") == std::string::npos,
               "start page tiles show cached bookmark icons only");
         // ----- background icon fetch: which hosts, HTML link parsing, URL resolving, failure file -----
         CHECK(fc::fetch_host("https://www.Example.com/a", false, "") == "example.com" && fc::fetch_host("http://sub.example.co.uk/", false, "std") == "sub.example.co.uk",
@@ -1116,7 +1163,7 @@ int main(int argc, char** argv) {
         CHECK(fc::fetch_host("https://example.com/", true, "").empty(), "no fetch in whole-browser Tor mode");
         CHECK(fc::fetch_host("https://example.com/", false, "tor").empty() && fc::fetch_host("https://example.com/", false, "iso").empty(),
               "no fetch for hosts with a tor or iso site rule");
-        for (const char* bad : {"horeyeus://home/", "file:///etc/passwd", "goudp://abc", "go://x.y", "ftp://example.com/", "https://localhost/", "https://intranet/",
+        for (const char* bad : {"perow://home/", "file:///etc/passwd", "goudp://abc", "go://x.y", "ftp://example.com/", "https://localhost/", "https://intranet/",
                                 "https://127.0.0.1/", "https://10.0.0.5/x", "https://192.168.1.1/", "https://[::1]/", "https://0x7f.1/", "https://printer.local/",
                                 "https://nas.lan/", "https://wiki.corp/", "https://a.internal/", "https://-bad.example.com/", "https://a..b.com/", ""})
             CHECK(fc::fetch_host(bad, false, "").empty(), std::string("fetch_host refuses ") + bad);
@@ -1287,11 +1334,11 @@ int main(int argc, char** argv) {
             }
         }
 
-        const port::ApiCall call = port::parse_api_call("horeyeus://market/__api/extensions?t=tok&q=a%20b&bad-key=1&post=1&body=%7B%7D", "tok");
+        const port::ApiCall call = port::parse_api_call("perow://market/__api/extensions?t=tok&q=a%20b&bad-key=1&post=1&body=%7B%7D", "tok");
         CHECK(call.ok && call.endpoint == "extensions" && call.query == "q=a%20b" && call.body == "{}", "API calls are parsed and re-encoded");
-        CHECK(!port::parse_api_call("horeyeus://market/__api/extensions?t=no", "tok").ok &&
-                  !port::parse_api_call("horeyeus://market/__api/admin?t=tok", "tok").ok &&
-                  !port::parse_api_call("horeyeus://market/__api/forum?t=", "").ok, "API calls need the token and a known endpoint");
+        CHECK(!port::parse_api_call("perow://market/__api/extensions?t=no", "tok").ok &&
+                  !port::parse_api_call("perow://market/__api/admin?t=tok", "tok").ok &&
+                  !port::parse_api_call("perow://market/__api/forum?t=", "").ok, "API calls need the token and a known endpoint");
 
         horeyeus::HoreyeusExtension on, off;
         on.id = "one"; on.name = "One"; on.enabled = true; on.dock_actions = {{"go", "Go now"}};
@@ -1429,7 +1476,7 @@ int main(int argc, char** argv) {
             CHECK(!r2.ask && r2.mode_for("example.com") == "tor" && r2.mode_for("mail.example.com") == "iso",
                   "Site modes round-trip through site_modes.ini");
             CHECK(sm::host_of_url("https://user@Sub.Example.com:8443/x?y") == "sub.example.com" &&
-                      sm::host_of_url("horeyeus://settings/").empty() && sm::host_of_url("ftp://x.com").empty(),
+                      sm::host_of_url("perow://settings/").empty() && sm::host_of_url("ftp://x.com").empty(),
                   "host_of_url keeps only http(s) hosts");
             CHECK(sm::base_domain("a.b.example.com") == "example.com" && sm::base_domain("shop.x.co.uk") == "x.co.uk" &&
                       sm::base_domain("example.com") == "example.com" && sm::base_domain("192.168.1.5") == "192.168.1.5",
@@ -1454,10 +1501,10 @@ int main(int argc, char** argv) {
             CHECK(cc.corner_style == "round", "Unknown corner_style falls back to round");
             cc.import_config_text("corner_style=theme\n");
             CHECK(cc.corner_style == "round", "Legacy corner_style=theme loads as round");
-            CHECK(corners::style_from_uri("horeyeus://settings/?tab=themes&corners=round#corners") == "round",
+            CHECK(corners::style_from_uri("perow://settings/?tab=themes&corners=round#corners") == "round",
                   "corners= parsed from settings URI");
-            CHECK(corners::style_from_uri("horeyeus://settings/?xcorners=round").empty(), "xcorners= must not match");
-            CHECK(corners::style_from_uri("horeyeus://settings/?corners=blob").empty(), "Unknown corner style ignored");
+            CHECK(corners::style_from_uri("perow://settings/?xcorners=round").empty(), "xcorners= must not match");
+            CHECK(corners::style_from_uri("perow://settings/?corners=blob").empty(), "Unknown corner style ignored");
             const std::string pg = "<html><head><style>.a{}</style></head><body></body></html>";
             CHECK(corners::apply_to_page(pg, "") == pg, "An empty corner style leaves built-in pages unchanged");
             const std::string sq = corners::apply_to_page(pg, "square");
@@ -1511,7 +1558,7 @@ int main(int argc, char** argv) {
                     to.tab_drag_mode = "other";
                     to.import_config_text(from.export_config_text());
                     CHECK(to.tab_drag_mode == mode, "Tab drag setting survives export and import");
-                    const std::string drag_ini = (test_tmp_path("horeyeus-base-test-tabdrag.ini")).string();
+                    const std::string drag_ini = (test_tmp_path("perow-test-tabdrag.ini")).string();
                     from.save(drag_ini);
                     horeyeus::UserConfig loaded;
                     loaded.tab_drag_mode = "other";
@@ -1525,7 +1572,7 @@ int main(int argc, char** argv) {
                 horeyeus::UserConfig tc2;
                 tc2.import_config_text(tc.export_config_text());
                 CHECK(tc2.tab_min_size == "small" && tc2.tab_close_button == "always", "Tab options survive export and import");
-                const std::string tab_ini = (test_tmp_path("horeyeus-base-test-tabs.ini")).string();
+                const std::string tab_ini = (test_tmp_path("perow-test-tabs.ini")).string();
                 tc.save(tab_ini);
                 horeyeus::UserConfig tc3;
                 tc3.load(tab_ini);
@@ -1556,12 +1603,12 @@ int main(int argc, char** argv) {
             horeyeus::UserConfig fresh;
             CHECK(!fresh.beta.prompted, "A fresh config has not been prompted yet");
             const std::string onboarding = horeyeus::build_reskins_page_html(fresh, !fresh.beta.prompted);
-            CHECK(onboarding.find("data-step=\"1\"") != std::string::npos && onboarding.find("data-step=\"4\"") != std::string::npos &&
+            CHECK(onboarding.find("data-step=\"welcome\"") != std::string::npos && onboarding.find("data-step=\"done\"") != std::string::npos &&
                       onboarding.find("data-step=\"5\"") == std::string::npos && onboarding.find("class=\"dots\"") != std::string::npos &&
-                      onboarding.find("Welcome to Prowseir") != std::string::npos && onboarding.find("name=\"engine\"") != std::string::npos &&
+                      onboarding.find("Welcome to PEROW") != std::string::npos && onboarding.find("name=\"engine\"") != std::string::npos &&
                       onboarding.find("name=\"mode\"") != std::string::npos && onboarding.find("Start browsing") != std::string::npos &&
                       onboarding.find("data-skip") != std::string::npos,
-                  "Fresh config renders the 4-step skippable onboarding");
+                  "Fresh config renders the 8-step skippable setup walkthrough");
             CHECK(onboarding.find("reskins_done") != std::string::npos && onboarding.find("reskins_install:") != std::string::npos &&
                       onboarding.find("reskin_switch:") != std::string::npos && onboarding.find("cfg_theme:") != std::string::npos &&
                       onboarding.find("cfg_engine:") != std::string::npos && onboarding.find("text-transform:uppercase") == std::string::npos,
@@ -1569,7 +1616,7 @@ int main(int argc, char** argv) {
             horeyeus::UserConfig seen;
             seen.beta.prompted = true;
             const std::string reskins_page = horeyeus::build_reskins_page_html(seen, !seen.beta.prompted);
-            CHECK(reskins_page.find("data-step=\"1\"") == std::string::npos && reskins_page.find("Welcome to Prowseir") == std::string::npos &&
+            CHECK(reskins_page.find("data-step=\"1\"") == std::string::npos && reskins_page.find("Welcome to PEROW") == std::string::npos &&
                       reskins_page.find("id=\"rk\"") != std::string::npos,
                   "An already-prompted config shows the Reskins page, never the onboarding");
         }
@@ -1584,10 +1631,10 @@ int main(int argc, char** argv) {
             CHECK(lc.ui_language == "fr", "ui_language=fr should load from config text");
             lc.import_config_text("ui_language=xx\n");
             CHECK(lc.ui_language == "en", "Unknown ui_language must fall back to English");
-            CHECK(ui_i18n::lang_from_uri("horeyeus://settings/?lang=de") == "de", "lang= parsed from settings URI");
-            CHECK(ui_i18n::lang_from_uri("horeyeus://settings/?tab=themes&lang=zh") == "zh", "lang= parsed after other params");
-            CHECK(ui_i18n::lang_from_uri("horeyeus://settings/?slang=fr").empty(), "slang= must not match lang=");
-            CHECK(ui_i18n::lang_from_uri("horeyeus://settings/?lang=xx").empty(), "Unsupported lang ignored");
+            CHECK(ui_i18n::lang_from_uri("perow://settings/?lang=de") == "de", "lang= parsed from settings URI");
+            CHECK(ui_i18n::lang_from_uri("perow://settings/?tab=themes&lang=zh") == "zh", "lang= parsed after other params");
+            CHECK(ui_i18n::lang_from_uri("perow://settings/?slang=fr").empty(), "slang= must not match lang=");
+            CHECK(ui_i18n::lang_from_uri("perow://settings/?lang=xx").empty(), "Unsupported lang ignored");
             const std::string page = "<!doctype html><html><head><title>T</title></head><body>Hi</body></html>";
             CHECK(ui_i18n::localize(page, "en", false) == page, "English pages must be served unchanged");
             const std::string fr = ui_i18n::localize(page, "fr", false);
@@ -1656,8 +1703,8 @@ int main(int argc, char** argv) {
     {
         horeyeus::UserConfig cfg;
         for (const auto& [input, expected] : std::vector<std::pair<std::string, std::string>>{
-                 {"  ", "horeyeus://home/"}, {"ABOUT:NOTES", "horeyeus://notes/"},
-                 {"about:settings", "horeyeus://settings/"}, {"horeyeus://extensions", "horeyeus://extensions/"},
+                 {"  ", "perow://home/"}, {"ABOUT:NOTES", "perow://notes/"},
+                 {"about:settings", "perow://settings/"}, {"perow://extensions", "perow://extensions/"},
                  {"HTTPS://example.org/path", "HTTPS://example.org/path"}, {"about:blank", "about:blank"},
                  {"example.org/path?q=1", "https://example.org/path?q=1"},
                  {"localhost:8080/test", "http://localhost:8080/test"},
@@ -1689,17 +1736,17 @@ int main(int argc, char** argv) {
         const fs::path root = horeyeus::platform::temp_root_dir() / ("horeyeus-pkg-test-" + horeyeus::UserConfig::new_bridge_token().substr(0, 12));
         const fs::path data = root / "data";
         fs::create_directories(data / "app");
-        std::ofstream(data / "app" / "horeyeus-base") << "old";
-        std::vector<std::string> files = {"horeyeus-base", "horeyeus-launcher"};
+        std::ofstream(data / "app" / "perow") << "old";
+        std::vector<std::string> files = {"perow", "perow-launcher"};
         const char* built = std::getenv("HOREYEUS_TEST_PACKAGE");
         fs::path package = built ? fs::path(built) : root / "stand-in.tar.gz";
         if (built) {
             files.push_back("goruntime.wasm");
             files.push_back("horeyeus-udp");
         } else {
-            fs::create_directories(root / "tree" / "horeyeus-base-linux" / "assets");
-            for (const auto& f : files) std::ofstream(root / "tree" / "horeyeus-base-linux" / f) << "updated";
-            CHECK(up::detail::run_argv({"tar", "-czf", package.string(), "-C", (root / "tree").string(), "horeyeus-base-linux"},
+            fs::create_directories(root / "tree" / "perow-linux" / "assets");
+            for (const auto& f : files) std::ofstream(root / "tree" / "perow-linux" / f) << "updated";
+            CHECK(up::detail::run_argv({"tar", "-czf", package.string(), "-C", (root / "tree").string(), "perow-linux"},
                                        nullptr, nullptr), "build a stand-in package");
         }
         const fs::path downloaded = root / "download.tar.gz";  // apply may delete what it is given
@@ -1708,14 +1755,36 @@ int main(int argc, char** argv) {
         std::string err;
         CHECK(up::apply_update_package(downloaded, man, root / "launcher-dir", data.string(), err), "package applies: " + err);
         for (const auto& f : files) CHECK(fs::is_regular_file(data / "app" / f), "updated app has " + f);
-        CHECK(fs::file_size(data / "app" / "horeyeus-base") != 3, "old binary replaced");
-        CHECK((fs::status(data / "app" / "horeyeus-base").permissions() & fs::perms::owner_exec) != fs::perms::none,
+        if (built)
+            CHECK(fs::is_regular_file(data / "app" / "horeyeus-base") && fs::is_regular_file(data / "app" / "horeyeus-launcher"),
+                  "the package still has the earlier program names, for installed copies");
+        CHECK(fs::file_size(data / "app" / "perow") != 3, "old binary replaced");
+        CHECK((fs::status(data / "app" / "perow").permissions() & fs::perms::owner_exec) != fs::perms::none,
               "updated browser is executable");
-        CHECK(up::resolve_browser_binary(root / "launcher-dir", data.string()) == data / "app" / "horeyeus-base",
+        CHECK(up::resolve_browser_binary(root / "launcher-dir", data.string()) == data / "app" / "perow",
               "the updated binary is the one started");
         CHECK(up::write_installed_version(data.string(), "2.1.0", man.sha256) &&
-              up::resolve_browser_binary(root / "launcher-dir", data.string()) == root / "launcher-dir" / "horeyeus-base",
+              up::resolve_browser_binary(root / "launcher-dir", data.string()) == root / "launcher-dir" / "perow",
               "a download older than the installed browser is not started");
+
+        // The public channel still ships the earlier names: such a package applies and its programs are started.
+        fs::create_directories(root / "old-tree" / "horeyeus-base-linux");
+        for (const char* f : {"horeyeus-base", "horeyeus-launcher"}) std::ofstream(root / "old-tree" / "horeyeus-base-linux" / f) << "older names";
+        const fs::path old_package = root / "old.tar.gz";
+        CHECK(up::detail::run_argv({"tar", "-czf", old_package.string(), "-C", (root / "old-tree").string(), "horeyeus-base-linux"},
+                                   nullptr, nullptr), "build a package with the earlier names");
+        const up::ReleaseManifest old_man{up::kHorEyeUsVersion, "https://horeyeus.com/p", up::sha256_file(old_package), "p.tar.gz"};
+        CHECK(up::apply_update_package(old_package, old_man, root / "launcher-dir", data.string(), err),
+              "a package with the earlier names applies: " + err);
+        CHECK(up::resolve_browser_binary(root / "launcher-dir", data.string()) == data / "app" / "horeyeus-base",
+              "its browser is the one started");
+        fs::create_directories(root / "installed");
+        std::ofstream(root / "installed" / "horeyeus-base") << "x";
+        CHECK(up::resolve_browser_binary(root / "installed", (root / "no-data").string()) == root / "installed" / "horeyeus-base",
+              "an installed copy with the earlier name is found");
+        std::ofstream(root / "installed" / "perow") << "x";
+        CHECK(up::resolve_browser_binary(root / "installed", (root / "no-data").string()) == root / "installed" / "perow",
+              "the new name is looked for first");
         fs::remove_all(root);
     }
 #endif
@@ -1790,7 +1859,7 @@ int main(int argc, char** argv) {
     {
         using horeyeus::suggest_from_history;
         const std::vector<std::string> h = {
-            "https://www.github.com/foo", "https://news.ycombinator.com/", "horeyeus://settings/",
+            "https://www.github.com/foo", "https://news.ycombinator.com/", "perow://settings/",
             "https://docs.github.com/en/get-started", "http://example.org/git-guide", "https://www.github.com/foo",
             "about:blank", "goudp://127.0.0.1:1/AAAA", "https://gitlab.com/"};
         auto r = suggest_from_history(h, "git");
@@ -1852,15 +1921,15 @@ int main(int argc, char** argv) {
     {
         std::tm t{};
         t.tm_year = 126; t.tm_mon = 11; t.tm_mday = 5; t.tm_hour = 9; t.tm_min = 7; t.tm_sec = 3;
-        CHECK(horeyeus::port::screenshot_file_name("https://Sub.Example.com:8443/a/b?q=1", t) == "Prowseir-sub.example.com-20261205-090703.png",
+        CHECK(horeyeus::port::screenshot_file_name("https://Sub.Example.com:8443/a/b?q=1", t) == "PEROW-sub.example.com-20261205-090703.png",
               "screenshot name: lower-case host, no port or path, local time stamp");
-        CHECK(horeyeus::port::screenshot_file_name("horeyeus://home/", t) == "Prowseir-page-20261205-090703.png", "screenshot name: internal page falls back to \"page\"");
+        CHECK(horeyeus::port::screenshot_file_name("perow://home/", t) == "PEROW-page-20261205-090703.png", "screenshot name: internal page falls back to \"page\"");
         CHECK(horeyeus::port::screenshot_file_name("https://[::1]/x", t).find('[') == std::string::npos &&
               horeyeus::port::screenshot_file_name("https://[::1]/x", t).find(':') == std::string::npos, "screenshot name: no brackets or colons");
         const std::string odd = horeyeus::port::screenshot_file_name("https://a..b/../../x", t);
         CHECK(odd.find('/') == std::string::npos && odd.find("..") == std::string::npos, "screenshot name: no path tricks (" + odd + ")");
         CHECK(horeyeus::port::screenshot_file_name("https://" + std::string(300, 'a') + ".com/", t).size() < 100, "screenshot name: long hosts are cut");
-        CHECK(horeyeus::port::screenshot_blocked_for("horeyeus://passwords/") && horeyeus::port::screenshot_blocked_for("horeyeus://passkeys/") &&
+        CHECK(horeyeus::port::screenshot_blocked_for("perow://passwords/") && horeyeus::port::screenshot_blocked_for("perow://passkeys/") &&
               !horeyeus::port::screenshot_blocked_for("https://example.com/"), "screenshot: password and passkey pages are blocked");
         const auto* shot = horeyeus::keybinds::find_action("screenshot");
         const auto* shot_full = horeyeus::keybinds::find_action("screenshot_full");
@@ -1883,7 +1952,7 @@ int main(int argc, char** argv) {
             CHECK(rl.add("https://example.com/a", "Again", 2000) == ReadingList::AddResult::Already && rl.items().size() == 1, "reading list: same URL is not added twice");
             CHECK(rl.add("javascript:alert(1)", "x") == ReadingList::AddResult::Rejected &&
                   rl.add("file:///etc/passwd", "x") == ReadingList::AddResult::Rejected &&
-                  rl.add("horeyeus://home/", "x") == ReadingList::AddResult::Rejected &&
+                  rl.add("perow://home/", "x") == ReadingList::AddResult::Rejected &&
                   rl.add("https://a b.com/", "x") == ReadingList::AddResult::Rejected &&
                   rl.add("https://", "x") == ReadingList::AddResult::Rejected, "reading list: only plain http and https URLs");
             rl.add("http://example.org/b", "Second\twith\ttabs\nand newline", 3000);
@@ -1944,7 +2013,7 @@ int main(int argc, char** argv) {
             fs::remove_all(dir, ec);
             rl.init(dir.string());
             const std::string empty = horeyeus::build_reading_page_html(rl, cfg, 5000);
-            CHECK(empty.find("<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press Ctrl+Shift+D on any page to read it later.</p>") != std::string::npos, "reading page: empty state text");
+            CHECK(empty.find("<p class=\"empty-title\">Nothing saved yet</p><p class=\"muted\">Press " + horeyeus::shortcut_kbd("Ctrl+Shift+D") + " on a page to save it here.</p>") != std::string::npos, "reading page: empty state text");
             rl.add("https://example.com/a?x=1&y=2", "<script>alert(1)</script> \"quoted\"", 1000);
             rl.add("https://example.org/b", "Newer unread", 2000);
             rl.add("https://example.net/c", "Old read", 500);
@@ -1955,13 +2024,13 @@ int main(int argc, char** argv) {
             CHECK(html.find("x=1&amp;y=2") != std::string::npos, "reading page: URLs are escaped in attributes");
             const size_t unread_pos = html.find("Newer unread"), read_pos = html.find("Old read");
             CHECK(unread_pos != std::string::npos && read_pos != std::string::npos && unread_pos < read_pos, "reading page: unread items come first");
-            CHECK(html.find("added 3 days ago") != std::string::npos && html.find("Mark unread") != std::string::npos && html.find("Mark read") != std::string::npos &&
+            CHECK(html.find("added 3 days ago") != std::string::npos && html.find(">Read again</button>") != std::string::npos && html.find(">Done</button>") != std::string::npos &&
                   html.find("reading_toggle:") != std::string::npos && html.find("reading_remove:") != std::string::npos && html.find("reading-search") != std::string::npos,
                   "reading page: buttons, filter and age text");
             CHECK(html.find("Nothing saved yet") == std::string::npos, "reading page: no empty text when there are items");
         }
         {
-            CHECK(horeyeus::normalize_browser_input("about:reading", horeyeus::UserConfig{}) == "horeyeus://reading/", "about:reading opens the reading list");
+            CHECK(horeyeus::normalize_browser_input("about:reading", horeyeus::UserConfig{}) == "perow://reading/", "about:reading opens the reading list");
         }
         fs::remove_all(dir, ec);
     }
@@ -2092,9 +2161,9 @@ int main(int argc, char** argv) {
         CHECK(web_suggest_wanted(wc, "youtub") && web_suggest_wanted(wc, "  Rust async "), "websug: asked for ordinary typed text");
         CHECK(!web_suggest_wanted(wc, "y") && !web_suggest_wanted(wc, "   ") && !web_suggest_wanted(wc, std::string(257, 'a')),
               "websug: not asked for under 2 or over 256 bytes");
-        CHECK(!web_suggest_wanted(wc, "horeyeus://settings") && !web_suggest_wanted(wc, "goudp://host/room") &&
+        CHECK(!web_suggest_wanted(wc, "perow://settings") && !web_suggest_wanted(wc, "goudp://host/room") &&
               !web_suggest_wanted(wc, "go://x") && !web_suggest_wanted(wc, "file:///etc/hosts") && !web_suggest_wanted(wc, "about:blank") &&
-              !web_suggest_wanted(wc, "HOREYEUS://home"),
+              !web_suggest_wanted(wc, "PEROW://home"),
               "websug: the browser's own schemes are never sent");
         CHECK(!web_suggest_wanted(wc, "?w cats") && !web_suggest_wanted(wc, "?s cats") && !web_suggest_wanted(wc, "?b cats"),
               "websug: ?w / ?s / ?b prefixes are never sent");
@@ -2174,7 +2243,7 @@ int main(int argc, char** argv) {
         horeyeus::UserConfig sc;
         horeyeus::BookmarkManager sbm;
         horeyeus::PrivacyManager spm;
-        spm.init_directories((tmp_root / "horeyeus-base-test-suggest").string());
+        spm.init_directories((tmp_root / "perow-test-suggest").string());
         spm.record_history("https://duckduckgo.com/?q=rust+async+book");
         spm.record_history("https://example.org/<script>alert(1)</script>");
         for (const char* layout : {"classic", "desk", "stage", "shelf", "board", "rail"}) {
@@ -2332,14 +2401,14 @@ int main(int argc, char** argv) {
     }
 
     // ==================== PRIVACY MANAGER ====================
-    // 3. Isolated PrivacyManager (uses /tmp/horeyeus-base-session-* & auto-deletes cache on close)
-    std::string tmp_saved = (tmp_root / "horeyeus-base-test-saved").string();
+    // 3. Isolated PrivacyManager (uses /tmp/perow-session-* & auto-deletes cache on close)
+    std::string tmp_saved = (tmp_root / "perow-test-saved").string();
     fs::remove_all(tmp_saved, ec);
     {
         horeyeus::PrivacyManager pm;
         pm.init_directories(tmp_saved);
-        CHECK(pm.session_dir().find("horeyeus-base-session-") != std::string::npos,
-              "PrivacyManager should use isolated horeyeus-base session dir");
+        CHECK(pm.session_dir().find("perow-session-") != std::string::npos,
+              "PrivacyManager should use isolated perow session dir");
         std::string cdir = pm.cache_dir();
         { std::ofstream f(fs::path(cdir) / "c.bin"); f << "x"; }
         // Website icons: the open database survives a cache purge, private tabs get a path that does not exist.
@@ -2378,14 +2447,14 @@ int main(int argc, char** argv) {
 
     // ==================== BOOKMARKS ====================
     // 4. Clean Bookmarks (zero AI claim fields)
-    std::string tmp_bm = (tmp_root / "horeyeus-base-test-bm").string();
+    std::string tmp_bm = (tmp_root / "perow-test-bm").string();
     fs::remove_all(tmp_bm, ec);
     {
         horeyeus::BookmarkManager bm;
         bm.init(tmp_bm);
         CHECK(bm.add_or_update_page("https://duckduckgo.com", "DuckDuckGo"), "Should add bookmark");
         CHECK(bm.is_bookmarked("https://duckduckgo.com"), "Should report page bookmarked");
-        CHECK(bm.export_all_text().find("Prowseir") != std::string::npos, "Export should include Prowseir header");
+        CHECK(bm.export_all_text().find("PEROW") != std::string::npos, "Export should include PEROW header");
 
         horeyeus::BookmarkManager bm2;
         bm2.init(tmp_bm);
@@ -2400,16 +2469,16 @@ int main(int argc, char** argv) {
     // 5. Built-in Home & Bookmarks HTML verify zero AI / Clearview Atlas / Deception Test Lab UI
     {
         horeyeus::BookmarkManager bm;
-        std::string tmp_bm_html = (tmp_root / "horeyeus-base-test-bm-html").string();
+        std::string tmp_bm_html = (tmp_root / "perow-test-bm-html").string();
         bm.init(tmp_bm_html);
         horeyeus::UserConfig cfg;
         std::string home = horeyeus::build_home_page_html(bm, cfg);
         std::string bms = horeyeus::build_bookmarks_page_html(bm, cfg);
-        CHECK(home.find("Prowseir") != std::string::npos, "Home page should display Prowseir");
+        CHECK(home.find("PEROW") != std::string::npos, "Home page should display PEROW");
         CHECK(home.find("by roman a. s. arco") != std::string::npos, "Home page should preserve author arch mark");
         CHECK(home.find("Clearview Atlas") == std::string::npos &&
-              home.find("horeyeus://test/") == std::string::npos &&
-              home.find("horeyeus://atlas/") == std::string::npos &&
+              home.find("perow://test/") == std::string::npos &&
+              home.find("perow://atlas/") == std::string::npos &&
               home.find("ASK AI") == std::string::npos,
               "Home page must contain zero AI, Clearview Atlas, or Test Lab links");
         CHECK(bms.find("Saved bookmarks") != std::string::npos &&
@@ -2424,7 +2493,7 @@ int main(int argc, char** argv) {
               "Workspace bookmark titles must render as escaped text");
         CHECK(home.find("href=\"javascript:") == std::string::npos && bms.find("href=\"javascript:") == std::string::npos,
               "Workspace and library must never render executable bookmark links");
-        CHECK(home.find("horeyeus://notes/") != std::string::npos && home.find("class=\"tile\"") != std::string::npos &&
+        CHECK(home.find("perow://notes/") != std::string::npos && home.find("class=\"tile\"") != std::string::npos &&
               bms.find("id=\"library-sort\"") != std::string::npos,
               "Workspace must expose notes, top-site tiles and library filtering/sorting controls");
         // Redesigned start page: greeting, search pill with engine badge, two collapsible cards, no extension dock.
@@ -2439,7 +2508,7 @@ int main(int argc, char** argv) {
               "Start page has no extensions dock, no all-caps text, and uses palette variables");
         {
             horeyeus::BookmarkManager many;
-            many.init((tmp_root / "horeyeus-base-test-tiles").string());
+            many.init((tmp_root / "perow-test-tiles").string());
             for (int i = 0; i < 12; ++i) many.add_or_update_page("https://site" + std::to_string(i) + ".example.org/", "Site " + std::to_string(i));
             const std::string tiles_html = horeyeus::build_home_page_html(many, cfg);
             size_t tiles = 0, at = 0;
@@ -2447,7 +2516,7 @@ int main(int argc, char** argv) {
             CHECK(tiles == 8, "Start page shows at most 8 top-site tiles");
             CHECK(horeyeus::build_home_page_html(horeyeus::BookmarkManager(), cfg).find("aria-label=\"Top sites\"") == std::string::npos,
                   "Start page hides the tile row when there is no bookmark or history data");
-            fs::remove_all(tmp_root / "horeyeus-base-test-tiles", ec);
+            fs::remove_all(tmp_root / "perow-test-tiles", ec);
         }
         fs::remove_all(tmp_bm_html, ec);
     }
@@ -2467,7 +2536,7 @@ int main(int argc, char** argv) {
         CHECK(c2.theme_name() == "cyberpunk" && !c2.allow_popups && c2.homepage == "https://example.org",
               "Config import should restore exported toggles and options");
 
-        std::string tmp_ext_dir = (tmp_root / "horeyeus-base-test-exts").string();
+        std::string tmp_ext_dir = (tmp_root / "perow-test-exts").string();
         fs::remove_all(tmp_ext_dir, ec);
         {
             horeyeus::ExtensionsManager em;
@@ -2485,8 +2554,8 @@ int main(int argc, char** argv) {
                   "Site-scoped extension should match subdomain");
             CHECK(!horeyeus::ExtensionsManager::matches_url(saved, "https://example.com/"),
                   "Site-scoped extension should not match unrelated host");
-            CHECK(!horeyeus::ExtensionsManager::matches_url(saved, "horeyeus://settings/"),
-                  "Extension must never inject into internal horeyeus:// pages");
+            CHECK(!horeyeus::ExtensionsManager::matches_url(saved, "perow://settings/"),
+                  "Extension must never inject into internal perow:// pages");
 
             horeyeus::HoreyeusExtension e2;
             e2.name = "Global Dimmer";
@@ -2539,7 +2608,7 @@ int main(int argc, char** argv) {
                   notes_html.find("Connect items") != std::string::npos,
                   "Notes page should include the sparse board format, backgrounds, item search, connections and HTML export");
 
-            auto tmp_dl = tmp_root / "horeyeus-base-notes-dl";
+            auto tmp_dl = tmp_root / "perow-notes-dl";
             fs::remove_all(tmp_dl, ec);
             std::string saved_note = horeyeus::handle_notes_save_file_message("utf8:case-board.html\n<!doctype html><html>ok</html>", tmp_dl);
             CHECK(!saved_note.empty() && fs::exists(saved_note, ec), "Native notes_save bridge should write downloadable HTML note page");
@@ -2703,16 +2772,16 @@ int main(int argc, char** argv) {
         CHECK(!horeyeus::load_account_session(acc_dir).is_signed_in(),
               "clear_account_session should remove persisted session");
 
-        // 3. Built-in Extra Pages & Prowseir mark
+        // 3. Built-in Extra Pages & PEROW mark
         const std::string mark_svg = horeyeus::build_horeyeus_mark_svg(64);
-        CHECK(mark_svg.find("aria-label=\"Prowseir eye mark\"") != std::string::npos &&
+        CHECK(mark_svg.find("aria-label=\"PEROW eye mark\"") != std::string::npos &&
                   mark_svg.find("width=\"64\" height=\"64\"") != std::string::npos &&
                   mark_svg.find("<svg") != std::string::npos,
               "build_horeyeus_mark_svg should emit an accessible, correctly sized SVG mark");
         std::vector<horeyeus::DownloadItemInfo> dls = {
-            {1, "horeyeus-base.tar.gz", "https://example.org/dl", (tmp_hyu / "dl.tar.gz").string(), "completed", 1.0, 2048},
+            {1, "perow.tar.gz", "https://example.org/dl", (tmp_hyu / "dl.tar.gz").string(), "completed", 1.0, 2048},
         };
-        CHECK(horeyeus::build_downloads_page_html(dls, clean_cfg).find("horeyeus-base.tar.gz") != std::string::npos,
+        CHECK(horeyeus::build_downloads_page_html(dls, clean_cfg).find("perow.tar.gz") != std::string::npos,
               "Downloads page should render tracked download items");
         CHECK(horeyeus::build_history_page_html({"https://example.com"}, clean_cfg).find("https://example.com") !=
                   std::string::npos,
@@ -2783,9 +2852,9 @@ int main(int argc, char** argv) {
         const fs::path bin_dir = tmp_hyu / "launcher_bin";
         const fs::path upd_data = tmp_hyu / "launcher_data";
 #ifdef _WIN32
-        const std::string expected_bin_name = "horeyeus-base.exe";
+        const std::string expected_bin_name = "perow.exe";
 #else
-        const std::string expected_bin_name = "horeyeus-base";
+        const std::string expected_bin_name = "perow";
 #endif
         CHECK(horeyeus::updater::resolve_browser_binary(bin_dir, upd_data.string()) == (bin_dir / expected_bin_name),
               "resolve_browser_binary should fall back to sibling binary before an update is staged");
@@ -2846,18 +2915,18 @@ int main(int argc, char** argv) {
         CHECK(horeyeus::migrate_legacy_url(old) == cur, "Bare legacy origin should map to current origin");
         CHECK(horeyeus::migrate_legacy_url(old + ".evil.com/x") == old + ".evil.com/x",
               "Look-alike host must not be rewritten");
-        CHECK(horeyeus::migrate_legacy_url("PROWSEIR://notes/") == "horeyeus://notes/", "Legacy scheme should map case-insensitively");
+        CHECK(horeyeus::migrate_legacy_url("PROWSEIR://notes/") == "perow://notes/", "Legacy scheme should map case-insensitively");
         CHECK(horeyeus::migrate_legacy_url("https://example.org/prowseir://x") == "https://example.org/prowseir://x",
               "Unrelated URLs must stay untouched");
 
         horeyeus::UserConfig nav_cfg;
-        CHECK(horeyeus::normalize_browser_input("prowseir://settings/", nav_cfg) == "horeyeus://settings/",
+        CHECK(horeyeus::normalize_browser_input("prowseir://settings/", nav_cfg) == "perow://settings/",
               "Old prowseir:// bookmarks should open the matching built-in page");
 
         horeyeus::UserConfig lc;
         lc.import_config_text("homepage=prowseir://home/\nextensions_store_url=" + old + "/extensions\nforum_url=" + old +
                               "/forum\nupdate_manifest_url=" + old + "/api/releases\n");
-        CHECK(lc.homepage == "horeyeus://home/" && lc.extensions_store_url == cur + "/extensions" &&
+        CHECK(lc.homepage == "perow://home/" && lc.extensions_store_url == cur + "/extensions" &&
                   lc.forum_url == cur + "/forum" && lc.update_manifest_url == cur + "/api/releases",
               "Legacy config values should be rewritten on import/load");
         lc.import_config_text("forum_url=https://forum.example.org/\n");
@@ -2867,7 +2936,7 @@ int main(int argc, char** argv) {
         const fs::path root = test_tmp_path("horeyeus_test_legacy_migration");
         fs::remove_all(root, ec);
         const fs::path old_dir = root / "prowseir-base";
-        const fs::path new_dir = root / "horeyeus-base";
+        const fs::path new_dir = root / "perow";
         fs::create_directories(old_dir / "extensions", ec);
         fs::create_directories(old_dir / "app", ec);
         std::ofstream(old_dir / "config.ini") << "theme=emerald\nforum_url=" << old << "/forum\n";
@@ -2906,11 +2975,150 @@ int main(int argc, char** argv) {
         le.name = "Legacy Ext";
         le.js_code = "prowseirExt.onCleanup(function(){});";
         const std::string apply_js = horeyeus::ExtensionsManager::build_live_apply_script(le);
-        CHECK(apply_js.find("new Function('horeyeusExt', 'prowseirExt', code)") != std::string::npos,
+        CHECK(apply_js.find("new Function('perowExt', 'horeyeusExt', 'prowseirExt', code)") != std::string::npos,
               "Extensions written for the old prowseirExt name should still run");
         CHECK(std::string(horeyeus::kBootUserScript).find("window.prowseirBridge = window.prowseirBridge || window.horeyeusBridge") !=
                   std::string::npos,
               "Boot script should expose the legacy prowseirBridge alias");
+    }
+
+    // The horeyeus:// generation: older addresses are rewritten when they are read; only perow:// is current.
+    {
+        using horeyeus::has_legacy_scheme;
+        CHECK(horeyeus::migrate_legacy_url("horeyeus://notes/") == "perow://notes/", "horeyeus:// maps to perow://");
+        CHECK(horeyeus::migrate_legacy_url("HorEYEuS://settings/?tab=Beta") == "perow://settings/?tab=Beta",
+              "the old scheme maps in any letter case and the rest is kept");
+        CHECK(!has_legacy_scheme("perow://home/") && !has_legacy_scheme("https://example.org/horeyeus://x") &&
+                  !has_legacy_scheme("horeyeus-go://runtime/x") && !has_legacy_scheme("horeyeus:/x") && !has_legacy_scheme(""),
+              "only an address that starts with an older scheme is rewritten");
+        horeyeus::UserConfig nav;
+        for (const char* typed : {"horeyeus://settings", "horeyeus://settings/", "prowseir://settings/", "about:settings", "settings"})
+            CHECK(horeyeus::normalize_browser_input(typed, nav) == "perow://settings/", std::string("typed opens the page: ") + typed);
+        horeyeus::UserConfig saved;
+        saved.import_config_text("homepage=horeyeus://home/\nstartup_url=horeyeus://notes/\n");
+        CHECK(saved.homepage == "perow://home/" && saved.startup_url == "perow://notes/", "stored home and start pages are migrated");
+        const auto pages = horeyeus::startup_pages::parse("horeyeus://bookmarks/\nperow://bookmarks/\nprowseir://notes/");
+        CHECK(pages.size() == 2 && pages[0] == "perow://bookmarks/" && pages[1] == "perow://notes/",
+              "stored start-up pages are migrated and not listed twice");
+
+        std::error_code ec;
+        const fs::path dir = test_tmp_path("perow_test_old_addresses");
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        std::ofstream(dir / "history.txt") << "horeyeus://notes/\nhttps://example.org/\n";
+        std::ofstream(dir / "history_times.txt") << "7\thoreyeus://notes/\n8\thttps://example.org/\n";
+        const auto visits = horeyeus::history_keep::read(dir);
+        CHECK(visits.size() == 2 && visits[0].url == "perow://notes/" && visits[0].time == 7, "stored history is migrated with its time");
+        std::ofstream(dir / "bookmarks.tsv") << "horeyeus://notes/\tNotes\t1\n";
+        horeyeus::BookmarkManager marks;
+        marks.init(dir.string());
+        CHECK(marks.page_bookmarks().size() == 1 && marks.is_bookmarked("perow://notes/"), "stored bookmarks are migrated");
+        fs::remove_all(dir, ec);
+    }
+
+    // The profile folder moves to "perow": fresh profile, older only, both present, oldest only.
+    {
+        std::error_code ec;
+        const fs::path root = test_tmp_path("perow_test_data_chain");
+        fs::remove_all(root, ec);
+        fs::create_directories(root, ec);
+        const fs::path now = root / "perow", prior = root / "horeyeus-base", oldest = root / "prowseir-base";
+        const std::vector<std::string> older = {prior.string(), oldest.string()};
+        const auto put = [](const fs::path& file, const std::string& text) {
+            fs::create_directories(file.parent_path());
+            std::ofstream(file, std::ios::binary) << text;
+        };
+        const auto read = [](const fs::path& file) {
+            std::ifstream in(file, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        };
+        CHECK(std::string(horeyeus::kDataDirName) == "perow" && std::string(horeyeus::kLegacyDataDirNames[0]) == "horeyeus-base" &&
+                  std::string(horeyeus::kLegacyDataDirNames[1]) == "prowseir-base",
+              "data folder names, newest older one first");
+        CHECK(fs::path(horeyeus::UserConfig::data_root_dir()).filename().string().find("perow") != std::string::npos, "the profile folder is perow");
+        CHECK(!horeyeus::migrate_data_dir_chain(now.string(), older) && !fs::exists(now), "fresh profile: nothing to carry, nothing made");
+
+        put(oldest / "bookmarks.tsv", "oldest");
+        CHECK(horeyeus::migrate_data_dir_chain(now.string(), older) && read(now / "bookmarks.tsv") == "oldest", "the oldest name alone moves to perow");
+        fs::remove_all(now, ec);
+
+        put(prior / "bookmarks.tsv", "prior");
+        put(prior / "app" / "horeyeus-base", "binary");
+        put(prior / "updates" / "p.tar.gz", "download");
+        CHECK(horeyeus::migrate_data_dir_chain(now.string(), older) && read(now / "bookmarks.tsv") == "prior", "the newer older folder wins");
+        CHECK(!fs::exists(now / "app") && !fs::exists(now / "updates") && fs::exists(prior / "bookmarks.tsv"),
+              "updater files are left behind and the old folder stays");
+        put(now / "bookmarks.tsv", "mine");
+        CHECK(!horeyeus::migrate_data_dir_chain(now.string(), older) && read(now / "bookmarks.tsv") == "mine", "both present: the new one wins");
+
+        // A folder with only what an install put there is not a profile yet.
+        fs::remove_all(now, ec);
+        put(now / "language.seed", "fr\n");
+        put(now / "goruntime.wasm", "new wasm");
+        put(prior / "goruntime.wasm", "old wasm");
+        CHECK(horeyeus::migrate_data_dir_chain(now.string(), older) && read(now / "bookmarks.tsv") == "prior", "older data joins install files");
+        CHECK(read(now / "language.seed") == "fr\n" && read(now / "goruntime.wasm") == "new wasm", "what the install put there stays");
+        fs::remove_all(now, ec);
+        fs::remove_all(prior, ec);
+        put(prior / "chatd", "helper");
+        CHECK(horeyeus::migrate_data_dir_chain(now.string(), older) && read(now / "bookmarks.tsv") == "oldest",
+              "a folder with only install files does not hide an older profile");
+        int entries = 0;
+        for (const auto& e : fs::directory_iterator(root, ec)) { (void)e; ++entries; }
+        CHECK(entries == 3, "no staging folder is left");
+        fs::remove_all(root, ec);
+    }
+
+    // Names kept from earlier releases: variables, user agent, page bridges, reading copies, the AI board.
+    {
+        const auto set_env = [](const char* name, const char* value) {
+#if defined(_WIN32)
+            _putenv_s(name, value ? value : "");
+#else
+            if (value) setenv(name, value, 1);
+            else unsetenv(name);
+#endif
+        };
+        set_env("HOREYEUS_VOTE_ORIGIN", "old");
+        horeyeus::apply_env_aliases();
+        CHECK(std::string(std::getenv("HOREYEUS_VOTE_ORIGIN")) == "old", "the earlier variable still works alone");
+        set_env("PEROW_VOTE_ORIGIN", "new");
+        horeyeus::apply_env_aliases();
+        CHECK(std::string(std::getenv("HOREYEUS_VOTE_ORIGIN")) == "new", "the PEROW_ variable wins");
+        set_env("PEROW_VOTE_ORIGIN", nullptr);
+        set_env("HOREYEUS_VOTE_ORIGIN", nullptr);
+
+        const std::string token = horeyeus::community::client_token("light");
+        CHECK(token.rfind("PEROW/", 0) == 0 && token.find(" Horeyeus/") != std::string::npos && token.find("Theme/light") != std::string::npos,
+              "user agent: PEROW, and the token the services recognise");
+
+        const std::string boot = horeyeus::kBootUserScript;
+        CHECK(boot.find("window.perowBridge = window.perowBridge || window.horeyeusBridge || {") != std::string::npos &&
+                  boot.find("window.horeyeusBridge = window.horeyeusBridge || window.perowBridge;") != std::string::npos,
+              "perowBridge is the bridge, horeyeusBridge stays an alias");
+
+        std::error_code ec;
+        const fs::path dir = test_tmp_path("perow_test_moved_copies");
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir / "reading_offline", ec);
+        std::ofstream(dir / "reading_offline" / "a.mhtml") << "copy";
+        horeyeus::ReadingList first;
+        first.init(dir.string());
+        first.add("https://a.example/", "A", 100);
+        first.set_offline_path("https://a.example/", (dir / "older" / "reading_offline" / "a.mhtml").string());
+        horeyeus::ReadingList again;
+        again.init(dir.string());
+        CHECK(again.offline_path_of("https://a.example/") == (dir / "reading_offline" / "a.mhtml").string(),
+              "an offline copy recorded in the older folder is found in this one");
+
+        const fs::path notes = dir / "notes_boards.json";
+        std::ofstream(notes) << R"({"activeBoardId":"brd-prowseir-ai","boards":[{"id":"brd-prowseir-ai","name":"Research","elements":[],"links":[]}]})";
+        CHECK(horeyeus::ai::add_note_to_board(notes, "t", "body", "").empty(), "a card goes onto the board of an earlier release");
+        const std::string stored = horeyeus::load_notes_store_json(notes);
+        CHECK(stored.find("brd-prowseir-ai") == std::string::npos && stored.find("brd-perow-ai") != std::string::npos &&
+                  stored.find("brd-perow-ai\",\"name\":\"PEROW AI research") == std::string::npos,
+              "the board keeps its cards under the new id and no second board appears");
+        fs::remove_all(dir, ec);
     }
 
     {
@@ -3027,9 +3235,9 @@ int main(int argc, char** argv) {
             CHECK(enc == "https://example.com/a?b=1#c\nExample Site \"quoted\"" && dec && dec->url == "https://example.com/a?b=1#c" &&
                       dec->title == "Example Site \"quoted\"",
                   "tab payload: round trip keeps the url, newlines in the title become spaces");
-            const std::string home = td::encode_payload("horeyeus://settings/", "");
+            const std::string home = td::encode_payload("perow://settings/", "");
             const auto hd = td::decode_payload(home.data(), home.size());
-            CHECK(hd && hd->url == "horeyeus://settings/" && hd->title.empty() && td::decode_payload("http://x.test", 13) &&
+            CHECK(hd && hd->url == "perow://settings/" && hd->title.empty() && td::decode_payload("http://x.test", 13) &&
                       td::decode_payload("HTTPS://X.TEST/p\nT", 18),
                   "tab payload: own pages, a bare url and an upper-case scheme are accepted");
             auto rej = [&](const std::string& s) { return !td::decode_payload(s.data(), s.size()); };
@@ -3082,8 +3290,55 @@ int main(int argc, char** argv) {
     if (run_logic_c_tests() != 0) return 1;
     if (run_logic_d_tests() != 0) return 1;
     if (run_logic_e_tests() != 0) return 1;
+    if (run_r2_pages_tests() != 0) return 1;
+    if (r2_import_tests() != 0) return 1;
+    if (r2_vault_tests() != 0) return 1;
+    if (run_b1_01_tests() != 0) return 1;
+    if (run_b1_02_tests() != 0) return 1;
+    if (run_b1_03_tests() != 0) return 1;
+    if (run_b1_04_tests() != 0) return 1;
+    if (run_b1_05_tests() != 0) return 1;
+    if (run_b1_06_tests() != 0) return 1;
+    if (run_b1_07_tests() != 0) return 1;
+    if (run_b1_08_tests() != 0) return 1;
+    if (run_b1_09_tests() != 0) return 1;
+    if (run_b1_10_tests() != 0) return 1;
+    if (run_b1_11_tests() != 0) return 1;
+    if (run_b1_12_tests() != 0) return 1;
+    if (run_b1_13_tests() != 0) return 1;
+    if (run_b2_01_tests() != 0) return 1;
+    if (run_b2_02_tests() != 0) return 1;
+    if (run_b2_03_tests() != 0) return 1;
+    if (run_b2_04_tests() != 0) return 1;
+    if (run_b2_05_tests() != 0) return 1;
+    if (run_b2_06_tests() != 0) return 1;
+    if (run_b2_07_tests() != 0) return 1;
+    if (run_b2_08_tests() != 0) return 1;
+    if (run_b2_09_tests() != 0) return 1;
+    if (run_b2_10_tests() != 0) return 1;
+    if (run_b2_11_tests() != 0) return 1;
+    if (run_b2_12_tests() != 0) return 1;
+    if (run_b2_13_tests() != 0) return 1;
+    if (run_b3_01_tests() != 0) return 1;
+    if (run_b3_02_tests() != 0) return 1;
+    if (run_b3_03_tests() != 0) return 1;
+    if (run_b3_04_tests() != 0) return 1;
+    if (run_b3_05_tests() != 0) return 1;
+    if (run_b3_06_tests() != 0) return 1;
+    if (run_b3_07_tests() != 0) return 1;
+    if (run_b3_08_tests() != 0) return 1;
+    if (run_b3_09_tests() != 0) return 1;
+    if (run_b3_10_tests() != 0) return 1;
+    if (run_b3_11_tests() != 0) return 1;
+    if (run_b3_12_tests() != 0) return 1;
+    if (run_b3_13_tests() != 0) return 1;
+    if (run_f01_tests() != 0) return 1;
+    if (run_f02_tests() != 0) return 1;
+    if (run_f03_tests() != 0) return 1;
+    if (run_f04_tests() != 0) return 1;
+    if (run_f05_tests() != 0) return 1;
 
-    std::cout << "[PASS] All " << g_passed << " Horeyeus Base (No-AI) tests passed!\n";
+    std::cout << "[PASS] All " << g_passed << " PEROW tests passed!\n";
     return 0;
 }
 
@@ -3241,10 +3496,11 @@ static int run_vault_tests() {
         const std::string on_page = hy::build_settings_page_html(hy::UserConfig(), none, "extensions", nullptr,
                                                                  hy::AccountSession(), true);
         const std::string off_page = hy::build_settings_page_html(off, none, "extensions", nullptr, hy::AccountSession(), true);
-        CHECK(on_page.find("id=\"builtin-passwords\"") != std::string::npos && on_page.find(">Disable</button>") != std::string::npos,
+        const std::string pwm_switch = "<input type=\"checkbox\" role=\"switch\" data-exs=\"pwm\" autocomplete=\"off\"";
+        CHECK(on_page.find("id=\"builtin-passwords\"") != std::string::npos && on_page.find(pwm_switch + " checked>") != std::string::npos,
               "extensions page lists the built-in password manager");
-        CHECK(off_page.find(">Enable</button>") != std::string::npos &&
-                  off_page.find("href=\"horeyeus://passwords/\"") == std::string::npos,
+        CHECK(off_page.find(pwm_switch + ">") != std::string::npos &&
+                  off_page.find("href=\"perow://passwords/\"") == std::string::npos,
               "extensions page shows the password manager switched off");
         CHECK(on_page.find("ext_delete:builtin") == std::string::npos && !none.remove("builtin-passwords"),
               "built-in password manager cannot be uninstalled");
@@ -3456,7 +3712,7 @@ static int run_passkey_tests() {
         {"https://w.workers.dev", "workers.dev", true, false, "", ""},
         {"https://shop.com.au", "com.au", true, false, "", ""},
         {"file:///etc/hosts", "", false, false, "", ""},
-        {"horeyeus://home/", "", false, false, "", ""},
+        {"perow://home/", "", false, false, "", ""},
         {"about:blank", "", false, false, "", ""},
         {"https://exa mple.com", "", false, false, "", ""},
     };
@@ -4158,7 +4414,7 @@ static int run_ai_net_tests() {
     {
         for (const char* bad : {"http://localhost/", "http://127.0.0.1/", "http://10.0.0.5/x", "http://192.168.1.1/", "http://172.20.0.1/", "http://169.254.169.254/latest",
                                 "http://2130706433/", "http://0x7f.1/", "http://[::1]/", "http://user@example.com/", "http://example.com:8080/", "ftp://example.com/",
-                                "http://intranet/", "http://printer.local/", "file:///etc/passwd", "horeyeus://settings/", "http://100.64.0.1/"})
+                                "http://intranet/", "http://printer.local/", "file:///etc/passwd", "perow://settings/", "http://100.64.0.1/"})
             CHECK(!ai::is_public_http_url(bad, false), std::string("address refused: ") + bad);
         CHECK(ai::is_public_http_url("https://example.com/a?b=1", false) && ai::is_public_http_url("http://93.184.216.34/", false), "public addresses pass");
         CHECK(ai::html_to_text("<html><script>evil()</script><p>Hi &amp; <b>there</b></p><style>x{}</style></html>", 100) == "Hi & there ", "html is reduced to text");
@@ -4519,7 +4775,7 @@ static int run_ai_page_tests() {
     CHECK(page.find("type=\"password\"") != std::string::npos, "api key field is a password field");
     CHECK(page.find("innerHTML") == std::string::npos, "ai page never writes model text as HTML");
     CHECK(page.find("ai_debug:") != std::string::npos && page.find("ai_download_model") != std::string::npos, "ai page has settings actions");
-    CHECK(horeyeus::kAiCompanionAvailable == (horeyeus::normalize_browser_input("about:ai", cfg) == "horeyeus://ai/"), "the ai shortcut exists only where the AI page does");
+    CHECK(horeyeus::kAiCompanionAvailable == (horeyeus::normalize_browser_input("about:ai", cfg) == "perow://ai/"), "the ai shortcut exists only where the AI page does");
     CHECK(!horeyeus::UserConfig().debug_logs_enabled, "debug logs are off by default");
 
     // The drop-down panel variant (?panel=1): compact CSS and the "Open in a tab" control, only there.
@@ -4532,14 +4788,14 @@ static int run_ai_page_tests() {
     CHECK(compact.find("@internal:tok123:") != std::string::npos && compact.find("ai_send:") != std::string::npos,
           "the panel page keeps the bridge token and the chat");
     CHECK(page.find("ai_open_tab") == std::string::npos && page.find("#aichat{flex") == std::string::npos &&
-              page.find("horeyeus://home/") != std::string::npos,
+              page.find("perow://home/") != std::string::npos,
           "the full page is unchanged: no panel button or panel CSS, still has Home");
-    CHECK(compact.find("horeyeus://home/") == std::string::npos, "the panel has no Home link that would navigate it away");
-    CHECK(panel::wants_panel_layout("horeyeus://ai/?panel=1") && panel::wants_panel_layout("horeyeus://ai/?x=2&panel=1#top") &&
-              !panel::wants_panel_layout("horeyeus://ai/") && !panel::wants_panel_layout("horeyeus://ai/?panel=10") &&
-              !panel::wants_panel_layout("horeyeus://ai/#panel=1"),
+    CHECK(compact.find("perow://home/") == std::string::npos, "the panel has no Home link that would navigate it away");
+    CHECK(panel::wants_panel_layout("perow://ai/?panel=1") && panel::wants_panel_layout("perow://ai/?x=2&panel=1#top") &&
+              !panel::wants_panel_layout("perow://ai/") && !panel::wants_panel_layout("perow://ai/?panel=10") &&
+              !panel::wants_panel_layout("perow://ai/#panel=1"),
           "?panel=1 in the query selects the compact page");
-    CHECK(std::string(panel::kPanelUrl) == "horeyeus://ai/?panel=1" && panel::wants_panel_layout(panel::kPanelUrl),
+    CHECK(std::string(panel::kPanelUrl) == "perow://ai/?panel=1" && panel::wants_panel_layout(panel::kPanelUrl),
           "the panel url asks for the compact page");
     const panel::Size big = panel::clamp_size(1.0, 1920, 1080, 60);
     CHECK(big.w == 420 && big.h == 600, "the panel is 420 x 600 in a big window");
@@ -4551,9 +4807,9 @@ static int run_ai_page_tests() {
     CHECK(tiny.w >= 200 && tiny.h >= 200, "the panel never shrinks to nothing");
     CHECK(panel::clamp_size(std::nan(""), 1280, 800, 50).w == 420 && panel::clamp_size(9.0, 5000, 5000, 0).w == 840,
           "a bad UI scale is clamped");
-    CHECK(panel::stays_in_panel("horeyeus://ai/?panel=1") && panel::stays_in_panel("horeyeus://ai/") && panel::stays_in_panel("about:blank") &&
-              !panel::stays_in_panel("horeyeus://home/") && !panel::stays_in_panel("https://ollama.com") &&
-              !panel::stays_in_panel("horeyeus://aix/") && !panel::stays_in_panel("javascript:alert(1)"),
+    CHECK(panel::stays_in_panel("perow://ai/?panel=1") && panel::stays_in_panel("perow://ai/") && panel::stays_in_panel("about:blank") &&
+              !panel::stays_in_panel("perow://home/") && !panel::stays_in_panel("https://ollama.com") &&
+              !panel::stays_in_panel("perow://aix/") && !panel::stays_in_panel("javascript:alert(1)"),
           "the panel view stays on the AI page; every other address goes to a tab");
     {
         const auto* act = horeyeus::keybinds::find_action("ai_panel");
@@ -4563,7 +4819,7 @@ static int run_ai_page_tests() {
     horeyeus::ExtensionsManager em;
     const std::string settings = horeyeus::build_settings_page_html(cfg, em, "privacy");
     CHECK((settings.find("cfg_debuglogs") != std::string::npos) == horeyeus::kAiCompanionAvailable, "debug log switch is shown only where it works");
-    CHECK((settings.find("horeyeus://ai/") != std::string::npos) == horeyeus::kAiCompanionAvailable, "AI link is shown only where the AI page exists");
+    CHECK((settings.find("perow://ai/") != std::string::npos) == horeyeus::kAiCompanionAvailable, "AI link is shown only where the AI page exists");
     return 0;
 }
 
@@ -4593,8 +4849,8 @@ static int run_ai_bridge_tests() {
     h.last_page = []() { return std::string(); };
     {
         ai::AiBridge br(cfg, acc, svc, secrets, h);
-        CHECK(ai::AiBridge::wants("ai_status", "horeyeus://ai/") && !ai::AiBridge::wants("ai_status", "https://evil.example/") &&
-                  !ai::AiBridge::wants("vault_unlock:x", "horeyeus://ai/"),
+        CHECK(ai::AiBridge::wants("ai_status", "perow://ai/") && !ai::AiBridge::wants("ai_status", "https://evil.example/") &&
+                  !ai::AiBridge::wants("vault_unlock:x", "perow://ai/"),
               "only ai_ messages from the AI page reach the bridge");
         const std::string st = br.handle("ai_status:d");
         CHECK(st.rfind("if(window.__aiUpdate)window.__aiUpdate({", 0) == 0, "status comes back as a page script");
@@ -4696,7 +4952,7 @@ static int run_ai_browse_notes_tests() {
               merged.find("boards")->items[1].find("elements")->items[0].get_string("id") == ai_id,
           "user edits and the companion's board both survive a page save");
     // a page that has the AI board with a user-moved card and a user-added card
-    const std::string page2 = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","elements":[],"links":[]},{"id":"brd-prowseir-ai","name":"Prowseir AI research","elements":[{"id":")" + ai_id + R"(","type":"note","title":"HACKED"},{"id":"mine1","type":"note","title":"user card"}],"links":[]}]})";
+    const std::string page2 = R"({"activeBoardId":"u1","boards":[{"id":"u1","name":"Mine","elements":[],"links":[]},{"id":"brd-perow-ai","name":"PEROW AI research","elements":[{"id":")" + ai_id + R"(","type":"note","title":"HACKED"},{"id":"mine1","type":"note","title":"user card"}],"links":[]}]})";
     CHECK(ai::save_notes_store_keep_ai(page2, store), "second merged save");
     pk::Json m2;
     pk::json_parse(horeyeus::load_notes_store_json(store), m2);

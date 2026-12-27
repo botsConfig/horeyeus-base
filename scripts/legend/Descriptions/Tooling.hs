@@ -19,7 +19,7 @@ files =
   , ("scripts/legend/Descriptions/MacUi.hs", "Legend descriptions for the macOS port, src/browser_ui_macos.mm")
   , ("scripts/legend/Descriptions/WindowsUi.hs", "Legend descriptions for the Windows port, browser_ui.hpp, main, launcher")
   , ("scripts/legend/Descriptions/Passkeys.hs", "Legend descriptions for passkeys, the vault and the passkey interop test")
-  , ("scripts/legend/Descriptions/Pages.hs", "Legend descriptions for the built-in horeyeus:// pages and their styles")
+  , ("scripts/legend/Descriptions/Pages.hs", "Legend descriptions for the built-in perow:// pages and their styles")
   , ("scripts/legend/Descriptions/Ai.hs", "Legend descriptions for the AI companion, src/ai_*.hpp")
   , ("scripts/legend/Descriptions/Core.hs", "Legend descriptions for config, updater, privacy, navigation, Go, tests")
   , ("scripts/legend/Descriptions/Tooling.hs", "Legend descriptions for build files and scripts (this file)")

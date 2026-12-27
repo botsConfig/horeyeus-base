@@ -117,7 +117,7 @@ inline bool entry_ok(const std::string& e) {
 
 // Typed text (already suggest_normalize()d) that is an internal address or a search shortcut: never sent out.
 inline bool blocked_prefix(const std::string& t) {
-    for (const char* p : {"horeyeus://", "goudp://", "go://", "file:", "about:", "?w", "?s", "?b"}) {
+    for (const char* p : {"perow://", "goudp://", "go://", "file:", "about:", "?w", "?s", "?b"}) {
         if (t.rfind(p, 0) == 0) return true;
     }
     return false;
@@ -275,6 +275,7 @@ inline bool web_suggest_wanted(const UserConfig& cfg, const std::string& typed, 
     const std::string t = suggest_normalize(typed);
     if (t.size() < 2 || t.size() > 256) return false;
     if (web_suggest_detail::blocked_prefix(t)) return false;
+    if (quick_answers::answer(typed)) return false;  // answered on this computer: nothing to ask
     return true;
 }
 

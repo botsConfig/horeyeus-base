@@ -8,7 +8,7 @@
 namespace horeyeus::ai_panel {
 
 // The page the panel shows: the normal AI page with a query flag that asks for the compact layout.
-inline constexpr const char* kPanelUrl = "horeyeus://ai/?panel=1";
+inline constexpr const char* kPanelUrl = "perow://ai/?panel=1";
 
 struct Size { int w = 0; int h = 0; };
 
@@ -46,7 +46,7 @@ inline bool wants_panel_layout(const std::string& uri) {
 // Ollama link, a pop-up) goes to a real browser tab instead.
 inline bool stays_in_panel(const std::string& uri) {
     if (uri == "about:blank") return true;
-    const std::string base = "horeyeus://ai";
+    const std::string base = "perow://ai";
     if (uri.rfind(base, 0) != 0) return false;
     if (uri.size() == base.size()) return true;
     const char c = uri[base.size()];

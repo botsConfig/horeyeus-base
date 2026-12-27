@@ -326,7 +326,7 @@ inline std::string clean_pasted_input(const std::string& clipboard) {
 // The address bar on every native platform uses the same routing rules.
 inline std::string normalize_browser_input(const std::string& raw, const UserConfig& cfg) {
     const auto first = raw.find_first_not_of(" \t\r\n\f\v");
-    if (first == std::string::npos) return "horeyeus://home/";
+    if (first == std::string::npos) return "perow://home/";
     // Old bookmarks/history/links from pre-rename builds use prowseir:// and the old origin.
     const std::string s = migrate_legacy_url(raw.substr(first, raw.find_last_not_of(" \t\r\n\f\v") - first + 1));
     std::string lower = s;
@@ -336,12 +336,12 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
     for (const char* page : {"home", "bookmarks", "reading", "settings", "extensions", "notes", "passwords", "ai"}) {
         const std::string p(page);
         if (p == "ai" && !kAiCompanionAvailable) continue;
-        if (lower == p || lower == "about:" + p || lower == "horeyeus://" + p)
-            return "horeyeus://" + p + "/";
-        if (lower.rfind("horeyeus://" + p + "/", 0) == 0)
-            return "horeyeus://" + p + "/" + s.substr(("horeyeus://" + p + "/").size());
-        if (lower.rfind("horeyeus://" + p + "?", 0) == 0)
-            return "horeyeus://" + p + "/" + s.substr(("horeyeus://" + p).size());
+        if (lower == p || lower == "about:" + p || lower == "perow://" + p)
+            return "perow://" + p + "/";
+        if (lower.rfind("perow://" + p + "/", 0) == 0)
+            return "perow://" + p + "/" + s.substr(("perow://" + p + "/").size());
+        if (lower.rfind("perow://" + p + "?", 0) == 0)
+            return "perow://" + p + "/" + s.substr(("perow://" + p).size());
     }
     const std::array<std::pair<const char*, const char*>, 5> shortcuts = {{
         {"?w", "https://en.wikipedia.org/w/index.php?search="},
@@ -365,7 +365,7 @@ inline std::string normalize_browser_input(const std::string& raw, const UserCon
         if (query != std::string::npos && (query > 1 || s.find_first_of(".:/", 1) != std::string::npos))
             return cfg.search_url_for(url_encode(s.substr(query)));
     }
-    for (const char* scheme : {"file://", "horeyeus://"}) {
+    for (const char* scheme : {"file://", "perow://"}) {
         if (lower.rfind(scheme, 0) == 0) return s;
     }
     {
@@ -500,7 +500,7 @@ inline std::optional<std::string> intranet_candidate(const std::string& input) {
 }
 
 // should_record_history(url, is_isolated_or_tor): pages of normal tabs on the web (http, https) and local files
-// (file) are written to the history; isolated and Tor tabs, internal pages (horeyeus://, the old prowseir://),
+// (file) are written to the history; isolated and Tor tabs, internal pages (perow://, the old prowseir://),
 // goudp://, go://, about:, data:, blob:, javascript:, view-source:, empty addresses and unknown schemes are not.
 inline bool should_record_history(const std::string& url, bool is_isolated_or_tor) {
     if (is_isolated_or_tor || url.empty()) return false;

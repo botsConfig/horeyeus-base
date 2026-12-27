@@ -78,28 +78,8 @@ inline bool gesture_press_wanted(bool setting_on, bool is_web_page, bool is_goud
 // Whether a recognised gesture may run: not inside the 300 ms rate limit of the previous one.
 inline bool gesture_rate_ok(long long now_ms, long long last_ms) { return last_ms == 0 || now_ms - last_ms >= 300; }
 
-// ==================== CLEAR COOKIES ON EXIT WITH A KEEP LIST ====================
-// The browser keeps its WebKit data in a per-run folder that is deleted on exit; only data the user saved
-// (saved_data/webkit_data) comes back at the next start. A site on the keep list is the user's explicit choice to keep
-// that site's cookies, so at exit the cookie file left after the deletion (it holds only kept cookies) is stored in
-// saved_data/webkit_data, created when it does not exist yet.
-struct CookieExitPlan {
-    bool remove_saved = false;  // delete the stored cookie files first (they may hold cookies of sites no longer kept)
-    bool create_dir = false;    // saved_data/webkit_data must be created (private mode) before the copy
-    bool copy = false;          // copy the live cookie files (private file mode)
-};
-inline CookieExitPlan cookie_exit_plan(bool deletion_complete, bool keep_list_set, std::size_t kept_cookies, bool saved_dir_exists,
-                                       bool live_cookie_file_exists) {
-    CookieExitPlan p;
-    p.remove_saved = saved_dir_exists;
-    // Only after every other cookie is confirmed gone, only when something is kept, only when there is a file.
-    p.copy = deletion_complete && keep_list_set && kept_cookies > 0 && live_cookie_file_exists;
-    p.create_dir = p.copy && !saved_dir_exists;
-    return p;
-}
-
 // ==================== MINIMUM FONT SIZE ====================
-// Settings -> smallest text size applies to web pages only; the browser's own horeyeus:// pages and goudp:// apps keep
+// Settings -> smallest text size applies to web pages only; the browser's own perow:// pages and goudp:// apps keep
 // WebKit's default (0).
 inline unsigned min_font_for_page(bool is_web_page, int configured) {
     if (!is_web_page) return 0;

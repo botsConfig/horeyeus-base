@@ -6,16 +6,22 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <locale>
+#include <sstream>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
-#include <locale>
 #include <map>
 #include <optional>
-#include <sstream>
+#include <set>
 #include <string>
+#include <system_error>
 #include <vector>
+
+#include "platform.hpp"
 
 namespace horeyeus {
 
@@ -143,8 +149,8 @@ inline std::string json_escape(const std::string& s) {
 }
 
 // Floating point text conversion. std::to_chars / std::from_chars for double need macOS 13.3 or newer, and the
-// browser supports macOS 12, so Apple builds use the locale-independent stream versions below. They give the same
-// text for the values stored here (zoom 0.5 .. 2.5); the *_portable ones are always compiled so a test can check them.
+// browser supports macOS 12, so every port uses these locale-independent stream versions: the shortest text that
+// reads back as the same value.
 inline std::string num_to_string_portable(double v) {
     if (!std::isfinite(v)) return "1";
     for (int prec = 1; prec <= 17; ++prec) {
@@ -174,31 +180,9 @@ inline bool parse_double_portable(const std::string& s, double& out) {
     return true;
 }
 
-inline std::string num_to_string(double v) {
-#if defined(__APPLE__)
-    return num_to_string_portable(v);
-#else
-    char buf[64];
-    auto r = std::to_chars(buf, buf + sizeof(buf), v);
-    if (r.ec != std::errc()) return "1";
-    return std::string(buf, r.ptr);
-#endif
-}
+inline std::string num_to_string(double v) { return num_to_string_portable(v); }
 
-inline bool parse_double(const std::string& s, double& out) {
-#if defined(__APPLE__)
-    return parse_double_portable(s, out);
-#else
-    if (s.empty()) return false;
-    const char* b = s.data();
-    const char* e = s.data() + s.size();
-    double v = 0;
-    auto r = std::from_chars(b, e, v);
-    if (r.ec != std::errc() || r.ptr != e || !std::isfinite(v)) return false;
-    out = v;
-    return true;
-#endif
-}
+inline bool parse_double(const std::string& s, double& out) { return parse_double_portable(s, out); }
 
 inline const char* perm_name(Perm p) {
     switch (p) {
@@ -292,6 +276,23 @@ inline std::string trim_ws(const std::string& s) {
     while (b < e && (s[b] == ' ' || s[b] == '\t')) ++b;
     while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t')) --e;
     return s.substr(b, e - b);
+}
+
+// What reading a shared settings file gave. Missing and Unreadable differ: a missing file may be written, a file that
+// is there but cannot be read must never be replaced.
+enum class FileState { Missing, Ok, Unreadable };
+
+inline FileState read_state_file(const std::filesystem::path& file, std::string& out) {
+    std::error_code ec;
+    const auto status = std::filesystem::status(file, ec);
+    if (status.type() == std::filesystem::file_type::not_found) return FileState::Missing;
+    if (!std::filesystem::is_regular_file(status)) return FileState::Unreadable;
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return FileState::Unreadable;
+    out.clear();
+    char buf[4096];
+    while (in.read(buf, sizeof(buf)) || in.gcount() > 0) out.append(buf, static_cast<size_t>(in.gcount()));
+    return in.bad() ? FileState::Unreadable : FileState::Ok;
 }
 
 }  // namespace site_prefs_detail
@@ -448,7 +449,53 @@ public:
         return out;
     }
 
-    void clear(const std::string& host) { data_.erase(site_prefs_detail::normalize_host(host)); }
+    void clear(const std::string& host) {
+        const std::string h = site_prefs_detail::normalize_host(host);
+        if (h.empty()) return;
+        data_.erase(h);
+        cleared_.insert(h);  // also when unknown here: another window may have stored something for it
+    }
+
+    // Every browser window is its own process, so the shared file is combined with it, never just overwritten.
+
+    // Takes the file as it is. False, with nothing changed, when it is missing or unreadable.
+    bool load_file(const std::filesystem::path& file) {
+        Entries disk;
+        if (read_entries(file, disk) != site_prefs_detail::FileState::Ok) return false;
+        data_ = disk;
+        base_ = std::move(disk);
+        cleared_.clear();
+        return true;
+    }
+
+    // Reads the file again, combines it with what changed here (see combined()) and writes the result. False, with
+    // nothing changed here or on disk, when the file cannot be read or written.
+    bool save_file(const std::filesystem::path& file) {
+        const std::filesystem::path dir = folder_of(file);
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const platform::FolderLock lock(dir);
+        Entries disk;
+        const auto state = read_entries(file, disk);
+        if (state == site_prefs_detail::FileState::Unreadable) return false;
+        SitePrefs merged;
+        merged.data_ = state == site_prefs_detail::FileState::Missing ? data_ : combined(std::move(disk));
+        if (!platform::write_private_file(file, merged.serialize())) return false;
+        data_ = merged.data_;
+        base_ = std::move(merged.data_);
+        cleared_.clear();
+        return true;
+    }
+
+    // Like save_file but writes nothing: shows what other windows stored, and keeps the changes made here pending.
+    void refresh(const std::filesystem::path& file) {
+        const platform::FolderLock lock(folder_of(file));
+        Entries disk;
+        const auto state = read_entries(file, disk);
+        if (state == site_prefs_detail::FileState::Unreadable) return;
+        if (state == site_prefs_detail::FileState::Ok) data_ = combined(disk);
+        base_ = std::move(disk);
+    }
 
     bool operator==(const SitePrefs& o) const { return data_ == o.data_; }
     bool operator!=(const SitePrefs& o) const { return !(*this == o); }
@@ -568,7 +615,71 @@ private:
         if (it->second.empty()) data_.erase(it);
     }
 
-    std::map<std::string, Entry> data_;
+    using Entries = std::map<std::string, Entry>;
+
+    static std::filesystem::path folder_of(const std::filesystem::path& file) {
+        return file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
+    }
+
+    static site_prefs_detail::FileState read_entries(const std::filesystem::path& file, Entries& out) {
+        std::string text;
+        const auto state = site_prefs_detail::read_state_file(file, text);
+        if (state == site_prefs_detail::FileState::Ok) out = parse(text).data_;
+        return state;
+    }
+
+    // Field by field: the value here counts when it differs from the one last read or written, otherwise the file's.
+    // A permission changed on both sides stays Block if either side says Block.
+    static Entry combine_entry(const Entry& base, const Entry& here, const Entry& file) {
+        Entry out = file;
+        if (here.zoom != base.zoom) out.zoom = here.zoom;
+        for (size_t i = 0; i < out.perms.size(); ++i) {
+            if (here.perms[i] == base.perms[i]) continue;
+            const bool file_blocked_too = file.perms[i] != base.perms[i] && file.perms[i] == Perm::Block;
+            out.perms[i] = file_blocked_too ? Perm::Block : here.perms[i];
+        }
+        if (here.ua != base.ua) out.ua = here.ua;
+        if (here.reader != base.reader) out.reader = here.reader;
+
+        const auto has = [](const std::vector<std::string>& v, const std::string& s) {
+            return std::find(v.begin(), v.end(), s) != v.end();
+        };
+        out.hidden.clear();
+        const auto add = [&](const std::string& s) {
+            if (out.hidden.size() < site_prefs_detail::kMaxHiddenPerHost && !has(out.hidden, s)) out.hidden.push_back(s);
+        };
+        for (const auto& s : file.hidden)
+            if (!has(base.hidden, s) || has(here.hidden, s)) add(s);  // else: removed here
+        for (const auto& s : here.hidden)
+            if (!has(base.hidden, s)) add(s);  // added here
+        return out;
+    }
+
+    Entries combined(Entries file) const {
+        Entries base = base_;
+        for (const auto& h : cleared_) {
+            file.erase(h);
+            base.erase(h);
+        }
+        std::set<std::string> all;
+        for (const auto& kv : file) all.insert(kv.first);
+        for (const auto& kv : data_) all.insert(kv.first);
+        const Entry none;
+        const auto at = [&none](const Entries& m, const std::string& h) -> const Entry& {
+            const auto it = m.find(h);
+            return it == m.end() ? none : it->second;
+        };
+        Entries out;
+        for (const auto& h : all) {
+            Entry e = combine_entry(at(base, h), at(data_, h), at(file, h));
+            if (!e.empty()) out.emplace(h, std::move(e));
+        }
+        return out;
+    }
+
+    Entries data_;
+    Entries base_;                   // the state last read from or written to the file
+    std::set<std::string> cleared_;  // hosts passed to clear() since then
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -579,7 +690,7 @@ struct UaPreset {
 
 inline std::vector<UaPreset> ua_presets() {
     return {
-        {"default", "Default (Prowseir)", ""},
+        {"default", "Default (PEROW)", ""},
         {"firefox-linux", "Firefox on Linux",
          "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0"},
         {"chrome-linux", "Chrome on Linux",

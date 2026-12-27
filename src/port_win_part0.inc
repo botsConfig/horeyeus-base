@@ -298,7 +298,7 @@ void desktop_notify(const NoticeText& text, std::function<void()> on_click, std:
     nid.dwStateMask = NIS_HIDDEN;
     HICON ic = reinterpret_cast<HICON>(SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0));
     nid.hIcon = ic ? ic : LoadIconW(nullptr, IDI_APPLICATION);
-    wcsncpy_s(nid.szTip, L"Prowseir", _TRUNCATE);
+    wcsncpy_s(nid.szTip, L"PEROW", _TRUNCATE);
     wcsncpy_s(nid.szInfoTitle, to_wide(text.summary).c_str(), _TRUNCATE);
     wcsncpy_s(nid.szInfo, to_wide(text.body).c_str(), _TRUNCATE);
     nid.dwInfoFlags = NIIF_INFO;
@@ -390,7 +390,7 @@ void tab_security_events(WinTab* t) {
                 const std::string text = js ? to_utf8(js) : std::string();
                 CoTaskMemFree(js);
                 passkeys::Json j;
-                t->extra.tls_summary.clear();
+                t->extra.certificate = {};
                 if (text.size() > 65536 || !passkeys::json_parse(text, j, 12)) return S_OK;
                 const passkeys::Json* vs = j.find("visibleSecurityState");
                 const passkeys::Json* cert = vs ? vs->find("certificateSecurityState") : nullptr;
@@ -400,21 +400,24 @@ void tab_security_events(WinTab* t) {
                     return (m && m->is_string()) ? m->string : std::string();
                 };
                 const std::string subj = str("subjectName"), iss = str("issuer");
-                std::string out;
-                if (!subj.empty()) out = "Issued to " + subj;
-                if (!iss.empty()) out += std::string(out.empty() ? "" : ", ") + "issued by " + iss;
+                page_facts::Certificate out;
+                out.subject = page_facts::as_common_name(page_facts::cut_text(subj, 200));
+                out.issuer = page_facts::as_common_name(page_facts::cut_text(iss, 200));
+                const passkeys::Json* until = cert->find("validTo");  // unix seconds
+                if (until && until->is_number() && until->number > 0 && until->number < 253402300800.0)
+                    out.valid_until = static_cast<int64_t>(until->number);
                 const passkeys::Json* state = vs->find("securityState");
-                if (state && state->is_string() && state->string == "insecure")
-                    out += std::string(out.empty() ? "" : ". ") + "The certificate has problems.";
-                if (out.size() > 400) out.resize(400);
-                t->extra.tls_summary = out;
+                out.problems = state && state->is_string() && state->string == "insecure";
+                t->extra.certificate = out;
                 return S_OK;
             }).Get(),
         &token);
     t->webview->CallDevToolsProtocolMethod(L"Security.enable", L"{}", nullptr);
 }
-// Subject and issuer of the certificate of a loaded https page ("" when unknown).
-std::string tls_summary_for(WinTab* t) { return (t && t->url.rfind("https://", 0) == 0) ? t->extra.tls_summary : std::string(); }
+// The certificate of a loaded https page (empty when unknown).
+page_facts::Certificate certificate_for(WinTab* t) {
+    return (t && t->url.rfind("https://", 0) == 0) ? t->extra.certificate : page_facts::Certificate{};
+}
 
 // ==================== TAB HOOKS CALLED FROM THE PORT FILE ====================
 // One call from setup_tab for every page tab: scripts, DevTools events, permission and notification handlers.
@@ -454,7 +457,7 @@ void tab_attach_part0(WinTab* t) {
 void tab_navigation_starting_part0(WinTab* t, const std::string& url) {
     if (!t || t->goudp_view) return;
     perm_drop_view(t);
-    t->extra.tls_summary.clear();
+    t->extra.certificate = {};
     apply_site_view_settings(t, url);
 }
 // A navigation finished (NavigationCompleted): forced dark mode and the scroll position after back/forward.
@@ -501,12 +504,12 @@ void share_current_url() {
             g_qr_url = x->url;
             // The code opens in a tab of the same kind (isolated / Tor), so the address never reaches a standard tab.
             for (auto& t : tabs)
-                if (t->url.rfind("horeyeus://qr", 0) == 0 && t->isolated == x->isolated && t->tor == x->tor) {
+                if (t->url.rfind("perow://qr", 0) == 0 && t->isolated == x->isolated && t->tor == x->tor) {
                     select_tab(t.get());
-                    navigate_tab(t.get(), "horeyeus://qr/");
+                    navigate_tab(t.get(), "perow://qr/");
                     return;
                 }
-            open_tab("horeyeus://qr/", true, x->isolated, x->tor);
+            open_tab("perow://qr/", true, x->isolated, x->tor);
         });
         ctx_show(at);
     });
@@ -522,7 +525,7 @@ void toggle_reader_mode() {
         const int id = tab->id;
         const bool allow_fallback = !g_reader_auto;
         g_reader_auto = false;
-        eval_js_bool(tab, reader_extract_js(), [this, id, allow_fallback](WinTab* x, bool opened) {
+        eval_js_bool(tab, reader_extract_js("Back to page", {}, false), [this, id, allow_fallback](WinTab* x, bool opened) {
             if (find_tab_id(id) != x) return;
             if (opened) { set_toast("READER MODE ON (press Esc or the button to close)"); return; }
             if (!allow_fallback) return;
@@ -577,7 +580,7 @@ std::string save_dialog_pick(const wchar_t* title, const std::string& folder, co
 void save_page_as() {
     if (!cur || !cur->webview || cur->goudp_view) return;
     const std::string url = cur->url;
-    if (is_goudp_url(url) || url.rfind("go://", 0) == 0 || url.rfind("horeyeus://", 0) == 0) { set_toast("This page cannot be saved."); return; }
+    if (is_goudp_url(url) || url.rfind("go://", 0) == 0 || url.rfind("perow://", 0) == 0) { set_toast("This page cannot be saved."); return; }
     const std::string suggested = page_save_name(cur->title, url, ".mhtml");
     const std::string picked = save_dialog_pick(L"Save page as", config.download_folder(platform::downloads_dir()).string(), suggested,
                                                 L"Web page, single file (*.mhtml)\0*.mhtml\0All files\0*.*\0", L"mhtml");
@@ -670,7 +673,7 @@ void clear_cookies_at_exit() {
 }
 
 // ==================== PAGE INFO AND VIEW SOURCE (run_action "page_info" / "view_source") ====================
-// Linux: run_action page_info / view_source. The pages (horeyeus://page-info/, horeyeus://source/) are built by part 3 from
+// Linux: run_action page_info / view_source. The pages (perow://page-info/, perow://source/) are built by part 3 from
 // g_page_info_* and g_source_*; these fill the state and open (or reload) the one page tab.
 void open_or_reload_page(const char* prefix, const std::string& url) {
     for (const auto& t : tabs) if (t->url.rfind(prefix, 0) == 0) { select_tab(t.get()); navigate_tab(t.get(), url); return; }
@@ -682,10 +685,12 @@ void page_info_open() {
     const std::string url = tab->url;
     g_page_info_target = url.size() > 2048 ? std::string() : url;
     g_page_info_failed = p3_on_error_page(tab);
-    g_page_info_tls = (is_web_uri(url) && url.rfind("https://", 0) == 0 && !g_page_info_failed) ? tls_summary_for(tab) : std::string();
+    g_page_info_certificate = (is_web_uri(url) && url.rfind("https://", 0) == 0 && !g_page_info_failed) ? certificate_for(tab) : page_facts::Certificate{};
+    g_page_info_tor = tab->tor || config.tor_whole_browser;
+    g_page_info_private = tab->isolated || g_page_info_tor;
     g_page_info_cookies = 0;
     const std::string host = SitePrefs::host_of(url);
-    if (host.empty() || tab->goudp_view) { open_or_reload_page("horeyeus://page-info", "horeyeus://page-info/"); return; }
+    if (host.empty() || tab->goudp_view) { open_or_reload_page("perow://page-info", "perow://page-info/"); return; }
     std::shared_ptr<bool> ia = alive;
     p3_list_cookies(tab->webview.Get(), L"", [this, host, ia](ComPtr<ICoreWebView2CookieManager>, std::vector<P3Cookie>& cookies) {
         if (!*ia) return;
@@ -701,7 +706,7 @@ void page_info_open() {
                 ++n;
         }
         g_page_info_cookies = n;
-        open_or_reload_page("horeyeus://page-info", "horeyeus://page-info/");
+        open_or_reload_page("perow://page-info", "perow://page-info/");
     });
 }
 // WebKit hands over the main resource; WebView2 has no such call, so the DevTools protocol gives the main frame id
@@ -740,7 +745,7 @@ void view_source_open() {
                     if (cut) { data.resize(kSourceCap); data += "\n... (shown up to 5 MB, the page is larger)\n"; }
                     g_source_text = std::move(data);
                     g_source_url = url;
-                    open_or_reload_page("horeyeus://source", "horeyeus://source/");
+                    open_or_reload_page("perow://source", "perow://source/");
                     return S_OK;
                 }).Get());
             return S_OK;
@@ -753,7 +758,7 @@ void menu_command_part0(int id) {
     switch (id) {
         case kIdMenuP0NewWindow: run_action("new_window"); break;
         case kIdMenuP0ReopenWindow: run_action("reopen_window"); break;
-        case kIdMenuP0Recent: open_tab("horeyeus://recently-closed/", true); break;
+        case kIdMenuP0Recent: open_tab("perow://recently-closed/", true); break;
         case kIdMenuP0ViewSource: run_action("view_source"); break;
         case kIdMenuP0PageInfo: run_action("page_info"); break;
         case kIdMenuP0SavePage: save_page_as(); break;

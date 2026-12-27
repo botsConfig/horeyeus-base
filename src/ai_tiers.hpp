@@ -60,7 +60,7 @@ inline std::string tier_model_label(const Tier& t) {
 // The one sentence on the AI page about memory, built from the smallest tier.
 inline std::string local_ram_note() {
     const Tier& t = tiers().front();
-    return "The smallest model (" + t.model + ") uses about " + gb_text_up(t.need_mb) + " GB of RAM, so Prowseir only picks it when about " +
+    return "The smallest model (" + t.model + ") uses about " + gb_text_up(t.need_mb) + " GB of RAM, so PEROW only picks it when about " +
            free_ram_needed_text(t) + " of RAM is free; the rest stays free for the browser. Bigger models need more.";
 }
 

@@ -1,10 +1,12 @@
 #pragma once
-// Prowseir rebindable keyboard shortcuts (by roman a. s. arco).
+// PEROW rebindable keyboard shortcuts (by roman a. s. arco).
 // Every browser action has default shortcuts; the user can add more (several per action) or remove
 // them in Settings -> Shortcuts. Overrides live in <data_root>/keybinds.ini as "action=combo|combo".
 // A combo is canonical "ctrl+alt+shift+super+<key>" with GDK key names in lower case ("ctrl+t",
 // "ctrl+shift+tab", "f5", "alt+left"). A lone modifier key ("shift_r") is a tap: it fires when the key
 // is released without any other key pressed in between.
+
+#include "platform.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -38,7 +40,7 @@ inline const std::vector<Action>& actions() {
         // [keys] B42: closes the window through the same confirmation as the window close button
         {"close_window", "Close window", {"ctrl+shift+w"}},
         // [fix5] 3: quit through the window close button path (the "Close N tabs?" question and the exit clean-up)
-        {"quit_app", "Quit Prowseir", {"ctrl+q"}},
+        {"quit_app", "Quit PEROW", {"ctrl+q"}},
         {"next_tab", "Next tab", {"ctrl+tab", "ctrl+page_down"}},
         {"prev_tab", "Previous tab", {"ctrl+shift+tab", "ctrl+page_up"}},
         {"move_tab_right", "Move tab right", {"ctrl+shift+page_down"}},
@@ -50,6 +52,26 @@ inline const std::vector<Action>& actions() {
         {"back", "Back", {"alt+left"}},
         {"forward", "Forward", {"alt+right"}},
         {"find", "Find in page", {"ctrl+f"}},
+#if defined(__linux__)  // only the Linux port runs these two
+        {"find_next", "Find next", {"f3", "ctrl+g"}},
+        {"find_prev", "Find previous", {"shift+f3", "ctrl+shift+g"}},
+#endif
+#if defined(__linux__)  // everyday commands, only the Linux port runs them
+        {"home", "Home page", {"alt+home"}},
+        {"open_file", "Open file", {"ctrl+o"}},
+        {"bookmarks_page", "Bookmarks page", {"ctrl+shift+o"}},
+        {"reader", "Reader mode", {"ctrl+alt+r"}},
+        {"page_info", "Page info", {}},
+        {"duplicate_tab", "Duplicate tab", {}},
+        {"close_other_tabs", "Close other tabs", {}},
+        {"close_tabs_right", "Close tabs to the right", {}},
+        {"copy_address", "Copy page address", {}},
+        {"copy_clean_address", "Copy page address without tracking tags", {}},
+        {"reading_list", "Reading list", {}},
+        {"notes", "Notes", {}},
+        {"tabs_page", "All open tabs", {}},
+        {"recently_closed", "Recently closed tabs", {}},
+#endif
         {"palette", "Quick find (tabs, actions, bookmarks, history)", {"ctrl+k", "ctrl+shift+a"}},
         {"bookmark", "Bookmark page", {"ctrl+d"}},
         {"read_later", "Save page to reading list", {"ctrl+shift+d"}},
@@ -68,7 +90,7 @@ inline const std::vector<Action>& actions() {
         {"settings", "Settings", {"ctrl+comma"}},
         {"menu", "Open menu", {"alt+m"}},
         {"split", "Split screen", {"ctrl+backslash"}},
-        {"ai_panel", "Open Prowseir AI", {"ctrl+shift+space"}},
+        {"ai_panel", "Open PEROW AI", {"ctrl+shift+space"}},
         {"zoom_in", "Zoom in", {"ctrl+plus", "ctrl+equal"}},
         {"zoom_out", "Zoom out", {"ctrl+minus"}},
         {"zoom_reset", "Reset zoom", {"ctrl+0"}},
@@ -206,11 +228,15 @@ public:
     // Only actions the user changed are stored; others use their defaults.
     std::map<std::string, std::vector<std::string>> overrides;
 
+    // A default key the user's own entries use stays with those: the action it belonged to has no key then.
     std::vector<std::string> combos(const std::string& action) const {
         auto it = overrides.find(action);
         if (it != overrides.end()) return it->second;
-        const Action* a = find_action(action);
-        return a ? a->defaults : std::vector<std::string>{};
+        std::vector<std::string> out;
+        if (const Action* a = find_action(action))
+            for (const auto& c : a->defaults)
+                if (!used_by_own_entry(c)) out.push_back(c);
+        return out;
     }
 
     // Adds a shortcut to an action; the combo is taken away from any other action first.
@@ -240,7 +266,8 @@ public:
     }
 
     void reset(const std::string& action) { overrides.erase(action); }
-    void reset_all() { overrides.clear(); }
+    // Replaces everything: the next save() does not take over other windows' changes.
+    void reset_all() { overrides.clear(); replace_all_ = true; }
 
     // ==================== ACTION MATCHING ====================
     // Action bound to a canonical combo, or "".
@@ -310,15 +337,111 @@ public:
         return std::filesystem::path(data_root) / "keybinds.ini";
     }
     void load(const std::string& data_root) {
+        replace_all_ = false;
         std::ifstream in(path(data_root), std::ios::binary);
-        if (!in) return;
+        if (!in) { base_.clear(); return; }
         parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+        base_ = overrides;
     }
-    void save(const std::string& data_root) const {
+    // Every window is its own process, so the file may hold another window's changes: they are kept, and only what
+    // this window changed since it last read or wrote the file goes over them. False (and nothing here changes) when
+    // the file cannot be written.
+    bool save(const std::string& data_root) {
         std::error_code ec;
         std::filesystem::create_directories(data_root, ec);
-        std::ofstream(path(data_root), std::ios::binary | std::ios::trunc) << serialize();
+        const platform::FolderLock lock{std::filesystem::path(data_root)};
+        Keymap merged;
+        merged.overrides = overrides;
+        if (!replace_all_) {
+            Keymap disk;
+            if (read_overrides(path(data_root), disk)) merged.overrides = combine(disk.overrides);
+        }
+        if (!platform::write_private_file(path(data_root), merged.serialize())) return false;
+        overrides = merged.overrides;
+        base_ = overrides;
+        replace_all_ = false;
+        return true;
+    }
+
+private:
+    using Overrides = std::map<std::string, std::vector<std::string>>;
+    Overrides base_;            // the overrides as this window last read or wrote them
+    bool replace_all_ = false;  // reset_all() or a preset: the file's content no longer counts
+
+    bool used_by_own_entry(const std::string& combo) const {
+        for (const auto& [id, list] : overrides)
+            if (std::find(list.begin(), list.end(), combo) != list.end()) return true;
+        return false;
+    }
+
+    static bool read_overrides(const std::filesystem::path& file, Keymap& out) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(file, ec)) return false;
+        std::ifstream in(file, std::ios::binary);
+        if (!in) return false;
+        out.parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+        return true;
+    }
+
+    // An entry, or its absence ("back to the default"), comes from this window when it differs from base_, else from
+    // the file. A combo this window newly gave to an action is then taken away from every other action.
+    Overrides combine(const Overrides& disk) const {
+        auto differs = [&](const std::string& id) {
+            const auto mine = overrides.find(id), was = base_.find(id);
+            if (mine == overrides.end() || was == base_.end()) return (mine == overrides.end()) != (was == base_.end());
+            return mine->second != was->second;
+        };
+        Keymap merged;
+        for (const auto& [id, list] : disk)
+            if (!differs(id)) merged.overrides[id] = list;
+        for (const auto& [id, list] : overrides)
+            if (differs(id)) merged.overrides[id] = list;
+
+        Keymap before;
+        before.overrides = base_;
+        for (const auto& changed : actions()) {
+            if (!differs(changed.id)) continue;
+            const auto old_list = before.combos(changed.id);
+            for (const auto& c : merged.combos(changed.id)) {
+                if (std::find(old_list.begin(), old_list.end(), c) != old_list.end()) continue;
+                for (const auto& other : actions()) {
+                    if (std::string(other.id) == changed.id) continue;
+                    auto list = merged.combos(other.id);
+                    const auto pos = std::find(list.begin(), list.end(), c);
+                    if (pos != list.end()) { list.erase(pos); merged.overrides[other.id] = list; }
+                }
+            }
+        }
+        return merged.overrides;
     }
 };
+
+// ==================== PRESETS ====================
+// Preset names the setup page and Settings -> Shortcuts offer.
+inline const std::vector<std::string>& preset_names() {
+    static const std::vector<std::string> names = {"default", "firefox"};
+    return names;
+}
+
+// Replaces the user's shortcuts with a preset. "default" is the same as Keymap::reset_all(). "firefox" starts from the defaults and
+// moves the combos Firefox users know onto the matching actions: Ctrl+Shift+P (private window; here a new isolated tab), Ctrl+K
+// (focus the address/search bar), Ctrl+Shift+Y (downloads), Ctrl+Shift+Q (quit). A combo taken over this way leaves its old action
+// (Ctrl+Shift+P was "Pin tab", which moves to Alt+P; Ctrl+K was Quick find, which keeps Ctrl+Shift+A). Only actions that exist are bound; PEROW has
+// no bookmarks sidebar action, so Firefox's Ctrl+B is not bound. An unknown name returns false and changes nothing.
+inline bool apply_preset(Keymap& keys, const std::string& name) {
+    if (name == "default") { keys.reset_all(); return true; }
+    if (name != "firefox") return false;
+    struct Bind { const char* action; const char* combo; };
+    static const Bind kFirefox[] = {
+        {"new_iso_tab", "ctrl+shift+p"}, {"focus_url", "ctrl+k"}, {"downloads", "ctrl+shift+y"}, {"quit_app", "ctrl+shift+q"},
+        {"pin_tab", "alt+p"},  // Ctrl+Shift+P goes to the isolated tab above; pin tab must not be left with no shortcut
+    };
+    Keymap next;
+    for (const Bind& b : kFirefox)
+        if (find_action(b.action)) next.add(b.action, b.combo);
+    keys.reset_all();
+    keys.overrides = next.overrides;
+    return true;
+}
 
 } // namespace horeyeus::keybinds

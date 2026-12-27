@@ -1,4 +1,4 @@
--- Code legend for the Prowseir desktop browser (by roman a. s. arco).
+-- Code legend for the PEROW desktop browser (by roman a. s. arco).
 -- Says what every file, section, function and type is for, and where it is now.
 -- Descriptions are in Descriptions/*.hs; line numbers are read from the source on every run.
 -- Build with `make legend`, then run build/legend (see `usage` below).
@@ -40,7 +40,7 @@ pathNumbers = zip (map (('P' :) . show) [1 :: Int ..])
 
 -- Files whose content is generated data: described as a whole, not scanned.
 generatedFiles :: [FilePath]
-generatedFiles = ["src/go_wasm_exec.hpp", "src/ui_i18n_data.hpp", "src/horeyeus_logo_data.hpp"]
+generatedFiles = ["src/go_wasm_exec.hpp", "src/ui_i18n_data.hpp", "src/perow_logo_data.hpp"]
 
 pathLabel :: FilePath -> String
 pathLabel f = fromMaybe "-" (lookup f [(p, n) | (n, p) <- pathNumbers])

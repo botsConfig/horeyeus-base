@@ -77,7 +77,7 @@ inline std::string json_escape_min(const std::string& s) {
 }
 
 inline std::string privacy_report_json(const std::vector<std::pair<std::string, int>>& top, int cookie_sites, int cookies_total,
-                                       size_t blocked_total_hint = 0) {
+                                       size_t blocked_total_hint = 0, bool cookies_only = false) {
     long long total = static_cast<long long>(blocked_total_hint);
     if (total == 0) for (const auto& t : top) total += t.second;
     std::string j = "{\"blocked_total\":" + std::to_string(total) + ",\"top_blocked\":[";
@@ -85,7 +85,9 @@ inline std::string privacy_report_json(const std::vector<std::pair<std::string, 
         if (i) j += ",";
         j += "[\"" + json_escape_min(top[i].first) + "\"," + std::to_string(top[i].second) + "]";
     }
-    j += "],\"cookie_sites\":" + std::to_string(std::max(0, cookie_sites)) + ",\"cookies_total\":" + std::to_string(std::max(0, cookies_total)) + "}";
+    j += "],\"cookie_sites\":" + std::to_string(std::max(0, cookie_sites)) + ",\"cookies_total\":" + std::to_string(std::max(0, cookies_total));
+    if (cookies_only) j += ",\"cookies_only\":true";  // the hosts' cookies were blocked, their requests were not
+    j += "}";
     return j;
 }
 
@@ -149,8 +151,8 @@ struct OpenAllBurst {
 };
 // True for the built-in bookmarks page as the opener of a window request (an address web pages cannot have).
 inline bool is_bookmarks_page_uri(const std::string& uri) {
-    return uri == "horeyeus://bookmarks" || uri.rfind("horeyeus://bookmarks/", 0) == 0 || uri.rfind("horeyeus://bookmarks?", 0) == 0 ||
-           uri.rfind("horeyeus://bookmarks#", 0) == 0;
+    return uri == "perow://bookmarks" || uri.rfind("perow://bookmarks/", 0) == 0 || uri.rfind("perow://bookmarks?", 0) == 0 ||
+           uri.rfind("perow://bookmarks#", 0) == 0;
 }
 
 // ---- A90: extensions per site ----------------------------------------------------------------------------------------

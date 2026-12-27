@@ -212,7 +212,7 @@ public:
     // ---- subscription ------------------------------------------------------------------------------------
     // Trades the signed-in account session for the per-user gateway token. The token goes straight to the secret store.
     bool link_subscription(const AccountSession& acc, std::string& error) {
-        if (!acc.is_signed_in()) { error = "Sign in to your Prowseir account first"; return false; }
+        if (!acc.is_signed_in()) { error = "Sign in to your PEROW account first"; return false; }
         HttpRequest req;
         req.method = "POST";
         req.url = acc.api_origin + "/api/ai/token";

@@ -1,5 +1,5 @@
 #pragma once
-// Prowseir shared stylesheet for the built-in horeyeus:// pages (by roman a. s. arco).
+// PEROW shared stylesheet for the built-in perow:// pages (by roman a. s. arco).
 //
 // page_vars_css(pal)  - only the CSS variables (for pages with their own dense layout, e.g. Notes)
 // page_base_css(pal)  - variables + shared components: .page .page-head .section .card .row .switch
@@ -183,6 +183,7 @@ details.card>summary::marker{font-size:.7em;color:var(--muted)}
 .btn-ok:hover{background:var(--ok);color:var(--on-ok);border-color:var(--ok)}
 .btn-del,.btn-danger{color:var(--danger);border-color:var(--border);background:transparent}
 .btn-del:hover,.btn-danger:hover{background:var(--danger);color:var(--on-danger);border-color:var(--danger)}
+.btn-del:disabled,.btn-danger:disabled{background:transparent;color:var(--fg);border-color:var(--border)}
 .btn-sm{min-height:32px;padding:0 12px;font-size:13px}
 .input,input[type=text],input[type=search],input[type=password],input[type=url],input[type=number],select,textarea{width:100%;min-height:36px;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-ctl);background:var(--bg);color:var(--fg);font:400 14px var(--font)}
 select{appearance:none;-webkit-appearance:none;width:auto;max-width:100%;padding:0 36px 0 12px;line-height:34px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 19px) 50%,calc(100% - 14px) 50%;background-size:5px 5px,5px 5px;background-repeat:no-repeat}select:hover{border-color:var(--strong)}.field select{width:100%}

@@ -1,6 +1,15 @@
 // Implements BookmarkManager: tab-separated bookmark storage and editing.
 #include "bookmarks.hpp"
+#include "bookmark_backups.hpp"
+#include "bookmark_merge.hpp"
+#include "legacy_names.hpp"
 #include "platform.hpp"
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -9,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <set>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -55,6 +65,67 @@ std::string clean_folder_name(const std::string& in) {
     return t;
 }
 
+// One window at a time between reading and writing the file (a lock on the folder itself; no extra file). The
+// pattern of download_log::FolderLock: after 100 ms it goes on without the lock.
+struct FolderLock {
+#if !defined(_WIN32)
+    int fd = -1;
+    explicit FolderLock(const std::string& dir) : fd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
+        for (int i = 0; fd >= 0 && i < 50 && ::flock(fd, LOCK_EX | LOCK_NB) != 0; ++i) ::usleep(2000);
+    }
+    ~FolderLock() { if (fd >= 0) ::close(fd); }
+#else
+    explicit FolderLock(const std::string&) {}
+#endif
+    FolderLock(const FolderLock&) = delete;
+    FolderLock& operator=(const FolderLock&) = delete;
+};
+
+// The records of a list in the format of bookmarks.tsv. A line needs three columns.
+std::vector<PageBookmark> parse_tsv(const std::string& text) {
+    std::vector<PageBookmark> out;
+    std::set<std::string> keywords;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        auto cols = split_tsv(line);
+        if (cols.size() < 3) continue;
+        PageBookmark b;
+        b.url = migrate_legacy_scheme(cols[0]);
+        b.title = cols[1];
+        b.added_at = cols[2];
+        if (cols.size() >= 4) b.folder = clean_folder_name(cols[3]);
+        if (cols.size() >= 5) {
+            std::string kw;
+            if (BookmarkManager::normalize_keyword(cols[4], kw) && !kw.empty() && keywords.insert(kw).second) b.keyword = kw;
+        }
+        out.push_back(std::move(b));
+    }
+    return out;
+}
+
+// Fields must already be free of tabs and line breaks.
+std::string to_tsv(const std::vector<PageBookmark>& list) {
+    std::ostringstream out;
+    for (const auto& b : list) {
+        out << b.url << '\t' << b.title << '\t' << b.added_at;
+        // Old builds read three columns and ignore any further one, so the folder column is only written when set.
+        // The keyword is a 5th column, written (after a possibly empty folder column) only when set. An older build
+        // reads the first three columns and ignores the rest, so old builds still load these files but drop folders
+        // and keywords the next time they save.
+        if (!b.folder.empty() || !b.keyword.empty()) out << '\t' << b.folder;
+        if (!b.keyword.empty()) out << '\t' << b.keyword;
+        out << '\n';
+    }
+    return out.str();
+}
+
+std::filesystem::path list_file(const std::string& storage_dir) {
+    return std::filesystem::path(storage_dir) / "bookmarks.tsv";
+}
+
 } // namespace
 
 std::string BookmarkManager::sanitize_field(const std::string& s) {
@@ -79,11 +150,13 @@ std::string BookmarkManager::now_timestamp() {
 // ==================== LOAD AND SAVE ====================
 bool BookmarkManager::init(const std::string& custom_dir) {
     pages_.clear();
+    base_.clear();
+    base_text_.clear();
     last_removed_.reset();
     if (!custom_dir.empty()) {
         storage_dir_ = custom_dir;
     } else {
-        storage_dir_ = platform::user_data_dir("horeyeus-base");
+        storage_dir_ = platform::user_data_dir("perow");
     }
 
     std::error_code ec;
@@ -93,47 +166,109 @@ bool BookmarkManager::init(const std::string& custom_dir) {
 }
 
 void BookmarkManager::load() {
-    std::ifstream in(fs::path(storage_dir_) / "bookmarks.tsv");
-    std::string line;
-    while (std::getline(in, line)) {
-        if (line.empty()) continue;
-        auto cols = split_tsv(line);
-        if (cols.size() < 3) continue;
-        PageBookmark b;
-        b.url = cols[0];
-        b.title = cols[1];
-        b.added_at = cols[2];
-        if (cols.size() >= 4) b.folder = clean_folder_name(cols[3]);
-        if (cols.size() >= 5) {
-            std::string kw;
-            if (normalize_keyword(cols[4], kw) && !kw.empty()) {
-                bool taken = false;
-                for (const auto& o : pages_) if (o.keyword == kw) { taken = true; break; }
-                if (!taken) b.keyword = kw;
-            }
-        }
-        pages_.push_back(std::move(b));
-    }
+    // A file that cannot be read leaves both lists empty: the next save reads it again and keeps what it holds.
+    if (bookmark_backups::read_file(list_file(storage_dir_), base_text_) != bookmark_backups::Read::Ok) return;
+    pages_ = parse_tsv(base_text_);
+    base_ = pages_;
 }
 
-void BookmarkManager::save_pages() const {
+bool BookmarkManager::merge_with_file(std::vector<PageBookmark>& merged, std::string& stored, std::string& before,
+                                      bool& missing) const {
+    const bookmark_backups::Read state = bookmark_backups::read_file(list_file(storage_dir_), stored);
+    if (state == bookmark_backups::Read::Failed) return false;
+    missing = state == bookmark_backups::Read::Missing;
+    before = stored;
+    if (missing) {  // not the same as an empty list: nothing was removed by anyone
+        merged = pages_;
+        return true;
+    }
+    // Lines no build can read would be lost with the next write: one copy of such a file is kept aside.
+    const bool damaged = bookmark_backups::has_damaged_lines(stored);
+    if (damaged) {
+        const fs::path aside = fs::path(storage_dir_) / "bookmarks.tsv.damaged";
+        std::error_code ec;
+        if (!fs::exists(aside, ec)) bookmark_backups::write_whole(aside, stored);
+    }
+    if (stored == base_text_) {
+        merged = pages_;
+        return true;
+    }
+    std::vector<PageBookmark> disk = parse_tsv(stored);
+    if (damaged || (!stored.empty() && stored.back() != '\n')) {
+        bookmark_merge::add_missing(base_, disk);
+        before = to_tsv(disk);
+    }
+    merged = bookmark_merge::merge(base_, pages_, disk);
+    return true;
+}
+
+bool BookmarkManager::save_pages() {
     std::error_code ec;
     fs::create_directories(storage_dir_, ec);
-    // Owner-only file, replaced atomically (a crash mid-write cannot truncate the bookmarks).
-    std::ostringstream out;
-    for (const auto& b : pages_) {
-        out << sanitize_field(b.url) << '\t'
-            << sanitize_field(b.title) << '\t'
-            << sanitize_field(b.added_at);
-        // Old builds read three columns and ignore any further one, so the folder column is only written when set.
-        // The keyword is a 5th column, written (after a possibly empty folder column) only when set. An older build
-        // reads the first three columns and ignores the rest, so old builds still load these files but drop folders
-        // and keywords the next time they save.
-        if (!b.folder.empty() || !b.keyword.empty()) out << '\t' << sanitize_field(b.folder);
-        if (!b.keyword.empty()) out << '\t' << sanitize_field(b.keyword);
-        out << '\n';
+    const FolderLock lock(storage_dir_);
+    // As they will be read back.
+    for (auto& b : pages_) {
+        b.url = sanitize_field(b.url);
+        b.title = sanitize_field(b.title);
+        b.added_at = sanitize_field(b.added_at);
     }
-    platform::write_private_file(fs::path(storage_dir_) / "bookmarks.tsv", out.str());
+    std::vector<PageBookmark> merged;
+    std::string stored, before;
+    bool missing = false;
+    if (!merge_with_file(merged, stored, before, missing)) return false;
+    const std::string text = to_tsv(merged);
+    if (missing || text != stored) {
+        const fs::path backups = bookmark_backups::folder(storage_dir_);
+        std::string made;
+        if (bookmark_backups::kAutomatic) made = bookmark_backups::before_change(backups, before, std::time(nullptr));
+        // Owner-only file, replaced atomically (a crash mid-write cannot truncate the bookmarks).
+        if (!bookmark_backups::write_whole(list_file(storage_dir_), text)) return false;
+        if (!made.empty()) bookmark_backups::prune(backups, bookmark_backups::kKeep, made);
+    }
+    if (!bookmark_merge::same_list(pages_, merged)) pages_ = std::move(merged);
+    base_ = pages_;
+    base_text_ = text;
+    return true;
+}
+
+BookmarkManager::RestoreResult BookmarkManager::restore_backup(const std::string& name) {
+    RestoreResult result;
+    result.status = RestoreStatus::Missing;
+    if (!bookmark_backups::valid_name(name)) return result;
+    const FolderLock lock(storage_dir_);
+    const fs::path backups = bookmark_backups::folder(storage_dir_);
+    std::string wanted;
+    const bookmark_backups::Read state = bookmark_backups::read_file(backups / name, wanted);
+    if (state == bookmark_backups::Read::Missing) return result;
+    result.status = RestoreStatus::Unreadable;
+    if (state != bookmark_backups::Read::Ok || bookmark_backups::count_bookmarks(wanted) == 0) return result;
+
+    result.status = RestoreStatus::NotSaved;
+    std::vector<PageBookmark> current;
+    std::string stored, before;
+    bool missing = false;
+    if (!merge_with_file(current, stored, before, missing)) return result;
+    std::string made;
+    if (!current.empty()) {
+        made = bookmark_backups::keep(backups, to_tsv(current), std::time(nullptr));
+        if (made.empty()) return result;
+    }
+    std::vector<PageBookmark> restored = parse_tsv(wanted);
+    const std::string text = to_tsv(restored);
+    if (!bookmark_backups::write_whole(list_file(storage_dir_), text)) return result;
+
+    std::set<std::string> kept;
+    for (const auto& b : restored) kept.insert(b.url);
+    for (const auto& b : current)
+        if (!kept.count(b.url)) result.removed.push_back(b.url);
+    pages_ = std::move(restored);
+    base_ = pages_;
+    base_text_ = text;
+    last_removed_.reset();
+    if (!made.empty()) bookmark_backups::prune(backups, bookmark_backups::kKeep, made);
+    result.status = RestoreStatus::Done;
+    result.count = pages_.size();
+    return result;
 }
 
 // ==================== BOOKMARK EDITS ====================
@@ -232,6 +367,53 @@ bool BookmarkManager::move_to_folder(const std::string& url, const std::string& 
     return false;
 }
 
+// ==================== BULK EDITS ====================
+size_t BookmarkManager::move_many(const std::vector<std::string>& urls, const std::string& folder) {
+    std::string name;
+    if (!normalize_folder_name(folder, name)) return 0;
+    const std::set<std::string> wanted(urls.begin(), urls.end());
+    size_t found = 0;
+    bool changed = false;
+    for (auto& b : pages_) {
+        if (!wanted.count(b.url)) continue;
+        ++found;
+        if (b.folder != name) {
+            b.folder = name;
+            changed = true;
+        }
+    }
+    if (changed) save_pages();
+    return found;
+}
+
+size_t BookmarkManager::remove_many(const std::vector<std::string>& urls) {
+    const std::set<std::string> wanted(urls.begin(), urls.end());
+    const size_t before = pages_.size();
+    pages_.erase(std::remove_if(pages_.begin(), pages_.end(),
+                                [&](const PageBookmark& b) { return wanted.count(b.url) != 0; }),
+                 pages_.end());
+    const size_t removed = before - pages_.size();
+    if (removed) {
+        last_removed_.reset();
+        save_pages();
+    }
+    return removed;
+}
+
+size_t BookmarkManager::rename_folder(const std::string& from, const std::string& to) {
+    std::string name;
+    if (from.empty() || !normalize_folder_name(to, name) || name == from) return 0;
+    size_t moved = 0;
+    for (auto& b : pages_) {
+        if (b.folder == from) {
+            b.folder = name;
+            ++moved;
+        }
+    }
+    if (moved) save_pages();
+    return moved;
+}
+
 std::string BookmarkManager::equivalence_key(const std::string& url) {
     size_t rest = 0;
     auto starts_ci = [&](const char* p) {
@@ -298,8 +480,14 @@ bool BookmarkManager::set_keyword(const std::string& url, const std::string& key
     }
     if (!target) return false;
     target->keyword = kw;
+    const std::string address = url;  // `url` may point into the list, which the save replaces
     save_pages();
-    return true;
+    if (kw.empty()) return true;
+    // Another window may have given the keyword to an earlier bookmark: then this one did not get it.
+    for (const auto& b : pages_) {
+        if (b.url == address) return b.keyword == kw;
+    }
+    return false;
 }
 
 std::optional<std::string> BookmarkManager::expand_keyword(const std::string& typed) const {
@@ -365,7 +553,7 @@ bool BookmarkManager::update(const std::string& old_url, const std::string& titl
 std::string BookmarkManager::export_all_text() const {
     std::ostringstream out;
     out << "================================================================\n";
-    out << "Prowseir — BOOKMARKS (by roman a. s. arco)\n";
+    out << "PEROW — BOOKMARKS (by roman a. s. arco)\n";
     out << "================================================================\n\n";
     out << "--- SAVED BOOKMARKS (" << pages_.size() << ") ---\n";
     for (const auto& p : pages_) {

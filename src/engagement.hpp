@@ -16,7 +16,7 @@ namespace horeyeus {
 
 // ==================== STATS AND DAY COUNTING ====================
 struct EngagementStats {
-    int last_day = 0;         // YYYYMMDD of the last day Prowseir was used (local time)
+    int last_day = 0;         // YYYYMMDD of the last day PEROW was used (local time)
     int current_streak = 0;
     int best_streak = 0;
     int days_used = 0;
@@ -159,7 +159,7 @@ inline void save_engagement(const EngagementStats& s, const std::string& path) {
 
     std::ofstream out(path, std::ios::trunc);
     if (!out) return;
-    out << "# Prowseir local stats (this computer only)\n";
+    out << "# PEROW local stats (this computer only)\n";
     out << "last_day=" << s.last_day << "\n";
     out << "current_streak=" << s.current_streak << "\n";
     out << "best_streak=" << s.best_streak << "\n";
@@ -183,11 +183,11 @@ struct EngagementBadge {
 
 inline const std::vector<EngagementBadge>& engagement_badges() {
     static const std::vector<EngagementBadge> kBadges = {
-        {"first_day", "First day", "Use Prowseir on one day"},
-        {"streak3", "Three in a row", "Use Prowseir 3 days in a row"},
-        {"streak7", "Week strong", "Use Prowseir 7 days in a row"},
-        {"streak30", "Month strong", "Use Prowseir 30 days in a row"},
-        {"days30", "Regular", "Use Prowseir on 30 days"},
+        {"first_day", "First day", "Use PEROW on one day"},
+        {"streak3", "Three in a row", "Use PEROW 3 days in a row"},
+        {"streak7", "Week strong", "Use PEROW 7 days in a row"},
+        {"streak30", "Month strong", "Use PEROW 30 days in a row"},
+        {"days30", "Regular", "Use PEROW on 30 days"},
         {"pages100", "Explorer", "Visit 100 pages"},
         {"bookmarks10", "Collector", "Save 10 bookmarks"},
         {"make_it_yours", "Made it yours", "Turn on an extension or pick your own colours"},

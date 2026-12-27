@@ -1,29 +1,30 @@
-; HOREYEUS Windows GUI Install Wizard (Inno Setup 6)
+; PEROW Windows GUI Install Wizard (Inno Setup 6)
 ; Creator: Roman A. S. Arco (by roman a. s. arco)
 ; Build via:
-;   iscc /DAppName="Horeyeus Base" /DAppVersion="1.0.0" /DAppExe="horeyeus-base.exe" \
+;   iscc /DAppName="PEROW" /DAppVersion="1.0.0" /DAppExe="perow-launcher.exe" \
 ;        /DAppId="{{A1B2C3D4-1001-4B5C-8D9E-000000000001}}" \
-;        /DSourceDir="dist\horeyeus-base-windows-x64" \
-;        /DOutputName="Horeyeus-Base-Setup-x64" \
-;        scripts\installers\horeyeus.iss
+;        /DSourceDir="dist\perow-windows-x64" \
+;        /DOutputName="PEROW-Setup-x64" \
+;        scripts\installers\perow.iss
+; The AppId never changes: it is what makes this setup replace a copy installed under an earlier name.
 
 #ifndef AppName
-  #define AppName "Prowseir"
+  #define AppName "PEROW"
 #endif
 #ifndef AppVersion
-  #define AppVersion "2.7.0"
+  #define AppVersion "2.8.0"
 #endif
 #ifndef AppExe
-  #define AppExe "horeyeus-launcher.exe"
+  #define AppExe "perow-launcher.exe"
 #endif
 #ifndef AppId
   #define AppId "{{A1B2C3D4-1001-4B5C-8D9E-000000000001}}"
 #endif
 #ifndef SourceDir
-  #define SourceDir "dist\horeyeus-base-windows-x64"
+  #define SourceDir "dist\perow-windows-x64"
 #endif
 #ifndef OutputName
-  #define OutputName "Horeyeus-Base-Setup-x64"
+  #define OutputName "PEROW-Setup-x64"
 #endif
 
 [Setup]
@@ -35,6 +36,8 @@ AppPublisherURL=https://horeyeus.com
 AppSupportURL=https://horeyeus.com
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
+; An upgrade moves to the Start-menu group of the current name; the old group is cleared below.
+UsePreviousGroup=no
 LicenseFile={#SourceDir}\LICENSE
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -55,6 +58,29 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Additional shortcuts:"
 Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescription: "Additional shortcuts:"; Flags: checkedonce
 
+[InstallDelete]
+; An upgrade from a copy installed under an earlier name leaves no old program or shortcut behind.
+; Setup also closes programs that hold these files open. (horeyeus-udp.exe is the chat helper's name and stays.)
+Type: files; Name: "{app}\horeyeus-base.exe"
+Type: files; Name: "{app}\horeyeus-launcher.exe"
+Type: files; Name: "{app}\prowseir-base.exe"
+Type: files; Name: "{app}\prowseir-launcher.exe"
+Type: files; Name: "{app}\assets\horeyeus*"
+Type: files; Name: "{app}\assets\prowseir*"
+; Earlier upgrades kept the first Start-menu group, so a group can hold shortcuts of a later name. A group
+; folder is removed only when nothing else is in it.
+Type: files; Name: "{autoprograms}\Prowseir\*Prowseir*.lnk"
+Type: dirifempty; Name: "{autoprograms}\Prowseir"
+Type: files; Name: "{autoprograms}\HOR EYE US\*HOR EYE US*.lnk"
+Type: files; Name: "{autoprograms}\HOR EYE US\*Prowseir*.lnk"
+Type: dirifempty; Name: "{autoprograms}\HOR EYE US"
+Type: files; Name: "{autoprograms}\Prowseir Base\*Prowseir*.lnk"
+Type: files; Name: "{autoprograms}\Prowseir Base\*HOR EYE US*.lnk"
+Type: dirifempty; Name: "{autoprograms}\Prowseir Base"
+Type: files; Name: "{autodesktop}\Prowseir.lnk"
+Type: files; Name: "{autodesktop}\HOR EYE US.lnk"
+Type: files; Name: "{autodesktop}\Prowseir Base.lnk"
+
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -62,6 +88,32 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: startmenuicon
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"; Tasks: startmenuicon
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Registry]
+; Default-browser registration (Windows Settings -> Default apps lists PEROW; links and .htm/.html files open in it).
+; HKA is HKLM for an all-users install and HKCU for the default per-user install (PrivilegesRequired=lowest).
+; The launcher passes the URL or file argument on to the browser. uninsdeletekey removes everything on uninstall.
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW"; ValueType: string; ValueName: ""; ValueData: "{#AppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"""
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "PEROW - a fast, private, lightweight web browser"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "PerowHTML"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "PerowHTML"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "PerowHTML"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\PEROW\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "PerowHTML"
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "PEROW"; ValueData: "Software\Clients\StartMenuInternet\PEROW\Capabilities"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\PerowHTML"; ValueType: string; ValueName: ""; ValueData: "PEROW HTML Document"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\PerowHTML\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"
+Root: HKA; Subkey: "Software\Classes\PerowHTML\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\PerowHTML\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\PerowHTML\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
+
+; The registration under the earlier name goes, so Default apps lists the browser once.
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Prowseir"; ValueType: none; Flags: deletekey dontcreatekey
+Root: HKA; Subkey: "Software\Classes\ProwseirHTML"; ValueType: none; Flags: deletekey dontcreatekey
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: none; ValueName: "Prowseir"; Flags: deletevalue dontcreatekey
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
@@ -194,7 +246,7 @@ var
 begin
   CmdLang := Lowercase(ReskinParam('LANG'));
   LangPage := CreateInputOptionPage(wpWelcome, 'Language',
-    'Which language should Prowseir use for its own pages?',
+    'Which language should PEROW use for its own pages?',
     'This sets the language of the start page, Settings and the other built-in pages. Websites are not translated. You can change it any time in Settings.',
     True, False);
   for I := 0 to 5 do
@@ -295,15 +347,16 @@ begin
     Vote := ReskinVotePage.Values[0];
   end;
 
-  // Same folder as horeyeus::platform::user_data_dir("horeyeus-base") on Windows.
+  // Same folder as horeyeus::platform::user_data_dir("perow") on Windows. Only seed files are written here: the
+  // browser still moves the data of an earlier name in beside them at its first start.
   Base := GetEnv('LOCALAPPDATA');
   if Base <> '' then
-    Dir := AddBackslash(Base) + 'horeyeus-base'
+    Dir := AddBackslash(Base) + 'perow'
   else
   begin
     Base := GetEnv('USERPROFILE');
     if Base = '' then Exit;
-    Dir := AddBackslash(Base) + '.horeyeus-base';
+    Dir := AddBackslash(Base) + '.perow';
   end;
   if not ForceDirectories(Dir) then Exit;
   if Vote then
@@ -329,15 +382,16 @@ begin
       if LangPage.Values[I] then Lang := LangId(I);
   end;
   if Lang = '' then Exit;
-  // Same folder as horeyeus::platform::user_data_dir("horeyeus-base") on Windows.
+  // Same folder as horeyeus::platform::user_data_dir("perow") on Windows. Only seed files are written here: the
+  // browser still moves the data of an earlier name in beside them at its first start.
   Base := GetEnv('LOCALAPPDATA');
   if Base <> '' then
-    Dir := AddBackslash(Base) + 'horeyeus-base'
+    Dir := AddBackslash(Base) + 'perow'
   else
   begin
     Base := GetEnv('USERPROFILE');
     if Base = '' then Exit;
-    Dir := AddBackslash(Base) + '.horeyeus-base';
+    Dir := AddBackslash(Base) + '.perow';
   end;
   if not ForceDirectories(Dir) then Exit;
   SaveStringToFile(AddBackslash(Dir) + 'language.seed', Lang + #10, False);

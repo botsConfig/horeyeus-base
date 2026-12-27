@@ -24,14 +24,14 @@
 namespace horeyeus {
 
 // ==================== GO RUNTIME SCHEME ====================
-// horeyeus-go://runtime/goruntime.wasm answers only a view that is showing a go:// page.
+// perow-go://runtime/goruntime.wasm answers only a view that is showing a go:// page.
 inline void on_go_runtime_request(WebKitURISchemeRequest* request, gpointer) {
     WebKitWebView* view = webkit_uri_scheme_request_get_web_view(request);
     const gchar* page = view ? webkit_web_view_get_uri(view) : nullptr;
     const std::string origin = page ? go_origin(page) : std::string();
     const gchar* asked = webkit_uri_scheme_request_get_uri(request);
     std::string wasm;
-    if (!origin.empty() && asked && std::string(asked) == "horeyeus-go://runtime/goruntime.wasm") {
+    if (!origin.empty() && asked && std::string(asked) == "perow-go://runtime/goruntime.wasm") {
         const std::string path = find_go_file("goruntime.wasm");
         if (!path.empty()) {
             std::ifstream in(path, std::ios::binary);
@@ -41,7 +41,7 @@ inline void on_go_runtime_request(WebKitURISchemeRequest* request, gpointer) {
         }
     }
     if (wasm.empty()) {
-        GError* error = g_error_new_literal(g_quark_from_static_string("horeyeus-go"), 1, "Not found");
+        GError* error = g_error_new_literal(g_quark_from_static_string("perow-go"), 1, "Not found");
         webkit_uri_scheme_request_finish_error(request, error);
         g_error_free(error);
         return;
@@ -60,10 +60,10 @@ inline void on_go_runtime_request(WebKitURISchemeRequest* request, gpointer) {
 }
 
 inline void register_go_runtime_scheme(WebKitWebContext* context) {
-    webkit_web_context_register_uri_scheme(context, "horeyeus-go", on_go_runtime_request, nullptr, nullptr);
+    webkit_web_context_register_uri_scheme(context, "perow-go", on_go_runtime_request, nullptr, nullptr);
     WebKitSecurityManager* security = webkit_web_context_get_security_manager(context);
-    webkit_security_manager_register_uri_scheme_as_secure(security, "horeyeus-go");
-    webkit_security_manager_register_uri_scheme_as_cors_enabled(security, "horeyeus-go");
+    webkit_security_manager_register_uri_scheme_as_secure(security, "perow-go");
+    webkit_security_manager_register_uri_scheme_as_cors_enabled(security, "perow-go");
 }
 
 // ==================== WEBVIEW SETTINGS AND PERMISSIONS ====================
@@ -246,7 +246,7 @@ inline void go_udp_start(const GoUdp& s, const std::string& data_dir, bool isola
     std::string state = (std::filesystem::path(data_dir) / "udp").string();
     std::error_code ec;
     if (isolated) {
-        std::string pattern = (platform::temp_root_dir() / "horeyeus-udp-XXXXXX").string();
+        std::string pattern = (platform::temp_root_dir() / "perow-udp-XXXXXX").string();
         if (!mkdtemp(pattern.data())) { go_udp_feed(s, "ERR", "Cannot make a temporary directory."); return; }
         state = s->temp_dir = pattern;
     } else {

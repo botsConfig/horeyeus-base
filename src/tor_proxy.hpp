@@ -114,7 +114,7 @@ public:
                 st.proxy_uri = "socks5://127.0.0.1:" + std::to_string(managed_port_);
                 st.running = true;
                 st.managed_by_horeyeus = true;
-                st.message = "TOR ACTIVE via managed Prowseir Tor (" + st.proxy_uri + ")";
+                st.message = "TOR ACTIVE via managed PEROW Tor (" + st.proxy_uri + ")";
                 return st;
             }
         }
@@ -128,7 +128,7 @@ public:
         }
         if (tor_bin && managed_pid_ <= 0) {
             managed_port_ = 9055 + static_cast<int>(platform::current_pid() % 40);
-            managed_data_dir_ = (platform::temp_root_dir() / ("horeyeus-tor-" + std::to_string(platform::current_pid()))).string();
+            managed_data_dir_ = (platform::temp_root_dir() / ("perow-tor-" + std::to_string(platform::current_pid()))).string();
             std::error_code ec;
             std::filesystem::create_directories(managed_data_dir_, ec);
             std::filesystem::permissions(managed_data_dir_,
@@ -137,7 +137,7 @@ public:
             std::string torrc_path = (std::filesystem::path(managed_data_dir_) / "torrc").string();
             {
                 std::ofstream rc(torrc_path, std::ios::trunc);
-                rc << "# Isolated Prowseir ephemeral torrc (ignores /etc/tor/torrc & /run/tor/control)\n";
+                rc << "# Isolated PEROW ephemeral torrc (ignores /etc/tor/torrc & /run/tor/control)\n";
             }
 
             pid_t pid = ::fork();

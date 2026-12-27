@@ -155,20 +155,12 @@ SitePrefs g_site_prefs;
 std::string g_site_prefs_path;
 
 void site_prefs_save() {
-    if (g_site_prefs_path.empty()) return;
-    std::error_code ec;
-    fs::create_directories(fs::path(g_site_prefs_path).parent_path(), ec);
-    { std::ofstream create(g_site_prefs_path, std::ios::binary | std::ios::trunc); }
-    fs::permissions(g_site_prefs_path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
-    std::ofstream out(g_site_prefs_path, std::ios::binary | std::ios::trunc);
-    out << g_site_prefs.serialize();
+    if (!g_site_prefs_path.empty()) g_site_prefs.save_file(g_site_prefs_path);  // keeps what other windows changed
 }
 
 void site_prefs_load(const std::string& root) {
     g_site_prefs_path = (fs::path(root) / "site_prefs.ini").string();
-    std::ifstream in(g_site_prefs_path, std::ios::binary);
-    if (!in) return;
-    g_site_prefs = SitePrefs::parse(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()));
+    g_site_prefs.load_file(g_site_prefs_path);
 }
 
 // ---- per-view extras ----
@@ -243,15 +235,17 @@ const char* autoplay_block_js() {
 }
 
 // Page info target, picked at the click and checked again when the page is served.
-std::string g_page_info_target, g_page_info_tls;
+std::string g_page_info_target;
+page_facts::Certificate g_page_info_certificate;
 int g_page_info_cookies = 0;
-bool g_page_info_failed = false;
+bool g_page_info_failed = false, g_page_info_private = false, g_page_info_tor = false;
 
-// Subject and issuer of the certificate of a loaded https page ("" when unknown).
-std::string tls_summary_for(WKWebView* view) {
-    if (!view) return std::string();
+// Subject and issuer of the certificate of a loaded https page (empty when unknown).
+page_facts::Certificate certificate_for(WKWebView* view) {
+    page_facts::Certificate out;
+    if (!view) return out;
     SecTrustRef trust = view.serverTrust;
-    if (!trust) return std::string();
+    if (!trust) return out;
     auto name_of = [](SecCertificateRef c) -> std::string {
         CFStringRef s = c ? SecCertificateCopySubjectSummary(c) : nullptr;
         if (!s) return std::string();
@@ -260,30 +254,26 @@ std::string tls_summary_for(WKWebView* view) {
         CFRelease(s);
         return r;
     };
-    std::string out;
     CFArrayRef chain = SecTrustCopyCertificateChain(trust);
     if (chain) {
         const CFIndex n = CFArrayGetCount(chain);
         if (n > 0) {
-            const std::string subj = name_of(static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(chain, 0))));
-            if (!subj.empty()) out = "Issued to " + subj;
+            out.subject = page_facts::as_common_name(page_facts::cut_text(name_of(static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(chain, 0)))), 200));
         }
         if (n > 1) {
-            const std::string iss = name_of(static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(chain, 1))));
-            if (!iss.empty()) out += std::string(out.empty() ? "" : ", ") + "issued by " + iss;
+            out.issuer = page_facts::as_common_name(page_facts::cut_text(name_of(static_cast<SecCertificateRef>(const_cast<void*>(CFArrayGetValueAtIndex(chain, 1)))), 200));
         }
         CFRelease(chain);
     }
     CFErrorRef err = nullptr;
-    if (!SecTrustEvaluateWithError(trust, &err)) out += std::string(out.empty() ? "" : ". ") + "The certificate has problems.";
+    out.problems = !SecTrustEvaluateWithError(trust, &err);
     if (err) CFRelease(err);
-    if (out.size() > 400) out.resize(400);
     return out;
 }
 
 // View source: the text of the last page asked for. Memory only, replaced by the next request, 5 MB at most.
 std::string g_source_url, g_source_text;
-// Session-only toggles and the address shown on horeyeus://qr/ (memory only, never written to disk).
+// Session-only toggles and the address shown on perow://qr/ (memory only, never written to disk).
 // WKWebView has no public caret browsing switch: the caret_browsing action says so (port_mac_part2.inc).
 bool g_zoom_text_only = false;
 std::string g_qr_url;
@@ -364,7 +354,7 @@ void filter_list_reload(const UserConfig& cfg, std::shared_ptr<std::atomic<bool>
             WKContentRuleListStore* store = [WKContentRuleListStore storeWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:store_dir.c_str()]]];
             NSString* nsjson = [NSString stringWithUTF8String:json.c_str()];
             if (!store || !nsjson) { if (g_filter_loaded) g_filter_loaded(false, "The filter list was refused: unknown error"); return; }
-            [store compileContentRuleListForIdentifier:@"prowseir-list" encodedContentRuleList:nsjson
+            [store compileContentRuleListForIdentifier:@"perow-list" encodedContentRuleList:nsjson
                                      completionHandler:^(WKContentRuleList* list, NSError* err) {
                 if (!alive || !alive->load() || gen != g_filter_generation) return;
                 if (!list) {
@@ -1093,11 +1083,11 @@ void notice_window_if_unfocused(NSWindow* window) {
     const std::string u = impl->active_url();
     if (u.empty()) return;
     horeyeus::g_qr_url = u;
-    // horeyeus://qr/ is served by the page part's scheme handler; an open qr tab is reused.
-    [self openPageTab:@"horeyeus://qr/" reusing:@[@"horeyeus://qr"]];
+    // perow://qr/ is served by the page part's scheme handler; an open qr tab is reused.
+    [self openPageTab:@"perow://qr/" reusing:@[@"perow://qr"]];
 }
 
-// View page source: the page is fetched again (same cookies) and shown on horeyeus://source/ (served by the pages part).
+// View page source: the page is fetched again (same cookies) and shown on perow://source/ (served by the pages part).
 - (void)p0ViewSource {
     auto* impl = self.impl;
     WKWebView* wv = impl->active_view();
@@ -1120,7 +1110,7 @@ void notice_window_if_unfocused(NSWindow* window) {
         if (cut) { text.resize(horeyeus::kSourceCap); text += "\n... (shown up to 5 MB, the page is larger)\n"; }
         horeyeus::g_source_text = text;
         horeyeus::g_source_url = url;
-        [me openPageTab:@"horeyeus://source/" reusing:@[@"horeyeus://source"]];
+        [me openPageTab:@"perow://source/" reusing:@[@"perow://source"]];
     }];
 }
 
@@ -1180,7 +1170,7 @@ void notice_window_if_unfocused(NSWindow* window) {
 }
 
 // Page info: the address, the certificate summary, the error-page mark and the cookie count of the shown page are taken now
-// (horeyeus://page-info/ re-checks them when it is served by port_mac_part3.inc), then the page-info tab opens.
+// (perow://page-info/ re-checks them when it is served by port_mac_part3.inc), then the page-info tab opens.
 - (void)p0PageInfo {
     auto* impl = self.impl;
     WKWebView* wv = impl->active_view();
@@ -1188,11 +1178,18 @@ void notice_window_if_unfocused(NSWindow* window) {
     const std::string url = impl->life_session_address(wv);
     horeyeus::g_page_info_target = url.size() > 2048 ? std::string() : url;
     horeyeus::g_page_info_failed = horeyeus::p3::view_shows_error_page(wv);
-    horeyeus::g_page_info_tls = (url.rfind("https://", 0) == 0 && !horeyeus::g_page_info_failed) ? horeyeus::tls_summary_for(wv) : std::string();
+    horeyeus::g_page_info_certificate = (url.rfind("https://", 0) == 0 && !horeyeus::g_page_info_failed) ? horeyeus::certificate_for(wv) : horeyeus::page_facts::Certificate{};
+    horeyeus::g_page_info_tor = impl->config.tor_whole_browser;
+    horeyeus::g_page_info_private = horeyeus::g_page_info_tor;
+    for (size_t i = 0; i < impl->tabs.size(); ++i) {
+        if (impl->tabs[i] != wv) continue;
+        if (i < impl->tab_tor.size() && impl->tab_tor[i]) horeyeus::g_page_info_tor = horeyeus::g_page_info_private = true;
+        if (i < impl->tab_isolated.size() && impl->tab_isolated[i]) horeyeus::g_page_info_private = true;
+    }
     horeyeus::g_page_info_cookies = 0;
     const std::string host = horeyeus::SitePrefs::host_of(url);
     __weak HoreyeusBaseMacController* weakSelf = self;
-    if (host.empty() || !horeyeus::is_web_uri(url)) { [self openPageTab:@"horeyeus://page-info/" reusing:@[@"horeyeus://page-info"]]; return; }
+    if (host.empty() || !horeyeus::is_web_uri(url)) { [self openPageTab:@"perow://page-info/" reusing:@[@"perow://page-info"]]; return; }
     auto guard = impl->alive;
     WKHTTPCookieStore* store = wv.configuration.websiteDataStore.httpCookieStore;
     [store getAllCookies:^(NSArray<NSHTTPCookie*>* cookies) {
@@ -1204,7 +1201,7 @@ void notice_window_if_unfocused(NSWindow* window) {
             if (horeyeus::cookie_domain_under(key, host) || horeyeus::cookie_domain_under(host, key)) ++n;
         }
         if (horeyeus::g_page_info_target == url) horeyeus::g_page_info_cookies = n;
-        [me openPageTab:@"horeyeus://page-info/" reusing:@[@"horeyeus://page-info"]];
+        [me openPageTab:@"perow://page-info/" reusing:@[@"perow://page-info"]];
     }];
 }
 
@@ -1237,7 +1234,7 @@ void notice_window_if_unfocused(NSWindow* window) {
 // ==================== SECTION 5: MENU_NEW (inside -onMenu:, after "Reopen closed tab") ====================
     addAction(@"New Window", @"macwindow", @"new_window", -1);
     addAction(@"Reopen closed window", nil, @"reopen_window", -1);
-    addPage(@"Recently closed", @"clock.arrow.circlepath", @"horeyeus://recently-closed/");
+    addPage(@"Recently closed", @"clock.arrow.circlepath", @"perow://recently-closed/");
 
 #elif HY_P0_SECTION == 6
 // ==================== SECTION 6: MENU_PAGE (inside -onMenu:, after "Print or save as PDF") ====================

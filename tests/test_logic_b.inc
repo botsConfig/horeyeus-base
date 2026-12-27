@@ -25,7 +25,7 @@ static int run_logic_b_site_prefs_tests() {
         {"http://192.168.0.1:3000/", "192.168.0.1"},
         {"ftp://example.com/", ""},
         {"file:///etc/passwd", ""},
-        {"horeyeus://settings", ""},
+        {"perow://settings", ""},
         {"about:blank", ""},
         {"example.com", ""},
         {"", ""},
@@ -44,6 +44,22 @@ static int run_logic_b_site_prefs_tests() {
     CHECK(sp.hosts().empty(), "no hosts initially");
     sp.set_zoom("a.com", 1.25);
     CHECK(sp.zoom("a.com") && *sp.zoom("a.com") == 1.25, "zoom stored");
+    {
+        // locale-free number text: old to_chars output parses to the same value, write->read->write is stable
+        const double vals[] = {1.0, 1.25, 0.1, 0.3, 1.1, 0.5, 3.0, 1.0 / 3.0, 1e-7, 123456.789};
+        for (double v : vals) {
+            const std::string t = horeyeus::site_prefs_detail::num_to_string(v);
+            double back = 0;
+            CHECK(horeyeus::site_prefs_detail::parse_double(t, back) && back == v, "zoom text round trip " + t);
+            CHECK(horeyeus::site_prefs_detail::num_to_string(back) == t, "zoom text stable " + t);
+        }
+        double d = 0;
+        CHECK(horeyeus::site_prefs_detail::parse_double("1.25", d) && d == 1.25, "old file 1.25 parses");
+        CHECK(horeyeus::site_prefs_detail::parse_double("1.1", d) && d == 1.1, "old file 1.1 parses");
+        CHECK(!horeyeus::site_prefs_detail::parse_double("1.2x", d), "trailing junk rejected");
+        CHECK(!horeyeus::site_prefs_detail::parse_double("", d), "empty rejected");
+        CHECK(horeyeus::site_prefs_detail::num_to_string(1.25) == "1.25", "1.25 text");
+    }
     sp.set_zoom("a.com", 99);
     CHECK(*sp.zoom("a.com") == 2.5, "zoom clamped high");
     sp.set_zoom("a.com", 0.01);
@@ -406,8 +422,10 @@ static int run_logic_b_sessions_tests() {
 
     // owner only, no temp file left behind
     {
+#if !defined(_WIN32)  // Windows has no permission bits
         auto perms = fs::status(fs::path(dir) / "Work.session").permissions();
         CHECK((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none, "session file is owner-only");
+#endif
         size_t files = 0;
         for (auto& e : fs::directory_iterator(dir)) { (void)e; ++files; }
         CHECK(files == 2, "no stray temp files");
@@ -628,8 +646,10 @@ static int run_logic_b_autosave_tests() {
 
     // owner only, no temp left
     {
+#if !defined(_WIN32)  // Windows has no permission bits
         auto perms = fs::status(fs::path(dir) / ".autosave-1.session").permissions();
         CHECK((perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none, "autosave is owner-only");
+#endif
         CHECK(!fs::exists(fs::path(dir) / ".autosave.tmp"), "no temp file left");
     }
 
@@ -802,8 +822,8 @@ static int run_logic_b_gaps_tests() {
     CHECK(gp::tab_address_line("https://user:secret@example.com/x") == "https://example.com/x", "B51: user and password dropped");
     CHECK(gp::tab_address_line("https://user@example.com") == "https://example.com", "B51: user dropped");
     CHECK(gp::tab_address_line("https://example.com/a@b") == "https://example.com/a@b", "B51: an @ in the path stays");
-    CHECK(gp::tab_address_line("horeyeus://passwords/?token=abc#x") == "horeyeus://passwords", "B51: built-in page only by its name");
-    CHECK(gp::tab_address_line("HOREYEUS://home/") == "horeyeus://home", "B51: built-in name, any case");
+    CHECK(gp::tab_address_line("perow://passwords/?token=abc#x") == "perow://passwords", "B51: built-in page only by its name");
+    CHECK(gp::tab_address_line("PEROW://home/") == "perow://home", "B51: built-in name, any case");
     CHECK(gp::tab_address_line("data:text/html;base64,AAAA") == "data:", "B51: data: only the scheme");
     CHECK(gp::tab_address_line("javascript:alert(1)") == "javascript:", "B51: javascript: only the scheme");
     CHECK(gp::tab_address_line("").empty(), "B51: empty address");
@@ -820,7 +840,7 @@ static int run_logic_b_gaps_tests() {
     CHECK(gp::tab_tooltip_dash("Example", "https://example.com/") == "Example \xE2\x80\x94 https://example.com/", "B51: tooltip is 'title - address'");
     CHECK(gp::tab_tooltip_dash("", "https://example.com/") == "https://example.com/", "B51: tooltip without a title is the address");
     CHECK(gp::tab_tooltip_dash("https://example.com/", "https://example.com/") == "https://example.com/", "B51: title equal to the address once");
-    CHECK(gp::tab_tooltip_dash("Passwords", "horeyeus://passwords/?x=1") == "Passwords \xE2\x80\x94 horeyeus://passwords", "B51: built-in page tooltip by name");
+    CHECK(gp::tab_tooltip_dash("Passwords", "perow://passwords/?x=1") == "Passwords \xE2\x80\x94 perow://passwords", "B51: built-in page tooltip by name");
     CHECK(gp::tab_tooltip_dash("", "").empty(), "B51: nothing at all");
     // A86: the Ask choice of the autoplay select goes away; other selects keep theirs
     {

@@ -171,7 +171,7 @@ struct TabPayload {
     std::string url, title;
 };
 
-// True for an address another window may open: http://, https:// or the browser's own horeyeus:// pages, with
+// True for an address another window may open: http://, https:// or the browser's own perow:// pages, with
 // something after the scheme, within kMaxUrlBytes, and without whitespace or control characters.
 inline bool transferable_url(const std::string& url) {
     if (url.empty() || url.size() > kMaxUrlBytes) return false;
@@ -186,7 +186,7 @@ inline bool transferable_url(const std::string& url) {
         }
         return true;
     };
-    return starts("http://") || starts("https://") || starts("horeyeus://");
+    return starts("http://") || starts("https://") || starts("perow://");
 }
 
 // Label text safe to carry: control characters (newlines included) become spaces, runs of spaces collapse, the

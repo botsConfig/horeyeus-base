@@ -1,6 +1,6 @@
 #pragma once
 
-// Prowseir password vault: one encrypted local file.
+// PEROW password vault: one encrypted local file.
 //   "HYVAULT1" | salt(16) | iv(12) | AES-256-GCM(entries JSON) + tag(16)
 // Key = PBKDF2-HMAC-SHA256(master, salt, 600000); magic + salt are authenticated as AAD, every write
 // uses a fresh IV. Only the key stays in memory while unlocked; entries are decrypted per call.
@@ -8,14 +8,8 @@
 
 #include "navigation.hpp"
 #include "passkeys.hpp"
-
-#if defined(__linux__)
-#include <openssl/crypto.h>
-#include <openssl/evp.h>
-#include <openssl/hmac.h>
-
 #include "password_gen.hpp"
-#endif
+#include "sha1_portable.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -35,7 +29,6 @@
 
 namespace horeyeus {
 
-#if defined(__linux__)
 // ==================== TWO-FACTOR CODES (TOTP, RFC 6238 / RFC 4226, HMAC-SHA1) ====================
 // Decode RFC 4648 base32: case-insensitive, spaces/tabs/hyphens ignored, trailing '=' optional.
 // False for any other character, stray padding, or an empty secret.
@@ -78,11 +71,9 @@ inline std::string totp_code(const std::string& base32_secret, int64_t unix_time
     const uint64_t counter = static_cast<uint64_t>(unix_time) / static_cast<uint64_t>(period);
     unsigned char msg[8];
     for (int i = 7; i >= 0; --i) msg[7 - i] = static_cast<unsigned char>((counter >> (i * 8)) & 0xFF);
-    unsigned char mac[EVP_MAX_MD_SIZE];
-    unsigned int mac_len = 0;
-    unsigned char* r = HMAC(EVP_sha1(), key.data(), static_cast<int>(key.size()), msg, sizeof msg, mac, &mac_len);
-    OPENSSL_cleanse(&key[0], key.size());
-    if (!r || mac_len != 20) return std::string();
+    std::vector<uint8_t> mac = sha1::hmac(reinterpret_cast<const uint8_t*>(key.data()), key.size(), msg, sizeof msg);
+    passkeys::secure_wipe(key);
+    if (mac.size() != 20) return std::string();
     const int off = mac[19] & 0x0F;
     const uint32_t bin = ((static_cast<uint32_t>(mac[off]) & 0x7F) << 24) | (static_cast<uint32_t>(mac[off + 1]) << 16) |
                          (static_cast<uint32_t>(mac[off + 2]) << 8) | static_cast<uint32_t>(mac[off + 3]);
@@ -197,7 +188,7 @@ inline bool parse_otpauth_uri(const std::string& uri, std::string& secret, std::
     if (has_period && !parse_small_int(trim(p_period), 1, 86400, per)) return false;
     std::string decoded;
     if (!totp_base32_decode(p_secret, decoded)) return false;
-    OPENSSL_cleanse(&decoded[0], decoded.size());
+    passkeys::secure_wipe(decoded);
     std::string norm;
     for (char c : p_secret) {
         if (c == ' ' || c == '\t' || c == '-' || c == '=' || c == '\r' || c == '\n') continue;
@@ -210,8 +201,6 @@ inline bool parse_otpauth_uri(const std::string& uri, std::string& secret, std::
     period = per;
     return true;
 }
-#endif  // __linux__ (TOTP needs OpenSSL)
-
 // ==================== VAULT ENTRY ====================
 struct VaultEntry {
     std::string id;
@@ -238,19 +227,11 @@ public:
     Vault& operator=(const Vault&) = delete;
 
     static std::filesystem::path default_path() {
-        return std::filesystem::path(platform::user_data_dir("horeyeus-base")) / "vault.bin";
+        return std::filesystem::path(platform::user_data_dir("perow")) / "vault.bin";
     }
 
     static void wipe(std::string& s) {
-#if defined(__linux__)
-        if (s.capacity() > 0) {
-            s.resize(s.capacity());
-            OPENSSL_cleanse(&s[0], s.size());
-        }
-        s.clear();
-#else
         passkeys::secure_wipe(s);
-#endif
     }
     static void wipe(std::vector<VaultEntry>& entries) {
         for (auto& e : entries) {
@@ -330,9 +311,6 @@ public:
 
     void lock() {
         if (!key_.empty()) {
-#if defined(__linux__)
-            OPENSSL_cleanse(key_.data(), key_.size());
-#endif
             passkeys::secure_wipe(key_);
         }
         salt_.clear();
@@ -429,7 +407,6 @@ public:
         return err;
     }
 
-#if defined(__linux__)
     // ==================== TWO-FACTOR SECRET ====================
     // Store, replace or clear (empty string) the TOTP secret of one entry. Accepts a bare base32 secret
     // (spaces, hyphens, lower case and padding are fine) or an otpauth://totp/ URI. Only the default
@@ -482,7 +459,6 @@ public:
         wipe(all);
         return code;
     }
-#endif
 
 private:
     // ==================== PRIVATE HELPERS ====================
@@ -660,7 +636,6 @@ inline std::string export_vault_csv(const std::vector<VaultEntry>& entries) {
     return out;
 }
 
-#if defined(__linux__)
 // ==================== PASSWORD HEALTH ====================
 // Ids only, never the passwords. reused = the same non-empty password on 2+ entries; weak =
 // password_strength() < 2. Both lists keep the order of the input.
@@ -700,7 +675,5 @@ inline std::string vault_health_json(const VaultHealth& h) {
            ",\"reused_count\":" + std::to_string(h.reused_ids.size()) +
            ",\"weak_count\":" + std::to_string(h.weak_ids.size()) + "}";
 }
-
-#endif  // __linux__ (password health needs OpenSSL)
 
 }  // namespace horeyeus

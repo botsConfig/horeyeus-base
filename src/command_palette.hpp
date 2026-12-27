@@ -1,5 +1,5 @@
 #pragma once
-// Prowseir "Quick find" command palette: the pure matching and ranking (by roman a. s. arco).
+// PEROW "Quick find" command palette: the pure matching and ranking (by roman a. s. arco).
 // No GTK in here, so it is unit-tested; browser_ui.cpp builds the candidate rows and shows the result.
 //
 // Query:   an optional one-character prefix picks one kind of result ('>' actions, '@' tabs, '*' bookmarks,
@@ -156,7 +156,7 @@ inline Security security_state(const std::string& uri, bool load_failed) {
     const auto starts = [&uri](const char* p) { return uri.rfind(p, 0) == 0; };
     if (starts("goudp://")) return Security::Driftline;
     if (starts("https://")) return Security::Secure;
-    if (starts("horeyeus://") || starts("file://") || starts("about:")) return Security::Local;
+    if (starts("perow://") || starts("file://") || starts("about:")) return Security::Local;
     return Security::NotSecure;
 }
 

@@ -79,10 +79,11 @@ inline const char* go_udp_helper_name() {
 #endif
 }
 
-// Looks next to the browser binary, in its build/ and in ../share/horeyeus-base/. "" if missing.
+// Looks next to the browser binary, in its build/ and in ../share/perow/ (older installs: horeyeus-base). "" if missing.
 inline std::string find_go_file(const char* name) {
     const std::filesystem::path dir = platform::executable_dir();
-    for (const auto& path : {dir / name, dir / "build" / name, dir / ".." / "share" / "horeyeus-base" / name}) {
+    for (const auto& path : {dir / name, dir / "build" / name, dir / ".." / "share" / "perow" / name,
+                             dir / ".." / "share" / "horeyeus-base" / name}) {
         std::error_code ec;
         if (std::filesystem::is_regular_file(path, ec)) return path.string();
     }
@@ -101,7 +102,7 @@ inline std::string go_udp_js_escape(const std::string& value) {
 }
 
 // ==================== LOCAL CHAT SERVER ====================
-// "Run a server on this PC": a bundled chatd that registers with the Prowseir relay (reachable from
+// "Run a server on this PC": a bundled chatd that registers with the PEROW relay (reachable from
 // anywhere, no port forwarding; the LAN address while no relay is published) and stops when its
 // stdin closes, so it never outlives the browser.
 inline const char* chatd_name() {

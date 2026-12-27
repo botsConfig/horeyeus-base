@@ -49,6 +49,7 @@ using ::horeyeus::g_closed_tabs;
 using ::horeyeus::closed_tab_storable;
 using ::horeyeus::closed_tabs_save;
 using ::horeyeus::g_site_prefs;
+using ::horeyeus::g_site_prefs_path;
 using ::horeyeus::site_prefs_save;
 using ::horeyeus::memory_saver_unsaved_js;
 using ::horeyeus::memory_saver_now;
@@ -253,9 +254,9 @@ static NSColor* p1_group_color(int idx) {
     auto page = ^(NSString* title, NSString* url) {
         p1_add(m, title, ^{ impl->navigate(horeyeus::hyp1::str_of(url)); });
     };
-    page(@"Site settings (zoom, permissions, user agent)", @"horeyeus://site-settings/");
-    page(@"Cookie manager", @"horeyeus://cookies/");
-    page(@"Privacy report", @"horeyeus://privacy-report/");
+    page(@"Site settings (zoom, permissions, user agent)", @"perow://site-settings/");
+    page(@"Cookie manager", @"perow://cookies/");
+    page(@"Privacy report", @"perow://privacy-report/");
     WKWebView* wv = impl->active_view();
     const std::string host = horeyeus::PrivacyManager::extract_site_host(horeyeus::hyp1::str_of(wv.URL.absoluteString));
     p1_add(m, horeyeus::hyp1::ns_of("Forget this site" + std::string(host.empty() ? " (open a site first)" : (": " + host))), ^{
@@ -266,7 +267,7 @@ static NSColor* p1_group_color(int idx) {
 
 - (void)p1MenuHelpItems:(NSMenu*)m {
     auto* impl = self.impl;
-    p1_add(m, @"Saved sessions", ^{ impl->navigate("horeyeus://sessions/"); });
+    p1_add(m, @"Saved sessions", ^{ impl->navigate("perow://sessions/"); });
     if (horeyeus::last_autosave(horeyeus::hyp1::sessions_dir())) {
         p1_add(m, @"Restore previous session", ^{
             const auto prev = horeyeus::last_autosave(horeyeus::hyp1::sessions_dir());
@@ -283,7 +284,7 @@ static NSColor* p1_group_color(int idx) {
             else impl->show_toast("The previous session has no tabs to open.");
         });
     }
-    p1_add(m, @"Keyboard shortcuts", ^{ impl->navigate("horeyeus://shortcuts/"); });
+    p1_add(m, @"Keyboard shortcuts", ^{ impl->navigate("perow://shortcuts/"); });
 }
 
 // ---- Forget this site (A49) ----
@@ -300,13 +301,14 @@ static NSColor* p1_group_color(int idx) {
     using namespace horeyeus::hyp1;
     const size_t history_removed = impl->privacy.remove_history_for_host(site);
     horeyeus::p3::history_cleared(impl);  // [fix4] 3: the history titles follow
+    if (!g_site_prefs_path.empty()) g_site_prefs.refresh(g_site_prefs_path);  // also subdomains only another window stored
     for (const auto& h : horeyeus::ui_data::site_prefs_hosts_for(g_site_prefs, site)) g_site_prefs.clear(h);
     site_prefs_save();
     g_closed_tabs = horeyeus::ui_data::closed_tabs_without_host(g_closed_tabs, site);
     closed_tabs_save();
     for (WKWebView* v : impl->tabs) {
         const std::string u = str_of(v.URL.absoluteString);
-        if (u.rfind("horeyeus://history", 0) == 0) [v loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"horeyeus://history/"]]];
+        if (u.rfind("perow://history", 0) == 0) [v loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"perow://history/"]]];
     }
     impl->show_toast("Forgot " + site + ": " + std::to_string(history_removed) + (history_removed == 1 ? " history entry" : " history entries") + " removed.");
     __weak WKWebView* weak_tab = tab;
@@ -779,7 +781,7 @@ static NSColor* p1_group_color(int idx) {
     // First run: only the onboarding page opens, so a fresh start is not busy.
     if (first_run) {
         WKWebView* prev = impl->active_view();
-        [self createTabWithUrl:@"horeyeus://reskins/" isolated:NO tor:NO];
+        [self createTabWithUrl:@"perow://reskins/" isolated:NO tor:NO];
         if (!initial_url.empty() && prev) [self selectTabAtIndex:static_cast<NSInteger>(impl->index_of(prev))];
     }
 }
@@ -790,10 +792,10 @@ static NSColor* p1_group_color(int idx) {
     auto* impl = self.impl;
     if (!impl->config.beta.prompted) return;
     if (!fix3::ai_autoopen_due(ai::needs_onboarding(impl->config.ai_onboarded_version), impl->config.ai_autoopen_shown, ai::kOnboardingRevision) ||
-        port::opens_page(reopen, "horeyeus://ai"))
+        port::opens_page(reopen, "perow://ai"))
         return;
     WKWebView* prev = impl->active_view();
-    [self createTabWithUrl:@"horeyeus://ai/" isolated:NO tor:NO];
+    [self createTabWithUrl:@"perow://ai/" isolated:NO tor:NO];
     if (prev) [self selectTabAtIndex:static_cast<NSInteger>(impl->index_of(prev))];
     impl->config.ai_autoopen_shown = ai::onboarding_done_value();
     impl->config.save();

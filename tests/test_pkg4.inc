@@ -243,6 +243,7 @@ static int run_pkg4_tests() {
             pm.record_history_at("https://example.com.evil.test/", 500);
             pm.record_history_at("https://other.org/example.com", 600);
             pm.record_history_at("file:///home/u/example.com", 700);
+            pm.persist_history();  // on disk first: forgetting a site changes the file but never adds unsaved pages
             CHECK(pm.remove_history_for_host("WWW.example.com") == 3, "A49: host, www and subdomain removed");
             CHECK(pm.history().size() == 4, "A49: look-alikes and other schemes untouched");
             CHECK(pm.history()[0] == "https://notexample.com/" && pm.history_time(0) == 400, "A49: order and times kept");
@@ -452,7 +453,7 @@ static int run_pkg4_tests() {
         CHECK(ud::autosave_tab_storable("http://a.test/", false, false), "A59: http tab stored");
         CHECK(!ud::autosave_tab_storable("https://a.test/", true, false), "A59: isolated tab never stored");
         CHECK(!ud::autosave_tab_storable("https://a.test/", false, true), "A59: Tor tab never stored");
-        CHECK(!ud::autosave_tab_storable("horeyeus://passwords/", false, false), "A59: internal page never stored");
+        CHECK(!ud::autosave_tab_storable("perow://passwords/", false, false), "A59: internal page never stored");
         CHECK(!ud::autosave_tab_storable("file:///etc/passwd", false, false), "A59: file address not stored");
         {
             const pfs::path dir = test_tmp_path("horeyeus_test_pkg4_autosave");
@@ -536,7 +537,7 @@ static int run_pkg4_tests() {
         // B50: open all as tabs.
         {
             CHECK(ud::open_all_address_ok("https://a.test/") && ud::open_all_address_ok("http://a.test/") && ud::open_all_address_ok("file:///tmp/x.html"), "B50: web and file ok");
-            CHECK(!ud::open_all_address_ok("javascript:alert(1)") && !ud::open_all_address_ok("horeyeus://passwords/") && !ud::open_all_address_ok("data:text/html,x") && !ud::open_all_address_ok(""), "B50: other schemes refused");
+            CHECK(!ud::open_all_address_ok("javascript:alert(1)") && !ud::open_all_address_ok("perow://passwords/") && !ud::open_all_address_ok("data:text/html,x") && !ud::open_all_address_ok(""), "B50: other schemes refused");
             std::vector<std::string> many;
             for (int i = 0; i < 80; ++i) many.push_back("https://a.test/" + std::to_string(i % 70));
             many.insert(many.begin() + 3, "javascript:1");
@@ -547,10 +548,10 @@ static int run_pkg4_tests() {
             for (int i = 0; i < 60; ++i) if (b.allow(1000 + i)) ++allowed;
             CHECK(allowed == 50, "B50: burst limited to 50");
             CHECK(b.allow(1000 + 59 + ud::kOpenAllGapMs + 1), "B50: a new click starts a new burst");
-            CHECK(ud::is_bookmarks_page_uri("horeyeus://bookmarks/") && ud::is_bookmarks_page_uri("horeyeus://bookmarks") && !ud::is_bookmarks_page_uri("horeyeus://bookmarksx/") && !ud::is_bookmarks_page_uri("https://horeyeus://bookmarks/"), "B50: opener check");
+            CHECK(ud::is_bookmarks_page_uri("perow://bookmarks/") && ud::is_bookmarks_page_uri("perow://bookmarks") && !ud::is_bookmarks_page_uri("perow://bookmarksx/") && !ud::is_bookmarks_page_uri("https://perow://bookmarks/"), "B50: opener check");
         }
         // A90: menu helpers.
-        CHECK(ud::extension_site_menu_applies("https://a.test/") && !ud::extension_site_menu_applies("horeyeus://home/") && !ud::extension_site_menu_applies("about:blank"), "A90: only web pages");
+        CHECK(ud::extension_site_menu_applies("https://a.test/") && !ud::extension_site_menu_applies("perow://home/") && !ud::extension_site_menu_applies("about:blank"), "A90: only web pages");
         CHECK(ud::extension_site_label("Dark", true).find("\xE2\x9C\x93") != std::string::npos && ud::extension_site_label("Dark", false).find("off here") != std::string::npos, "A90: labels");
     }
 

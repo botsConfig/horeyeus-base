@@ -43,7 +43,7 @@ void signal_handler(int) {
 
 void print_help(const char* prog) {
     std::cout
-        << "Prowseir — Free Lightweight High-Contrast No-AI C++ Browser (by roman a. s. arco)\n"
+        << "PEROW — Free Lightweight High-Contrast No-AI C++ Browser (by roman a. s. arco)\n"
         << "Copyright (c) 2026 Roman A. S. Arco. All Rights Reserved (Freeware License — see LICENSE file).\n"
         << "Platform: " << horeyeus::platform::os_name() << "\n\n"
         << "Usage:\n"
@@ -66,17 +66,16 @@ void print_help(const char* prog) {
 
 // ==================== TEMPORARY SESSION DIRECTORY SWEEP ====================
 // The browser keeps all WebKit data and cache of a run (and of isolated and Tor tabs, which use their own
-// in-memory contexts but share the session cache folder) in <temp>/horeyeus-base-session-<pid>-<token>.
+// in-memory contexts but share the session cache folder) in <temp>/perow-session-<pid>-<token>.
 // PrivacyManager deletes it at exit, but WebKit's network process can write to it again afterwards
 // (HSTS, resource-load statistics and storage files contain the visited host names), and a killed
 // browser never deletes it. Only directories with exactly this name pattern are ever touched.
-constexpr const char* kSessionDirPrefix = "horeyeus-base-session-";
-
-// "horeyeus-base-session-<pid>-<token>" -> pid, or -1 when the name is not one of ours.
+// "perow-session-<pid>-<token>" (or the older prefix) -> pid, or -1 when the name is not one of ours.
 long long session_dir_pid(const std::string& name) {
-    const std::string prefix = kSessionDirPrefix;
-    if (name.size() <= prefix.size() || name.compare(0, prefix.size(), prefix) != 0) return -1;
-    size_t i = prefix.size();
+    size_t i = 0;
+    for (const char* prefix : horeyeus::kSessionDirPrefixes)
+        if (name.rfind(prefix, 0) == 0) { i = std::char_traits<char>::length(prefix); break; }
+    if (i == 0 || name.size() <= i) return -1;
     long long pid = 0;
     size_t digits = 0;
     while (i < name.size() && name[i] >= '0' && name[i] <= '9' && digits < 10) { pid = pid * 10 + (name[i] - '0'); ++i; ++digits; }
@@ -126,17 +125,18 @@ void final_session_sweep(const std::string&) {}
 #endif
 
 // ==================== HAND-OVER TO THE LAUNCHER ====================
-// Started directly with horeyeus-launcher next to it: the launcher checks for an update and starts the
+// Started directly with perow-launcher next to it: the launcher checks for an update and starts the
 // newest installed browser, with the same arguments. Windows shortcuts start the launcher themselves.
 void hand_over_to_launcher(int argc, char** argv) {
 #if !defined(_WIN32)
     const char* marker = horeyeus::updater::kLaunchedMarker;
     if (std::getenv(marker)) {
         ::unsetenv(marker);  // one hop only: a browser started from this one checks again
+        ::unsetenv("PEROW_LAUNCHED");
         return;
     }
-    const std::string launcher = (horeyeus::platform::executable_dir() / "horeyeus-launcher").string();
-    if (::access(launcher.c_str(), X_OK) != 0) return;
+    const std::string launcher = horeyeus::find_program(horeyeus::platform::executable_dir(), horeyeus::kLauncherNames).string();
+    if (launcher.empty() || ::access(launcher.c_str(), X_OK) != 0) return;
     std::vector<char*> args{const_cast<char*>(launcher.c_str()), const_cast<char*>("--")};
     args.insert(args.end(), argv + 1, argv + argc);
     args.push_back(nullptr);
@@ -150,6 +150,7 @@ void hand_over_to_launcher(int argc, char** argv) {
 
 // ==================== PROGRAM ENTRY ====================
 int main(int argc, char** argv) {
+    horeyeus::apply_env_aliases();  // PEROW_* variables, before anything reads the environment
     std::string initial_url;
 
     for (int i = 1; i < argc; ++i) {

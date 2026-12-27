@@ -62,7 +62,7 @@ static int run_pkg3_tests() {
     // ---- B37 honest heading, folder note ----
     {
         const std::string page = hy::build_downloads_page_html({}, cfg, "/home/u/My <Files>");
-        CHECK(has(page, "This list clears when Prowseir closes. Your files stay in /home/u/My &lt;Files&gt;."), "downloads note names the folder, escaped");
+        CHECK(has(page, "This list clears when PEROW closes. Your files stay in /home/u/My &lt;Files&gt;."), "downloads note names the folder, escaped");
         CHECK(!has(page, "Session downloads") && has(page, "<h2>Downloads ("), "downloads heading no longer says Session");
         CHECK(has(hy::build_downloads_page_html({}, cfg), "Your files stay in your Downloads folder."), "downloads note without a folder");
     }
@@ -70,7 +70,7 @@ static int run_pkg3_tests() {
     // ---- B2 empty and no-result states ----
     {
         const std::string d = hy::build_downloads_page_html({}, cfg);
-        CHECK(has(d, "No downloads yet") && has(d, "Files you download appear here (Ctrl+J)"), "empty downloads text");
+        CHECK(has(d, "No downloads yet") && has(d, "Files you download appear here (" + hy::shortcut_text("Ctrl+J") + ")"), "empty downloads text");
         CHECK(has(d, "No matches for \\u201c") && has(d, "Clear search") && has(d, "id=\"dl-nomatch\" hidden"), "downloads no-match text and Clear search link");
         const std::string h = hy::build_history_page_html({}, cfg);
         CHECK(has(h, "No history yet") && !has(h, "id=\"hist-empty\" hidden"), "empty history text is visible");
@@ -131,7 +131,7 @@ static int run_pkg3_tests() {
 
     // ---- B26 more from this site ----
     {
-        const std::string page = hy::build_history_page_dated_html({{"https://www.example.org/a?b=1", 50}, {"horeyeus://home/", 40}}, cfg, 100, 0);
+        const std::string page = hy::build_history_page_dated_html({{"https://www.example.org/a?b=1", 50}, {"perow://home/", 40}}, cfg, 100, 0);
         CHECK(has(page, "data-host=\"") && has(page, "onclick=\"histSite(this);return false\"") && has(page, "title=\"More from this site\""), "history row has the site filter link");
         CHECK(has(page, "function histSite(a){var i=document.getElementById('hist-q');i.value='site:'+a.dataset.host;filterHist();"), "the link fills the search box with site:<host> and applies the filter");
         const std::string host = hy::site_modes::host_of_url("https://www.example.org/a?b=1");
@@ -171,18 +171,18 @@ static int run_pkg3_tests() {
         CHECK(has(rr, ">Cancel</button>") && !has(rr, ">Open</button>") && !has(rr, "Copy link") && has(rr, "width:50%"), "running row has Cancel and progress");
         hy::DownloadItemInfo bad{9, "c.bin", "https://e.org/c.bin", "/d/c.bin", "failed: disk <full>", 0.2, 10};
         const std::string rb = hy::build_download_row_html(bad);
-        CHECK(has(rb, ">Failed</span>") && has(rb, "disk &lt;full&gt;") && !has(rb, ">Open</button>") && !has(rb, ">Cancel</button>"), "failed row says Failed and the reason");
+        CHECK(has(rb, "<span class=\"dl-bad\">Failed: disk &lt;full&gt;</span>") && !has(rb, ">Open</button>") && !has(rb, ">Cancel</button>"), "failed row says Failed and the reason");
         hy::DownloadItemInfo bare{10, "d.bin", "https://e.org/d", "", "failed", 0.0, 0};
         const std::string rn = hy::build_download_row_html(bare);
-        CHECK(has(rn, ">Failed</span>") && !has(rn, "dl-reason"), "failed row without a reason shows only Failed");
+        CHECK(has(rn, ">Failed</span>") && !has(rn, "Failed:"), "failed row without a reason shows only Failed");
         hy::DownloadItemInfo can{11, "e.bin", "https://e.org/e", "/d/e.bin", "canceled", 0.1, 5};
-        CHECK(has(hy::build_download_row_html(can), ">Canceled</span>"), "canceled row says Canceled");
+        CHECK(has(hy::build_download_row_html(can), ">Cancelled</span>"), "canceled row says Cancelled");
         // The page posts the right messages for the buttons.
         const std::string page = hy::build_downloads_page_html({done, run, bad}, cfg);
         CHECK(has(page, "post('download-open:'+id)") && has(page, "post('download-show:'+id)") && has(page, "post('download-copy-link:'+id)") && has(page, "post('dl_cancel:'+id)"),
               "the downloads page script posts open, show, copy link and cancel");
-        CHECK(page.find("id=\"dl-list\"") < page.find("data-id=\"9\"") && page.find("data-id=\"9\"") < page.find("data-id=\"8\"") && page.find("data-id=\"8\"") < page.find("data-id=\"7\""),
-              "newest download is on top");
+        CHECK(page.find("id=\"dl-list\"") < page.find("data-id=\"8\"") && page.find("data-id=\"8\"") < page.find("data-id=\"9\"") && page.find("data-id=\"9\"") < page.find("data-id=\"7\""),
+              "running downloads are on top, then the others, newest first");
         CHECK(has(page, "Downloads (<span id=\"dl-count\">3</span>)"), "download count");
     }
 
@@ -200,15 +200,14 @@ static int run_pkg3_tests() {
         hy::DownloadLiveMap live;
         live[5] = {18874368, 1205000};
         const std::string row = hy::build_download_row_html(d, &live[5]);
-        CHECK(has(row, "downloading &middot; 4.2 MB of 18 MB, 1.1 MB/s, about 12 s left"), "row shows the live details");
-        CHECK(has(hy::build_download_row_html(d), "downloading &middot; 4.2 MB<"), "without live data the row shows the plain size");
-        CHECK(has(hy::build_download_row_html(d), hy::download_size_label(d.bytes)), "plain size is what was shown before");
+        CHECK(has(row, ">4.2 MB of 18 MB, 1.1 MB/s, about 12 s left</div>"), "row shows the live details");
+        CHECK(has(hy::build_download_row_html(d), ">4.2 MB, from e.org</div>"), "without live data the row shows the plain size and the site");
         const std::string json = hy::build_downloads_rows_json({d}, &live);
         CHECK(has(json, "\"total\":18874368,\"speed\":1205000"), "row json carries total and speed");
         CHECK(!has(hy::build_downloads_rows_json({d}), "\"total\"") && !has(hy::build_downloads_rows_json({d}), "\"speed\""), "row json omits them when unknown");
         const std::string page = hy::build_downloads_page_html({d}, cfg, "", &live);
-        CHECK(has(page, "of 18 MB, 1.1 MB/s, about 12 s left") && has(page, "function dlProgress(d)") && has(page, "function dlLeft(s)") && has(page, "function dlHuman(b)"),
-              "page shows the details and its script has the same helpers");
+        CHECK(has(page, "of 18 MB, 1.1 MB/s, about 12 s left") && has(page, "l.textContent=d.line2") && !has(page, "function dlProgress(d)"),
+              "page shows the details and its script puts in the text it is given");
         CHECK(has(hy::build_downloads_update_js({d}, &live), "\"speed\":1205000"), "update script passes live data");
     }
 
@@ -219,7 +218,7 @@ static int run_pkg3_tests() {
         for (const char* n : {"a.txt", "script.sh.txt", "sh", "noext", "a.", "photo.png", "a.zip", "", ".sh.bak", "binary", "my.shx"})
             CHECK(!hy::is_runnable_download(n), std::string("'") + n + "' is not runnable");
         CHECK(hy::is_runnable_download(".sh"), "a dotfile named .sh has the extension sh");
-        hy::DownloadItemInfo run{1, "setup.sh", "https://e.org/setup.sh", "/d/setup.sh", "completed", 1.0, 10};
+        hy::DownloadItemInfo run{1, "setup.deb", "https://e.org/setup.deb", "/d/setup.deb", "completed", 1.0, 10};
         const std::string r = hy::build_download_row_html(run);
         CHECK(has(r, "This file can run programs on your computer. Open only if you trust the site."), "runnable row has the warning");
         CHECK(has(r, "data-act=\"open-check\" data-id=\"1\">Open</button>") && has(r, ">Open anyway</button>") && has(r, "data-act=\"open\" data-id=\"1\" style=\"display:none\""),
@@ -234,18 +233,18 @@ static int run_pkg3_tests() {
         const std::vector<hy::DownloadItemInfo> zip_rows{{4, "a.zip", "u", "/d/a.zip", "completed", 1.0, 1}};
         CHECK(has(hy::build_downloads_rows_json(run_rows), "\"runnable\":true") && has(hy::build_downloads_rows_json(zip_rows), "\"runnable\":false"),
               "row json says whether a file is runnable");
-        CHECK(has(page, "d.status==='completed'&&d.runnable"), "live rows show the warning too");
+        CHECK(has(page, "done&&d.open==='ask'") && has(hy::build_downloads_rows_json(run_rows), "Open only if you trust the site."), "live rows show the warning too");
     }
 
     // ---- A73 retry failed downloads ----
     {
         const std::string r = hy::build_download_row_html({6, "c.bin", "https://e.org/c", "/d/c.bin", "failed: network down", 0.2, 10});
-        CHECK(has(r, "data-act=\"retry\" data-id=\"6\">Retry</button>"), "failed row has Retry");
-        CHECK(!has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "completed", 1.0, 10}), "Retry") &&
-                  !has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "downloading", 0.1, 10}), "Retry"),
-              "only failed rows have Retry");
+        CHECK(has(r, "data-act=\"retry\" data-id=\"6\">Try again</button>"), "failed row has Try again");
+        CHECK(!has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "completed", 1.0, 10}), "Try again") &&
+                  !has(hy::build_download_row_html({6, "c.zip", "https://e.org/c", "/d/c.zip", "downloading", 0.1, 10}), "Try again"),
+              "only failed rows have Try again");
         const std::string page = hy::build_downloads_page_html({}, cfg);
-        CHECK(has(page, "post('download-retry:'+id)") && has(page, "dlBtn('Retry','retry',id,'btn-sm btn-primary')"), "Retry posts download-retry with the id");
+        CHECK(has(page, "post('download-retry:'+id)") && has(page, "dlBtn('Try again','retry',id,'btn-sm')"), "Try again posts download-retry with the id");
     }
 
     // ---- FIX-4 the downloads page updates itself ----
@@ -253,7 +252,8 @@ static int run_pkg3_tests() {
         const std::string page = hy::build_downloads_page_html({}, cfg);
         CHECK(has(page, "window.__dlUpdate=function(rows)") && has(page, "function dlRender()"), "the page defines window.__dlUpdate");
         CHECK(has(page, "r.dataset.status!==d.status") && has(page, "dlPatch(r,d)"), "rows are updated in place, not the whole page");
-        CHECK(!has(page, "location.reload"), "an update never reloads the page");
+        // The update script only: the "Remember downloads" switch in the header reloads the page on purpose.
+        CHECK(!has(page.substr(0, page.find("</script>")), "location.reload"), "an update never reloads the page");
         std::vector<hy::DownloadItemInfo> dls = {{3, "ev\"il</script>.zip", "https://e.org/x?a=1&b=2", "/d/x\\y.zip", "failed: no <space>\n", 0.25, 99},
                                                   {4, "ok.zip", "https://e.org/ok", "/d/ok.zip", "downloading", 1.5, 5}};
         const std::string json = hy::build_downloads_rows_json(dls);
@@ -293,8 +293,8 @@ static int run_pkg3_tests() {
                 CHECK(!has(page, ">Go back</button>"), std::string("only certificate errors offer Go back (") + c.cause + ")");
             }
         }
-        const std::string missing = hy::build_load_error_page_html(cfg, "https://a.example/m", "no such prowseir page");
-        CHECK(has(missing, "There is no such page") && !has(missing, "Try again") && has(missing, "data-cause=\"missing-page\""), "missing Prowseir page keeps no retry");
+        const std::string missing = hy::build_load_error_page_html(cfg, "https://a.example/m", "no such perow page");
+        CHECK(has(missing, "There is no such page") && !has(missing, "Try again") && has(missing, "data-cause=\"missing-page\""), "missing PEROW page keeps no retry");
     }
 
     // ---- A71 history export ----
@@ -321,15 +321,17 @@ static int run_pkg3_tests() {
         CHECK(has(hy::build_load_error_page_html(cfg, "https://exmple.com/", nf, "x", "", "https://s.example/?q=x"), ">Search for x</a>"), "without an engine name it says just Search for");
     }
 
-    // ---- B95 auto-retry when back online ----
+    // ---- B95 auto-retry when back online (rules: retry_page.hpp, more in test_b3_09.inc) ----
     {
         const std::string off = hy::build_load_error_page_html(cfg, "https://a.example/p?q=</script>", "Network is unreachable");
-        CHECK(has(off, "Waiting for the connection\xE2\x80\xA6") && has(off, "addEventListener('online'") && has(off, "{once:true}"), "offline page waits and reloads once");
-        CHECK(has(off, "location.href=\"https://a.example/p?q=\\u003c/script\\u003e\""), "the address in the script is escaped: " + off.substr(off.find("addEventListener")));
-        for (const char* r : {"Error resolving 'x': Name or service not known", "Connection refused", "TLS error: certificate", "Operation timed out", "weird"})
-            CHECK(!has(hy::build_load_error_page_html(cfg, "https://a.example/", r), "addEventListener('online'") &&
-                      !has(hy::build_load_error_page_html(cfg, "https://a.example/", r), "Waiting for the connection"),
-                  std::string("no auto-retry for ") + r);
+        CHECK(has(off, "PEROW tries again by itself.") && has(off, "addEventListener('online'") && has(off, "location.assign(url)"),
+              "offline page waits and tries again");
+        CHECK(has(off, "var url=\"https://a.example/p?q=\\u003c/script\\u003e\""), "the address in the script is escaped");
+        for (const char* r : {"Error resolving 'x': Name or service not known", "Connection refused", "TLS error: certificate", "Operation timed out", "weird"}) {
+            const std::string p = hy::build_load_error_page_html(cfg, "https://a.example/", r);
+            const bool timed = std::string(r) == "Connection refused";
+            CHECK(has(p, "addEventListener('online'") && has(p, timed ? ",timed=true," : ",timed=false,"), std::string("only offline and refused try by themselves: ") + r);
+        }
         CHECK(!has(hy::build_load_error_page_html(cfg, "javascript:alert(1)", "Network is unreachable"), "addEventListener('online'"), "never for an address that gets no retry");
     }
 
@@ -338,8 +340,8 @@ static int run_pkg3_tests() {
         hy::UserConfig on = cfg;
         on.password_manager_enabled = true;
         const std::string pw0 = hy::build_passwords_page_html(true, true, {}, on, "");
-        CHECK(has(pw0, "No saved passwords yet") && has(pw0, ">Import from a CSV file</a>") && has(pw0, ">Import from another browser</a>") && has(pw0, "href=\"horeyeus://import/#csv-import\"") &&
-                  has(pw0, "href=\"horeyeus://import/\""),
+        CHECK(has(pw0, "No saved passwords yet") && has(pw0, ">Import from a CSV file</a>") && has(pw0, ">Import from another browser</a>") && has(pw0, "href=\"perow://import/#csv-import\"") &&
+                  has(pw0, "href=\"perow://import/\""),
               "empty passwords page text and import buttons");
         const std::string pw1 = hy::build_passwords_page_html(true, true, {hy::VaultEntry{}}, on, "");
         CHECK(!has(pw1, "No saved passwords yet") && !has(pw1, "Import from a CSV file"), "no empty text when passwords exist");
@@ -354,12 +356,12 @@ static int run_pkg3_tests() {
         std::filesystem::remove_all(rl_dir, rl_ec);
         rl.init(rl_dir.string());
         const std::string rd0 = hy::build_reading_page_html(rl, cfg, 1000);
-        CHECK(has(rd0, "Use the reading list button or the command palette (Ctrl+K) to add the current page."), "empty reading list text");
+        CHECK(has(rd0, "<p class=\"muted\">Press " + hy::shortcut_kbd("Ctrl+Shift+D") + " on a page to save it here.</p>"), "empty reading list text");
         rl.add("https://pkg3.example/", "A", 10);
         const std::string rd1 = hy::build_reading_page_html(rl, cfg, 1000);
-        CHECK(!has(rd1, "command palette (Ctrl+K)") && !has(rd1, "Nothing saved"), "no empty text when the reading list has items");
+        CHECK(!has(rd1, "on a page to save it here") && !has(rd1, "Nothing saved"), "no empty text when the reading list has items");
 
-    // ---- A60 reading list: minutes, Unread/All filter, read marks ----
+    // ---- A60 reading list: minutes, the two views, read marks ----
     {
         hy::ReadingList rl;
         const auto rl_dir = test_tmp_path("horeyeus_test_pkg3_reading_a60");
@@ -372,15 +374,15 @@ static int run_pkg3_tests() {
         const std::string pg = hy::build_reading_page_html(rl, cfg, 1000);
         CHECK(has(pg, "<span>5 min read</span>"), "a known length shows as N min read");
         CHECK(pg.find("min read") == pg.rfind("min read"), "an unknown length shows no minutes");
-        CHECK(has(pg, "data-rfilter=\"unread\"") && has(pg, "data-rfilter=\"all\" aria-pressed=\"true\"") && has(pg, "onclick=\"setReadingFilter('unread')\""),
-              "Unread / All filter buttons, All pressed at first");
-        CHECK(has(pg, "readingMode==='unread'&&r.classList.contains('is-read')"), "the filter hides read rows");
-        CHECK(has(pg, "readingToggle(this)") && has(pg, ">Mark read</button>"), "rows can be marked read");
+        CHECK(has(pg, "data-view=\"unread\" aria-pressed=\"true\">To read (2)</button>") && has(pg, "data-view=\"read\" aria-pressed=\"false\">Read (0)</button>"),
+              "To read / Read views with their numbers, To read at first");
+        CHECK(has(pg, "r.hidden=gone||k!==v||!m;"), "a view hides the rows of the other one");
+        CHECK(has(pg, "data-act=\"toggle\"") && has(pg, ">Done</button>"), "rows can be marked done");
         CHECK(!has(pg, "Long <b>read</b>") && has(pg, "Long &lt;b&gt;read&lt;/b&gt;"), "titles stay escaped");
         rl.toggle_read("https://a60.example/long");
         const std::string pg2 = hy::build_reading_page_html(rl, cfg, 1000);
-        CHECK(has(pg2, "Mark unread") && has(pg2, "is-read"), "a read item shows Mark unread");
-        CHECK(!has(hy::build_reading_page_html(hy::ReadingList{}, cfg, 1000), "data-rfilter=\"unread\""), "no filter on an empty list");
+        CHECK(has(pg2, ">Read again</button>") && has(pg2, "data-read=\"1\""), "a read item shows Read again");
+        CHECK(!has(hy::build_reading_page_html(hy::ReadingList{}, cfg, 1000), "data-view=\"unread\""), "no filter on an empty list");
     }
 
     // ---- A88 reading list: offline copies ----
@@ -393,19 +395,19 @@ static int run_pkg3_tests() {
         rl.add("https://a88.example/saved", "Saved page", 10);
         rl.add("https://a88.example/plain", "Plain page", 20);
         const std::string before = hy::build_reading_page_html(rl, cfg, 1000);
-        CHECK(!has(before, "Saved offline") && !has(before, ">Open offline copy</button>") && !has(before, "readingOpenOffline(this)"),
+        CHECK(!has(before, ">Offline copy</span>") && !has(before, ">Open offline copy</button>") && !has(before, "data-act=\"offline\""),
               "no offline mark or action when no item has a copy");
         const std::string file = (rl_dir / "reading_offline" / "a88.mhtml").string();
         CHECK(rl.set_offline_path("https://a88.example/saved", file), "an offline path can be recorded");
         const std::string pg = hy::build_reading_page_html(rl, cfg, 1000);
-        CHECK(pg.find("Saved offline") != std::string::npos && pg.find("Saved offline") == pg.rfind("Saved offline"), "only the item with a copy is marked Saved offline");
+        CHECK(pg.find(">Offline copy</span>") != std::string::npos && pg.find(">Offline copy</span>") == pg.rfind(">Offline copy</span>"), "only the item with a copy is marked Offline copy");
         CHECK(pg.find(">Open offline copy</button>") != std::string::npos && pg.find(">Open offline copy</button>") == pg.rfind(">Open offline copy</button>"),
               "only the item with a copy has the Open offline copy action");
-        CHECK(has(pg, "post('reading-open-offline:'+JSON.stringify({url:rowUrl(btn)}))"), "the action posts reading-open-offline with the url as JSON");
+        CHECK(has(pg, "post('reading-open-offline:'+JSON.stringify({url:u}))") && has(pg, "var u=rowUrl(btn);"), "the action posts reading-open-offline with the url as JSON");
         CHECK(pg.find("file://") == std::string::npos && pg.find("a88.mhtml") == std::string::npos && pg.find(rl_dir.string()) == std::string::npos,
               "the page never contains the file path or a file:// address");
         rl.set_offline_path("https://a88.example/saved", "");
-        CHECK(!has(hy::build_reading_page_html(rl, cfg, 1000), "Saved offline"), "clearing the copy removes the mark");
+        CHECK(!has(hy::build_reading_page_html(rl, cfg, 1000), ">Offline copy</span>"), "clearing the copy removes the mark");
         std::filesystem::remove_all(rl_dir, rl_ec);
     }
     }

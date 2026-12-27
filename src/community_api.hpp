@@ -1,8 +1,8 @@
 #pragma once
-// Prowseir built-in market & forum: native connection to the project API (by roman a. s. arco).
-// The built-in pages (horeyeus://market/, horeyeus://forum/) never talk to the network themselves.
-// They call same-origin horeyeus://<page>/__api/<endpoint>?t=<bridge token>..., and the browser makes
-// the request natively (curl, like the updater): it identifies as the Prowseir client (the server's
+// PEROW built-in market & forum: native connection to the project API (by roman a. s. arco).
+// The built-in pages (perow://market/, perow://forum/) never talk to the network themselves.
+// They call same-origin perow://<page>/__api/<endpoint>?t=<bridge token>..., and the browser makes
+// the request natively (curl, like the updater): it identifies as the PEROW client (the server's
 // gate only serves this client), adds the signed-in account token from a private temp header file
 // (never on the command line, never visible to the page), and follows whole-browser Tor when on.
 
@@ -34,7 +34,7 @@ inline std::string client_token(const std::string& theme) {
     static const char* kThemes[] = {"obsidian", "oled", "light", "cyberpunk", "solarized", "emerald", "crimson"};
     std::string t = "obsidian";
     for (const char* k : kThemes) if (theme == k) t = theme;
-    return std::string("Horeyeus/") + updater::kHorEyeUsVersion + " (Base; Theme/" + t + ")";
+    return user_agent_product(updater::kHorEyeUsVersion) + " (Base; Theme/" + t + ")";
 }
 
 // ==================== NATIVE REQUEST ====================

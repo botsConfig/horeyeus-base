@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Generate src/horeyeus_mark_data.hpp from the brand-mark PNGs in assets/.
+"""Generate src/perow_mark_data.hpp from the brand-mark PNGs in assets/.
 
 Usage (from anywhere):
     python3 -I scripts/gen_brand_marks.py [--pirate-src BIG.png] [--pirate-deluxe-src BIG.png]
 
 The header holds one base64 constant per optional brand logo on the built-in
 pages (the "classic" logo is plain SVG and needs no data):
-  kHoreyeusEyeMarkPngBase64           <- assets/horeyeus-eye-mark.png           (192x192, on white)
-  kHoreyeusPirateMarkPngBase64        <- assets/horeyeus-pirate-mark.png        (192x192, transparent)
-  kHoreyeusPirateDeluxeMarkPngBase64  <- assets/horeyeus-pirate-deluxe-mark.png (192x192, transparent)
+  kHoreyeusEyeMarkPngBase64           <- assets/perow-eye-mark.png           (192x192, on white)
+  kHoreyeusPirateMarkPngBase64        <- assets/perow-pirate-mark.png        (192x192, transparent)
+  kHoreyeusPirateDeluxeMarkPngBase64  <- assets/perow-pirate-deluxe-mark.png (192x192, transparent)
 
 --pirate-src and --pirate-deluxe-src rebuild the matching assets/ PNG first
 from a large transparent artwork file: only the transparent margins are
@@ -28,10 +28,10 @@ from PIL import Image
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "assets")
-OUT = os.path.join(ROOT, "src", "horeyeus_mark_data.hpp")
-EYE_PNG = os.path.join(ASSETS, "horeyeus-eye-mark.png")
-PIRATE_PNG = os.path.join(ASSETS, "horeyeus-pirate-mark.png")
-DELUXE_PNG = os.path.join(ASSETS, "horeyeus-pirate-deluxe-mark.png")
+OUT = os.path.join(ROOT, "src", "perow_mark_data.hpp")
+EYE_PNG = os.path.join(ASSETS, "perow-eye-mark.png")
+PIRATE_PNG = os.path.join(ASSETS, "perow-pirate-mark.png")
+DELUXE_PNG = os.path.join(ASSETS, "perow-pirate-deluxe-mark.png")
 MAX_BYTES = 60 * 1024
 CHUNK = 120  # base64 characters per string literal (MSVC limits long literals)
 

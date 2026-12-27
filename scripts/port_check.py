@@ -18,7 +18,7 @@ use it where a port deliberately has no such feature.
 
 Checks (details in --list-checks):
   A  parity with the shared headers   keybind actions (keybinds.hpp), page messages (page_messages.hpp),
-                                      horeyeus:// routes and cfg_* fields the Linux port has
+                                      perow:// routes and cfg_* fields the Linux port has
   B  calls into shared code           function names and argument counts against src/*.hpp, members of shared
                                       structs (UserConfig, ThemePalette, ...)
   C  structure                        braces/parens/brackets, #if/#endif, ObjC @interface/@implementation/@end
@@ -57,7 +57,7 @@ CHECK_HELP = {
     "action-missing": "A: an action in keybinds.hpp is not dispatched in the port (and not marked hidden).",
     "message-missing": "A: a page message flagged for the port in page_messages.hpp has no handler in the port.",
     "message-extra": "A (warning): the port handles a message that page_messages.hpp does not flag for it.",
-    "route-missing": "A (warning): a horeyeus:// route served by the Linux port is not served by the port.",
+    "route-missing": "A (warning): a perow:// route served by the Linux port is not served by the port.",
     "cfg-field": "A (warning): a cfg_* handler of the Linux port writes a UserConfig field the port never touches.",
     "shared-unused": "A (warning): a shared page/art builder the Linux port calls, the port does not.",
     "call-args": "B: a call to shared code does not fit any declared overload (argument count).",
@@ -1459,14 +1459,14 @@ def linux_routes(lin):
             v = toks[i + 2].t
             if v:
                 routes.setdefault(v, toks[i + 2].line)
-        # uri.rfind("horeyeus://x", 0)
+        # uri.rfind("perow://x", 0)
     return routes
 
 
 def port_serves(src, route):
     toks = src.toks
     n = len(toks)
-    pat = "horeyeus://" + route
+    pat = "perow://" + route
     for i, t in enumerate(toks):
         if t.k != "str":
             continue
@@ -1477,7 +1477,7 @@ def port_serves(src, route):
         if t.t.startswith(pat) and (len(t.t) == len(pat) or t.t[len(pat)] in "/?#"):
             prev = toks[i - 1].t if i else ""
             nxt = toks[i + 1].t if i + 1 < n else ""
-            # comparison / prefix test: u == "horeyeus://x/", u.find("horeyeus://x") == 0, rfind(..., 0) == 0, hasPrefix
+            # comparison / prefix test: u == "perow://x/", u.find("perow://x") == 0, rfind(..., 0) == 0, hasPrefix
             if prev in ("==", "!=") or nxt in ("==", "!="):
                 return True
             if prev == "(" and i >= 2 and toks[i - 2].t in ("find", "rfind", "starts_with", "compare", "hasPrefix", "isEqualToString"):
@@ -1582,7 +1582,7 @@ def check_parity(repo, srcs, ports, lin, report, which):
             if route in src.ignores:
                 continue
             if not port_serves(src, route):
-                report.warn(d, 1, "route-missing", "the Linux port serves horeyeus://%s/ (browser_ui.cpp:%d) but the %s port does not" % (route, line, port["label"]))
+                report.warn(d, 1, "route-missing", "the Linux port serves perow://%s/ (browser_ui.cpp:%d) but the %s port does not" % (route, line, port["label"]))
         # --- cfg fields
         for name, fields in sorted(cfgf.items()):
             flags = dict(messages).get(name)
@@ -1941,7 +1941,7 @@ def main(argv=None):
         setup_compiler(repo)
         return 0
     if not (repo / "src" / "keybinds.hpp").exists():
-        print("not a horeyeus-base checkout: %s" % repo, file=sys.stderr)
+        print("not a perow checkout: %s" % repo, file=sys.stderr)
         return 2
     which = ["windows", "macos"] if args.port == "all" else [args.port]
     for spec in args.file:

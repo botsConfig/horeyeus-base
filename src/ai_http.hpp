@@ -143,7 +143,7 @@ inline HttpResult http_curl(const HttpRequest& req) {
     a.setopt(c, curl_detail::kNoSignal, 1L);
     a.setopt(c, curl_detail::kTimeoutMs, req.timeout_ms);
     a.setopt(c, curl_detail::kConnectMs, req.connect_timeout_ms);
-    a.setopt(c, curl_detail::kUserAgent, "Prowseir-AI");
+    a.setopt(c, curl_detail::kUserAgent, "PEROW-AI");
     a.setopt(c, curl_detail::kWriteFn, curl_detail::on_body);
     a.setopt(c, curl_detail::kWriteData, &sink);
     a.setopt(c, curl_detail::kHeaderFn, curl_detail::on_header);
@@ -215,7 +215,7 @@ inline HttpResult http_curl(const HttpRequest& req) {
     const std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
     const std::wstring path = std::wstring(uc.lpszUrlPath ? uc.lpszUrlPath : L"/", uc.lpszUrlPath ? uc.dwUrlPathLength : 1) +
                               std::wstring(uc.lpszExtraInfo ? uc.lpszExtraInfo : L"", uc.lpszExtraInfo ? uc.dwExtraInfoLength : 0);
-    Handle session(WinHttpOpen(L"Prowseir-AI", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    Handle session(WinHttpOpen(L"PEROW-AI", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session.h) { res.error = "network init failed"; return res; }
     const int t = static_cast<int>(req.timeout_ms);
     WinHttpSetTimeouts(session.h, 5000, static_cast<int>(req.connect_timeout_ms), t, t);

@@ -6,15 +6,15 @@
 #include "../src/password_gen.hpp"
 #include "../src/vault.hpp"
 #include "../src/data_import.hpp"
-#if defined(__linux__)
-#include "../src/passkeys_openssl.hpp"
-#endif
+#include "test_crypto.hpp"
 #include "../src/ui_tabs.hpp"
 #include "../src/tab_groups.hpp"
 #include "../src/keybinds.hpp"
 #include "../src/port_common.hpp"
 #include "../src/bookmarks.hpp"
+#if !defined(_WIN32)
 #include <sys/stat.h>
+#endif
 
 #include <set>
 
@@ -260,7 +260,6 @@ static int logic_a_password_tests() {
 
 static int logic_a_vault_tests() {
     using namespace horeyeus;
-#if defined(__linux__)  // password health, TOTP and the vault itself need OpenSSL (Linux only)
     // ---- A34 health ----
     std::vector<VaultEntry> v = {
         {"id1", "a.test", "u", "Xk9#mQ2!vL7@pR4$wT6%"},  // strong, unique
@@ -347,7 +346,6 @@ static int logic_a_vault_tests() {
         CHECK(!parse_otpauth_uri(bad, s_secret, s_issuer, s_account, s_digits, s_period), std::string("otpauth: rejected: ") + bad);
     }
     CHECK(s_secret == keep, "otpauth: outputs untouched on failure");
-#endif
 
     // ---- A80 export ----
     std::vector<VaultEntry> ev = {
@@ -371,13 +369,12 @@ static int logic_a_vault_tests() {
               "export: round trip exact for row " + std::to_string(i));
     }
 
-#if defined(__linux__)
     // ---- real vault sample: create, add, health, export, import into a second vault ----
     namespace fs = std::filesystem;
     const fs::path dir = test_tmp_path("horeyeus-logic-a-vault");
     fs::remove_all(dir);
     fs::create_directories(dir);
-    passkeys::OpenSslCryptoBackend crypto;
+    test_crypto::PlatformCryptoBackend crypto;
     Vault a(crypto, dir / "a.bin");
     CHECK(a.create("correct horse battery").empty(), "vault sample: create");
     CHECK(a.add("one.test", "u1", "Xk9#mQ2!vL7@pR4$wT6%").empty() && a.add("two.test", "u2", "samepass-123").empty() &&
@@ -400,11 +397,9 @@ static int logic_a_vault_tests() {
     Vault::wipe(listed);
     Vault::wipe(bl);
     fs::remove_all(dir);
-#endif
     return 0;
 }
 
-#if defined(__linux__)
 static std::string logic_a_slurp(const std::filesystem::path& f) {
     std::ifstream in(f, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -435,7 +430,7 @@ static int logic_a_totp_storage_tests() {
     fs::create_directories(dir);
     const std::string master = "correct horse battery";
     const std::string sec = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-    passkeys::OpenSslCryptoBackend crypto;
+    test_crypto::PlatformCryptoBackend crypto;
 
     // A vault file written by the pre-2FA format: entries JSON with only id/host/user/pass.
     {
@@ -554,8 +549,6 @@ static int logic_a_totp_storage_tests() {
     return 0;
 }
 
-#endif  // __linux__ (vault file and TOTP storage tests)
-
 // [tabs] B51 A45 A96 A54: tab strip text helpers, drops and tab search (src/ui_tabs.hpp).
 static int logic_a_ui_tabs_tests() {
     using namespace horeyeus;
@@ -617,7 +610,7 @@ static int logic_a_ui_tabs_tests() {
         CHECK(a.kind == K::Search && a.value == "javascript:alert(1)", "tabs: drop javascript: is searched, never opened");
         a = ut::classify_drop("data:text/html,<script>x</script>");
         CHECK(a.kind == K::Search, "tabs: drop data: is searched");
-        a = ut::classify_drop("horeyeus://settings/");
+        a = ut::classify_drop("perow://settings/");
         CHECK(a.kind == K::Search, "tabs: drop internal page is searched");
         a = ut::classify_drop("ftp://a.test/f");
         CHECK(a.kind == K::Search, "tabs: drop ftp is searched");
@@ -650,7 +643,7 @@ static int logic_a_ui_tabs_tests() {
         std::vector<ut::TabEntry> t = {
             {"Inbox - Mail", "https://mail.example.com/"},
             {"Rust Programming Language", "https://www.rust-lang.org/"},
-            {"New Tab", "horeyeus://home/"},
+            {"New Tab", "perow://home/"},
             {"Docs", "https://docs.rs/"},
         };
         auto all = ut::rank_tabs("", t);
@@ -708,7 +701,7 @@ static int logic_a_ui_tabs_tests() {
     CHECK(ut::hover_snapshot_allowed("file:///x.html", false, false), "tabs: snapshot of a local file");
     CHECK(!ut::hover_snapshot_allowed("https://a.test/", true, false), "tabs: no snapshot for an isolated tab");
     CHECK(!ut::hover_snapshot_allowed("https://a.test/", false, true), "tabs: no snapshot for a Tor tab");
-    for (const char* u : {"horeyeus://passwords/", "horeyeus://passkeys/", "horeyeus://account/", "horeyeus://ai/", "horeyeus://home/",
+    for (const char* u : {"perow://passwords/", "perow://passkeys/", "perow://account/", "perow://ai/", "perow://home/",
                           "about:blank", "data:text/html,x", "javascript:1", ""})
         CHECK(!ut::hover_snapshot_allowed(u, false, false), "tabs: no snapshot for an internal or odd address");
     CHECK(ut::hover_host("https://user:pw@www.example.com:8080/a/b?c#d") == "www.example.com", "tabs: hover host without user and port");
@@ -740,32 +733,31 @@ static int logic_a_fix5_tests() {
         bm.add_or_update_page("https://example.com/", "Example");
         // A wide-open exports folder from an older build gets tightened.
         fs::create_directories(root / "exports");
-#if !defined(_WIN32)  // POSIX file modes; Windows keeps the per-user profile ACLs
+#if !defined(_WIN32)
         ::chmod((root / "exports").c_str(), 0755);
 #endif
         const std::string path = port::export_bookmarks_file(bm);
         CHECK(!path.empty() && fs::exists(path), "fix5: bookmark export wrote a file");
-#if !defined(_WIN32)
+#if !defined(_WIN32)  // Windows has no permission bits
         struct stat fst{}, dst{};
         CHECK(::stat(path.c_str(), &fst) == 0, "fix5: export file can be stat'ed");
         CHECK((fst.st_mode & 0777) == 0600, "fix5: exported file mode is 0600");
         CHECK(::stat((root / "exports").c_str(), &dst) == 0 && (dst.st_mode & 0777) == 0700, "fix5: exports folder mode is 0700");
 #endif
-        std::ifstream in(path);
-        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::string text = logic_a_slurp(path);  // closed again before the folder is removed
         CHECK(text.find("https://example.com/") != std::string::npos, "fix5: export file holds the bookmarks");
         // A second export in the same second does not overwrite or fail.
         const std::string path2 = port::export_bookmarks_file(bm);
 #if !defined(_WIN32)
         CHECK(!path2.empty() && ::stat(path2.c_str(), &fst) == 0 && (fst.st_mode & 0777) == 0600, "fix5: second export is 0600 too");
 #else
-        CHECK(!path2.empty(), "fix5: second export works too");
+        CHECK(!path2.empty() && fs::exists(path2), "fix5: second export wrote a file");
 #endif
     }
     {
         const keybinds::Action* a = keybinds::find_action("quit_app");
-        CHECK(a != nullptr && a->defaults.size() == 1 && a->defaults[0] == "ctrl+q" && std::string(a->label) == "Quit Prowseir",
-              "fix5: quit_app is 'Quit Prowseir' on Ctrl+Q");
+        CHECK(a != nullptr && a->defaults.size() == 1 && a->defaults[0] == "ctrl+q" && std::string(a->label) == "Quit PEROW",
+              "fix5: quit_app is 'Quit PEROW' on Ctrl+Q");
         int uses = 0;
         for (const auto& act : keybinds::actions())
             for (const auto& c : act.defaults) if (keybinds::canonical(c) == "ctrl+q") ++uses;
@@ -781,9 +773,7 @@ static int run_logic_a_tests() {
     if (logic_a_closed_tests() != 0) return 1;
     if (logic_a_password_tests() != 0) return 1;
     if (logic_a_vault_tests() != 0) return 1;
-#if defined(__linux__)
     if (logic_a_totp_storage_tests() != 0) return 1;
-#endif
     if (logic_a_ui_tabs_tests() != 0) return 1;  // [tabs]
     if (logic_a_fix5_tests() != 0) return 1;  // [fix5]
     return 0;

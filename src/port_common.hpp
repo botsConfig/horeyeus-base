@@ -6,11 +6,21 @@
 #include "bookmarks.hpp"
 #include "community_api.hpp"
 #include "config.hpp"
+#include "download_log.hpp"
+#include "external_links.hpp"
 #include "extensions_manager.hpp"
+#include "history_keep.hpp"
 #include "keybinds.hpp"
 #include "page_actions.hpp"
 #include "platform.hpp"
+#include "reader_look.hpp"
+#include "search_presets.hpp"
+#include "session_edit.hpp"
 #include "site_modes.hpp"
+#include "start_tiles.hpp"
+#include "startup_pages.hpp"
+#include "storage_page.hpp"
+#include "top_sites.hpp"
 #include "updater.hpp"
 
 #include <algorithm>
@@ -44,8 +54,8 @@ struct SettingResult {
 // Addresses worth reopening: websites and built-in pages, nothing that runs code or holds secrets in the address.
 inline bool reopenable_url(const std::string& u) {
     if (u.size() > 4096 || u.find_first_of("\r\n") != std::string::npos) return false;
-    if (u.rfind("horeyeus://act/", 0) == 0) return false;
-    return u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("horeyeus://", 0) == 0;
+    if (u.rfind("perow://act/", 0) == 0) return false;
+    return u.rfind("https://", 0) == 0 || u.rfind("http://", 0) == 0 || u.rfind("perow://", 0) == 0;
 }
 inline std::string open_tabs_path(const std::string& data_root) {
     return (std::filesystem::path(data_root) / "open-tabs.txt").string();
@@ -98,7 +108,7 @@ inline std::vector<std::string> load_open_tabs(const UserConfig& cfg, const std:
     return out;
 }
 
-// True when one of the tabs opened at start-up is already the given built-in page (for example horeyeus://ai), so
+// True when one of the tabs opened at start-up is already the given built-in page (for example perow://ai), so
 // start-up does not open it a second time.
 inline bool opens_page(const std::vector<std::string>& urls, const std::string& page) {
     for (const auto& u : urls) if (u.rfind(page, 0) == 0) return true;
@@ -126,6 +136,13 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
     } else if (msg == "kb_reset_all") {
         keys.reset_all();
         keys.save(data_root);
+    } else if (is("kb_preset:")) {
+        // Shortcut preset picked on Settings or the setup page; an unknown name changes nothing.
+        if (keybinds::apply_preset(keys, msg.substr(10))) {
+            keys.save(data_root);
+            r.toast = "Shortcuts set to the " + msg.substr(10) + " preset";
+            r.pages_changed = true;
+        }
     } else if (is("site_mode_set:")) {
         const std::string v = msg.substr(14);
         const size_t eq = v.find('=');
@@ -135,6 +152,12 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
     } else if (is("site_ask:")) {
         rules.ask = msg.substr(9) != "0";
         rules.save(data_root);
+    } else if (is("session-rename:") || is("session-drop-tab:")) {
+        // Saved sessions page (session_edit.hpp): rename a session or take one tab out of it.
+        r.toast = session_edit::apply(msg, (std::filesystem::path(data_root) / "sessions").string());
+    } else if (is("storage-delete:")) {
+        // "Stored on this computer" (storage_page.hpp): the message names one of three fixed kinds, never a path.
+        r.toast = storage_page::delete_kind(data_root, msg.substr(15)).message;
     } else if (is("cfg_beta:")) {
         // Layout controls (Settings -> Appearance -> Layout): any mix, for everyone.
         const std::string kv = msg.substr(9);
@@ -159,6 +182,29 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         } else {
             return r;
         }
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_pin:")) {
+        // The user's own start page tiles: add, edit, remove, move (start_tiles.hpp).
+        const start_tiles::Applied a = start_tiles::apply(msg.substr(13), cfg.home_pins);
+        if (a.text != cfg.home_pins) {
+            cfg.home_pins = a.text;
+            cfg.save();
+        }
+        r.toast = a.message;
+        r.pages_changed = true;  // also after a refusal: the form waits for the page to come back
+    } else if (is("cfg_home_sites:")) {
+        const std::string v = msg.substr(15);
+        if (!top_sites::valid_source(v)) return r;  // unknown value: nothing changes
+        cfg.home_sites = v;
+        cfg.chosen("home_sites");  // save() writes it
+        cfg.save();
+        r.pages_changed = true;
+    } else if (is("cfg_home_sites_count:")) {
+        const std::string v = msg.substr(21);
+        if (!top_sites::valid_count(v)) return r;
+        cfg.home_sites_count = std::stoi(v);
+        cfg.chosen("home_sites_count");
         cfg.save();
         r.pages_changed = true;
     } else if (is("cfg_home_bg:")) {
@@ -214,18 +260,65 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         try { cfg.page_text_size = std::clamp(std::stoi(msg.substr(14)), 80, 150); } catch (...) { return r; }
         cfg.save();
         r.pages_changed = true;
+    } else if (is("cfg_reader:")) {
+        // The look of Reader mode. The Settings page shows it in its sample, so no page is loaded again.
+        const std::string choice = msg.substr(11);
+        reader_look::Look look = reader_look::from_config(cfg);
+        if (!reader_look::parse_choice(choice, look)) return r;
+        cfg.reader_size = look.size;
+        cfg.reader_width = look.width;
+        cfg.reader_font = look.font;
+        cfg.reader_colors = look.colors;
+        cfg.chosen("reader_" + choice.substr(0, choice.find('=')));  // so save() writes it
+        cfg.save();
     } else if (is("cfg_motion:")) {
         cfg.page_animations = msg.substr(11) == "1";
         cfg.save();
         r.pages_changed = true;
+    } else if (is("cfg_release_seen:")) {
+        // What is new was seen (About page, or "Hide this card" on the start page). Only the id of this build counts, and
+        // neither page is loaded again.
+        const std::string v = msg.substr(17);
+        if (v.empty() || v != kBetaRelease) return r;
+        cfg.release_seen = v;
+        cfg.save();
     } else if (is("cfg_restore_tabs:")) {
         cfg.restore_tabs = msg.substr(17) == "1";
         cfg.save();
         if (!cfg.restore_tabs) save_open_tabs(cfg, {}, data_root);  // forget the saved list
         r.toast = cfg.restore_tabs ? "Tabs will reopen next time (never Tor or isolated tabs)" : "Tabs will not reopen";
+    } else if (is("cfg_perm_default:")) {
+        const std::string kv = msg.substr(17);
+        const size_t eq = kv.find('=');
+        if (eq == std::string::npos || !permission_defaults::set(cfg.permission_defaults, kv.substr(0, eq), kv.substr(eq + 1))) return r;
+        cfg.save();
+        r.toast = permission_defaults::blocked(cfg.permission_defaults, kv.substr(0, eq)) ? "Sites will be refused without asking" : "Sites can ask again";
+    } else if (is("cfg_email_links:")) {
+        if (!external_links::apply_choice(msg.substr(16), cfg.email_links, cfg.email_links_url)) return r;
+        cfg.save();
     } else if (is("cfg_newtab:")) {
         const std::string v = msg.substr(11);
         cfg.new_tab_page = (v == "blank" || v == "homepage") ? v : "home";
+        cfg.save();
+    } else if (is("cfg_tab_links:")) {
+        const std::string v = msg.substr(14);
+        if (!tab_order::valid_links(v)) return r;
+        cfg.tab_links_open = v;
+        cfg.chosen("tab_links_open");  // so save() writes it
+        cfg.save();
+    } else if (is("cfg_tab_after_close:")) {
+        const std::string v = msg.substr(20);
+        if (!tab_order::valid_after_close(v)) return r;
+        cfg.tab_after_close = v;
+        cfg.chosen("tab_after_close");
+        cfg.save();
+    } else if (is("cfg_startup_pages:")) {
+        std::string list;
+        if (msg.size() > 65536 || !startup_pages::read_list(msg.substr(18), list)) {
+            r.toast = "Not saved: an address cannot be used";
+            return r;
+        }
+        startup_pages::store(cfg, list);
         cfg.save();
     } else if (is("cfg_search_custom:")) {
         const std::string u = trimmed(msg.substr(18));
@@ -236,7 +329,8 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         cfg.custom_search_url = u;
         cfg.search_engine = "custom";
         cfg.save();
-        r.toast = "Custom search saved and selected";
+        const search_presets::Preset* preset = search_presets::find_by_url(u);
+        r.toast = preset ? "Search engine set to " + preset->name : "Custom search saved and selected";
         r.pages_changed = true;
     } else if (is("cfg_download_dir:")) {
         const std::string d = trimmed(msg.substr(17));
@@ -244,6 +338,20 @@ inline SettingResult apply_setting(const std::string& msg, UserConfig& cfg, keyb
         cfg.download_dir = d;
         cfg.save();
         r.toast = d.empty() ? "Downloads go to the Downloads folder" : "Downloads go to " + d;
+    } else if (is("cfg_remember_downloads:")) {
+        cfg.remember_downloads = msg.substr(23) == "1";
+        cfg.chosen("remember_downloads");  // so save() writes it
+        cfg.save();
+        if (download_log::on_switched()) download_log::on_switched()(cfg.remember_downloads);
+        if (!cfg.remember_downloads) download_log::forget(data_root);
+        r.toast = cfg.remember_downloads ? "Downloads will be remembered" : "Downloads will not be remembered";
+    } else if (is("cfg_history_keep:")) {
+        const std::string v = msg.substr(17);
+        if (!history_keep::valid(v)) return r;
+        cfg.history_keep = v;
+        cfg.chosen("history_keep");  // so save() writes it
+        cfg.save();
+        history_keep::apply(std::filesystem::path(data_root) / "saved_data", v, static_cast<int64_t>(std::time(nullptr)));
     } else if (is("cfg_store_url:") || is("cfg_forum_url:")) {
         const std::string u = trimmed(msg.substr(14));
         if (u.empty() || u.find_first_of("\r\n") != std::string::npos) return r;
@@ -342,13 +450,33 @@ inline ExtAction find_ext_action(const std::string& payload, const std::vector<H
     return out;
 }
 
-inline std::string reader_mode_script(const ThemePalette& pal, bool on) {
+// The simple reader, for pages without an article. The default look gives the plain style below; other choices from
+// Settings add rules that reach the page's own text elements.
+inline std::string reader_mode_script(const ThemePalette& pal, bool on, const reader_look::Look& chosen = {}) {
     if (!on) return "(function(){try{var st=document.getElementById('__horeyeus_reader_css');if(st)st.remove();}catch(_){}})();";
-    const std::string css =
-        "html,body{background:" + pal.bg + " !important;color:" + pal.fg + " !important;}"
-        "body{max-width:74ch !important;margin:32px auto !important;padding:0 24px !important;font-family:Georgia,'Times New Roman',serif !important;font-size:19px !important;line-height:1.72 !important;}"
+    const reader_look::Look look = reader_look::normalized(chosen);
+    const bool own_paper = look.colors != "auto";  // "Like the system" keeps the palette of the browser
+    const reader_look::Paper& paper = reader_look::paper(look.colors);
+    const std::string bg = own_paper ? std::string(paper.paper) : pal.bg;
+    const std::string fg = own_paper ? std::string(paper.text) : pal.fg;
+    const std::string link = own_paper ? std::string(paper.link) : pal.accent;
+    const std::string family = look.font == "serif" ? "Georgia,'Times New Roman',serif" : reader_look::font_stack(look.font);
+    const std::string width = std::to_string(reader_look::kPageWidths[look.width]) + "ch";
+    const std::string size = std::to_string(reader_look::kSizes[look.size]) + "px";
+    std::string css =
+        "html,body{background:" + bg + " !important;color:" + fg + " !important;}"
+        "body{max-width:" + width + " !important;margin:32px auto !important;padding:0 24px !important;font-family:" + family + " !important;font-size:" + size + " !important;line-height:1.72 !important;}"
         "nav,aside,footer,header,[role='banner'],[role='navigation'],.sidebar,.ads,[id*='cookie']{display:none !important;}"
-        "a{color:" + pal.accent + " !important;} img,video{max-width:100% !important;height:auto !important;}";
+        "a{color:" + link + " !important;} img,video{max-width:100% !important;height:auto !important;}";
+    const std::string text_blocks = "body p,body li,body dd,body td,body blockquote{";
+    if (look.font != "serif") css += text_blocks + "font-family:" + family + " !important;}";
+    if (look.size != reader_look::Look().size) css += text_blocks + "font-size:" + size + " !important;}";
+    if (own_paper) {
+        // The page's own colours would not be readable on another paper.
+        css += std::string(":root{color-scheme:") + (look.colors == "dark" ? "dark" : "light") + " !important;}"
+               "body *{color:" + fg + " !important;background:transparent !important;}"
+               "body a,body a *{color:" + link + " !important;}";
+    }
     return "(function(){try{var id='__horeyeus_reader_css';var st=document.getElementById(id)||document.createElement('style');st.id=id;st.textContent=" +
            ExtensionsManager::js_string_literal(css) + ";(document.head||document.documentElement).appendChild(st);}catch(_){}})();";
 }
@@ -356,14 +484,8 @@ inline std::string reader_mode_script(const ThemePalette& pal, bool on) {
 // ==================== UPDATE CHECK, BOOKMARK EXPORT, DOWNLOAD NAMES ====================
 // Runs the launcher next to the browser with --update-only. Blocking: run it on a worker thread.
 inline std::string run_update_check(const std::string& manifest_url) {
-    const std::filesystem::path launcher = platform::executable_dir() /
-#if defined(_WIN32)
-        "horeyeus-launcher.exe";
-#else
-        "horeyeus-launcher";
-#endif
-    std::error_code ec;
-    if (!std::filesystem::exists(launcher, ec)) return "Check for updates on https://horeyeus.com (the launcher is not next to the browser).";
+    const std::filesystem::path launcher = find_program(platform::executable_dir(), kLauncherNames);
+    if (launcher.empty()) return "Check for updates on https://horeyeus.com (the launcher is not next to the browser).";
     std::string out;
     int code = -1;
     updater::detail::run_argv({launcher.string(), "--update-only", "--manifest-url", manifest_url}, &out, &code);
@@ -371,7 +493,7 @@ inline std::string run_update_check(const std::string& manifest_url) {
     out = trimmed(out);
     if (out.size() > 1024) out.resize(1024);
     if (!out.empty()) return out;
-    return code == 0 ? "Prowseir is up to date." : "The update check failed.";
+    return code == 0 ? "PEROW is up to date." : "The update check failed.";
 }
 
 inline std::string export_bookmarks_file(const BookmarkManager& bm) {
@@ -411,7 +533,7 @@ inline std::filesystem::path unique_download_path(const std::filesystem::path& d
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     // Names are UTF-8 text; built as such so non-ASCII names survive on Windows.
-    const std::string name = platform::sanitize_filename(suggested.empty() ? "horeyeus-download.bin" : suggested, "horeyeus-download.bin");
+    const std::string name = platform::sanitize_filename(suggested.empty() ? "perow-download.bin" : suggested, "perow-download.bin");
     const size_t dot = name.find_last_of('.');
     const bool has_ext = dot != std::string::npos && dot > 0;
     const std::string stem = has_ext ? name.substr(0, dot) : name, ext = has_ext ? name.substr(dot) : "";
@@ -420,7 +542,7 @@ inline std::filesystem::path unique_download_path(const std::filesystem::path& d
     return dest;
 }
 
-// File name of a page screenshot: Prowseir-<host>-YYYYMMDD-HHMMSS.png. The host is cut down to [a-z0-9.-] so
+// File name of a page screenshot: PEROW-<host>-YYYYMMDD-HHMMSS.png. The host is cut down to [a-z0-9.-] so
 // nothing odd (slashes, brackets, "..") can reach the file system; pages without a web host become "page".
 inline std::string screenshot_file_name(const std::string& page_url, const std::tm& when) {
     std::string host;
@@ -435,13 +557,13 @@ inline std::string screenshot_file_name(const std::string& page_url, const std::
     if (host.empty()) host = "page";
     char stamp[32] = "00000000-000000";
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &when);
-    return "Prowseir-" + host + "-" + stamp + ".png";
+    return "PEROW-" + host + "-" + stamp + ".png";
 }
 
 // Pages that show secrets or private data must never be written to a picture file.
 inline bool screenshot_blocked_for(const std::string& page_url) {
-    return page_url.rfind("horeyeus://passwords", 0) == 0 || page_url.rfind("horeyeus://passkeys", 0) == 0 ||
-           page_url.rfind("horeyeus://act", 0) == 0;
+    return page_url.rfind("perow://passwords", 0) == 0 || page_url.rfind("perow://passkeys", 0) == 0 ||
+           page_url.rfind("perow://act", 0) == 0;
 }
 
 // ==================== DOWNLOAD TEXT ====================

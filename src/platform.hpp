@@ -20,10 +20,12 @@
 #elif defined(__APPLE__)
   #include <fcntl.h>
   #include <mach-o/dyld.h>
+  #include <sys/file.h>
   #include <sys/stat.h>
   #include <unistd.h>
 #else
   #include <fcntl.h>
+  #include <sys/file.h>
   #include <sys/random.h>
   #include <sys/stat.h>
   #include <unistd.h>
@@ -90,6 +92,22 @@ inline bool write_private_file(const std::filesystem::path& target, const std::s
     return ok;
 #endif
 }
+
+// Every browser window is its own process. Hold this between reading a shared file and writing it again: a lock on the
+// folder itself, no extra file. After 100 ms it goes on without the lock, so a window never hangs. Not re-entrant.
+struct FolderLock {
+#if !defined(_WIN32)
+    int fd = -1;
+    explicit FolderLock(const std::filesystem::path& dir) : fd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
+        for (int i = 0; fd >= 0 && i < 50 && ::flock(fd, LOCK_EX | LOCK_NB) != 0; ++i) ::usleep(2000);
+    }
+    ~FolderLock() { if (fd >= 0) ::close(fd); }
+#else
+    explicit FolderLock(const std::filesystem::path&) {}
+#endif
+    FolderLock(const FolderLock&) = delete;
+    FolderLock& operator=(const FolderLock&) = delete;
+};
 
 inline long long current_pid() {
 #if defined(_WIN32)
@@ -252,7 +270,7 @@ inline std::filesystem::path downloads_dir() {
 #endif
 }
 
-inline std::string sanitize_filename(const std::string& raw, const std::string& fallback = "horeyeus-note.html") {
+inline std::string sanitize_filename(const std::string& raw, const std::string& fallback = "perow-note.html") {
     size_t slash = raw.find_last_of("/\\");
     std::string base = (slash == std::string::npos) ? raw : raw.substr(slash + 1);
     std::string out;

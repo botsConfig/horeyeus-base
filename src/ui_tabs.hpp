@@ -1,5 +1,5 @@
 #pragma once
-// Prowseir tab strip logic without GTK: plain-text labels for tabs and the "Recently closed" menu, what a drop on
+// PEROW tab strip logic without GTK: plain-text labels for tabs and the "Recently closed" menu, what a drop on
 // the tab strip means, and the ranking of the tab search (Ctrl+Shift+E). Everything that comes from a web page
 // (titles, addresses, dropped text) is untrusted: it is cut to a length, stripped of control and direction
 // characters and never treated as markup.

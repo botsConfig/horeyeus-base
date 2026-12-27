@@ -374,7 +374,7 @@ static int run_logic_d_tests() {
             {"3.14", "3.14"},
             {"file:///tmp/a.html", "file:///tmp/a.html"},
             {"about:blank", "about:blank"},
-            {"horeyeus://settings", "horeyeus://settings"},
+            {"perow://settings", "perow://settings"},
             {"javascript:alert(1)", "javascript:alert(1)"},
             {"", ""},
             {"?example.org", "?example.org"},
@@ -431,7 +431,7 @@ static int run_logic_d_tests() {
         using horeyeus::should_record_history;
         for (const char* u : {"http://example.org/", "https://example.org/a?b#c", "file:///home/u/a.html", "HTTPS://Example.org", "http://localhost:3000/"})
             CHECK(should_record_history(u, false), std::string("recorded: ") + u);
-        for (const char* u : {"", "horeyeus://settings/", "prowseir://settings/", "goudp://127.0.0.1:1/x", "go://example.org/app.wasm", "about:blank",
+        for (const char* u : {"", "perow://settings/", "horeyeus://settings/", "prowseir://settings/", "goudp://127.0.0.1:1/x", "go://example.org/app.wasm", "about:blank",
                               "data:text/html,hi", "blob:https://example.org/uuid", "javascript:alert(1)", "view-source:https://example.org/",
                               "ftp://example.org/", "example.org", "mailto:a@b.c"})
             CHECK(!should_record_history(u, false), std::string("not recorded: ") + u);
@@ -493,7 +493,7 @@ static int run_logic_d_tests() {
         using horeyeus::inline_completion;
         const std::vector<std::pair<std::string, int>> v = {
             {"https://www.github.com/a", 5}, {"https://github.com/b", 4}, {"https://gitlab.com/", 6}, {"http://git.local/x", 1},
-            {"https://news.ycombinator.com/item?id=1", 3}, {"horeyeus://settings/", 99}, {"https://example.org/", 2}, {"https://Example.net/", 2}};
+            {"https://news.ycombinator.com/item?id=1", 3}, {"perow://settings/", 99}, {"https://example.org/", 2}, {"https://Example.net/", 2}};
         CHECK(inline_completion("git", v) == std::optional<std::string>("github.com/"), "inline: most visited host (pages add up)");
         CHECK(inline_completion("GIT", v) == std::optional<std::string>("github.com/"), "inline: case-insensitive");
         CHECK(inline_completion("gitl", v) == std::optional<std::string>("gitlab.com/"), "inline: longer prefix");
@@ -514,9 +514,9 @@ static int run_logic_d_tests() {
     // ==================== B63: switch-to-tab marks ====================
     {
         using horeyeus::mark_open_tabs;
-        const std::vector<std::string> open = {"https://www.example.org/docs/#intro", "http://a.org/", "horeyeus://settings/"};
+        const std::vector<std::string> open = {"https://www.example.org/docs/#intro", "http://a.org/", "perow://settings/"};
         const std::vector<std::string> sug = {"https://example.org/docs", "https://EXAMPLE.org/Docs/", "https://example.org/docs/x", "https://a.org",
-                                              "https://b.org/", "horeyeus://settings/", "https://example.org/docs#other"};
+                                              "https://b.org/", "perow://settings/", "https://example.org/docs#other"};
         const std::vector<bool> want = {true, true, false, true, false, true, true};
         CHECK(mark_open_tabs(sug, open) == want, "open tabs: normalised matches");
         CHECK(mark_open_tabs({}, open).empty() && mark_open_tabs(sug, {}) == std::vector<bool>(sug.size(), false), "open tabs: empty inputs");
@@ -762,6 +762,11 @@ static int run_logic_d_tests() {
         CHECK(horeyeus::ui_fix4::search_selection_generic_label("ddg") == "Search DuckDuckGo for selection", "fix4: generic label, default engine");
         CHECK(horeyeus::ui_fix4::search_selection_generic_label("brave") == "Search Brave for selection", "fix4: generic label names the engine");
         CHECK(horeyeus::ui_fix4::search_selection_generic_label("custom").find('_') == std::string::npos, "fix4: label has no mnemonic underscore");
+        for (const auto& p : horeyeus::search_presets::all())
+            CHECK(horeyeus::ui_fix4::search_selection_generic_label("custom", p.url) == "Search " + p.name + " for selection", "fix4: generic label names the preset");
+        CHECK(horeyeus::ui_fix4::search_selection_generic_label("custom", "https://search.example.com/?q=%s") == "Search your search engine for selection" &&
+                  horeyeus::ui_fix4::search_selection_generic_label("ddg", "https://www.bing.com/search?q=%s") == "Search DuckDuckGo for selection",
+              "fix4: an own address is not named, and an unused one is ignored");
         using horeyeus::ui_fix4::pick_search_phrase;
         CHECK(pick_search_phrase(true, "  hello \n  world\t", "") == "hello world", "fix4: fetched text trimmed, white space collapsed");
         CHECK(pick_search_phrase(true, "   \n", "kept") == "kept", "fix4: empty answer falls back to the prefetched text");

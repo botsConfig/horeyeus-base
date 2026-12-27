@@ -17,15 +17,17 @@ if [ "${FORCE:-0}" != 1 ] && [ "$(printf '%s\n%s\n' "$now" "$VERSION" | sort -V 
   echo "v$VERSION is not newer than the live v$now: bump the version first (FORCE=1 overrides)" >&2; exit 1
 fi
 
-# key in the bucket = name of the build output (Linux keeps its historic key)
-KEYS="Horeyeus-Base-Setup-x64.exe
-Horeyeus-Base-macOS-arm64.pkg
-Horeyeus-Base-macOS-x86_64.pkg
-Horeyeus-Base-macOS-arm64.tar.gz
-Horeyeus-Base-macOS-x86_64.tar.gz
-horeyeus-base-1.0.0-linux-x86_64.tar.gz"
-for key in $KEYS; do
-  name="$key"; [ "$key" = horeyeus-base-1.0.0-linux-x86_64.tar.gz ] && name="horeyeus-base-$VERSION-linux-x86_64.tar.gz"
+# "key in the bucket:name of the build output". The keys are the names the site's release and download pages serve
+# and installed updaters ask for, so they keep their earlier spelling; change them only together with the site.
+FILES="Horeyeus-Base-Setup-x64.exe:PEROW-Setup-x64.exe
+Horeyeus-Base-macOS-arm64.pkg:PEROW-macOS-arm64.pkg
+Horeyeus-Base-macOS-x86_64.pkg:PEROW-macOS-x86_64.pkg
+Horeyeus-Base-macOS-arm64.tar.gz:PEROW-macOS-arm64.tar.gz
+Horeyeus-Base-macOS-x86_64.tar.gz:PEROW-macOS-x86_64.tar.gz
+horeyeus-base-1.0.0-linux-x86_64.tar.gz:perow-linux-x86_64.tar.gz"
+KEYS=""
+for entry in $FILES; do
+  key="${entry%%:*}"; name="${entry#*:}"; KEYS="$KEYS${KEYS:+$'\n'}$key"
   file="$(find "$SRC" -type f -name "$name" -print -quit)"
   [ -n "$file" ] || { echo "missing build output: $name" >&2; exit 1; }
   cp "$file" "$WORK/$key"

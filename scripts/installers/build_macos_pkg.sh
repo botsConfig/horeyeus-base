@@ -56,16 +56,21 @@ pkgbuild --analyze --root "$WORK/root" "$WORK/component.plist"
 mkdir -p "$WORK/scripts"
 cat > "$WORK/scripts/preinstall" <<'SH'
 #!/bin/bash
-pkill -x horeyeus-launcher
-pkill -x horeyeus-base
-rm -rf "/Applications/HOR EYE US.app" "/Applications/Prowseir.app"
+# Every name the app has had. What runs is stopped and what is replaced goes, so only PEROW.app is left.
+for name in perow-launcher perow horeyeus-launcher horeyeus-base prowseir-launcher prowseir-base; do
+  pkill -x "$name"
+done
+apps=("PEROW.app" "Prowseir.app" "HOR EYE US.app" "Prowseir Base.app")
+for app in "${apps[@]}"; do rm -rf "/Applications/$app"; done
 user="$(stat -f %Su /dev/console)"
 if [ -n "$user" ] && [ "$user" != root ]; then
   home="$(dscl . -read "/Users/$user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
   if [ -n "$home" ]; then
-    data="$home/Library/Application Support/horeyeus-base"
-    rm -rf "$home/Applications/HOR EYE US.app" "$home/Applications/Prowseir.app" \
-      "$data/app" "$data/app.staging" "$data/app.backup" "$data/updates" "$data/installed_version.ini"
+    for app in "${apps[@]}"; do rm -rf "$home/Applications/$app"; done
+    for folder in perow horeyeus-base prowseir-base; do
+      data="$home/Library/Application Support/$folder"
+      rm -rf "$data/app" "$data/app.staging" "$data/app.backup" "$data/updates" "$data/installed_version.ini"
+    done
   fi
 fi
 exit 0

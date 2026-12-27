@@ -122,7 +122,7 @@ inline std::string sugg_typed_for_error(const std::string& failed_url, const std
 inline std::filesystem::path sugg_safe_download_path(const std::filesystem::path& dir, const std::string& suggested) {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    const std::string name = port::sanitize_filename(suggested.empty() ? "horeyeus-download.bin" : suggested);
+    const std::string name = port::sanitize_filename(suggested.empty() ? "perow-download.bin" : suggested);
     const size_t dot = name.find_last_of('.');
     const bool has_ext = dot != std::string::npos && dot > 0;
     const std::string stem = has_ext ? name.substr(0, dot) : name, ext = has_ext ? name.substr(dot) : "";
